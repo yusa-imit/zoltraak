@@ -12,6 +12,7 @@ const client_mod = @import("commands/client.zig");
 const scripting_mod = @import("storage/scripting.zig");
 const cluster_mod = @import("storage/cluster.zig");
 const command_mod = @import("commands/command.zig");
+const command_registry = @import("commands/command_registry.zig");
 const stream_io = @import("network/stream_io.zig");
 const clock = @import("utils/clock.zig");
 
@@ -24,6 +25,9 @@ const ReplicationState = repl_mod.ReplicationState;
 const ClientRegistry = client_mod.ClientRegistry;
 const ScriptStore = scripting_mod.ScriptStore;
 const ClusterState = cluster_mod.ClusterState;
+
+/// Longest command name that `getCategoriesForCommand` accepts. No command is as long as that.
+const command_name_len_max = 64;
 
 /// Server configuration
 pub const Config = struct {
@@ -336,19 +340,11 @@ pub const Server = struct {
         assert(databases.len == num_databases);
 
         var db_idx: usize = 0;
-        errdefer {
-            // Free all initialized databases
-            for (0..db_idx) |i| {
-                databases[i].deinit();
-            }
-            allocator.free(databases);
-        }
+        errdefer for (databases[0..db_idx]) |*db| db.deinitInPlace();
 
-        // Initialize each database
-        for (0..num_databases) |i| {
-            const db_ptr = try Storage.init(allocator, io, config.port, config.host);
-            databases[i] = db_ptr.*;
-            db_ptr.allocator.destroy(db_ptr); // Free the pointer wrapper, keep the value
+        // Initialize each database where it will live: its background threads keep its address
+        for (databases) |*db| {
+            try db.initInPlace(allocator, io, config.port, config.host);
             db_idx += 1;
         }
 
@@ -405,7 +401,7 @@ pub const Server = struct {
 
         if (self.aof) |a| a.close();
         for (self.databases) |*db| {
-            db.deinit();
+            db.deinitInPlace();
         }
         self.allocator.free(self.databases);
         self.pubsub.deinit();
@@ -429,10 +425,10 @@ pub const Server = struct {
                 std.log.warn("Replication: handshake failed: {any} — continuing as standalone", .{err});
                 // Demote to primary on failure so clients can still connect
                 self.repl.role = .primary;
+                if (err == error.Canceled) return err;
             };
         }
 
-        // Parse address
         const address = try std.Io.net.IpAddress.parse(self.config.host, self.config.port);
 
         // Create listener
@@ -504,8 +500,10 @@ pub const Server = struct {
 
         std.log.info("Shutdown requested (save={}, now={}, force={})", .{ req.save, req.now, req.force });
 
-        // Save RDB if requested
+        // Save RDB if requested. A signal must not cancel it halfway.
         if (req.save) {
+            const protection = self.io.swapCancelProtection(.blocked);
+            defer _ = self.io.swapCancelProtection(protection);
             std.log.info("Saving RDB snapshot before shutdown...", .{});
             const Persistence = @import("storage/persistence.zig").Persistence;
             Persistence.save(self.io, self.databases, "dump.rdb", self.allocator) catch |err| {
@@ -529,9 +527,25 @@ pub const Server = struct {
         std.log.info("Shutdown complete", .{});
     }
 
-    /// Stop the server gracefully
-    pub fn stop(self: *Server) void {
+    /// Run the server until `stop_event` is set or until it ends by itself (SHUTDOWN, an error).
+    /// Setting the event wakes the server from whatever it waits for: a connection, the next
+    /// command of an idle client, or data for a blocking command. Setting an `Io.Event` is an
+    /// atomic store and a wake-up call to the kernel, so a signal handler may do it.
+    pub fn startUntil(self: *Server, stop_event: *std.Io.Event) !void {
+        var serving = try self.io.concurrent(startThenSet, .{ self, stop_event });
+        stop_event.waitUncancelable(self.io);
+
+        // The flag ends the loops even where a command has absorbed the cancelation.
         self.running.store(false, .monotonic);
+        serving.cancel(self.io) catch |err| switch (err) {
+            error.Canceled => {},
+            else => return err,
+        };
+    }
+
+    fn startThenSet(self: *Server, stop_event: *std.Io.Event) !void {
+        defer stop_event.set(self.io);
+        return self.start();
     }
 
     /// Handle a single client connection.
@@ -582,7 +596,7 @@ pub const Server = struct {
         var read_buffer: [4096]u8 = undefined;
 
         // Connection loop
-        while (true) {
+        while (self.running.load(.monotonic)) {
             // Read data from socket
             const bytes_read = stream_io.read_some(io, stream, &read_buffer) catch |err| {
                 if (err == error.Canceled) return err;
@@ -632,9 +646,15 @@ pub const Server = struct {
             const selected_db = self.client_registry.getSelectedDb(client_id);
             const storage = &self.databases[@intCast(selected_db)];
 
+            // A stopping server may interrupt a wait, but no other command: a file write that is
+            // cut short would lose data
+            const protection_new: std.Io.CancelProtection =
+                if (mayWait(cmd_name)) .unblocked else .blocked;
+            const protection = io.swapCancelProtection(protection_new);
+
             // Execute command — capture timing for commandstats
             const cmd_start_usec = clock.awake_us(io);
-            const response = commands.executeCommand(
+            const result = commands.executeCommand(
                 arena_allocator,
                 storage,
                 cmd,
@@ -652,7 +672,9 @@ pub const Server = struct {
                 &self.shutdown_state,
                 self.databases,
                 self.num_databases,
-            ) catch |err| {
+            );
+            _ = io.swapCancelProtection(protection);
+            const response = result catch |err| {
                 if (err == error.Canceled) return err;
                 std.log.warn("Command execution error: {any}", .{err});
                 const error_response = "-ERR Internal server error\r\n";
@@ -666,27 +688,9 @@ pub const Server = struct {
                 storage.recordCommandStat(cmd_name, cmd_elapsed_usec);
             }
 
-            // Attribute this command's CPU time and byte counts to its key's hash
-            // slot for CLUSTER SLOT-STATS. Only tracked in cluster mode — the
-            // array-of-RespValue and ALL_COMMANDS lookup below are skipped
-            // entirely on the (default) single-node hot path.
+            // Only tracked in cluster mode: skipped on the (default) single-node hot path
             if (storage.cluster.enabled and cmd_name.len > 0) {
-                if (command_mod.firstKeyIndexForCommand(cmd_name)) |key_idx| {
-                    const idx: usize = @intCast(key_idx);
-                    if (idx < array.len) {
-                        const key: ?[]const u8 = switch (array[idx]) {
-                            .bulk_string => |s| s,
-                            else => null,
-                        };
-                        if (key) |k| {
-                            var bytes_in: u64 = 0;
-                            for (array) |elem| {
-                                if (elem == .bulk_string) bytes_in += elem.bulk_string.len;
-                            }
-                            storage.cluster.recordSlotActivity(k, cmd_elapsed_usec, bytes_in, response.len);
-                        }
-                    }
-                }
+                recordSlotStats(storage, cmd_name, array, cmd_elapsed_usec, response.len);
             }
 
             // Record error type for INFO errorstats if response is a RESP error
@@ -714,6 +718,9 @@ pub const Server = struct {
                     break;
                 };
             }
+
+            // SHUTDOWN does not wait for its client to hang up
+            if (self.shutdown_state.isRequested()) break;
 
             // After PSYNC, a replica connection enters streaming mode.
             // We no longer read commands from it; it is driven by propagation.
@@ -761,6 +768,39 @@ pub const Server = struct {
         }
 
         std.log.info("Client disconnected", .{});
+    }
+
+    /// Attribute a command's CPU time and byte counts to its key's hash slot for
+    /// CLUSTER SLOT-STATS. Commands without a key are not counted.
+    fn recordSlotStats(
+        storage: *Storage,
+        cmd_name: []const u8,
+        array: []const protocol.RespValue,
+        elapsed_us: u64,
+        bytes_out: u64,
+    ) void {
+        const key_index_signed = command_mod.firstKeyIndexForCommand(cmd_name) orelse return;
+        const key_index: usize = @intCast(key_index_signed);
+        if (key_index >= array.len) return;
+        const key = switch (array[key_index]) {
+            .bulk_string => |s| s,
+            else => return,
+        };
+        var bytes_in: u64 = 0;
+        for (array) |elem| {
+            if (elem == .bulk_string) bytes_in += elem.bulk_string.len;
+        }
+        storage.cluster.recordSlotActivity(key, elapsed_us, bytes_in, bytes_out);
+    }
+
+    /// Whether `cmd_name` can wait, without a bound, for data or for replicas.
+    fn mayWait(cmd_name: []const u8) bool {
+        for ([_][]const u8{ "WAIT", "WAITAOF" }) |name| {
+            if (std.ascii.eqlIgnoreCase(cmd_name, name)) return true;
+        }
+        if (cmd_name.len > command_name_len_max) return false;
+        const categories = command_registry.getCategoriesForCommand(cmd_name) catch return false;
+        return std.mem.findScalar(command_registry.CommandCategory, categories, .blocking) != null;
     }
 
     /// Return true if `cmd` is a PSYNC command.

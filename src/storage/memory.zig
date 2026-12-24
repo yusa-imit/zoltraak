@@ -937,10 +937,22 @@ pub const Storage = struct {
     }
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, port: u16, bind: []const u8) !*Storage {
-        assert(bind.len > 0); // Precondition: callers always pass a real bind address.
         const storage = try allocator.create(Storage);
         errdefer allocator.destroy(storage);
+        try storage.initInPlace(allocator, io, port, bind);
+        return storage;
+    }
 
+    /// Like `init`, for memory the caller owns; pair it with `deinitInPlace`. The background
+    /// threads and the module store keep the address of `storage`, so it must not move.
+    pub fn initInPlace(
+        storage: *Storage,
+        allocator: std.mem.Allocator,
+        io: std.Io,
+        port: u16,
+        bind: []const u8,
+    ) !void {
+        assert(bind.len > 0); // Precondition: callers always pass a real bind address.
         const cfg = try Config.init(allocator, io, port, bind);
         errdefer cfg.deinit();
 
@@ -1062,6 +1074,7 @@ pub const Storage = struct {
 
         // Start background lazy free thread
         try storage.lazyfree_task.start();
+        errdefer storage.lazyfree_task.stop();
 
         // Start background defrag thread if activedefrag is enabled
         const activedefrag_val = storage.config.getAsString("activedefrag") catch null;
@@ -1081,7 +1094,37 @@ pub const Storage = struct {
         assert(storage.data.count() == 0);
         assert(storage.total_commands_processed.load(.monotonic) == 0);
         assert(storage.evicted_keys.load(.monotonic) == 0);
-        return storage;
+    }
+
+    /// Fields that stay where they are when two databases trade places: a background thread or a
+    /// loaded module holds the address of the task or store, and a lock belongs to its address.
+    const swap_excluded_fields = [_][]const u8{
+        "lazyfree_task",
+        "defrag_task",
+        "module_store",
+        "mutex",
+        "command_stats_mutex",
+        "error_stats_mutex",
+    };
+
+    /// Exchange the contents of two databases (SWAPDB) without moving what is bound to an address.
+    pub fn swapContents(self: *Storage, other: *Storage) void {
+        assert(self != other);
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        other.mutex.lockUncancelable(other.io);
+        defer other.mutex.unlock(other.io);
+
+        inline for (@typeInfo(Storage).@"struct".field_names) |name| {
+            comptime var excluded = false;
+            inline for (swap_excluded_fields) |excluded_name| {
+                if (comptime std.mem.eql(u8, name, excluded_name)) excluded = true;
+            }
+            if (excluded) continue;
+            std.mem.swap(@FieldType(Storage, name), &@field(self, name), &@field(other, name));
+        }
+        assert(self.module_store.storage == self);
+        assert(other.module_store.storage == other);
     }
 
     /// Update notification flags from config string (e.g., "KEg", "KEA", "")
@@ -1405,8 +1448,34 @@ pub const Storage = struct {
         self.data.deinit();
     }
 
-    /// Deinitialize storage and free all keys and values
+    fn freeLoadContexts(self: *Storage) void {
+        var cuckoo_it = self.cuckoo_load_contexts.iterator();
+        while (cuckoo_it.next()) |entry| {
+            self.allocator.free(entry.key_ptr.*);
+            entry.value_ptr.*.deinit();
+            self.allocator.destroy(entry.value_ptr.*);
+        }
+        self.cuckoo_load_contexts.deinit();
+
+        var bloom_it = self.bloom_load_contexts.iterator();
+        while (bloom_it.next()) |entry| {
+            self.allocator.free(entry.key_ptr.*);
+            entry.value_ptr.*.deinit();
+            self.allocator.destroy(entry.value_ptr.*);
+        }
+        self.bloom_load_contexts.deinit();
+    }
+
+    /// Deinitialize storage and free all keys and values, and the memory `init` allocated for it
     pub fn deinit(self: *Storage) void {
+        const allocator = self.allocator;
+        self.deinitInPlace();
+        allocator.destroy(self);
+    }
+
+    /// Counterpart of `initInPlace`: joins the background threads and frees everything the
+    /// storage owns, but not `self`.
+    pub fn deinitInPlace(self: *Storage) void {
         self.assertStatsMutexesFree();
         self.mutex.lockUncancelable(self.io);
 
@@ -1431,23 +1500,8 @@ pub const Storage = struct {
         // Free search store
         self.search.deinit();
 
-        // Free cuckoo load contexts
-        var ctx_it = self.cuckoo_load_contexts.iterator();
-        while (ctx_it.next()) |entry| {
-            self.allocator.free(entry.key_ptr.*);
-            entry.value_ptr.*.deinit();
-            self.allocator.destroy(entry.value_ptr.*);
-        }
-        self.cuckoo_load_contexts.deinit();
-
-        // Free bloom load contexts
-        var bloom_ctx_it = self.bloom_load_contexts.iterator();
-        while (bloom_ctx_it.next()) |entry| {
-            self.allocator.free(entry.key_ptr.*);
-            entry.value_ptr.*.deinit();
-            self.allocator.destroy(entry.value_ptr.*);
-        }
-        self.bloom_load_contexts.deinit();
+        // Free unfinished CF.LOADCHUNK and BF.LOADCHUNK contexts
+        self.freeLoadContexts();
 
         // Free all keys and values
         self.freeAllDataEntries();
@@ -1474,29 +1528,16 @@ pub const Storage = struct {
         }
         self.key_versions.deinit();
 
-        // Free command stats map (keys are owned)
-        {
-            var cs_it = self.command_stats.iterator();
-            while (cs_it.next()) |entry| {
-                self.allocator.free(entry.key_ptr.*);
-            }
-            self.command_stats.deinit(self.allocator);
-        }
-
-        // Free error stats map (keys are owned)
-        {
-            var es_it = self.error_stats.iterator();
-            while (es_it.next()) |entry| {
-                self.allocator.free(entry.key_ptr.*);
-            }
-            self.error_stats.deinit(self.allocator);
-        }
+        // Free command and error stats maps (keys are owned)
+        var cs_it = self.command_stats.keyIterator();
+        while (cs_it.next()) |key| self.allocator.free(key.*);
+        self.command_stats.deinit(self.allocator);
+        var es_it = self.error_stats.keyIterator();
+        while (es_it.next()) |key| self.allocator.free(key.*);
+        self.error_stats.deinit(self.allocator);
 
         self.config.deinit();
-
-        const allocator = self.allocator;
         self.mutex.unlock(self.io);
-        allocator.destroy(self);
     }
 
     /// Check if memory limit is exceeded and evict keys if needed
