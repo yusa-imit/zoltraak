@@ -4070,7 +4070,8 @@ test "OBJECT ENCODING - stream exceeding byte limit uses stream encoding" {
     defer storage.config.setConfigValue("stream-node-max-bytes", .{ .int = 4096 }) catch {};
 
     // One entry with a 20-byte field value: exceeds 10-byte limit.
-    _ = try storage.xadd("byte_stream", "*", &[_][]const u8{ "field", &@as([20]u8, @splat('v')) }, null, .{});
+    const value: [20]u8 = @splat('v');
+    _ = try storage.xadd("byte_stream", "*", &[_][]const u8{ "field", &value }, null, .{});
 
     const args = [_]RespValue{
         .{ .bulk_string = "OBJECT" },

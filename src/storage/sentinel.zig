@@ -1499,7 +1499,12 @@ test "SentinelState.flushConfig: writes config to file" {
     defer file.close(std.testing.io);
 
     // Read file content
-    const content = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, config_path, allocator, .limited(1024 * 1024));
+    const content = try std.Io.Dir.cwd().readFileAlloc(
+        std.testing.io,
+        config_path,
+        allocator,
+        .limited(1024 * 1024),
+    );
     defer allocator.free(content);
 
     // Verify content contains monitor directive
@@ -1534,7 +1539,12 @@ test "SentinelState.flushConfig: writes multiple masters" {
     // Read file content
     const file = try std.Io.Dir.cwd().openFile(std.testing.io, config_path, .{});
     defer file.close(std.testing.io);
-    const content = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, config_path, allocator, .limited(1024 * 1024));
+    const content = try std.Io.Dir.cwd().readFileAlloc(
+        std.testing.io,
+        config_path,
+        allocator,
+        .limited(1024 * 1024),
+    );
     defer allocator.free(content);
 
     // Verify both masters are present

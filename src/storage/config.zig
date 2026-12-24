@@ -144,10 +144,9 @@ pub const Config = struct {
             config.metadata.deinit(allocator);
         }
 
-        // Resolve the working directory for the `dir` config param (matches Redis behavior).
-        // Redis returns the absolute CWD when dir has not been explicitly set.
+        // The `dir` param defaults to the absolute working directory, like in Redis.
         var cwd_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
-        const cwd_str = if (std.process.currentPath(io, &cwd_buf)) |len| cwd_buf[0..len] else |_| "";
+        const cwd_len = std.process.currentPath(io, &cwd_buf) catch 0;
 
         // Define default parameters
         const defaults = [_]struct {
@@ -317,7 +316,7 @@ pub const Config = struct {
             .{ .name = "enable-debug-command", .value = .{ .string = "yes" }, .read_only = false }, // Allow DEBUG commands (yes/no/local)
 
             // Working directory (initialized to CWD at startup, matches Redis behavior)
-            .{ .name = "dir", .value = .{ .string = cwd_str }, .read_only = false }, // Working directory for RDB/AOF files
+            .{ .name = "dir", .value = .{ .string = cwd_buf[0..cwd_len] }, .read_only = false }, // Working directory for RDB/AOF files
 
             // Replication / replica settings
             .{ .name = "replica-serve-stale-data", .value = .{ .bool = true }, .read_only = false }, // Serve stale data while replica is syncing

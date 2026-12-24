@@ -727,7 +727,12 @@ test "CONFIG REWRITE creates config file" {
     }
 
     // Read and verify content
-    const content = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, "zoltraak.conf", allocator, .limited(1024 * 1024));
+    const content = try std.Io.Dir.cwd().readFileAlloc(
+        std.testing.io,
+        "zoltraak.conf",
+        allocator,
+        .limited(1024 * 1024),
+    );
     defer allocator.free(content);
 
     try testing.expect(std.mem.find(u8, content, "maxmemory") != null);

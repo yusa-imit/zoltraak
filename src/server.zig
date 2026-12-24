@@ -246,7 +246,8 @@ pub const GossipTask = struct {
             };
 
             // Sleep for the specified interval
-            self.io.sleep(.fromMilliseconds(@intCast(self.interval_ms)), .awake) catch |err| switch (err) {
+            const interval: std.Io.Duration = .fromMilliseconds(@intCast(self.interval_ms));
+            self.io.sleep(interval, .awake) catch |err| switch (err) {
                 error.Canceled => return,
             };
         }
@@ -505,8 +506,8 @@ pub const Server = struct {
         // Save RDB if requested
         if (req.save) {
             std.log.info("Saving RDB snapshot before shutdown...", .{});
-            const persistence = @import("storage/persistence.zig");
-            persistence.Persistence.save(self.io, self.databases, "dump.rdb", self.allocator) catch |err| {
+            const Persistence = @import("storage/persistence.zig").Persistence;
+            Persistence.save(self.io, self.databases, "dump.rdb", self.allocator) catch |err| {
                 if (!req.force) {
                     std.log.warn("Error saving RDB: {any}", .{err});
                     std.log.info("Shutdown aborted (use FORCE to override)", .{});
@@ -543,7 +544,8 @@ pub const Server = struct {
 
         // Format address for client registry and logging
         var addr_buf: [256]u8 = undefined;
-        const addr_str = std.fmt.bufPrint(&addr_buf, "{f}", .{stream.socket.address}) catch "unknown";
+        const peer = stream.socket.address;
+        const addr_str = std.fmt.bufPrint(&addr_buf, "{f}", .{peer}) catch "unknown";
 
         std.log.info("Client connected from {s}", .{addr_str});
 

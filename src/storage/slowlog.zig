@@ -27,7 +27,12 @@ pub const SlowLog = struct {
     threshold_us: i64, // Commands slower than this are logged (microseconds)
     mutex: std.Io.Mutex,
 
-    pub fn init(allocator: std.mem.Allocator, io: std.Io, max_len: usize, threshold_us: i64) SlowLog {
+    pub fn init(
+        allocator: std.mem.Allocator,
+        io: std.Io,
+        max_len: usize,
+        threshold_us: i64,
+    ) SlowLog {
         return SlowLog{
             .allocator = allocator,
             .io = io,

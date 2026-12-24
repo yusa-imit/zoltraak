@@ -185,7 +185,6 @@ fn parseArgs(
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
-
     // Set up allocator
     var gpa: std.heap.DebugAllocator(.{}) = .init;
     defer _ = gpa.deinit();
@@ -228,8 +227,7 @@ pub fn main(init: std.process.Init) !void {
         }
 
         // Open AOF for appending (creates file if not present)
-        const Aof2 = aof.Aof;
-        server_instance.aof = Aof2.open(io, "appendonly.aof") catch |err| blk: {
+        server_instance.aof = Aof.open(io, "appendonly.aof") catch |err| blk: {
             std.log.warn("could not open appendonly.aof for writing: {any}", .{err});
             break :blk null;
         };

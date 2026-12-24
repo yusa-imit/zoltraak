@@ -914,7 +914,12 @@ pub const SearchIndex = struct {
 
     allocator: Allocator,
 
-    pub fn init(allocator: Allocator, io: std.Io, name: []const u8, index_on: IndexOn) !SearchIndex {
+    pub fn init(
+        allocator: Allocator,
+        io: std.Io,
+        name: []const u8,
+        index_on: IndexOn,
+    ) !SearchIndex {
         return SearchIndex{
             .name = try allocator.dupe(u8, name),
             .index_on = index_on,
@@ -2577,7 +2582,12 @@ const spellcheck_test_memory = @import("memory.zig");
 
 test "SearchIndex: spellCheck omits correctly spelled terms" {
     const allocator = std.testing.allocator;
-    var storage = try spellcheck_test_memory.Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
+    var storage = try spellcheck_test_memory.Storage.init(
+        allocator,
+        std.testing.io,
+        6379,
+        "127.0.0.1",
+    );
     defer storage.deinit();
 
     try storage.search.createIndex("idx", .hash);
@@ -2596,7 +2606,12 @@ test "SearchIndex: spellCheck omits correctly spelled terms" {
 
 test "SearchIndex: spellCheck suggests indexed terms within distance" {
     const allocator = std.testing.allocator;
-    var storage = try spellcheck_test_memory.Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
+    var storage = try spellcheck_test_memory.Storage.init(
+        allocator,
+        std.testing.io,
+        6379,
+        "127.0.0.1",
+    );
     defer storage.deinit();
 
     try storage.search.createIndex("idx", .hash);
@@ -2619,7 +2634,12 @@ test "SearchIndex: spellCheck suggests indexed terms within distance" {
 
 test "SearchIndex: spellCheck returns no suggestions outside distance threshold" {
     const allocator = std.testing.allocator;
-    var storage = try spellcheck_test_memory.Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
+    var storage = try spellcheck_test_memory.Storage.init(
+        allocator,
+        std.testing.io,
+        6379,
+        "127.0.0.1",
+    );
     defer storage.deinit();
 
     try storage.search.createIndex("idx", .hash);
@@ -2639,7 +2659,12 @@ test "SearchIndex: spellCheck returns no suggestions outside distance threshold"
 
 test "SearchIndex: spellCheck TERMS EXCLUDE removes a candidate suggestion" {
     const allocator = std.testing.allocator;
-    var storage = try spellcheck_test_memory.Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
+    var storage = try spellcheck_test_memory.Storage.init(
+        allocator,
+        std.testing.io,
+        6379,
+        "127.0.0.1",
+    );
     defer storage.deinit();
 
     try storage.search.createIndex("idx", .hash);
@@ -2660,7 +2685,12 @@ test "SearchIndex: spellCheck TERMS EXCLUDE removes a candidate suggestion" {
 
 test "SearchIndex: spellCheck TERMS INCLUDE adds a dictionary candidate" {
     const allocator = std.testing.allocator;
-    var storage = try spellcheck_test_memory.Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
+    var storage = try spellcheck_test_memory.Storage.init(
+        allocator,
+        std.testing.io,
+        6379,
+        "127.0.0.1",
+    );
     defer storage.deinit();
 
     try storage.search.createIndex("idx", .hash);

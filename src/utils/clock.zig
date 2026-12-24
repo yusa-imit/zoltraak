@@ -58,7 +58,7 @@ test "awake readings never go backwards and advance over a sleep" {
     const before_ns = awake_ns(io);
     const before_ms = awake_ms(io);
     try io.sleep(.fromMilliseconds(5), .awake);
-    try std.testing.expect(awake_ns(io) - before_ns >= 5 * std.time.ns_per_ms);
+    try std.testing.expect(awake_ns(io) - before_ns >= 5_000_000);
     try std.testing.expect(awake_ms(io) - before_ms >= 4);
     try std.testing.expect(awake_us(io) >= before_ms * 1_000);
 }

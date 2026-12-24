@@ -2631,7 +2631,13 @@ test "cmdClusterFailover - not a replica" {
     // Setup myself as master (not replica)
     const my_id = "0123456789abcdef0123456789abcdef01234567".*;
     const my_node = try allocator.create(cluster_mod.ClusterNode);
-    my_node.* = try cluster_mod.ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7000);
+    my_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        my_id,
+        "127.0.0.1",
+        7000,
+    );
     my_node.flags.master = true;
     my_node.flags.slave = false;
     storage.cluster.myself = my_node;
@@ -2651,7 +2657,13 @@ test "cmdClusterReplicas - list replicas of master" {
     // Create master node
     const master_id = "1111111111111111111111111111111111111111".*;
     const master_node = try allocator.create(cluster_mod.ClusterNode);
-    master_node.* = try cluster_mod.ClusterNode.init(allocator, std.testing.io, master_id, "127.0.0.1", 7000);
+    master_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        master_id,
+        "127.0.0.1",
+        7000,
+    );
     master_node.flags.master = true;
     master_node.flags.slave = false;
     try storage.cluster.nodes.put(&master_id, master_node);
@@ -2659,7 +2671,13 @@ test "cmdClusterReplicas - list replicas of master" {
     // Create replica 1
     const replica1_id = "2222222222222222222222222222222222222222".*;
     const replica1_node = try allocator.create(cluster_mod.ClusterNode);
-    replica1_node.* = try cluster_mod.ClusterNode.init(allocator, std.testing.io, replica1_id, "127.0.0.1", 7001);
+    replica1_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        replica1_id,
+        "127.0.0.1",
+        7001,
+    );
     replica1_node.flags.master = false;
     replica1_node.flags.slave = true;
     replica1_node.master_id = master_id;
@@ -2668,7 +2686,13 @@ test "cmdClusterReplicas - list replicas of master" {
     // Create replica 2
     const replica2_id = "3333333333333333333333333333333333333333".*;
     const replica2_node = try allocator.create(cluster_mod.ClusterNode);
-    replica2_node.* = try cluster_mod.ClusterNode.init(allocator, std.testing.io, replica2_id, "127.0.0.1", 7002);
+    replica2_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        replica2_id,
+        "127.0.0.1",
+        7002,
+    );
     replica2_node.flags.master = false;
     replica2_node.flags.slave = true;
     replica2_node.master_id = master_id;
@@ -2693,7 +2717,13 @@ test "cmdClusterReplicas - no replicas" {
     // Create master node with no replicas
     const master_id = "1111111111111111111111111111111111111111".*;
     const master_node = try allocator.create(cluster_mod.ClusterNode);
-    master_node.* = try cluster_mod.ClusterNode.init(allocator, std.testing.io, master_id, "127.0.0.1", 7000);
+    master_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        master_id,
+        "127.0.0.1",
+        7000,
+    );
     master_node.flags.master = true;
     try storage.cluster.nodes.put(&master_id, master_node);
 
@@ -2739,7 +2769,13 @@ test "cmdClusterReplicate - configure as replica" {
     // Create master node
     const master_id = "1111111111111111111111111111111111111111".*;
     const master_node = try allocator.create(cluster_mod.ClusterNode);
-    master_node.* = try cluster_mod.ClusterNode.init(allocator, std.testing.io, master_id, "127.0.0.1", 7000);
+    master_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        master_id,
+        "127.0.0.1",
+        7000,
+    );
     master_node.flags.master = true;
     master_node.flags.slave = false;
     try storage.cluster.nodes.put(&master_id, master_node);
@@ -2747,7 +2783,13 @@ test "cmdClusterReplicate - configure as replica" {
     // Setup myself as a master (to be converted to replica)
     const my_id = "2222222222222222222222222222222222222222".*;
     const my_node = try allocator.create(cluster_mod.ClusterNode);
-    my_node.* = try cluster_mod.ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7001);
+    my_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        my_id,
+        "127.0.0.1",
+        7001,
+    );
     my_node.flags.master = true;
     my_node.flags.slave = false;
     storage.cluster.myself = my_node;
@@ -2775,7 +2817,13 @@ test "cmdClusterReplicate - cannot replicate self" {
     // Setup myself
     const my_id = "1111111111111111111111111111111111111111".*;
     const my_node = try allocator.create(cluster_mod.ClusterNode);
-    my_node.* = try cluster_mod.ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7000);
+    my_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        my_id,
+        "127.0.0.1",
+        7000,
+    );
     my_node.flags.master = true;
     storage.cluster.myself = my_node;
     try storage.cluster.nodes.put(&my_id, my_node);
@@ -2797,7 +2845,13 @@ test "cmdClusterReplicate - unknown master" {
     // Setup myself
     const my_id = "1111111111111111111111111111111111111111".*;
     const my_node = try allocator.create(cluster_mod.ClusterNode);
-    my_node.* = try cluster_mod.ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7000);
+    my_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        my_id,
+        "127.0.0.1",
+        7000,
+    );
     storage.cluster.myself = my_node;
     try storage.cluster.nodes.put(&my_id, my_node);
 
@@ -2818,7 +2872,13 @@ test "cmdClusterReplicate - cannot replicate a replica" {
     // Create a replica node (not a master)
     const replica_id = "1111111111111111111111111111111111111111".*;
     const replica_node = try allocator.create(cluster_mod.ClusterNode);
-    replica_node.* = try cluster_mod.ClusterNode.init(allocator, std.testing.io, replica_id, "127.0.0.1", 7000);
+    replica_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        replica_id,
+        "127.0.0.1",
+        7000,
+    );
     replica_node.flags.master = false;
     replica_node.flags.slave = true;
     try storage.cluster.nodes.put(&replica_id, replica_node);
@@ -2826,7 +2886,13 @@ test "cmdClusterReplicate - cannot replicate a replica" {
     // Setup myself
     const my_id = "2222222222222222222222222222222222222222".*;
     const my_node = try allocator.create(cluster_mod.ClusterNode);
-    my_node.* = try cluster_mod.ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7001);
+    my_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        my_id,
+        "127.0.0.1",
+        7001,
+    );
     storage.cluster.myself = my_node;
     try storage.cluster.nodes.put(&my_id, my_node);
 
@@ -2847,14 +2913,26 @@ test "cmdClusterReplicate - clears slot assignments" {
     // Create master node
     const master_id = "1111111111111111111111111111111111111111".*;
     const master_node = try allocator.create(cluster_mod.ClusterNode);
-    master_node.* = try cluster_mod.ClusterNode.init(allocator, std.testing.io, master_id, "127.0.0.1", 7000);
+    master_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        master_id,
+        "127.0.0.1",
+        7000,
+    );
     master_node.flags.master = true;
     try storage.cluster.nodes.put(&master_id, master_node);
 
     // Setup myself with slot assignments
     const my_id = "2222222222222222222222222222222222222222".*;
     const my_node = try allocator.create(cluster_mod.ClusterNode);
-    my_node.* = try cluster_mod.ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7001);
+    my_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        my_id,
+        "127.0.0.1",
+        7001,
+    );
     my_node.flags.master = true;
     storage.cluster.myself = my_node;
     try storage.cluster.nodes.put(&my_id, my_node);
@@ -2917,7 +2995,13 @@ test "cmdClusterSaveConfig - returns OK on success" {
     // Setup myself
     const my_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".*;
     const my_node = try allocator.create(cluster_mod.ClusterNode);
-    my_node.* = try cluster_mod.ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7000);
+    my_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        my_id,
+        "127.0.0.1",
+        7000,
+    );
     storage.cluster.myself = my_node;
     try storage.cluster.nodes.put(&my_id, my_node);
 
@@ -2974,7 +3058,13 @@ test "cmdClusterBumpEpoch - returns BUMPED when incremented" {
     // Setup myself with config_epoch = 0
     const my_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".*;
     const my_node = try allocator.create(cluster_mod.ClusterNode);
-    my_node.* = try cluster_mod.ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7000);
+    my_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        my_id,
+        "127.0.0.1",
+        7000,
+    );
     my_node.config_epoch = 0;
     storage.cluster.myself = my_node;
     storage.cluster.current_epoch = 5;
@@ -3000,7 +3090,13 @@ test "cmdClusterBumpEpoch - returns STILL when no increment" {
     // Setup myself with config_epoch == current_epoch
     const my_id = "cccccccccccccccccccccccccccccccccccccccc".*;
     const my_node = try allocator.create(cluster_mod.ClusterNode);
-    my_node.* = try cluster_mod.ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7000);
+    my_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        my_id,
+        "127.0.0.1",
+        7000,
+    );
     my_node.config_epoch = 10;
     storage.cluster.myself = my_node;
     storage.cluster.current_epoch = 10;
@@ -3357,7 +3453,13 @@ test "cmdClusterCountkeysInSlot - count keys in slot" {
     // Setup myself
     const my_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".*;
     const my_node = try allocator.create(cluster_mod.ClusterNode);
-    my_node.* = try cluster_mod.ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7000);
+    my_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        my_id,
+        "127.0.0.1",
+        7000,
+    );
     storage.cluster.myself = my_node;
     try storage.cluster.nodes.put(&my_id, my_node);
 
@@ -3390,7 +3492,13 @@ test "cmdClusterCountkeysInSlot - empty slot returns 0" {
 
     const my_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".*;
     const my_node = try allocator.create(cluster_mod.ClusterNode);
-    my_node.* = try cluster_mod.ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7000);
+    my_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        my_id,
+        "127.0.0.1",
+        7000,
+    );
     storage.cluster.myself = my_node;
     try storage.cluster.nodes.put(&my_id, my_node);
 
@@ -3440,7 +3548,13 @@ test "cmdClusterGetKeysInSlot - returns keys in slot" {
 
     const my_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".*;
     const my_node = try allocator.create(cluster_mod.ClusterNode);
-    my_node.* = try cluster_mod.ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7000);
+    my_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        my_id,
+        "127.0.0.1",
+        7000,
+    );
     storage.cluster.myself = my_node;
     try storage.cluster.nodes.put(&my_id, my_node);
 
@@ -3472,7 +3586,13 @@ test "cmdClusterGetKeysInSlot - respects count limit" {
 
     const my_id = "cccccccccccccccccccccccccccccccccccccccc".*;
     const my_node = try allocator.create(cluster_mod.ClusterNode);
-    my_node.* = try cluster_mod.ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7000);
+    my_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        my_id,
+        "127.0.0.1",
+        7000,
+    );
     storage.cluster.myself = my_node;
     try storage.cluster.nodes.put(&my_id, my_node);
 
@@ -3707,7 +3827,13 @@ test "cmdClusterShards - single-node cluster" {
     // Setup single master node
     const my_id = "0123456789abcdef0123456789abcdef01234567".*;
     const my_node = try allocator.create(cluster_mod.ClusterNode);
-    my_node.* = try cluster_mod.ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7000);
+    my_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        my_id,
+        "127.0.0.1",
+        7000,
+    );
     storage.cluster.myself = my_node;
     try storage.cluster.nodes.put(&my_id, my_node);
 
@@ -3748,7 +3874,13 @@ test "cmdClusterShards - multi-shard with replicas" {
     // Create master 1
     const master1_id = "1111111111111111111111111111111111111111".*;
     const master1 = try allocator.create(cluster_mod.ClusterNode);
-    master1.* = try cluster_mod.ClusterNode.init(allocator, std.testing.io, master1_id, "127.0.0.1", 7000);
+    master1.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        master1_id,
+        "127.0.0.1",
+        7000,
+    );
     storage.cluster.myself = master1;
     try storage.cluster.nodes.put(&master1_id, master1);
     master1.flags.master = true;
@@ -3757,7 +3889,13 @@ test "cmdClusterShards - multi-shard with replicas" {
     // Create replica
     const replica1_id = "2222222222222222222222222222222222222222".*;
     const replica1 = try allocator.create(cluster_mod.ClusterNode);
-    replica1.* = try cluster_mod.ClusterNode.init(allocator, std.testing.io, replica1_id, "127.0.0.1", 7001);
+    replica1.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        replica1_id,
+        "127.0.0.1",
+        7001,
+    );
     try storage.cluster.nodes.put(&replica1_id, replica1);
     replica1.flags.master = false;
     replica1.flags.slave = true;
@@ -3766,7 +3904,13 @@ test "cmdClusterShards - multi-shard with replicas" {
     // Create master 2
     const master2_id = "3333333333333333333333333333333333333333".*;
     const master2 = try allocator.create(cluster_mod.ClusterNode);
-    master2.* = try cluster_mod.ClusterNode.init(allocator, std.testing.io, master2_id, "127.0.0.1", 7002);
+    master2.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        master2_id,
+        "127.0.0.1",
+        7002,
+    );
     try storage.cluster.nodes.put(&master2_id, master2);
     master2.flags.master = true;
     master2.flags.slave = false;
@@ -3920,7 +4064,13 @@ test "cmdClusterLinks - with one peer node" {
 
     const myself_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".*;
     const myself = try allocator.create(cluster_mod.ClusterNode);
-    myself.* = try cluster_mod.ClusterNode.init(allocator, std.testing.io, myself_id, "127.0.0.1", 7000);
+    myself.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        myself_id,
+        "127.0.0.1",
+        7000,
+    );
     defer {
         myself.deinit(allocator);
         allocator.destroy(myself);
@@ -3928,7 +4078,13 @@ test "cmdClusterLinks - with one peer node" {
 
     const peer_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".*;
     const peer = try allocator.create(cluster_mod.ClusterNode);
-    peer.* = try cluster_mod.ClusterNode.init(allocator, std.testing.io, peer_id, "127.0.0.1", 7001);
+    peer.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        peer_id,
+        "127.0.0.1",
+        7001,
+    );
     defer {
         peer.deinit(allocator);
         allocator.destroy(peer);
@@ -4398,7 +4554,13 @@ test "cmdClusterCountFailureReports - with failure reports" {
     // Create a node
     const node_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".*;
     const node = try allocator.create(cluster_mod.ClusterNode);
-    node.* = try cluster_mod.ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7000);
+    node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        node_id,
+        "127.0.0.1",
+        7000,
+    );
     defer {
         node.deinit(allocator);
         allocator.destroy(node);

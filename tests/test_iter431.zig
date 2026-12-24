@@ -138,7 +138,12 @@ test "iter431 - ACL SAVE writes users to aclfile, ACL LOAD round-trips them" {
     defer allocator.free(save_resp);
     try testing.expect(std.mem.eql(u8, save_resp, "+OK\r\n"));
 
-    const contents = try tmp_dir.dir.readFileAlloc(allocator, "users.acl", 1024 * 1024);
+    const contents = try tmp_dir.dir.readFileAlloc(
+        std.testing.io,
+        "users.acl",
+        allocator,
+        .limited(1024 * 1024),
+    );
     defer allocator.free(contents);
     try testing.expect(std.mem.indexOf(u8, contents, "user default on nopass allkeys +@all") != null);
     try testing.expect(std.mem.indexOf(u8, contents, "user alice on >secret123 ~cache:* -@all +GET") != null);
@@ -184,7 +189,7 @@ test "iter431 - ACL LOAD rejects a malformed ACL file without mutating existing 
     defer allocator.free(dir_path);
     const aclfile_path = try std.fs.path.join(allocator, &.{ dir_path, "bad.acl" });
     defer allocator.free(aclfile_path);
-    try tmp_dir.dir.writeFile(.{ .sub_path = "bad.acl", .data = "user broken +@not-a-real-category\n" });
+    try tmp_dir.dir.writeFile(std.testing.io, .{ .sub_path = "bad.acl", .data = "user broken +@not-a-real-category\n" });
 
     allocator.free(try execCmd(allocator, ctx.storage, &ctx.registry, ctx.client_id, &ctx.ps, &.{
         "CONFIG", "SET", "aclfile", aclfile_path,

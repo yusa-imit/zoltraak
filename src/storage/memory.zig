@@ -947,8 +947,6 @@ pub const Storage = struct {
         var latency_mon = try LatencyMonitor.init(allocator, io);
         errdefer latency_mon.deinit();
 
-        const mem_tracker = MemoryTracker.init();
-
         // Initialize ACL store with default user
         const acl_store = try allocator.create(ACLStore);
         errdefer allocator.destroy(acl_store);
@@ -1031,7 +1029,7 @@ pub const Storage = struct {
             .blocking_queue = BlockingQueue.init(allocator),
             .slowlog = SlowLog.init(allocator, io, 128, 10000), // max 128 entries, 10ms threshold
             .latency_monitor = latency_mon,
-            .memory_tracker = mem_tracker,
+            .memory_tracker = MemoryTracker.init(),
             .active_expire_enabled = true, // Active expiration enabled by default
             .notification_flags = std.atomic.Value(u16).init(0), // Notifications disabled by default
             .lru_clock = LRUClock.init(allocator),
@@ -5742,7 +5740,8 @@ pub const Storage = struct {
 
                     for (keys[1..]) |key| {
                         const entry = self.data.getEntry(key) orelse continue :outer;
-                        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) continue :outer;
+                        const now = getCurrentTimestamp(self.io);
+                        if (entry.value_ptr.isExpired(now)) continue :outer;
                         switch (entry.value_ptr.*) {
                             .set => |*sv| {
                                 if (!(try sv.contains(member))) continue :outer;
@@ -5759,7 +5758,8 @@ pub const Storage = struct {
                     const member = member_ptr.*;
                     for (keys[1..]) |key| {
                         const entry = self.data.getEntry(key) orelse continue :outer;
-                        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) continue :outer;
+                        const now = getCurrentTimestamp(self.io);
+                        if (entry.value_ptr.isExpired(now)) continue :outer;
                         switch (entry.value_ptr.*) {
                             .set => |*sv| {
                                 if (!(try sv.contains(member))) continue :outer;
@@ -10056,7 +10056,8 @@ pub const Storage = struct {
         minid_str: []const u8,
         limit: ?usize,
     ) !usize {
-        const minid = Value.StreamId.parse(self.io, minid_str, null) catch return error.InvalidStreamId;
+        const minid = Value.StreamId.parse(self.io, minid_str, null) catch
+            return error.InvalidStreamId;
 
         const entry = self.data.getEntry(key) orelse return 0;
 
@@ -11065,7 +11066,8 @@ pub const Storage = struct {
                 const start_id = if (std.mem.eql(u8, start, "0") or std.mem.eql(u8, start, "0-0"))
                     Value.StreamId{ .ms = 0, .seq = 0 }
                 else
-                    Value.StreamId.parse(self.io, start, null) catch Value.StreamId{ .ms = 0, .seq = 0 };
+                    Value.StreamId.parse(self.io, start, null) catch
+                        Value.StreamId{ .ms = 0, .seq = 0 };
 
                 // Scan through pending entries looking for old ones
                 for (group_ptr.pending.items, 0..) |*pending, pending_idx| {
@@ -11934,8 +11936,8 @@ pub const Storage = struct {
 
                         // Update max_deleted_entry_id if provided
                         if (max_deleted_id) |mdid| {
-                            const parsed_max_deleted = try Value.StreamId.parse(self.io, mdid, null);
-                            stream_val.max_deleted_entry_id = parsed_max_deleted;
+                            stream_val.max_deleted_entry_id =
+                                try Value.StreamId.parse(self.io, mdid, null);
                         }
                     },
                     else => return error.WrongType,

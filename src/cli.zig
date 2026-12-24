@@ -758,7 +758,12 @@ fn fetchKeys(allocator: std.mem.Allocator, io: std.Io, stream: net.Stream, keys_
     }
 }
 
-fn fetchKeyType(allocator: std.mem.Allocator, io: std.Io, stream: net.Stream, key: []const u8) ![]const u8 {
+fn fetchKeyType(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    stream: net.Stream,
+    key: []const u8,
+) ![]const u8 {
     var cmd_buf: [512]u8 = undefined;
     const cmd = try std.fmt.bufPrint(&cmd_buf, "TYPE {s}", .{key});
     try sendCommand(io, stream, cmd);
@@ -776,7 +781,12 @@ fn fetchKeyType(allocator: std.mem.Allocator, io: std.Io, stream: net.Stream, ke
     };
 }
 
-fn fetchKeyTtl(allocator: std.mem.Allocator, io: std.Io, stream: net.Stream, key: []const u8) ![]const u8 {
+fn fetchKeyTtl(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    stream: net.Stream,
+    key: []const u8,
+) ![]const u8 {
     var cmd_buf: [512]u8 = undefined;
     const cmd = try std.fmt.bufPrint(&cmd_buf, "TTL {s}", .{key});
     try sendCommand(io, stream, cmd);

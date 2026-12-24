@@ -23,6 +23,19 @@ const RDB_TYPE_JSON: u8 = 0x0F;
 const RDB_TYPE_EOF: u8 = 0xFF;
 const RDB_DB_SELECTOR: u8 = 0xFE;
 
+/// Largest RDB file `load` reads into memory.
+const rdb_size_max = std.Io.Limit.limited(512 * 1024 * 1024);
+
+/// Replace the file at `path` with `bytes`: write `<path>.tmp`, then rename it into place, so a
+/// reader sees either the old or the new content.
+pub fn replaceFile(io: std.Io, path: []const u8, bytes: []const u8) !void {
+    var tmp_buf: [512]u8 = undefined;
+    const tmp_path = try std.fmt.bufPrint(&tmp_buf, "{s}.tmp", .{path});
+    const cwd = std.Io.Dir.cwd();
+    try cwd.writeFile(io, .{ .sub_path = tmp_path, .data = bytes });
+    try cwd.rename(tmp_path, cwd, path, io);
+}
+
 /// Redis length encoding format (used for database selector):
 /// - 0-63: Single byte with value (top 2 bits = 00)
 /// - 64-16383: Two bytes LE (top 2 bits = 01)
@@ -46,7 +59,12 @@ pub const Persistence = struct {
     /// Save all databases to RDB file.
     /// The file is written atomically: first to a temp file, then renamed.
     /// Accepts array of Storage pointers (one per database).
-    pub fn save(io: std.Io, databases: []Storage, path: []const u8, allocator: std.mem.Allocator) !void {
+    pub fn save(
+        io: std.Io,
+        databases: []Storage,
+        path: []const u8,
+        allocator: std.mem.Allocator,
+    ) !void {
         // Build data in memory first
         var buf = std.ArrayList(u8).empty;
         defer buf.deinit(allocator);
@@ -236,13 +254,7 @@ pub const Persistence = struct {
         std.mem.writeInt(u32, &crc_bytes, crc, .little);
         try buf.appendSlice(allocator, &crc_bytes);
 
-        // Write to tmp file then rename atomically
-        var tmp_buf: [512]u8 = undefined;
-        const tmp_path = try std.fmt.bufPrint(&tmp_buf, "{s}.tmp", .{path});
-
-        const cwd = std.Io.Dir.cwd();
-        try cwd.writeFile(io, .{ .sub_path = tmp_path, .data = buf.items });
-        try cwd.rename(tmp_path, cwd, path, io);
+        try replaceFile(io, path, buf.items);
 
         // Update last save time on successful save for all databases
         for (databases) |*storage| {
@@ -253,18 +265,16 @@ pub const Persistence = struct {
     /// Load a snapshot from the given file path into all databases.
     /// Accepts array of Storage pointers (one per database).
     /// Returns total number of keys loaded. Returns 0 if file not found.
-    pub fn load(io: std.Io, databases: []Storage, path: []const u8, allocator: std.mem.Allocator) !usize {
-        const file = std.Io.Dir.cwd().openFile(io, path, .{}) catch |err| {
-            if (err == error.FileNotFound) return 0;
-            return err;
-        };
-        defer file.close(io);
-
-        var file_reader = file.reader(io, &.{});
-        const size_max = std.Io.Limit.limited(512 * 1024 * 1024);
-        const data = file_reader.interface.allocRemaining(allocator, size_max) catch |err| switch (err) {
-            error.ReadFailed => return file_reader.err.?,
-            error.OutOfMemory, error.StreamTooLong => |e| return e,
+    pub fn load(
+        io: std.Io,
+        databases: []Storage,
+        path: []const u8,
+        allocator: std.mem.Allocator,
+    ) !usize {
+        const cwd = std.Io.Dir.cwd();
+        const data = cwd.readFileAlloc(io, path, allocator, rdb_size_max) catch |err| switch (err) {
+            error.FileNotFound => return 0,
+            else => return err,
         };
         defer allocator.free(data);
 

@@ -851,7 +851,7 @@ test "TS.ADD basic auto-create" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // TS.ADD myts 1000 42.5
@@ -877,7 +877,7 @@ test "TS.ADD to existing time series" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create time series first
@@ -901,7 +901,7 @@ test "TS.ADD with wildcard timestamp" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // TS.ADD myts * 42.5
@@ -922,7 +922,7 @@ test "TS.ADD with RETENTION" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // TS.ADD myts 1000 42.5 RETENTION 86400000
@@ -941,7 +941,7 @@ test "TS.ADD with DUPLICATE_POLICY" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // TS.ADD myts 1000 42.5 DUPLICATE_POLICY SUM
@@ -960,7 +960,7 @@ test "TS.ADD with LABELS" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // TS.ADD myts 1000 42.5 LABELS sensor temp location room1
@@ -979,7 +979,7 @@ test "TS.ADD with ON_DUPLICATE override" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create with BLOCK policy
@@ -1008,7 +1008,7 @@ test "TS.ADD WRONGTYPE error" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Set a string key
@@ -1031,7 +1031,7 @@ test "TS.ADD duplicate BLOCK error" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create with BLOCK policy
@@ -1056,7 +1056,7 @@ test "TS.ADD invalid timestamp" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     const add_cmd = [_][]const u8{ "TS.ADD", "myts", "invalid", "42.5" };
@@ -1070,7 +1070,7 @@ test "TS.ADD invalid value" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     const add_cmd = [_][]const u8{ "TS.ADD", "myts", "1000", "notanumber" };
@@ -1084,7 +1084,7 @@ test "TS.ADD arity error" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     const add_cmd = [_][]const u8{ "TS.ADD", "myts" };
@@ -1102,7 +1102,7 @@ test "TS.MADD basic multiple keys" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create two time series
@@ -1132,7 +1132,7 @@ test "TS.MADD same key multiple times" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create one time series
@@ -1156,7 +1156,7 @@ test "TS.MADD with wildcard timestamps" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create time series
@@ -1181,7 +1181,7 @@ test "TS.MADD nonexistent key error" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // TS.MADD nonexistent 1000 10.0
@@ -1196,7 +1196,7 @@ test "TS.MADD WRONGTYPE error" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Set a string key
@@ -1219,7 +1219,7 @@ test "TS.MADD arity error" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Wrong arity (1 + 2 args instead of 1 + 3N)
@@ -1234,7 +1234,7 @@ test "TS.MADD invalid timestamp in triplet" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create time series
@@ -1254,7 +1254,7 @@ test "TS.MADD duplicate BLOCK error" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create with BLOCK policy
@@ -2653,7 +2653,7 @@ test "TS.DEL basic" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     var ps = PubSub.init(allocator);
@@ -2685,7 +2685,7 @@ test "TS.DEL nonexistent key error" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     var ps = PubSub.init(allocator);
@@ -2702,7 +2702,7 @@ test "TS.DEL WRONGTYPE error" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     var ps = PubSub.init(allocator);
@@ -2727,7 +2727,7 @@ test "TS.DEL invalid range error" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     var ps = PubSub.init(allocator);
@@ -2749,7 +2749,7 @@ test "TS.GET basic" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create time series with samples
@@ -2771,7 +2771,7 @@ test "TS.GET with LATEST flag" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     const create_cmd = [_][]const u8{ "TS.CREATE", "myts" };
@@ -2791,7 +2791,7 @@ test "TS.GET empty series" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     const create_cmd = [_][]const u8{ "TS.CREATE", "myts" };
@@ -2809,7 +2809,7 @@ test "TS.GET nonexistent key error" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     const get_cmd = [_][]const u8{ "TS.GET", "nonexistent" };
@@ -2823,7 +2823,7 @@ test "TS.GET WRONGTYPE error" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Set a string key
@@ -2845,7 +2845,7 @@ test "TS.QUERYINDEX basic single filter" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create time series with labels
@@ -2874,7 +2874,7 @@ test "TS.QUERYINDEX multiple filters AND logic" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create time series with labels
@@ -2903,7 +2903,7 @@ test "TS.QUERYINDEX list filter" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create time series with labels
@@ -2932,7 +2932,7 @@ test "TS.QUERYINDEX negative filter" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create time series with labels
@@ -2961,7 +2961,7 @@ test "TS.QUERYINDEX exists filter" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create time series with different labels
@@ -2990,7 +2990,7 @@ test "TS.QUERYINDEX not_exists filter" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create time series with different labels
@@ -3019,7 +3019,7 @@ test "TS.QUERYINDEX empty result set" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create time series with labels
@@ -3039,7 +3039,7 @@ test "TS.QUERYINDEX no positive filter error" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Query with only negative filter (no positive filter)
@@ -3056,7 +3056,7 @@ test "TS.QUERYINDEX invalid filter syntax error" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Query with invalid filter syntax (no = or !=)
@@ -3072,7 +3072,7 @@ test "TS.QUERYINDEX arity error" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Query with no filters
@@ -3088,7 +3088,7 @@ test "TS.CREATERULE basic" {
     const allocator = std.testing.allocator;
 
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     var arena_allocator = std.heap.ArenaAllocator.init(allocator);
@@ -3122,7 +3122,7 @@ test "TS.CREATERULE basic" {
 test "TS.CREATERULE source key not exists" {
     const allocator = std.testing.allocator;
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
     var arena_allocator = std.heap.ArenaAllocator.init(allocator);
     defer arena_allocator.deinit();
@@ -3137,7 +3137,7 @@ test "TS.CREATERULE source key not exists" {
 test "TS.CREATERULE dest key not exists" {
     const allocator = std.testing.allocator;
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
     var arena_allocator = std.heap.ArenaAllocator.init(allocator);
     defer arena_allocator.deinit();
@@ -3154,7 +3154,7 @@ test "TS.CREATERULE dest key not exists" {
 test "TS.CREATERULE source not time series" {
     const allocator = std.testing.allocator;
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
     var arena_allocator = std.heap.ArenaAllocator.init(allocator);
     defer arena_allocator.deinit();
@@ -3173,7 +3173,7 @@ test "TS.CREATERULE source not time series" {
 test "TS.CREATERULE duplicate rule" {
     const allocator = std.testing.allocator;
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
     var arena_allocator = std.heap.ArenaAllocator.init(allocator);
     defer arena_allocator.deinit();
@@ -3195,7 +3195,7 @@ test "TS.CREATERULE duplicate rule" {
 test "TS.DELETERULE basic" {
     const allocator = std.testing.allocator;
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
     var arena_allocator = std.heap.ArenaAllocator.init(allocator);
     defer arena_allocator.deinit();
@@ -3220,7 +3220,7 @@ test "TS.DELETERULE basic" {
 test "TS.DELETERULE source not exists" {
     const allocator = std.testing.allocator;
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
     var arena_allocator = std.heap.ArenaAllocator.init(allocator);
     defer arena_allocator.deinit();
@@ -3235,7 +3235,7 @@ test "TS.DELETERULE source not exists" {
 test "TS.DELETERULE rule not found" {
     const allocator = std.testing.allocator;
     var config = @import("../storage/memory.zig").Config.default();
-    var storage = try @import("../storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
     var arena_allocator = std.heap.ArenaAllocator.init(allocator);
     defer arena_allocator.deinit();

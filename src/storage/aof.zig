@@ -2,7 +2,11 @@ const std = @import("std");
 const memory = @import("memory.zig");
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 const Storage = memory.Storage;
+const replaceFile = @import("persistence.zig").replaceFile;
 const assert = std.debug.assert;
+
+/// Largest AOF `Aof.replay` reads into memory.
+const aof_size_max = std.Io.Limit.limited(512 * 1024 * 1024);
 
 /// AOF (Append-Only File) persistence.
 ///
@@ -28,15 +32,11 @@ pub const Aof = struct {
         const aof = try std.heap.page_allocator.create(Aof);
         errdefer std.heap.page_allocator.destroy(aof);
 
-        const file = std.Io.Dir.cwd().openFile(io, path, .{ .mode = .read_write }) catch |err| blk: {
-            switch (err) {
-                error.FileNotFound => {
-                    break :blk try std.Io.Dir.cwd().createFile(io, path, .{ .read = true });
-                },
-                else => return err,
-            }
+        const cwd = std.Io.Dir.cwd();
+        const file = cwd.openFile(io, path, .{ .mode = .read_write }) catch |err| switch (err) {
+            error.FileNotFound => try cwd.createFile(io, path, .{ .read = true }),
+            else => return err,
         };
-
         errdefer file.close(io);
 
         aof.* = .{
@@ -94,19 +94,12 @@ pub const Aof = struct {
     /// Replay an AOF file into storage.
     /// Returns the number of commands replayed.
     pub fn replay(storage: *Storage, path: []const u8, allocator: std.mem.Allocator) !usize {
-        const file = std.Io.Dir.cwd().openFile(storage.io, path, .{}) catch |err| {
+        const cwd = std.Io.Dir.cwd();
+        const data = cwd.readFileAlloc(storage.io, path, allocator, aof_size_max) catch |err| {
             switch (err) {
                 error.FileNotFound => return 0,
                 else => return err,
             }
-        };
-        defer file.close(storage.io);
-
-        var file_reader = file.reader(storage.io, &.{});
-        const size_max = std.Io.Limit.limited(512 * 1024 * 1024);
-        const data = file_reader.interface.allocRemaining(allocator, size_max) catch |err| switch (err) {
-            error.ReadFailed => return file_reader.err.?,
-            error.OutOfMemory, error.StreamTooLong => |e| return e,
         };
         defer allocator.free(data);
 
@@ -320,12 +313,7 @@ pub const Aof = struct {
             }
         }
 
-        // Atomic write: tmp file → rename
-        var tmp_buf: [512]u8 = undefined;
-        const tmp_path = try std.fmt.bufPrint(&tmp_buf, "{s}.tmp", .{path});
-        const cwd = std.Io.Dir.cwd();
-        try cwd.writeFile(storage.io, .{ .sub_path = tmp_path, .data = buf.items });
-        try cwd.rename(tmp_path, cwd, path, storage.io);
+        try replaceFile(storage.io, path, buf.items);
     }
 };
 
