@@ -111,10 +111,10 @@ pub fn cmdVadd(allocator: Allocator, storage: *Storage, args: []const []const u8
     // Get or create vector set
     const gop = try storage.data.getOrPut(key);
     if (!gop.found_existing) {
-        const key_copy = try allocator.dupe(u8, key);
-        errdefer allocator.free(key_copy);
-
-        var new_vs = try VectorSetValue.init(allocator, embedding.len, .cosine);
+        errdefer storage.data.removeByPtr(gop.key_ptr);
+        const key_copy = try storage.allocator.dupe(u8, key);
+        errdefer storage.allocator.free(key_copy);
+        var new_vs = try VectorSetValue.init(storage.allocator, embedding.len, .cosine);
         errdefer new_vs.deinit();
         new_vs.quantization = effective_quant;
 

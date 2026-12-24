@@ -4575,6 +4575,25 @@ pub const Storage = struct {
         }
     }
 
+    /// Copy `field` and `value` into the hash. A field that exists keeps its expiration.
+    fn putHashField(
+        self: *Storage,
+        hash_val: *Value.HashValue,
+        field: []const u8,
+        value: []const u8,
+    ) !void {
+        const owned_value = try self.allocator.dupe(u8, value);
+        errdefer self.allocator.free(owned_value);
+        if (hash_val.data.getPtr(field)) |existing| {
+            self.allocator.free(existing.data);
+            existing.data = owned_value;
+            return;
+        }
+        const owned_field = try self.allocator.dupe(u8, field);
+        errdefer self.allocator.free(owned_field);
+        try hash_val.data.put(owned_field, .{ .data = owned_value, .expires_at = null });
+    }
+
     /// Increment integer field in hash by increment
     /// Creates field with value 0 if it does not exist
     /// Returns new integer value after increment
@@ -4588,6 +4607,7 @@ pub const Storage = struct {
         field: []const u8,
         increment: i64,
     ) !i64 {
+        _ = allocator;
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
@@ -4603,26 +4623,7 @@ pub const Storage = struct {
                     // Format new value as string
                     var buf: [32]u8 = undefined;
                     const new_str = std.fmt.bufPrint(&buf, "{d}", .{new_value}) catch return error.InvalidValue;
-                    const owned_new = try allocator.dupe(u8, new_str);
-                    errdefer allocator.free(owned_new);
-
-                    if (hash_val.data.contains(field)) {
-                        // Free old value string
-                        const old_val = hash_val.data.get(field).?;
-                        self.allocator.free(old_val.data);
-                        try hash_val.data.put(field, Value.FieldValue{
-                            .data = owned_new,
-                            .expires_at = old_val.expires_at, // Preserve field expiration
-                        });
-                    } else {
-                        // New field: duplicate key
-                        const owned_field = try allocator.dupe(u8, field);
-                        errdefer allocator.free(owned_field);
-                        try hash_val.data.put(owned_field, Value.FieldValue{
-                            .data = owned_new,
-                            .expires_at = null,
-                        });
-                    }
+                    try self.putHashField(hash_val, field, new_str);
                     return new_value;
                 },
                 else => return error.WrongType,
@@ -4672,6 +4673,7 @@ pub const Storage = struct {
         field: []const u8,
         increment: f64,
     ) !f64 {
+        _ = allocator;
         if (std.math.isNan(increment) or std.math.isInf(increment)) {
             return error.NanOrInfinity;
         }
@@ -4692,24 +4694,7 @@ pub const Storage = struct {
                     // Format with enough precision, trim trailing zeros
                     var buf: [64]u8 = undefined;
                     const new_str = formatFloat(&buf, new_value);
-                    const owned_new = try allocator.dupe(u8, new_str);
-                    errdefer allocator.free(owned_new);
-
-                    if (hash_val.data.contains(field)) {
-                        const old_val = hash_val.data.get(field).?;
-                        self.allocator.free(old_val.data);
-                        try hash_val.data.put(field, Value.FieldValue{
-                            .data = owned_new,
-                            .expires_at = old_val.expires_at,
-                        });
-                    } else {
-                        const owned_field = try allocator.dupe(u8, field);
-                        errdefer allocator.free(owned_field);
-                        try hash_val.data.put(owned_field, Value.FieldValue{
-                            .data = owned_new,
-                            .expires_at = null,
-                        });
-                    }
+                    try self.putHashField(hash_val, field, new_str);
                     return new_value;
                 },
                 else => return error.WrongType,
