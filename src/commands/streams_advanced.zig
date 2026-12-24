@@ -454,7 +454,7 @@ pub fn cmdXread(allocator: std.mem.Allocator, storage: *Storage, args: []const R
             }
 
             // Sleep before retrying
-            try storage.io.sleep(.fromMilliseconds(block_poll.poll_interval_ms), .awake);
+            try storage.sleepInCommand(.fromMilliseconds(block_poll.poll_interval_ms));
 
             // Retry reading from streams
             has_data = false;
@@ -742,7 +742,7 @@ pub fn cmdXreadgroup(allocator: std.mem.Allocator, storage: *Storage, args: []co
                 }
 
                 // Sleep before retrying
-                try storage.io.sleep(.fromMilliseconds(block_poll.poll_interval_ms), .awake);
+                try storage.sleepInCommand(.fromMilliseconds(block_poll.poll_interval_ms));
 
                 // Retry reading from streams
                 has_data = false;

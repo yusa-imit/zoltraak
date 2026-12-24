@@ -266,6 +266,35 @@ pub const ClientRegistry = struct {
         return client_id;
     }
 
+    /// Register the link of a replica to its primary. Nobody logs in on it, so its commands are
+    /// exempt from the AUTH and ACL checks. CLIENT LIST shows it with the flag M, as Redis does.
+    pub fn registerPrimaryLink(
+        self: *ClientRegistry,
+        addr: []const u8,
+        fd: i32,
+        laddr: []const u8,
+    ) !u64 {
+        const client_id = try self.registerClient(addr, fd, laddr);
+        errdefer self.unregisterClient(client_id);
+
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const flags = try self.allocator.dupe(u8, "M");
+        const info = self.clients.getPtr(client_id).?;
+        self.allocator.free(info.flags);
+        info.flags = flags;
+        return client_id;
+    }
+
+    /// Whether `client_id` comes from `registerPrimaryLink`.
+    pub fn isPrimaryLink(self: *ClientRegistry, client_id: u64) bool {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+
+        const info = self.clients.getPtr(client_id) orelse return false;
+        return std.mem.eql(u8, info.flags, "M");
+    }
+
     /// Unregister a client connection
     pub fn unregisterClient(self: *ClientRegistry, client_id: u64) void {
         self.mutex.lockUncancelable(self.io);
