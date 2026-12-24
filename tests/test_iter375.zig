@@ -67,9 +67,9 @@ fn execCmd(
 
 test "iter375 - INCRBYFLOAT whole number result has no trailing decimal" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9201", 10, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -87,9 +87,9 @@ test "iter375 - INCRBYFLOAT whole number result has no trailing decimal" {
 
 test "iter375 - INCRBYFLOAT decimal result strips trailing zeros" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9202", 10, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -106,9 +106,9 @@ test "iter375 - INCRBYFLOAT decimal result strips trailing zeros" {
 
 test "iter375 - INCRBYFLOAT non-integer increment preserves precision" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9203", 10, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -127,9 +127,9 @@ test "iter375 - INCRBYFLOAT non-integer increment preserves precision" {
 
 test "iter375 - HRANDFIELD WITHVALUES returns array not map" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9204", 10, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -148,9 +148,9 @@ test "iter375 - HRANDFIELD WITHVALUES returns array not map" {
 
 test "iter375 - HRANDFIELD WITHVALUES negative count returns array" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9205", 10, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -171,9 +171,9 @@ test "iter375 - HRANDFIELD WITHVALUES negative count returns array" {
 
 test "iter375 - ZUNION numkeys=0 returns error" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9206", 10, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -189,9 +189,9 @@ test "iter375 - ZUNION numkeys=0 returns error" {
 
 test "iter375 - ZINTER numkeys=0 returns error" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9207", 10, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -206,9 +206,9 @@ test "iter375 - ZINTER numkeys=0 returns error" {
 
 test "iter375 - ZDIFF numkeys=0 returns error" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9208", 10, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -223,9 +223,9 @@ test "iter375 - ZDIFF numkeys=0 returns error" {
 
 test "iter375 - ZUNIONSTORE numkeys=0 returns error" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9209", 10, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -241,9 +241,9 @@ test "iter375 - ZUNIONSTORE numkeys=0 returns error" {
 
 test "iter375 - ZINTERSTORE numkeys=0 returns error" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9210", 10, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -258,9 +258,9 @@ test "iter375 - ZINTERSTORE numkeys=0 returns error" {
 
 test "iter375 - ZDIFFSTORE numkeys=0 returns error" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9211", 10, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -275,9 +275,9 @@ test "iter375 - ZDIFFSTORE numkeys=0 returns error" {
 
 test "iter375 - ZUNION numkeys=1 valid still works" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9212", 10, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -296,9 +296,9 @@ test "iter375 - ZUNION numkeys=1 valid still works" {
 
 test "iter375 - ZRANGESTORE WITHSCORES returns syntax error" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9213", 10, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -315,9 +315,9 @@ test "iter375 - ZRANGESTORE WITHSCORES returns syntax error" {
 
 test "iter375 - ZRANGESTORE without options works normally" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9214", 10, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);

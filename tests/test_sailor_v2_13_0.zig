@@ -195,15 +195,15 @@ test "v2.13.0: state_persist module exists" {
     try std.testing.expect(ModuleType == type);
 }
 
-fn encodeCount(state: CountState, writer: std.io.AnyWriter) anyerror!void {
+fn encodeCount(state: CountState, writer: *std.Io.Writer) anyerror!void {
     var buf: [16]u8 = undefined;
     const s = try std.fmt.bufPrint(&buf, "{d}", .{state.count});
     try writer.writeAll(s);
 }
 
-fn decodeCount(reader: std.io.AnyReader, _: std.mem.Allocator) anyerror!CountState {
+fn decodeCount(reader: *std.Io.Reader, _: std.mem.Allocator) anyerror!CountState {
     var buf: [16]u8 = undefined;
-    const n = try reader.read(&buf);
+    const n = try reader.readSliceShort(&buf);
     const count = try std.fmt.parseInt(i32, buf[0..n], 10);
     return CountState{ .count = count };
 }
@@ -215,14 +215,13 @@ test "v2.13.0: StatePersist save and load round-trip" {
     const persister = StatePersist.init(encodeCount, decodeCount);
 
     var buf: [64]u8 = undefined;
-    var fbs_write = std.io.fixedBufferStream(&buf);
+    var writer: std.Io.Writer = .fixed(&buf);
 
     const original = CountState{ .count = 42 };
-    try persister.save(original, fbs_write.writer());
+    try persister.save(original, &writer);
 
-    const written = fbs_write.pos;
-    var fbs_read = std.io.fixedBufferStream(buf[0..written]);
-    const loaded = try persister.load(fbs_read.reader(), allocator);
+    var reader: std.Io.Reader = .fixed(writer.buffered());
+    const loaded = try persister.load(&reader, allocator);
 
     try std.testing.expectEqual(original.count, loaded.count);
 }

@@ -1,4 +1,5 @@
 const std = @import("std");
+const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
 /// Error set for Bloom filter operations
 pub const BloomError = error{
@@ -259,7 +260,7 @@ pub const BloomFilterValue = struct {
     pub fn rdbSerialize(self: *const BloomFilterValue, allocator: std.mem.Allocator) ![]u8 {
         var buf = std.ArrayList(u8).empty;
         errdefer buf.deinit(allocator);
-        const w = buf.writer(allocator);
+        const w = ListWriter.init(&buf, allocator);
 
         try w.writeInt(u64, @bitCast(self.error_rate), .little);
         try w.writeInt(u64, self.capacity, .little);
@@ -891,7 +892,7 @@ test "BloomFilterValue loadChunk invalid iterator" {
     defer context.deinit();
 
     // Try to load with wrong iterator
-    const dummy_data = [_]u8{0} ** 10;
+    const dummy_data: [10]u8 = @splat(0);
     const result = bf.loadChunk(std.testing.allocator, &context, 5, &dummy_data);
     try std.testing.expectError(error.InvalidIterator, result);
 }

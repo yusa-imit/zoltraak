@@ -61,9 +61,9 @@ fn execCmdSub(
 
 test "iter358 - GET blocked in subscription mode" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:7001", 1, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -82,9 +82,9 @@ test "iter358 - GET blocked in subscription mode" {
 
 test "iter358 - SET blocked in subscription mode" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:7002", 2, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -100,9 +100,9 @@ test "iter358 - SET blocked in subscription mode" {
 
 test "iter358 - HSET blocked in subscription mode" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:7003", 3, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -118,9 +118,9 @@ test "iter358 - HSET blocked in subscription mode" {
 
 test "iter358 - SUBSCRIBE allowed in subscription mode" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:7004", 4, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -140,9 +140,9 @@ test "iter358 - SUBSCRIBE allowed in subscription mode" {
 
 test "iter358 - UNSUBSCRIBE allowed in subscription mode" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:7005", 5, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -160,9 +160,9 @@ test "iter358 - UNSUBSCRIBE allowed in subscription mode" {
 
 test "iter358 - PING returns 3-element array in subscription mode RESP2" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:7006", 6, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -180,9 +180,9 @@ test "iter358 - PING returns 3-element array in subscription mode RESP2" {
 
 test "iter358 - PING with message returns 3-element array in subscription mode" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:7007", 7, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -199,9 +199,9 @@ test "iter358 - PING with message returns 3-element array in subscription mode" 
 
 test "iter358 - PING returns +PONG when NOT in subscription mode" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:7008", 8, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -215,9 +215,9 @@ test "iter358 - PING returns +PONG when NOT in subscription mode" {
 
 test "iter358 - commands unblocked after UNSUBSCRIBE all channels" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:7009", 9, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -238,9 +238,9 @@ test "iter358 - commands unblocked after UNSUBSCRIBE all channels" {
 
 test "iter358 - QUIT allowed in subscription mode" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:7010", 10, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);

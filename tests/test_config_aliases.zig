@@ -11,7 +11,7 @@ const keys_cmds = zoltraak.commands.keys_cmds;
 
 test "CONFIG alias: setting hash-max-ziplist-entries syncs to hash-max-listpack-entries" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Set via the deprecated ziplist alias
@@ -29,7 +29,7 @@ test "CONFIG alias: setting hash-max-ziplist-entries syncs to hash-max-listpack-
 
 test "CONFIG alias: setting hash-max-listpack-entries syncs to hash-max-ziplist-entries" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.config.set("hash-max-listpack-entries", @as([]const u8, "32"));
@@ -45,7 +45,7 @@ test "CONFIG alias: setting hash-max-listpack-entries syncs to hash-max-ziplist-
 
 test "CONFIG alias: setting zset-max-ziplist-entries syncs to zset-max-listpack-entries" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.config.set("zset-max-ziplist-entries", @as([]const u8, "8"));
@@ -57,7 +57,7 @@ test "CONFIG alias: setting zset-max-ziplist-entries syncs to zset-max-listpack-
 
 test "CONFIG alias: setting slave-serve-stale-data syncs to replica-serve-stale-data" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.config.set("slave-serve-stale-data", @as([]const u8, "no"));
@@ -75,7 +75,7 @@ test "CONFIG alias: setting slave-serve-stale-data syncs to replica-serve-stale-
 
 test "CONFIG alias: min-slaves-to-write syncs to min-replicas-to-write" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.config.set("min-slaves-to-write", @as([]const u8, "3"));
@@ -91,7 +91,7 @@ test "CONFIG alias: min-slaves-to-write syncs to min-replicas-to-write" {
 
 test "OBJECT ENCODING: hash-max-ziplist-entries alias controls encoding threshold" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Set threshold to 2 via deprecated alias — must sync to hash-max-listpack-entries
@@ -113,7 +113,7 @@ test "OBJECT ENCODING: hash-max-ziplist-entries alias controls encoding threshol
 
 test "OBJECT ENCODING: zset-max-ziplist-entries alias controls encoding threshold" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Set threshold to 2 via deprecated alias — must sync to zset-max-listpack-entries
@@ -139,7 +139,7 @@ test "OBJECT ENCODING: zset-max-ziplist-entries alias controls encoding threshol
 
 test "CONFIG alias: set-max-ziplist-entries syncs to set-max-listpack-entries" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.config.set("set-max-ziplist-entries", @as([]const u8, "16"));
@@ -155,7 +155,7 @@ test "CONFIG alias: set-max-ziplist-entries syncs to set-max-listpack-entries" {
 
 test "CONFIG alias: set-max-listpack-entries syncs to set-max-ziplist-entries" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.config.set("set-max-listpack-entries", @as([]const u8, "64"));
@@ -171,7 +171,7 @@ test "CONFIG alias: set-max-listpack-entries syncs to set-max-ziplist-entries" {
 
 test "CONFIG alias: set-max-ziplist-value syncs to set-max-listpack-value" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.config.set("set-max-ziplist-value", @as([]const u8, "32"));
@@ -185,7 +185,7 @@ test "CONFIG alias: set-max-ziplist-value syncs to set-max-listpack-value" {
 
 test "CONFIG: list-compress-depth has correct default" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const val = try storage.config.getAsString("list-compress-depth");
@@ -195,7 +195,7 @@ test "CONFIG: list-compress-depth has correct default" {
 
 test "CONFIG: stream-node-max-bytes and stream-node-max-entries have correct defaults" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const bytes = try storage.config.getAsString("stream-node-max-bytes");
@@ -209,7 +209,7 @@ test "CONFIG: stream-node-max-bytes and stream-node-max-entries have correct def
 
 test "CONFIG: acl-pubsub-default has correct default" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const val = try storage.config.getAsString("acl-pubsub-default");
@@ -221,7 +221,7 @@ test "CONFIG: acl-pubsub-default has correct default" {
 
 test "CONFIG: activedefrag-ignore-bytes has correct default (100mb)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const val = try storage.config.getAsString("activedefrag-ignore-bytes");
@@ -231,7 +231,7 @@ test "CONFIG: activedefrag-ignore-bytes has correct default (100mb)" {
 
 test "CONFIG: activedefrag-max-scan-fields has correct default (1000)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const val = try storage.config.getAsString("activedefrag-max-scan-fields");
@@ -241,7 +241,7 @@ test "CONFIG: activedefrag-max-scan-fields has correct default (1000)" {
 
 test "CONFIG: maxmemory-clients has correct default (0)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const val = try storage.config.getAsString("maxmemory-clients");
@@ -251,7 +251,7 @@ test "CONFIG: maxmemory-clients has correct default (0)" {
 
 test "CONFIG: replica-ignore-maxmemory has correct default (yes/true)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const val = try storage.config.getAsString("replica-ignore-maxmemory");
@@ -262,7 +262,7 @@ test "CONFIG: replica-ignore-maxmemory has correct default (yes/true)" {
 
 test "CONFIG alias: slave-ignore-maxmemory syncs to replica-ignore-maxmemory" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.config.set("slave-ignore-maxmemory", @as([]const u8, "no"));
@@ -274,7 +274,7 @@ test "CONFIG alias: slave-ignore-maxmemory syncs to replica-ignore-maxmemory" {
 
 test "OBJECT ENCODING: list-max-listpack-size positive value controls list encoding" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Set list-max-listpack-size to 3 entries — lists with <= 3 entries are listpack
@@ -309,7 +309,7 @@ test "OBJECT ENCODING: list-max-listpack-size positive value controls list encod
 
 test "OBJECT ENCODING: list-max-listpack-size negative uses list-max-listpack-entries fallback" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // list-max-listpack-size default is -2 (byte mode), falls back to list-max-listpack-entries=128
@@ -330,7 +330,7 @@ test "OBJECT ENCODING: list-max-listpack-size negative uses list-max-listpack-en
 
 test "CONFIG: shutdown-timeout and rdb-key-save-delay have correct defaults" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const timeout = try storage.config.getAsString("shutdown-timeout");

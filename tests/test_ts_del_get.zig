@@ -8,7 +8,7 @@ test "TS.DEL basic range deletion" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create time series with samples
@@ -64,7 +64,7 @@ test "TS.DEL all samples" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     const create_resp = try handleCommand(allocator, &storage, &[_]@import("../src/protocol/parser.zig").RespValue{
@@ -104,7 +104,7 @@ test "TS.DEL nonexistent key" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     const del_resp = try handleCommand(allocator, &storage, &[_]@import("../src/protocol/parser.zig").RespValue{
@@ -121,7 +121,7 @@ test "TS.DEL WRONGTYPE" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Set a string key
@@ -145,7 +145,7 @@ test "TS.DEL invalid range" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     const create_resp = try handleCommand(allocator, &storage, &[_]@import("../src/protocol/parser.zig").RespValue{
@@ -169,7 +169,7 @@ test "TS.DEL arity error" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     const del_resp = try handleCommand(allocator, &storage, &[_]@import("../src/protocol/parser.zig").RespValue{
@@ -185,7 +185,7 @@ test "TS.GET basic" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     const create_resp = try handleCommand(allocator, &storage, &[_]@import("../src/protocol/parser.zig").RespValue{
@@ -219,7 +219,7 @@ test "TS.GET with LATEST flag" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     const create_resp = try handleCommand(allocator, &storage, &[_]@import("../src/protocol/parser.zig").RespValue{
@@ -248,7 +248,7 @@ test "TS.GET empty series" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     const create_resp = try handleCommand(allocator, &storage, &[_]@import("../src/protocol/parser.zig").RespValue{
@@ -269,7 +269,7 @@ test "TS.GET nonexistent key" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     const get_resp = try handleCommand(allocator, &storage, &[_]@import("../src/protocol/parser.zig").RespValue{
@@ -284,7 +284,7 @@ test "TS.GET WRONGTYPE" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Set a string key
@@ -306,7 +306,7 @@ test "TS.GET arity error too few args" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     const get_resp = try handleCommand(allocator, &storage, &[_]@import("../src/protocol/parser.zig").RespValue{
@@ -320,7 +320,7 @@ test "TS.GET arity error too many args" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     const get_resp = try handleCommand(allocator, &storage, &[_]@import("../src/protocol/parser.zig").RespValue{
@@ -337,7 +337,7 @@ test "TS.GET invalid option" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     const create_resp = try handleCommand(allocator, &storage, &[_]@import("../src/protocol/parser.zig").RespValue{

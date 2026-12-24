@@ -5,7 +5,7 @@ const executeCommand = @import("../src/commands/strings.zig").executeCommand;
 test "FT.CURSOR READ: invalid arguments" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Missing cursor_id
@@ -26,7 +26,7 @@ test "FT.CURSOR READ: invalid arguments" {
 test "FT.CURSOR READ: nonexistent cursor" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create index first
@@ -40,7 +40,7 @@ test "FT.CURSOR READ: nonexistent cursor" {
 test "FT.CURSOR READ: unknown index" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const response = try executeCommand(&storage, allocator, "FT.CURSOR", &[_][]const u8{ "READ", "nonexistent", "1" });
@@ -51,16 +51,16 @@ test "FT.CURSOR READ: unknown index" {
 test "FT.CURSOR READ: with COUNT parameter" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create index
     _ = try executeCommand(&storage, allocator, "FT.CREATE", &[_][]const u8{ "idx", "ON", "HASH", "SCHEMA", "title", "TEXT" });
 
     // Create a cursor manually (stub - real test would use FT.AGGREGATE WITHCURSOR)
-    storage.mutex.lock();
+    storage.mutex.lockUncancelable(storage.io);
     const cursor_id = try storage.search.createCursor("idx", "*", 100, 10, false, null, null, false);
-    storage.mutex.unlock();
+    storage.mutex.unlock(storage.io);
 
     // Read with COUNT parameter
     var buf: [32]u8 = undefined;
@@ -76,7 +76,7 @@ test "FT.CURSOR READ: with COUNT parameter" {
 test "FT.CURSOR DEL: invalid arguments" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Missing cursor_id
@@ -97,16 +97,16 @@ test "FT.CURSOR DEL: invalid arguments" {
 test "FT.CURSOR DEL: success" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create index
     _ = try executeCommand(&storage, allocator, "FT.CREATE", &[_][]const u8{ "idx", "ON", "HASH", "SCHEMA", "title", "TEXT" });
 
     // Create cursor manually
-    storage.mutex.lock();
+    storage.mutex.lockUncancelable(storage.io);
     const cursor_id = try storage.search.createCursor("idx", "*", 100, 10, false, null, null, false);
-    storage.mutex.unlock();
+    storage.mutex.unlock(storage.io);
 
     var buf: [32]u8 = undefined;
     const cursor_id_str = try std.fmt.bufPrint(&buf, "{d}", .{cursor_id});
@@ -117,16 +117,16 @@ test "FT.CURSOR DEL: success" {
     try std.testing.expectEqualStrings("+OK\r\n", response);
 
     // Verify cursor is gone
-    storage.mutex.lock();
+    storage.mutex.lockUncancelable(storage.io);
     const cursor = storage.search.getCursor(cursor_id);
-    storage.mutex.unlock();
+    storage.mutex.unlock(storage.io);
     try std.testing.expect(cursor == null);
 }
 
 test "FT.CURSOR DEL: nonexistent cursor" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create index
@@ -140,7 +140,7 @@ test "FT.CURSOR DEL: nonexistent cursor" {
 test "FT.CURSOR DEL: unknown index" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const response = try executeCommand(&storage, allocator, "FT.CURSOR", &[_][]const u8{ "DEL", "nonexistent", "1" });
@@ -151,7 +151,7 @@ test "FT.CURSOR DEL: unknown index" {
 test "FT.CURSOR: unknown subcommand" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const response = try executeCommand(&storage, allocator, "FT.CURSOR", &[_][]const u8{ "INVALID", "idx", "1" });
@@ -162,16 +162,16 @@ test "FT.CURSOR: unknown subcommand" {
 test "FT.CURSOR: cursor pagination lifecycle" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create index
     _ = try executeCommand(&storage, allocator, "FT.CREATE", &[_][]const u8{ "idx", "ON", "HASH", "SCHEMA", "title", "TEXT" });
 
     // Create cursor with 50 total results, 10 per page
-    storage.mutex.lock();
+    storage.mutex.lockUncancelable(storage.io);
     const cursor_id = try storage.search.createCursor("idx", "*", 50, 10, false, null, null, false);
-    storage.mutex.unlock();
+    storage.mutex.unlock(storage.io);
 
     var buf: [32]u8 = undefined;
     const cursor_id_str = try std.fmt.bufPrint(&buf, "{d}", .{cursor_id});
@@ -186,17 +186,17 @@ test "FT.CURSOR: cursor pagination lifecycle" {
     }
 
     // Verify offset updated
-    storage.mutex.lock();
+    storage.mutex.lockUncancelable(storage.io);
     const cursor = storage.search.getCursor(cursor_id);
     try std.testing.expect(cursor != null);
     // Offset would be updated if real search returned results (stub returns empty)
-    storage.mutex.unlock();
+    storage.mutex.unlock(storage.io);
 }
 
 test "FT.CURSOR READ: cursor belongs to different index" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create two indices
@@ -204,9 +204,9 @@ test "FT.CURSOR READ: cursor belongs to different index" {
     _ = try executeCommand(&storage, allocator, "FT.CREATE", &[_][]const u8{ "idx2", "ON", "HASH", "SCHEMA", "body", "TEXT" });
 
     // Create cursor for idx1
-    storage.mutex.lock();
+    storage.mutex.lockUncancelable(storage.io);
     const cursor_id = try storage.search.createCursor("idx1", "*", 50, 10, false, null, null, false);
-    storage.mutex.unlock();
+    storage.mutex.unlock(storage.io);
 
     var buf: [32]u8 = undefined;
     const cursor_id_str = try std.fmt.bufPrint(&buf, "{d}", .{cursor_id});

@@ -14,7 +14,7 @@ test "TS.ADD basic auto-create" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // TS.ADD sensor:temp 1000 42.5
@@ -43,7 +43,7 @@ test "TS.ADD with wildcard timestamp" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // TS.ADD sensor:temp * 25.3
@@ -71,7 +71,7 @@ test "TS.ADD with all creation options" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // TS.ADD sensor:temp 1000 42.5 RETENTION 86400000 ENCODING COMPRESSED CHUNK_SIZE 8192 DUPLICATE_POLICY SUM LABELS sensor temp location room1
@@ -113,7 +113,7 @@ test "TS.ADD to existing time series ignores creation options" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create time series first with specific config
@@ -155,7 +155,7 @@ test "TS.ADD with ON_DUPLICATE FIRST" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create with BLOCK policy
@@ -201,7 +201,7 @@ test "TS.ADD with ON_DUPLICATE MIN" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create with BLOCK policy
@@ -247,7 +247,7 @@ test "TS.ADD with ON_DUPLICATE MAX" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create with BLOCK policy
@@ -293,7 +293,7 @@ test "TS.ADD with ON_DUPLICATE SUM" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create with BLOCK policy
@@ -339,7 +339,7 @@ test "TS.ADD with ON_DUPLICATE BLOCK error" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create with BLOCK policy
@@ -379,7 +379,7 @@ test "TS.ADD wrong number of arguments" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Too few arguments
@@ -398,7 +398,7 @@ test "TS.ADD WRONGTYPE error" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create a string key first
@@ -428,7 +428,7 @@ test "TS.ADD invalid timestamp" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     const add_cmd = [_]RespValue{
@@ -448,7 +448,7 @@ test "TS.ADD invalid value" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     const add_cmd = [_]RespValue{
@@ -468,7 +468,7 @@ test "TS.ADD unknown option" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     const add_cmd = [_]RespValue{
@@ -490,7 +490,7 @@ test "TS.ADD duplicate BLOCK error when series has BLOCK policy" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create with BLOCK policy
@@ -530,7 +530,7 @@ test "TS.ADD multiple samples in order" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Add multiple samples with increasing timestamps
@@ -573,7 +573,7 @@ test "TS.MADD basic multiple keys" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create two time series
@@ -620,7 +620,7 @@ test "TS.MADD same key multiple times" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create one time series
@@ -658,7 +658,7 @@ test "TS.MADD with wildcard timestamps" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create time series
@@ -695,7 +695,7 @@ test "TS.MADD nonexistent key error" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // TS.MADD nonexistent 1000 10.0
@@ -716,7 +716,7 @@ test "TS.MADD WRONGTYPE error" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create a string key
@@ -746,7 +746,7 @@ test "TS.MADD wrong arity" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Wrong arity (1 + 2 args instead of 1 + 3N)
@@ -766,7 +766,7 @@ test "TS.MADD invalid timestamp in triplet" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create time series
@@ -795,7 +795,7 @@ test "TS.MADD invalid value in triplet" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create time series
@@ -824,7 +824,7 @@ test "TS.MADD duplicate BLOCK error" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create with BLOCK policy
@@ -865,7 +865,7 @@ test "TS.MADD multiple triplets" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create three time series
@@ -910,7 +910,7 @@ test "TS.MADD respects duplicate policy from creation" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create with SUM policy
@@ -953,7 +953,7 @@ test "TS.MADD stores correct timestamps in order" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create time series

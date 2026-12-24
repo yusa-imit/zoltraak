@@ -67,8 +67,8 @@ fn setup(allocator: std.mem.Allocator, port_str: []const u8) !struct {
     ps: PubSub,
     client_id: u64,
 } {
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
-    var registry = ClientRegistry.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     const client_id = try registry.registerClient(port_str, 10, "127.0.0.1:6379");
     const ps = PubSub.init(allocator);
     return .{ .storage = storage, .registry = registry, .ps = ps, .client_id = client_id };
@@ -169,7 +169,7 @@ test "iter407 - EXPIREAT NX+XX rejected with incompatibility error" {
     const set_result = try execCmd(allocator, ctx.storage, &ctx.registry, ctx.client_id, &ctx.ps, &.{ "SET", "e407f", "v" });
     allocator.free(set_result);
 
-    const future_ts: i64 = @divTrunc(Storage.getCurrentTimestamp(), 1000) + 1000;
+    const future_ts: i64 = @divTrunc(Storage.getCurrentTimestamp(std.testing.io), 1000) + 1000;
     var ts_buf: [32]u8 = undefined;
     const ts_str = try std.fmt.bufPrint(&ts_buf, "{d}", .{future_ts});
 
@@ -189,7 +189,7 @@ test "iter407 - PEXPIREAT GT+LT rejected with incompatibility error" {
     const set_result = try execCmd(allocator, ctx.storage, &ctx.registry, ctx.client_id, &ctx.ps, &.{ "SET", "e407g", "v" });
     allocator.free(set_result);
 
-    const future_ts_ms: i64 = Storage.getCurrentTimestamp() + 1000000;
+    const future_ts_ms: i64 = Storage.getCurrentTimestamp(std.testing.io) + 1000000;
     var ts_buf: [32]u8 = undefined;
     const ts_str = try std.fmt.bufPrint(&ts_buf, "{d}", .{future_ts_ms});
 

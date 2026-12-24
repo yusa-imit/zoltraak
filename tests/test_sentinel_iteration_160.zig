@@ -19,7 +19,7 @@ fn parseResp(allocator: std.mem.Allocator, data: []const u8) !RespValue {
 
 test "SENTINEL CKQUORUM: returns OK when quorum can be reached" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Enable Sentinel mode
@@ -45,7 +45,7 @@ test "SENTINEL CKQUORUM: returns OK when quorum can be reached" {
 
 test "SENTINEL CKQUORUM: returns NOQUORUM when quorum cannot be reached" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.sentinel.enabled = true;
@@ -70,7 +70,7 @@ test "SENTINEL CKQUORUM: returns NOQUORUM when quorum cannot be reached" {
 
 test "SENTINEL CKQUORUM: returns error for unknown master" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.sentinel.enabled = true;
@@ -90,7 +90,7 @@ test "SENTINEL CKQUORUM: returns error for unknown master" {
 
 test "SENTINEL CKQUORUM: returns error when sentinel disabled" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Sentinel disabled by default
@@ -110,7 +110,7 @@ test "SENTINEL CKQUORUM: returns error when sentinel disabled" {
 
 test "SENTINEL CKQUORUM: returns error with wrong arg count" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.sentinel.enabled = true;
@@ -134,7 +134,7 @@ test "SENTINEL CKQUORUM: returns error with wrong arg count" {
 
 test "SENTINEL FLUSHCONFIG: writes config to file" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.sentinel.enabled = true;
@@ -151,7 +151,7 @@ test "SENTINEL FLUSHCONFIG: writes config to file" {
     defer allocator.free(result);
 
     // Cleanup file
-    defer std.fs.cwd().deleteFile("test_flush.conf") catch {};
+    defer std.Io.Dir.cwd().deleteFile(std.testing.io, "test_flush.conf") catch {};
 
     // Should return OK
     const resp = try parseResp(allocator, result);
@@ -161,7 +161,7 @@ test "SENTINEL FLUSHCONFIG: writes config to file" {
     try std.testing.expectEqualStrings("OK", resp.simple_string);
 
     // Verify file was created
-    const file = try std.fs.cwd().openFile("test_flush.conf", .{});
+    const file = try std.Io.Dir.cwd().openFile(std.testing.io, "test_flush.conf", .{});
     defer file.close();
     const content = try file.readToEndAlloc(allocator, 1024 * 1024);
     defer allocator.free(content);
@@ -171,7 +171,7 @@ test "SENTINEL FLUSHCONFIG: writes config to file" {
 
 test "SENTINEL FLUSHCONFIG: returns error when sentinel disabled" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Run command
@@ -189,7 +189,7 @@ test "SENTINEL FLUSHCONFIG: returns error when sentinel disabled" {
 
 test "SENTINEL FLUSHCONFIG: returns error with wrong arg count" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.sentinel.enabled = true;
@@ -213,7 +213,7 @@ test "SENTINEL FLUSHCONFIG: returns error with wrong arg count" {
 
 test "SENTINEL SET: sets quorum option" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.sentinel.enabled = true;
@@ -240,7 +240,7 @@ test "SENTINEL SET: sets quorum option" {
 
 test "SENTINEL SET: sets down-after-milliseconds option" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.sentinel.enabled = true;
@@ -267,7 +267,7 @@ test "SENTINEL SET: sets down-after-milliseconds option" {
 
 test "SENTINEL SET: returns error for unknown master" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.sentinel.enabled = true;
@@ -287,7 +287,7 @@ test "SENTINEL SET: returns error for unknown master" {
 
 test "SENTINEL SET: returns error for invalid value" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.sentinel.enabled = true;
@@ -309,7 +309,7 @@ test "SENTINEL SET: returns error for invalid value" {
 
 test "SENTINEL SET: returns error for unsupported option" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.sentinel.enabled = true;
@@ -331,7 +331,7 @@ test "SENTINEL SET: returns error for unsupported option" {
 
 test "SENTINEL SET: returns error when sentinel disabled" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Run command
@@ -349,7 +349,7 @@ test "SENTINEL SET: returns error when sentinel disabled" {
 
 test "SENTINEL SET: returns error with wrong arg count" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.sentinel.enabled = true;

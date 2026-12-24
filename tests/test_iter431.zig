@@ -71,8 +71,8 @@ fn setup(allocator: std.mem.Allocator, port_str: []const u8) !struct {
     ps: PubSub,
     client_id: u64,
 } {
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
-    var registry = ClientRegistry.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     const client_id = try registry.registerClient(port_str, 10, "127.0.0.1:6379");
     const ps = PubSub.init(allocator);
     return .{ .storage = storage, .registry = registry, .ps = ps, .client_id = client_id };
@@ -119,7 +119,7 @@ test "iter431 - ACL SAVE writes users to aclfile, ACL LOAD round-trips them" {
 
     var tmp_dir = testing.tmpDir(.{});
     defer tmp_dir.cleanup();
-    const dir_path = try tmp_dir.dir.realpathAlloc(allocator, ".");
+    const dir_path = try tmp_dir.dir.realPathFileAlloc(std.testing.io, ".", allocator);
     defer allocator.free(dir_path);
     const aclfile_path = try std.fs.path.join(allocator, &.{ dir_path, "users.acl" });
     defer allocator.free(aclfile_path);
@@ -180,7 +180,7 @@ test "iter431 - ACL LOAD rejects a malformed ACL file without mutating existing 
 
     var tmp_dir = testing.tmpDir(.{});
     defer tmp_dir.cleanup();
-    const dir_path = try tmp_dir.dir.realpathAlloc(allocator, ".");
+    const dir_path = try tmp_dir.dir.realPathFileAlloc(std.testing.io, ".", allocator);
     defer allocator.free(dir_path);
     const aclfile_path = try std.fs.path.join(allocator, &.{ dir_path, "bad.acl" });
     defer allocator.free(aclfile_path);

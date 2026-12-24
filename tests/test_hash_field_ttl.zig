@@ -11,7 +11,7 @@ const PubSub = pubsub_mod.PubSub;
 
 test "HEXPIRE - set expiration on hash fields" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -42,7 +42,7 @@ test "HEXPIRE - set expiration on hash fields" {
 
 test "HPEXPIRE - set expiration on hash fields in milliseconds" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -71,7 +71,7 @@ test "HPEXPIRE - set expiration on hash fields in milliseconds" {
 
 test "HPERSIST - remove expiration from hash fields" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -109,7 +109,7 @@ test "HPERSIST - remove expiration from hash fields" {
 
 test "HTTL - get TTL in seconds for hash fields" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -151,7 +151,7 @@ test "HTTL - get TTL in seconds for hash fields" {
 
 test "HPTTL - get TTL in milliseconds for hash fields" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -189,7 +189,7 @@ test "HPTTL - get TTL in milliseconds for hash fields" {
 
 test "HEXPIREAT - set expiration at absolute timestamp (seconds)" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -202,7 +202,7 @@ test "HEXPIREAT - set expiration at absolute timestamp (seconds)" {
     };
     _ = try hashes.cmdHset(allocator, storage, &set_args);
 
-    const future_ts = std.time.timestamp() + 3600;
+    const future_ts = std.Io.Clock.real.now(std.testing.io).toSeconds() + 3600;
     var ts_buf: [32]u8 = undefined;
     const ts_str = try std.fmt.bufPrint(&ts_buf, "{d}", .{future_ts});
 
@@ -222,7 +222,7 @@ test "HEXPIREAT - set expiration at absolute timestamp (seconds)" {
 
 test "HPEXPIREAT - set expiration at absolute timestamp (milliseconds)" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -235,7 +235,7 @@ test "HPEXPIREAT - set expiration at absolute timestamp (milliseconds)" {
     };
     _ = try hashes.cmdHset(allocator, storage, &set_args);
 
-    const future_ts = std.time.milliTimestamp() + 3600000;
+    const future_ts = std.Io.Clock.real.now(std.testing.io).toMilliseconds() + 3600000;
     var ts_buf: [32]u8 = undefined;
     const ts_str = try std.fmt.bufPrint(&ts_buf, "{d}", .{future_ts});
 
@@ -255,7 +255,7 @@ test "HPEXPIREAT - set expiration at absolute timestamp (milliseconds)" {
 
 test "HEXPIRETIME - get expiration timestamp in seconds" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -293,7 +293,7 @@ test "HEXPIRETIME - get expiration timestamp in seconds" {
 
 test "HPEXPIRETIME - get expiration timestamp in milliseconds" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -333,7 +333,7 @@ test "HPEXPIRETIME - get expiration timestamp in milliseconds" {
 
 test "HEXPIRE - NX option before FIELDS (set only if no TTL)" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -365,7 +365,7 @@ test "HEXPIRE - NX option before FIELDS (set only if no TTL)" {
 
 test "HEXPIRE - XX option before FIELDS (set only if has TTL)" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -397,7 +397,7 @@ test "HEXPIRE - XX option before FIELDS (set only if has TTL)" {
 
 test "HEXPIRE - GT option before FIELDS (set only if new TTL greater)" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -440,7 +440,7 @@ test "HEXPIRE - GT option before FIELDS (set only if new TTL greater)" {
 
 test "HEXPIRE - LT option before FIELDS (set only if new TTL less)" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -483,7 +483,7 @@ test "HEXPIRE - LT option before FIELDS (set only if new TTL less)" {
 
 test "HEXPIRE - case-insensitive FIELDS keyword" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();

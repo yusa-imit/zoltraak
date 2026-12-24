@@ -2,15 +2,15 @@
     .name = .zoltraak,
     .version = "0.2.0",
     .fingerprint = 0x788dcc25d0c221a9,
-    .minimum_zig_version = "0.15.0",
+    .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .sailor = .{
-            .url = "https://github.com/yusa-imit/sailor/archive/refs/tags/v2.99.0.tar.gz",
-            .hash = "sailor-2.99.0-53_z3BPpTgDiJ1aYF1D69C5jxmawDagyM3ztJkVKf9hH",
+            .url = "https://github.com/yusa-imit/sailor/archive/refs/tags/v4.0.0.tar.gz",
+            .hash = "sailor-4.0.0-53_z3GIUVwAna274L31SiGJnj8YNOWcVw3liLHimKpSr",
         },
         .zuda = .{
-            .url = "https://github.com/yusa-imit/zuda/archive/refs/tags/v2.0.4.tar.gz",
-            .hash = "zuda-2.0.4-ih6_-JX_mwB17jMCrHTq2PTgX_TzeA14oBZ40Z4aPyzK",
+            .url = "https://github.com/yusa-imit/zuda/archive/refs/tags/v3.0.0.tar.gz",
+            .hash = "zuda-3.0.0-ih6_-IH_7gA5ftCT_qUbUANpGG2cwK_KBx2S-FXg4Hao",
         },
     },
     .paths = .{

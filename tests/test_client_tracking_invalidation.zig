@@ -12,7 +12,7 @@ const Writer = writer_mod.Writer;
 
 test "getInvalidationMessages - basic invalidation" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     // Register two clients
@@ -37,7 +37,7 @@ test "getInvalidationMessages - basic invalidation" {
 
 test "getInvalidationMessages - key removed from tracking table after invalidation" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_a = try registry.registerClient("127.0.0.1:1000", 1000, "127.0.0.1:6379");
@@ -68,7 +68,7 @@ test "getInvalidationMessages - key removed from tracking table after invalidati
 
 test "getInvalidationMessages - NOLOOP suppresses message but still removed from tracking" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_a = try registry.registerClient("127.0.0.1:1000", 1000, "127.0.0.1:6379");
@@ -104,7 +104,7 @@ test "getInvalidationMessages - NOLOOP suppresses message but still removed from
 
 test "getInvalidationMessages - REDIRECT delivers to target client" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_a = try registry.registerClient("127.0.0.1:1000", 1000, "127.0.0.1:6379");
@@ -130,7 +130,7 @@ test "getInvalidationMessages - REDIRECT delivers to target client" {
 
 test "getInvalidationMessages - BCAST mode with prefix matching" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_a = try registry.registerClient("127.0.0.1:1000", 1000, "127.0.0.1:6379");
@@ -162,7 +162,7 @@ test "getInvalidationMessages - BCAST mode with prefix matching" {
 
 test "getInvalidationMessages - multiple clients tracking same key" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_a = try registry.registerClient("127.0.0.1:1000", 1000, "127.0.0.1:6379");
@@ -196,7 +196,7 @@ test "getInvalidationMessages - multiple clients tracking same key" {
 
 test "getInvalidationMessages - BCAST with no prefix matches all keys" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_a = try registry.registerClient("127.0.0.1:1000", 1000, "127.0.0.1:6379");
@@ -278,7 +278,7 @@ test "writePushInvalidation - long key name" {
 
 test "integration - client tracks key and receives invalidation" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     // Set up: Client A is in RESP3 mode
@@ -308,7 +308,7 @@ test "integration - client tracks key and receives invalidation" {
 
 test "integration - OPTIN mode requires explicit caching enabled" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_a = try registry.registerClient("127.0.0.1:1000", 1000, "127.0.0.1:6379");
@@ -345,7 +345,7 @@ test "integration - OPTIN mode requires explicit caching enabled" {
 
 test "integration - OPTOUT mode tracks everything unless disabled" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_a = try registry.registerClient("127.0.0.1:1000", 1000, "127.0.0.1:6379");
@@ -380,7 +380,7 @@ test "integration - OPTOUT mode tracks everything unless disabled" {
 
 test "integration - multiple prefixes in BCAST mode" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_a = try registry.registerClient("127.0.0.1:1000", 1000, "127.0.0.1:6379");
@@ -418,7 +418,7 @@ test "integration - multiple prefixes in BCAST mode" {
 
 test "integration - disconnect removes client from all tracking entries" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_a = try registry.registerClient("127.0.0.1:1000", 1000, "127.0.0.1:6379");

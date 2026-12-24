@@ -6,10 +6,10 @@ const test_allocator = std.testing.allocator;
 
 fn startTestServer(allocator: std.mem.Allocator) !*Server {
     const server = try allocator.create(Server);
-    server.* = try Server.init(allocator, "127.0.0.1", 20060);
+    server.* = try Server.init(allocator, std.testing.io, "127.0.0.1", 20060);
     const thread = try std.Thread.spawn(.{}, Server.start, .{server});
     thread.detach();
-    std.time.sleep(100 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
     return server;
 }
 
@@ -17,7 +17,7 @@ fn sendCommand(allocator: std.mem.Allocator, stream: std.net.Stream, parts: []co
     var cmd_buf = std.ArrayList(u8).init(allocator);
     defer cmd_buf.deinit(allocator);
 
-    const writer = cmd_buf.writer(allocator);
+    const writer = ListWriter.init(&cmd_buf, allocator);
     try writer.print("*{d}\r\n", .{parts.len});
     for (parts) |part| {
         try writer.print("${d}\r\n{s}\r\n", .{ part.len, part });

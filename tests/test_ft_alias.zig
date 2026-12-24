@@ -6,7 +6,7 @@ const RespValue = @import("../src/protocol/parser.zig").RespValue;
 // Storage unit tests
 
 test "SearchStore.addAlias - success" {
-    var storage = try Storage.init(testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create index
@@ -21,7 +21,7 @@ test "SearchStore.addAlias - success" {
 }
 
 test "SearchStore.addAlias - nonexistent index" {
-    var storage = try Storage.init(testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Try to add alias for nonexistent index
@@ -30,7 +30,7 @@ test "SearchStore.addAlias - nonexistent index" {
 }
 
 test "SearchStore.addAlias - duplicate alias" {
-    var storage = try Storage.init(testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create index
@@ -45,7 +45,7 @@ test "SearchStore.addAlias - duplicate alias" {
 }
 
 test "SearchStore.addAlias - alias equals index name" {
-    var storage = try Storage.init(testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create index
@@ -57,7 +57,7 @@ test "SearchStore.addAlias - alias equals index name" {
 }
 
 test "SearchStore.deleteAlias - success" {
-    var storage = try Storage.init(testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create index and alias
@@ -73,7 +73,7 @@ test "SearchStore.deleteAlias - success" {
 }
 
 test "SearchStore.deleteAlias - nonexistent" {
-    var storage = try Storage.init(testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Try to delete nonexistent alias
@@ -82,7 +82,7 @@ test "SearchStore.deleteAlias - nonexistent" {
 }
 
 test "SearchStore.updateAlias - success" {
-    var storage = try Storage.init(testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create two indexes
@@ -101,7 +101,7 @@ test "SearchStore.updateAlias - success" {
 }
 
 test "SearchStore.updateAlias - nonexistent alias" {
-    var storage = try Storage.init(testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create index
@@ -113,7 +113,7 @@ test "SearchStore.updateAlias - nonexistent alias" {
 }
 
 test "SearchStore.updateAlias - nonexistent target index" {
-    var storage = try Storage.init(testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create index and alias
@@ -126,7 +126,7 @@ test "SearchStore.updateAlias - nonexistent target index" {
 }
 
 test "SearchStore.getIndexByAlias - resolution" {
-    var storage = try Storage.init(testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create index and alias
@@ -157,7 +157,7 @@ fn executeCommand(storage: *Storage, allocator: std.mem.Allocator, cmd_name: []c
 test "FT.ALIASADD: basic success" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create index
@@ -174,7 +174,7 @@ test "FT.ALIASADD: basic success" {
 test "FT.ALIASADD: nonexistent index" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const result = try executeCommand(&storage, allocator, "FT.ALIASADD", &[_][]const u8{ "myalias", "nosuchindex" });
@@ -186,7 +186,7 @@ test "FT.ALIASADD: nonexistent index" {
 test "FT.ALIASADD: duplicate alias" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create index and add alias
@@ -205,7 +205,7 @@ test "FT.ALIASADD: duplicate alias" {
 test "FT.ALIASADD: arity error" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const result = try executeCommand(&storage, allocator, "FT.ALIASADD", &[_][]const u8{"myalias"});
@@ -217,7 +217,7 @@ test "FT.ALIASADD: arity error" {
 test "FT.ALIASDEL: basic success" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create index and alias
@@ -234,7 +234,7 @@ test "FT.ALIASDEL: basic success" {
 test "FT.ALIASDEL: nonexistent alias" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const result = try executeCommand(&storage, allocator, "FT.ALIASDEL", &[_][]const u8{"nosuchalias"});
@@ -246,7 +246,7 @@ test "FT.ALIASDEL: nonexistent alias" {
 test "FT.ALIASUPDATE: basic success" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create two indexes
@@ -266,7 +266,7 @@ test "FT.ALIASUPDATE: basic success" {
 test "FT.ALIASUPDATE: nonexistent alias" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create index

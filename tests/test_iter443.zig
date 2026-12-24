@@ -14,7 +14,7 @@ const Storage = storage_mod.Storage;
 // std.testing.allocator's leak detector catches the missing free.
 test "Storage.deinit frees cuckoo_load_contexts key on interrupted CF.LOADCHUNK" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const ctx = try storage.allocator.create(cuckoo_mod.CuckooFilterValue.LoadContext);

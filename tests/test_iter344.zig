@@ -23,7 +23,7 @@ const client_cmds = zoltraak.client;
 test "CLIENT SETNAME - rejects tab character" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -34,7 +34,7 @@ test "CLIENT SETNAME - rejects tab character" {
     defer arena.deinit();
     const aa = arena.allocator();
 
-    var args = std.ArrayList(RespValue){};
+    var args = std.ArrayList(RespValue).empty;
     defer args.deinit(aa);
     try args.append(aa, RespValue{ .bulk_string = "SETNAME" });
     // Name contains a tab character (0x09 < 0x21)
@@ -50,7 +50,7 @@ test "CLIENT SETNAME - rejects tab character" {
 test "CLIENT SETNAME - rejects newline character" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -61,7 +61,7 @@ test "CLIENT SETNAME - rejects newline character" {
     defer arena.deinit();
     const aa = arena.allocator();
 
-    var args = std.ArrayList(RespValue){};
+    var args = std.ArrayList(RespValue).empty;
     defer args.deinit(aa);
     try args.append(aa, RespValue{ .bulk_string = "SETNAME" });
     // Name contains newline (0x0A < 0x21)
@@ -76,7 +76,7 @@ test "CLIENT SETNAME - rejects newline character" {
 test "CLIENT SETNAME - rejects DEL character (0x7F)" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -87,7 +87,7 @@ test "CLIENT SETNAME - rejects DEL character (0x7F)" {
     defer arena.deinit();
     const aa = arena.allocator();
 
-    var args = std.ArrayList(RespValue){};
+    var args = std.ArrayList(RespValue).empty;
     defer args.deinit(aa);
     try args.append(aa, RespValue{ .bulk_string = "SETNAME" });
     // Name contains DEL (0x7F > 0x7E)
@@ -102,7 +102,7 @@ test "CLIENT SETNAME - rejects DEL character (0x7F)" {
 test "CLIENT SETNAME - accepts printable ASCII including punctuation" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -113,7 +113,7 @@ test "CLIENT SETNAME - accepts printable ASCII including punctuation" {
     defer arena.deinit();
     const aa = arena.allocator();
 
-    var args = std.ArrayList(RespValue){};
+    var args = std.ArrayList(RespValue).empty;
     defer args.deinit(aa);
     try args.append(aa, RespValue{ .bulk_string = "SETNAME" });
     // All printable ASCII (hyphen, underscore, alphanumeric)
@@ -128,7 +128,7 @@ test "CLIENT SETNAME - accepts printable ASCII including punctuation" {
 test "CLIENT SETNAME - accepts empty string (resets name)" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -142,7 +142,7 @@ test "CLIENT SETNAME - accepts empty string (resets name)" {
     defer arena.deinit();
     const aa = arena.allocator();
 
-    var args = std.ArrayList(RespValue){};
+    var args = std.ArrayList(RespValue).empty;
     defer args.deinit(aa);
     try args.append(aa, RespValue{ .bulk_string = "SETNAME" });
     try args.append(aa, RespValue{ .bulk_string = "" });
@@ -161,7 +161,7 @@ test "MULTI/EXEC - queued commands execute correctly with WRONGTYPE error mid-tr
 
     // Use an arena for the tx (simulating self.allocator in server)
     // and std.testing.allocator for storage
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("mystr", "hello", null);
@@ -173,7 +173,7 @@ test "MULTI/EXEC - queued commands execute correctly with WRONGTYPE error mid-tr
     var tx = commands.TxState.init(allocator);
     defer tx.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:11111", 42, "127.0.0.1:6379");
 
@@ -250,7 +250,7 @@ test "MULTI/EXEC - queued commands execute correctly with WRONGTYPE error mid-tr
 
 test "MULTI/EXEC - empty transaction returns empty array" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var ps = PubSub.init(allocator);
@@ -260,7 +260,7 @@ test "MULTI/EXEC - empty transaction returns empty array" {
     var tx = commands.TxState.init(allocator);
     defer tx.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:11111", 42, "127.0.0.1:6379");
 

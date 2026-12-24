@@ -11,13 +11,13 @@ const ClientRegistry = @import("../src/commands/client.zig").ClientRegistry;
 test "FT.EXPLAIN: basic single term query" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -26,7 +26,7 @@ test "FT.EXPLAIN: basic single term query" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index
@@ -60,13 +60,13 @@ test "FT.EXPLAIN: basic single term query" {
 test "FT.EXPLAIN: special characters in query" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -75,7 +75,7 @@ test "FT.EXPLAIN: special characters in query" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index
@@ -107,13 +107,13 @@ test "FT.EXPLAIN: special characters in query" {
 test "FT.EXPLAIN: numeric query string representation" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -122,7 +122,7 @@ test "FT.EXPLAIN: numeric query string representation" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index
@@ -154,13 +154,13 @@ test "FT.EXPLAIN: numeric query string representation" {
 test "FT.EXPLAIN: dialect 1 (default)" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -169,7 +169,7 @@ test "FT.EXPLAIN: dialect 1 (default)" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index
@@ -201,13 +201,13 @@ test "FT.EXPLAIN: dialect 1 (default)" {
 test "FT.EXPLAIN: dialect 2" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -216,7 +216,7 @@ test "FT.EXPLAIN: dialect 2" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index
@@ -248,13 +248,13 @@ test "FT.EXPLAIN: dialect 2" {
 test "FT.EXPLAIN: empty query string" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -263,7 +263,7 @@ test "FT.EXPLAIN: empty query string" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index
@@ -295,13 +295,13 @@ test "FT.EXPLAIN: empty query string" {
 test "FT.EXPLAIN: response format validation" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -310,7 +310,7 @@ test "FT.EXPLAIN: response format validation" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index
@@ -345,13 +345,13 @@ test "FT.EXPLAIN: response format validation" {
 test "FT.EXPLAIN: JSON index support" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -360,7 +360,7 @@ test "FT.EXPLAIN: JSON index support" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create JSON index
@@ -392,13 +392,13 @@ test "FT.EXPLAIN: JSON index support" {
 test "FT.EXPLAIN: works with multiple fields" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -407,7 +407,7 @@ test "FT.EXPLAIN: works with multiple fields" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index with multiple fields
@@ -439,13 +439,13 @@ test "FT.EXPLAIN: works with multiple fields" {
 test "FT.EXPLAIN: case sensitivity of DIALECT keyword" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -454,7 +454,7 @@ test "FT.EXPLAIN: case sensitivity of DIALECT keyword" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index

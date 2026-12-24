@@ -840,7 +840,7 @@ pub fn cmdSintercard(allocator: std.mem.Allocator, storage: *Storage, args: []co
 
 test "sets - SADD single member" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -857,7 +857,7 @@ test "sets - SADD single member" {
 
 test "sets - SADD multiple members" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -876,7 +876,7 @@ test "sets - SADD multiple members" {
 
 test "sets - SADD duplicate members returns 0" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // First add
@@ -902,7 +902,7 @@ test "sets - SADD duplicate members returns 0" {
 
 test "sets - SADD on existing string returns WRONGTYPE" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("mykey", "string", null);
@@ -916,12 +916,12 @@ test "sets - SADD on existing string returns WRONGTYPE" {
     const result = try cmdSadd(allocator, storage, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "WRONGTYPE") != null);
+    try std.testing.expect(std.mem.find(u8, result, "WRONGTYPE") != null);
 }
 
 test "sets - SREM single member" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Setup
@@ -949,7 +949,7 @@ test "sets - SREM single member" {
 
 test "sets - SREM multiple members" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Setup
@@ -979,7 +979,7 @@ test "sets - SREM multiple members" {
 
 test "sets - SREM non-existent member returns 0" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Setup
@@ -1006,7 +1006,7 @@ test "sets - SREM non-existent member returns 0" {
 
 test "sets - SREM on non-existent key returns 0" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1023,7 +1023,7 @@ test "sets - SREM on non-existent key returns 0" {
 
 test "sets - SISMEMBER returns 1 for member" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Setup
@@ -1050,7 +1050,7 @@ test "sets - SISMEMBER returns 1 for member" {
 
 test "sets - SISMEMBER returns 0 for non-member" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Setup
@@ -1077,7 +1077,7 @@ test "sets - SISMEMBER returns 0 for non-member" {
 
 test "sets - SISMEMBER on non-existent key returns 0" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1094,7 +1094,7 @@ test "sets - SISMEMBER on non-existent key returns 0" {
 
 test "sets - SMEMBERS returns all members" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Setup
@@ -1117,12 +1117,12 @@ test "sets - SMEMBERS returns all members" {
     const result = try cmdSmembers(allocator, storage, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "*3\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "*3\r\n") != null);
 }
 
 test "sets - SMEMBERS on non-existent key returns empty array" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1138,7 +1138,7 @@ test "sets - SMEMBERS on non-existent key returns empty array" {
 
 test "sets - SCARD returns cardinality" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Setup
@@ -1166,7 +1166,7 @@ test "sets - SCARD returns cardinality" {
 
 test "sets - SCARD on non-existent key returns 0" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1182,7 +1182,7 @@ test "sets - SCARD on non-existent key returns 0" {
 
 test "sets - integration test: SADD SCARD SMEMBERS SISMEMBER SREM" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // SADD
@@ -1234,7 +1234,7 @@ test "sets - integration test: SADD SCARD SMEMBERS SISMEMBER SREM" {
 
 test "sets - SUNION basic" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set up two sets
@@ -1268,7 +1268,7 @@ test "sets - SUNION basic" {
 
 test "sets - SINTER basic" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const sadd1_args = [_]RespValue{
@@ -1303,7 +1303,7 @@ test "sets - SINTER basic" {
 
 test "sets - SINTER with non-existent key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const sadd1_args = [_]RespValue{
@@ -1327,7 +1327,7 @@ test "sets - SINTER with non-existent key" {
 
 test "sets - SDIFF basic" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const sadd1_args = [_]RespValue{
@@ -1361,7 +1361,7 @@ test "sets - SDIFF basic" {
 
 test "sets - SUNIONSTORE" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const sadd1_args = [_]RespValue{
@@ -1393,7 +1393,7 @@ test "sets - SUNIONSTORE" {
 
 test "sets - SINTERSTORE" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const sadd1_args = [_]RespValue{
@@ -1426,7 +1426,7 @@ test "sets - SINTERSTORE" {
 
 test "sets - SDIFFSTORE" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const sadd1_args = [_]RespValue{
@@ -1460,7 +1460,7 @@ test "sets - SDIFFSTORE" {
 
 test "cmdSmembers - RESP2 returns array" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set up set with two members
@@ -1486,7 +1486,7 @@ test "cmdSmembers - RESP2 returns array" {
 
 test "cmdSmembers - RESP3 returns set" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set up set with two members
@@ -1512,7 +1512,7 @@ test "cmdSmembers - RESP3 returns set" {
 
 test "cmdSmembers - RESP3 empty set returns empty set" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // SMEMBERS on non-existent key with RESP3

@@ -31,10 +31,10 @@ fn deinitRespValue(allocator: std.mem.Allocator, value: RespValue) void {
 test "BF.SCANDUMP basic single chunk" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, "/tmp/zoltraak_test_scandump.rdb");
+    var storage = try Storage.init(allocator, std.testing.io, "/tmp/zoltraak_test_scandump.rdb");
     defer storage.deinit();
 
-    var server = try Server.init(allocator, storage, "127.0.0.1", 0);
+    var server = try Server.init(allocator, std.testing.io, storage, "127.0.0.1", 0);
     defer server.deinit();
 
     // Create filter
@@ -70,10 +70,10 @@ test "BF.SCANDUMP basic single chunk" {
 test "BF.SCANDUMP nonexistent key" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, "/tmp/zoltraak_test_scandump_nokey.rdb");
+    var storage = try Storage.init(allocator, std.testing.io, "/tmp/zoltraak_test_scandump_nokey.rdb");
     defer storage.deinit();
 
-    var server = try Server.init(allocator, storage, "127.0.0.1", 0);
+    var server = try Server.init(allocator, std.testing.io, storage, "127.0.0.1", 0);
     defer server.deinit();
 
     // Scandump nonexistent key
@@ -88,10 +88,10 @@ test "BF.SCANDUMP nonexistent key" {
 test "BF.SCANDUMP wrong type" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, "/tmp/zoltraak_test_scandump_wrongtype.rdb");
+    var storage = try Storage.init(allocator, std.testing.io, "/tmp/zoltraak_test_scandump_wrongtype.rdb");
     defer storage.deinit();
 
-    var server = try Server.init(allocator, storage, "127.0.0.1", 0);
+    var server = try Server.init(allocator, std.testing.io, storage, "127.0.0.1", 0);
     defer server.deinit();
 
     // Create string key
@@ -111,10 +111,10 @@ test "BF.SCANDUMP wrong type" {
 test "BF.LOADCHUNK basic restore" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, "/tmp/zoltraak_test_loadchunk.rdb");
+    var storage = try Storage.init(allocator, std.testing.io, "/tmp/zoltraak_test_loadchunk.rdb");
     defer storage.deinit();
 
-    var server = try Server.init(allocator, storage, "127.0.0.1", 0);
+    var server = try Server.init(allocator, std.testing.io, storage, "127.0.0.1", 0);
     defer server.deinit();
 
     // Create and dump filter
@@ -164,10 +164,10 @@ test "BF.LOADCHUNK basic restore" {
 test "BF.SCANDUMP/LOADCHUNK round-trip preserves items" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, "/tmp/zoltraak_test_roundtrip.rdb");
+    var storage = try Storage.init(allocator, std.testing.io, "/tmp/zoltraak_test_roundtrip.rdb");
     defer storage.deinit();
 
-    var server = try Server.init(allocator, storage, "127.0.0.1", 0);
+    var server = try Server.init(allocator, std.testing.io, storage, "127.0.0.1", 0);
     defer server.deinit();
 
     // Create filter with multiple items
@@ -229,10 +229,10 @@ test "BF.SCANDUMP/LOADCHUNK round-trip preserves items" {
 test "BF.SCANDUMP/LOADCHUNK multi-chunk round-trip preserves items" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, "/tmp/zoltraak_test_multichunk.rdb");
+    var storage = try Storage.init(allocator, std.testing.io, "/tmp/zoltraak_test_multichunk.rdb");
     defer storage.deinit();
 
-    var server = try Server.init(allocator, storage, "127.0.0.1", 0);
+    var server = try Server.init(allocator, std.testing.io, storage, "127.0.0.1", 0);
     defer server.deinit();
 
     // A large capacity produces a bit array well over the 8192-byte
@@ -309,10 +309,10 @@ test "BF.SCANDUMP/LOADCHUNK multi-chunk round-trip preserves items" {
 test "BF.LOADCHUNK arity validation" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, "/tmp/zoltraak_test_loadchunk_arity.rdb");
+    var storage = try Storage.init(allocator, std.testing.io, "/tmp/zoltraak_test_loadchunk_arity.rdb");
     defer storage.deinit();
 
-    var server = try Server.init(allocator, storage, "127.0.0.1", 0);
+    var server = try Server.init(allocator, std.testing.io, storage, "127.0.0.1", 0);
     defer server.deinit();
 
     // Too few arguments
@@ -326,10 +326,10 @@ test "BF.LOADCHUNK arity validation" {
 test "BF.SCANDUMP arity validation" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, "/tmp/zoltraak_test_scandump_arity.rdb");
+    var storage = try Storage.init(allocator, std.testing.io, "/tmp/zoltraak_test_scandump_arity.rdb");
     defer storage.deinit();
 
-    var server = try Server.init(allocator, storage, "127.0.0.1", 0);
+    var server = try Server.init(allocator, std.testing.io, storage, "127.0.0.1", 0);
     defer server.deinit();
 
     // Too few arguments
@@ -343,10 +343,10 @@ test "BF.SCANDUMP arity validation" {
 test "BF.SCANDUMP invalid iterator" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, "/tmp/zoltraak_test_scandump_baditer.rdb");
+    var storage = try Storage.init(allocator, std.testing.io, "/tmp/zoltraak_test_scandump_baditer.rdb");
     defer storage.deinit();
 
-    var server = try Server.init(allocator, storage, "127.0.0.1", 0);
+    var server = try Server.init(allocator, std.testing.io, storage, "127.0.0.1", 0);
     defer server.deinit();
 
     // Create filter

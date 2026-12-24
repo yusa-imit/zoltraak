@@ -8,7 +8,7 @@ const config_mod = @import("storage").config;
 
 test "SADD fires sadd notification on add" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -30,7 +30,7 @@ test "SADD fires sadd notification on add" {
 
     // Need client_registry for tracking
     const client_mod = @import("commands").client;
-    var client_registry = client_mod.ClientRegistry.init(allocator);
+    var client_registry = client_mod.ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const sadd_result = try sets.cmdSadd(allocator, &storage, &sadd_args, &ps, 0, &client_registry, 1);
@@ -47,7 +47,7 @@ test "SADD fires sadd notification on add" {
 
 test "SADD no notification when no members added (duplicates)" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -70,7 +70,7 @@ test "SADD no notification when no members added (duplicates)" {
     };
 
     const client_mod = @import("commands").client;
-    var client_registry = client_mod.ClientRegistry.init(allocator);
+    var client_registry = client_mod.ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const sadd_result = try sets.cmdSadd(allocator, &storage, &sadd_args, &ps, 0, &client_registry, 1);
@@ -82,7 +82,7 @@ test "SADD no notification when no members added (duplicates)" {
 
 test "SREM fires srem notification on remove" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -118,7 +118,7 @@ test "SREM fires srem notification on remove" {
 
 test "SREM fires del notification when last member removed" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -153,7 +153,7 @@ test "SREM fires del notification when last member removed" {
 
 test "SPOP fires spop notification on pop" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -187,7 +187,7 @@ test "SPOP fires spop notification on pop" {
 
 test "SPOP fires del notification when last member popped" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -221,7 +221,7 @@ test "SPOP fires del notification when last member popped" {
 
 test "SMOVE fires srem on source and sadd on destination" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -259,7 +259,7 @@ test "SMOVE fires srem on source and sadd on destination" {
 
 test "SMOVE fires del when source becomes empty" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -295,7 +295,7 @@ test "SMOVE fires del when source becomes empty" {
 
 test "SUNIONSTORE fires sunionstore notification" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -332,7 +332,7 @@ test "SUNIONSTORE fires sunionstore notification" {
 
 test "SINTERSTORE fires sinterstore notification" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -369,7 +369,7 @@ test "SINTERSTORE fires sinterstore notification" {
 
 test "SDIFFSTORE fires sdiffstore notification" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -406,7 +406,7 @@ test "SDIFFSTORE fires sdiffstore notification" {
 
 test "SINTERSTORE fires del notification when result is empty" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();

@@ -55,8 +55,8 @@ pub const TestServer = struct {
 
     pub fn start(allocator: std.mem.Allocator) !TestServer {
         // Clean up persistence files so each test starts with fresh state
-        std.fs.cwd().deleteFile("dump.rdb") catch {};
-        std.fs.cwd().deleteFile("appendonly.aof") catch {};
+        std.Io.Dir.cwd().deleteFile(std.testing.io, "dump.rdb") catch {};
+        std.Io.Dir.cwd().deleteFile(std.testing.io, "appendonly.aof") catch {};
 
         var process = std.process.Child.init(&[_][]const u8{"./zig-out/bin/zoltraak"}, allocator);
         process.stdout_behavior = .Ignore;
@@ -65,7 +65,7 @@ pub const TestServer = struct {
         try process.spawn();
 
         // Wait a bit for server to start
-        std.Thread.sleep(500 * std.time.ns_per_ms);
+        try std.testing.io.sleep(.fromMilliseconds(500), .awake);
 
         return TestServer{
             .process = process,
@@ -77,8 +77,8 @@ pub const TestServer = struct {
         _ = self.process.kill() catch {};
         _ = self.process.wait() catch {};
         // Clean up persistence files after test
-        std.fs.cwd().deleteFile("dump.rdb") catch {};
-        std.fs.cwd().deleteFile("appendonly.aof") catch {};
+        std.Io.Dir.cwd().deleteFile(std.testing.io, "dump.rdb") catch {};
+        std.Io.Dir.cwd().deleteFile(std.testing.io, "appendonly.aof") catch {};
     }
 };
 
@@ -384,7 +384,7 @@ test "GET - returns null for expired key" {
     }
 
     // Wait for expiration
-    std.Thread.sleep(10 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(10), .awake);
 
     // Try to get - should return null
     const response = try client.sendCommand(&[_][]const u8{ "GET", "expkey" });
@@ -619,7 +619,7 @@ test "EXISTS - returns 0 for expired key" {
     }
 
     // Wait for expiration
-    std.Thread.sleep(10 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(10), .awake);
 
     // Check existence - should return 0
     const response = try client.sendCommand(&[_][]const u8{ "EXISTS", "expkey" });
@@ -4557,10 +4557,10 @@ test "AOF - write commands are logged to appendonly.aof file" {
     }
 
     // Give time for AOF to flush
-    std.Thread.sleep(100 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
 
     // Verify appendonly.aof was created and is non-empty
-    const aof_file = std.fs.cwd().openFile("appendonly.aof", .{}) catch |err| {
+    const aof_file = std.Io.Dir.cwd().openFile(std.testing.io, "appendonly.aof", .{}) catch |err| {
         std.debug.print("AOF file not found: {any}\n", .{err});
         return error.AofFileNotFound;
     };
@@ -5491,13 +5491,13 @@ test "CONFIG REWRITE - creates config file" {
     try testing.expectEqualStrings("+OK\r\n", rewrite_response);
 
     // Verify file was created
-    const file = std.fs.cwd().openFile("zoltraak.conf", .{}) catch |err| {
+    const file = std.Io.Dir.cwd().openFile(std.testing.io, "zoltraak.conf", .{}) catch |err| {
         std.debug.print("Failed to open config file: {}\n", .{err});
         return err;
     };
     defer {
         file.close();
-        std.fs.cwd().deleteFile("zoltraak.conf") catch {};
+        std.Io.Dir.cwd().deleteFile(std.testing.io, "zoltraak.conf") catch {};
     }
 
     const content = try file.readToEndAlloc(testing.allocator, 1024 * 1024);

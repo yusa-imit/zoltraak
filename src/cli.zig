@@ -1,8 +1,9 @@
 const std = @import("std");
 const sailor = @import("sailor");
-const net = std.net;
+const net = std.Io.net;
 const tui = sailor.tui;
 const tui_advanced = @import("tui_advanced.zig");
+const stream_io = @import("network/stream_io.zig");
 
 // Output format enum
 const OutputFormat = enum {
@@ -31,8 +32,9 @@ const flags = [_]sailor.arg.FlagDef{
     .{ .name = "advanced", .short = 'a', .type = .bool, .default = "false", .help = "Use advanced TUI with Tree/LineChart/Dialog/Notification widgets (requires --tui)" },
 };
 
-pub fn main() !void {
-    var gpa = std.heap.DebugAllocator(.{}){};
+pub fn main(init: std.process.Init) !void {
+    const io = init.io;
+    var gpa: std.heap.DebugAllocator(.{}) = .init;
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
@@ -41,8 +43,7 @@ pub fn main() !void {
     var parser = ArgParser.init(allocator);
     defer parser.deinit();
 
-    const args = try std.process.argsAlloc(allocator);
-    defer std.process.argsFree(allocator, args);
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
 
     try parser.parse(args[1..]);
 
@@ -57,9 +58,9 @@ pub fn main() !void {
 
     if (use_tui) {
         if (use_advanced) {
-            return runAdvancedTuiMode(allocator, host, port);
+            return runAdvancedTuiMode(allocator, io, host, port);
         } else {
-            return runTuiMode(allocator, host, port);
+            return runTuiMode(allocator, io, host, port);
         }
     }
 
@@ -74,24 +75,25 @@ pub fn main() !void {
     }
 
     // Connect to Zoltraak server
-    const address = try net.Address.parseIp(host, port);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse(host, port);
+    const stream = try address.connect(io, .{ .mode = .stream });
+    defer stream.close(io);
 
     // Replies and prompts are the CLI's product, so they go to stdout (pipeable); only
     // diagnostics use std.log. The buffer is flushed before every blocking read.
     var stdout_buffer: [4096]u8 = undefined;
-    var stdout_writer = std.fs.File.stdout().writer(&stdout_buffer);
+    var stdout_writer = std.Io.File.stdout().writerStreaming(io, &stdout_buffer);
     const out = &stdout_writer.interface;
 
     try out.print("Connected to {s}:{}\n", .{ host, port });
 
-    try run_repl(stream, out, host, port, output_format);
+    try run_repl(io, stream, out, host, port, output_format);
 }
 
 /// Reads commands from stdin until EOF or quit, sending each to `stream` and writing the
 /// formatted reply to `out`. Precondition: `stream` is connected and `out` is stdout-backed.
 fn run_repl(
+    io: std.Io,
     stream: net.Stream,
     out: *std.Io.Writer,
     host: []const u8,
@@ -114,8 +116,9 @@ fn run_repl(
         var line_len: usize = 0;
         while (line_len < input_buffer.len) {
             var ch: [1]u8 = undefined;
-            const n = std.posix.read(std.posix.STDIN_FILENO, &ch) catch |err| switch (err) {
+            const n = std.Io.File.stdin().readStreaming(io, &.{&ch}) catch |err| switch (err) {
                 error.WouldBlock => continue,
+                error.EndOfStream => 0,
                 else => return err,
             };
             if (n == 0) {
@@ -140,15 +143,15 @@ fn run_repl(
 
         // Check for quit command
         if (std.ascii.eqlIgnoreCase(trimmed, "quit") or std.ascii.eqlIgnoreCase(trimmed, "exit")) {
-            try sendCommand(stream, "QUIT");
+            try sendCommand(io, stream, "QUIT");
             break;
         }
 
         // Send command to server
-        try sendCommand(stream, trimmed);
+        try sendCommand(io, stream, trimmed);
 
         // Read response
-        const response_len = try stream.read(&read_buffer);
+        const response_len = try stream_io.read_some(io, stream, &read_buffer);
         if (response_len == 0) {
             std.log.warn("connection closed by server", .{});
             break;
@@ -163,7 +166,7 @@ fn run_repl(
     try out.flush();
 }
 
-fn sendCommand(stream: net.Stream, cmd: []const u8) !void {
+fn sendCommand(io: std.Io, stream: net.Stream, cmd: []const u8) !void {
     // Parse command into parts
     var parts = std.ArrayList([]const u8).empty;
     defer parts.deinit(std.heap.page_allocator);
@@ -177,8 +180,7 @@ fn sendCommand(stream: net.Stream, cmd: []const u8) !void {
 
     // Build RESP array
     var buffer: [4096]u8 = undefined;
-    var fbs = std.io.fixedBufferStream(&buffer);
-    const writer = fbs.writer();
+    var writer: std.Io.Writer = .fixed(&buffer);
 
     // Write array header
     try writer.print("*{d}\r\n", .{parts.items.len});
@@ -189,7 +191,7 @@ fn sendCommand(stream: net.Stream, cmd: []const u8) !void {
     }
 
     // Send to server
-    try stream.writeAll(fbs.getWritten());
+    try stream_io.write_all(io, stream, writer.buffered());
 }
 
 fn displayResponse(w: *std.Io.Writer, data: []const u8, format: OutputFormat) !void {
@@ -251,7 +253,7 @@ fn parseRespValue(data: []const u8, start: usize) !ParseResult {
     switch (type_byte) {
         '+' => {
             // Simple string
-            const line_end = std.mem.indexOfPos(u8, data, pos, "\r\n") orelse return error.InvalidFormat;
+            const line_end = std.mem.findPos(u8, data, pos, "\r\n") orelse return error.InvalidFormat;
             const value = data[pos..line_end];
             return .{
                 .value = .{ .simple_string = value },
@@ -260,7 +262,7 @@ fn parseRespValue(data: []const u8, start: usize) !ParseResult {
         },
         '-' => {
             // Error
-            const line_end = std.mem.indexOfPos(u8, data, pos, "\r\n") orelse return error.InvalidFormat;
+            const line_end = std.mem.findPos(u8, data, pos, "\r\n") orelse return error.InvalidFormat;
             const value = data[pos..line_end];
             return .{
                 .value = .{ .error_msg = value },
@@ -269,7 +271,7 @@ fn parseRespValue(data: []const u8, start: usize) !ParseResult {
         },
         ':' => {
             // Integer
-            const line_end = std.mem.indexOfPos(u8, data, pos, "\r\n") orelse return error.InvalidFormat;
+            const line_end = std.mem.findPos(u8, data, pos, "\r\n") orelse return error.InvalidFormat;
             const num_str = data[pos..line_end];
             const num = try std.fmt.parseInt(i64, num_str, 10);
             return .{
@@ -279,7 +281,7 @@ fn parseRespValue(data: []const u8, start: usize) !ParseResult {
         },
         '$' => {
             // Bulk string
-            const line_end = std.mem.indexOfPos(u8, data, pos, "\r\n") orelse return error.InvalidFormat;
+            const line_end = std.mem.findPos(u8, data, pos, "\r\n") orelse return error.InvalidFormat;
             const len_str = data[pos..line_end];
             const len = try std.fmt.parseInt(i64, len_str, 10);
 
@@ -303,7 +305,7 @@ fn parseRespValue(data: []const u8, start: usize) !ParseResult {
         },
         '*' => {
             // Array
-            const line_end = std.mem.indexOfPos(u8, data, pos, "\r\n") orelse return error.InvalidFormat;
+            const line_end = std.mem.findPos(u8, data, pos, "\r\n") orelse return error.InvalidFormat;
             const count_str = data[pos..line_end];
             const count = try std.fmt.parseInt(i64, count_str, 10);
 
@@ -463,11 +465,11 @@ fn printRespValueJson(w: *std.Io.Writer, value: RespValue) std.Io.Writer.Error!v
 }
 
 // TUI mode implementation
-fn runTuiMode(allocator: std.mem.Allocator, host: []const u8, port: u16) !void {
+fn runTuiMode(allocator: std.mem.Allocator, io: std.Io, host: []const u8, port: u16) !void {
     // Connect to server
-    const address = try net.Address.parseIp(host, port);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse(host, port);
+    const stream = try address.connect(io, .{ .mode = .stream });
+    defer stream.close(io);
 
     // Initialize Terminal
     var terminal = try tui.Terminal.init(allocator);
@@ -482,7 +484,7 @@ fn runTuiMode(allocator: std.mem.Allocator, host: []const u8, port: u16) !void {
         keys_list.deinit(allocator);
     }
 
-    try fetchKeys(allocator, stream, &keys_list);
+    try fetchKeys(allocator, io, stream, &keys_list);
 
     // Main state
     var selected_index: usize = 0;
@@ -490,12 +492,12 @@ fn runTuiMode(allocator: std.mem.Allocator, host: []const u8, port: u16) !void {
     var status_msg_buf: [256]u8 = undefined;
 
     // Enter raw mode
-    const stdout_file = std.fs.File{ .handle = std.posix.STDOUT_FILENO };
-    try stdout_file.writeAll("\x1b[?1049h"); // Alt screen
-    try stdout_file.writeAll("\x1b[?25l"); // Hide cursor
+    const stdout_file = std.Io.File.stdout();
+    try stdout_file.writeStreamingAll(io, "\x1b[?1049h"); // Alt screen
+    try stdout_file.writeStreamingAll(io, "\x1b[?25l"); // Hide cursor
     defer {
-        stdout_file.writeAll("\x1b[?25h") catch {}; // Show cursor
-        stdout_file.writeAll("\x1b[?1049l") catch {}; // Normal screen
+        stdout_file.writeStreamingAll(io, "\x1b[?25h") catch {}; // Show cursor
+        stdout_file.writeStreamingAll(io, "\x1b[?1049l") catch {}; // Normal screen
     }
 
     while (running) {
@@ -523,17 +525,17 @@ fn runTuiMode(allocator: std.mem.Allocator, host: []const u8, port: u16) !void {
         // Render key details
         if (keys_list.items.len > 0 and selected_index < keys_list.items.len) {
             const selected_key = keys_list.items[selected_index];
-            try renderKeyDetails(allocator, &frame, details_area, stream, selected_key);
+            try renderKeyDetails(allocator, io, &frame, details_area, stream, selected_key);
         }
 
         // Render status bar
         frame.setString(0, area.height - 1, status_msg, .{ .fg = tui.Color.black, .bg = tui.Color.white });
 
         // Flush to screen
-        try flushBuffer(&terminal.current, stdout_file);
+        try flushBuffer(io, &terminal.current, stdout_file);
 
         // Handle input (blocking read for simplicity)
-        const key = try readKey();
+        const key = try readKey(io);
         switch (key) {
             'q' => running = false,
             'r' => {
@@ -542,7 +544,7 @@ fn runTuiMode(allocator: std.mem.Allocator, host: []const u8, port: u16) !void {
                     allocator.free(k);
                 }
                 keys_list.clearRetainingCapacity();
-                try fetchKeys(allocator, stream, &keys_list);
+                try fetchKeys(allocator, io, stream, &keys_list);
                 selected_index = 0;
             },
             'j' => {
@@ -610,7 +612,7 @@ fn renderKeyList(frame: *tui.Frame, area: tui.Rect, keys: []const []const u8, se
     }
 }
 
-fn renderKeyDetails(allocator: std.mem.Allocator, frame: *tui.Frame, area: tui.Rect, stream: net.Stream, key: []const u8) !void {
+fn renderKeyDetails(allocator: std.mem.Allocator, io: std.Io, frame: *tui.Frame, area: tui.Rect, stream: net.Stream, key: []const u8) !void {
     // Draw border
     const border_style = tui.Style{ .fg = tui.Color.cyan };
     frame.setString(0, 0, "┌", border_style);
@@ -633,21 +635,21 @@ fn renderKeyDetails(allocator: std.mem.Allocator, frame: *tui.Frame, area: tui.R
     y += 1;
 
     // Type
-    const key_type = try fetchKeyType(allocator, stream, key);
+    const key_type = try fetchKeyType(allocator, io, stream, key);
     defer allocator.free(key_type);
     frame.setString(1, y, "Type: ", .{ .fg = tui.Color.green, .bold = true });
     frame.setString(7, y, key_type, .{ .fg = tui.Color.white });
     y += 1;
 
     // TTL
-    const ttl = try fetchKeyTtl(allocator, stream, key);
+    const ttl = try fetchKeyTtl(allocator, io, stream, key);
     defer allocator.free(ttl);
     frame.setString(1, y, "TTL: ", .{ .fg = tui.Color.green, .bold = true });
     frame.setString(6, y, ttl, .{ .fg = tui.Color.white });
     y += 1;
 
     // Value
-    const value = try fetchKeyValue(allocator, stream, key, key_type);
+    const value = try fetchKeyValue(allocator, io, stream, key, key_type);
     defer allocator.free(value);
     frame.setString(1, y, "Value: ", .{ .fg = tui.Color.green, .bold = true });
     y += 1;
@@ -675,10 +677,9 @@ fn renderKeyDetails(allocator: std.mem.Allocator, frame: *tui.Frame, area: tui.R
     }
 }
 
-fn flushBuffer(buffer: *const tui.Buffer, writer: std.fs.File) !void {
+fn flushBuffer(io: std.Io, buffer: *const tui.Buffer, file: std.Io.File) !void {
     var buf: [8192]u8 = undefined;
-    var stream = std.io.fixedBufferStream(&buf);
-    const w = stream.writer();
+    var w: std.Io.Writer = .fixed(&buf);
 
     // Move cursor to top-left
     try w.writeAll("\x1b[H");
@@ -691,11 +692,11 @@ fn flushBuffer(buffer: *const tui.Buffer, writer: std.fs.File) !void {
             if (buffer.getConst(x, y)) |cell| {
                 // Apply style
                 if (cell.style.fg) |fg| {
-                    const fg_code = @intFromEnum(fg);
+                    const fg_code = @backingInt(fg);
                     try w.print("\x1b[38;5;{}m", .{fg_code});
                 }
                 if (cell.style.bg) |bg| {
-                    const bg_code = @intFromEnum(bg);
+                    const bg_code = @backingInt(bg);
                     try w.print("\x1b[48;5;{}m", .{bg_code});
                 }
                 if (cell.style.bold) try w.writeAll("\x1b[1m");
@@ -714,23 +715,26 @@ fn flushBuffer(buffer: *const tui.Buffer, writer: std.fs.File) !void {
         }
     }
 
-    try writer.writeAll(stream.getWritten());
+    try file.writeStreamingAll(io, w.buffered());
 }
 
-fn readKey() !u8 {
+fn readKey(io: std.Io) !u8 {
     var ch: [1]u8 = undefined;
-    const n = try std.posix.read(std.posix.STDIN_FILENO, &ch);
-    if (n == 0) return 'q'; // EOF
+    const n = std.Io.File.stdin().readStreaming(io, &.{&ch}) catch |err| switch (err) {
+        error.EndOfStream => return 'q', // EOF
+        else => return err,
+    };
+    if (n == 0) return 'q';
     return ch[0];
 }
 
-fn fetchKeys(allocator: std.mem.Allocator, stream: net.Stream, keys_list: *std.ArrayList([]const u8)) !void {
+fn fetchKeys(allocator: std.mem.Allocator, io: std.Io, stream: net.Stream, keys_list: *std.ArrayList([]const u8)) !void {
     // Send KEYS * command
-    try sendCommand(stream, "KEYS *");
+    try sendCommand(io, stream, "KEYS *");
 
     // Read response
     var read_buffer: [65536]u8 = undefined;
-    const response_len = try stream.read(&read_buffer);
+    const response_len = try stream_io.read_some(io, stream, &read_buffer);
     if (response_len == 0) return error.ConnectionClosed;
 
     // Parse response
@@ -754,13 +758,13 @@ fn fetchKeys(allocator: std.mem.Allocator, stream: net.Stream, keys_list: *std.A
     }
 }
 
-fn fetchKeyType(allocator: std.mem.Allocator, stream: net.Stream, key: []const u8) ![]const u8 {
+fn fetchKeyType(allocator: std.mem.Allocator, io: std.Io, stream: net.Stream, key: []const u8) ![]const u8 {
     var cmd_buf: [512]u8 = undefined;
     const cmd = try std.fmt.bufPrint(&cmd_buf, "TYPE {s}", .{key});
-    try sendCommand(stream, cmd);
+    try sendCommand(io, stream, cmd);
 
     var read_buffer: [1024]u8 = undefined;
-    const response_len = try stream.read(&read_buffer);
+    const response_len = try stream_io.read_some(io, stream, &read_buffer);
     if (response_len == 0) return error.ConnectionClosed;
 
     const result = try parseRespValue(read_buffer[0..response_len], 0);
@@ -772,13 +776,13 @@ fn fetchKeyType(allocator: std.mem.Allocator, stream: net.Stream, key: []const u
     };
 }
 
-fn fetchKeyTtl(allocator: std.mem.Allocator, stream: net.Stream, key: []const u8) ![]const u8 {
+fn fetchKeyTtl(allocator: std.mem.Allocator, io: std.Io, stream: net.Stream, key: []const u8) ![]const u8 {
     var cmd_buf: [512]u8 = undefined;
     const cmd = try std.fmt.bufPrint(&cmd_buf, "TTL {s}", .{key});
-    try sendCommand(stream, cmd);
+    try sendCommand(io, stream, cmd);
 
     var read_buffer: [1024]u8 = undefined;
-    const response_len = try stream.read(&read_buffer);
+    const response_len = try stream_io.read_some(io, stream, &read_buffer);
     if (response_len == 0) return error.ConnectionClosed;
 
     const result = try parseRespValue(read_buffer[0..response_len], 0);
@@ -799,7 +803,7 @@ fn fetchKeyTtl(allocator: std.mem.Allocator, stream: net.Stream, key: []const u8
     };
 }
 
-fn fetchKeyValue(allocator: std.mem.Allocator, stream: net.Stream, key: []const u8, key_type: []const u8) ![]const u8 {
+fn fetchKeyValue(allocator: std.mem.Allocator, io: std.Io, stream: net.Stream, key: []const u8, key_type: []const u8) ![]const u8 {
     var cmd_buf: [512]u8 = undefined;
     const cmd = if (std.mem.eql(u8, key_type, "string"))
         try std.fmt.bufPrint(&cmd_buf, "GET {s}", .{key})
@@ -814,10 +818,10 @@ fn fetchKeyValue(allocator: std.mem.Allocator, stream: net.Stream, key: []const 
     else
         try std.fmt.bufPrint(&cmd_buf, "GET {s}", .{key});
 
-    try sendCommand(stream, cmd);
+    try sendCommand(io, stream, cmd);
 
     var read_buffer: [65536]u8 = undefined;
-    const response_len = try stream.read(&read_buffer);
+    const response_len = try stream_io.read_some(io, stream, &read_buffer);
     if (response_len == 0) return error.ConnectionClosed;
 
     const result = try parseRespValue(read_buffer[0..response_len], 0);
@@ -856,18 +860,18 @@ fn fetchKeyValue(allocator: std.mem.Allocator, stream: net.Stream, key: []const 
     };
 }
 // Advanced TUI mode with sailor v0.5.0 widgets
-fn runAdvancedTuiMode(allocator: std.mem.Allocator, host: []const u8, port: u16) !void {
+fn runAdvancedTuiMode(allocator: std.mem.Allocator, io: std.Io, host: []const u8, port: u16) !void {
     // Connect to server
-    const address = try net.Address.parseIp(host, port);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse(host, port);
+    const stream = try address.connect(io, .{ .mode = .stream });
+    defer stream.close(io);
 
     // Initialize Terminal
     var terminal = try tui.Terminal.init(allocator);
     defer terminal.deinit();
 
     // Initialize Dashboard
-    var dashboard = try tui_advanced.Dashboard.init(allocator, &terminal, stream);
+    var dashboard = try tui_advanced.Dashboard.init(allocator, io, &terminal, stream);
     defer dashboard.deinit();
 
     // Refresh data
@@ -875,12 +879,12 @@ fn runAdvancedTuiMode(allocator: std.mem.Allocator, host: []const u8, port: u16)
     try dashboard.refreshMemoryStats();
 
     // Enter raw mode
-    const stdout_file = std.fs.File{ .handle = std.posix.STDOUT_FILENO };
-    try stdout_file.writeAll("\x1b[?1049h"); // Alt screen
-    try stdout_file.writeAll("\x1b[?25l"); // Hide cursor
+    const stdout_file = std.Io.File.stdout();
+    try stdout_file.writeStreamingAll(io, "\x1b[?1049h"); // Alt screen
+    try stdout_file.writeStreamingAll(io, "\x1b[?25l"); // Hide cursor
     defer {
-        stdout_file.writeAll("\x1b[?25h") catch {}; // Show cursor
-        stdout_file.writeAll("\x1b[?1049l") catch {}; // Normal screen
+        stdout_file.writeStreamingAll(io, "\x1b[?25h") catch {}; // Show cursor
+        stdout_file.writeStreamingAll(io, "\x1b[?1049l") catch {}; // Normal screen
     }
 
     var running = true;
@@ -942,10 +946,10 @@ fn runAdvancedTuiMode(allocator: std.mem.Allocator, host: []const u8, port: u16)
         }
 
         // Flush to screen
-        try flushBuffer(&terminal.current, stdout_file);
+        try flushBuffer(io, &terminal.current, stdout_file);
 
         // Handle input
-        const key = try readKey();
+        const key = try readKey(io);
         switch (key) {
             'q' => {
                 if (dashboard.show_delete_dialog) {
@@ -990,7 +994,7 @@ fn runAdvancedTuiMode(allocator: std.mem.Allocator, host: []const u8, port: u16)
         }
 
         // Small delay for notification timer
-        std.Thread.sleep(100 * std.time.ns_per_ms);
+        try io.sleep(.fromMilliseconds(100), .awake);
     }
 }
 

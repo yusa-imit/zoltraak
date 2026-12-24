@@ -9,7 +9,7 @@ const scripting_cmds = @import("../src/commands/scripting.zig");
 
 test "SCRIPT KILL sets and clears kill flag" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var script_store = ScriptStore.init(allocator);
     defer script_store.deinit();

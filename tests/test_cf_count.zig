@@ -8,7 +8,7 @@ const Storage = storage_mod.Storage;
 
 test "CF.COUNT: returns 0 for non-existent key" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -26,7 +26,7 @@ test "CF.COUNT: returns 0 for non-existent key" {
 
 test "CF.COUNT: returns 0 for non-existent item in existing filter" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "my_cf";
@@ -54,7 +54,7 @@ test "CF.COUNT: returns 0 for non-existent item in existing filter" {
 
 test "CF.COUNT: returns 1 after single add" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "my_cf";
@@ -89,7 +89,7 @@ test "CF.COUNT: returns 1 after single add" {
 
 test "CF.COUNT: returns 2 after adding same item twice" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "my_cf";
@@ -126,7 +126,7 @@ test "CF.COUNT: returns 2 after adding same item twice" {
 
 test "CF.COUNT: returns 3 after adding same item three times" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "my_cf";
@@ -164,7 +164,7 @@ test "CF.COUNT: returns 3 after adding same item three times" {
 
 test "CF.COUNT: count decreases after delete" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "my_cf";
@@ -213,7 +213,7 @@ test "CF.COUNT: count decreases after delete" {
 
 test "CF.COUNT: different items have independent counts" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "my_cf";
@@ -265,7 +265,7 @@ test "CF.COUNT: different items have independent counts" {
 
 test "CF.COUNT: WRONGTYPE error for non-cuckoo key" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "string_key";
@@ -291,7 +291,7 @@ test "CF.COUNT: WRONGTYPE error for non-cuckoo key" {
 
 test "CF.COUNT: arity error with wrong number of arguments" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Test with 1 argument
@@ -319,7 +319,7 @@ test "CF.COUNT: arity error with wrong number of arguments" {
 
 test "CF.COUNT: works with CF.INSERT" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "my_cf";

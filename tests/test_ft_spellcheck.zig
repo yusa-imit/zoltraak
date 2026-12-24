@@ -11,13 +11,13 @@ const ClientRegistry = @import("../src/commands/client.zig").ClientRegistry;
 test "FT.SPELLCHECK: basic command returns empty array (stub)" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -26,7 +26,7 @@ test "FT.SPELLCHECK: basic command returns empty array (stub)" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index
@@ -58,13 +58,13 @@ test "FT.SPELLCHECK: basic command returns empty array (stub)" {
 test "FT.SPELLCHECK: DISTANCE parameter validation (valid range 1-4)" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -73,7 +73,7 @@ test "FT.SPELLCHECK: DISTANCE parameter validation (valid range 1-4)" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index
@@ -106,13 +106,13 @@ test "FT.SPELLCHECK: DISTANCE parameter validation (valid range 1-4)" {
 test "FT.SPELLCHECK: DISTANCE out of range (0) returns error" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -121,7 +121,7 @@ test "FT.SPELLCHECK: DISTANCE out of range (0) returns error" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index
@@ -154,13 +154,13 @@ test "FT.SPELLCHECK: DISTANCE out of range (0) returns error" {
 test "FT.SPELLCHECK: DISTANCE out of range (5) returns error" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -169,7 +169,7 @@ test "FT.SPELLCHECK: DISTANCE out of range (5) returns error" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index
@@ -202,13 +202,13 @@ test "FT.SPELLCHECK: DISTANCE out of range (5) returns error" {
 test "FT.SPELLCHECK: DISTANCE non-numeric returns error" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -217,7 +217,7 @@ test "FT.SPELLCHECK: DISTANCE non-numeric returns error" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index
@@ -250,13 +250,13 @@ test "FT.SPELLCHECK: DISTANCE non-numeric returns error" {
 test "FT.SPELLCHECK: TERMS INCLUDE syntax accepted" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -265,7 +265,7 @@ test "FT.SPELLCHECK: TERMS INCLUDE syntax accepted" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index
@@ -297,13 +297,13 @@ test "FT.SPELLCHECK: TERMS INCLUDE syntax accepted" {
 test "FT.SPELLCHECK: TERMS EXCLUDE syntax accepted" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -312,7 +312,7 @@ test "FT.SPELLCHECK: TERMS EXCLUDE syntax accepted" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index
@@ -344,13 +344,13 @@ test "FT.SPELLCHECK: TERMS EXCLUDE syntax accepted" {
 test "FT.SPELLCHECK: TERMS with multiple terms after dictionary name" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -359,7 +359,7 @@ test "FT.SPELLCHECK: TERMS with multiple terms after dictionary name" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index
@@ -391,13 +391,13 @@ test "FT.SPELLCHECK: TERMS with multiple terms after dictionary name" {
 test "FT.SPELLCHECK: DIALECT parameter validation (valid 1-3)" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -406,7 +406,7 @@ test "FT.SPELLCHECK: DIALECT parameter validation (valid 1-3)" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index
@@ -438,13 +438,13 @@ test "FT.SPELLCHECK: DIALECT parameter validation (valid 1-3)" {
 test "FT.SPELLCHECK: DIALECT non-numeric returns error" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -453,7 +453,7 @@ test "FT.SPELLCHECK: DIALECT non-numeric returns error" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index
@@ -486,13 +486,13 @@ test "FT.SPELLCHECK: DIALECT non-numeric returns error" {
 test "FT.SPELLCHECK: combined options (DISTANCE, TERMS, DIALECT)" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -501,7 +501,7 @@ test "FT.SPELLCHECK: combined options (DISTANCE, TERMS, DIALECT)" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index
@@ -533,13 +533,13 @@ test "FT.SPELLCHECK: combined options (DISTANCE, TERMS, DIALECT)" {
 test "FT.SPELLCHECK: error - nonexistent index" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -548,7 +548,7 @@ test "FT.SPELLCHECK: error - nonexistent index" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Spell check without creating index
@@ -570,13 +570,13 @@ test "FT.SPELLCHECK: error - nonexistent index" {
 test "FT.SPELLCHECK: error - wrong number of arguments (missing query)" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -585,7 +585,7 @@ test "FT.SPELLCHECK: error - wrong number of arguments (missing query)" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index
@@ -618,13 +618,13 @@ test "FT.SPELLCHECK: error - wrong number of arguments (missing query)" {
 test "FT.SPELLCHECK: error - TERMS without dictionary name" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -633,7 +633,7 @@ test "FT.SPELLCHECK: error - TERMS without dictionary name" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index
@@ -666,13 +666,13 @@ test "FT.SPELLCHECK: error - TERMS without dictionary name" {
 test "FT.SPELLCHECK: error - TERMS INCLUDE without dictionary name" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -681,7 +681,7 @@ test "FT.SPELLCHECK: error - TERMS INCLUDE without dictionary name" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index
@@ -714,13 +714,13 @@ test "FT.SPELLCHECK: error - TERMS INCLUDE without dictionary name" {
 test "FT.SPELLCHECK: error - invalid keyword" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -729,7 +729,7 @@ test "FT.SPELLCHECK: error - invalid keyword" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index

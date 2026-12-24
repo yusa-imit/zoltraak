@@ -1,5 +1,6 @@
 const std = @import("std");
 const memory = @import("../storage/memory.zig");
+const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 const Storage = memory.Storage;
 const RespWriter = @import("../protocol/writer.zig").RespWriter;
 const notifications_mod = @import("../storage/notifications.zig");
@@ -302,12 +303,12 @@ pub fn cmdBitpos(
 
 test "SETBIT command" {
     const testing = std.testing;
-    var storage = Storage.init(testing.allocator);
+    var storage = Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var buf = std.ArrayList(u8).empty;
     defer buf.deinit(testing.allocator);
-    const writer = buf.writer(testing.allocator);
+    const writer = ListWriter.init(&buf, testing.allocator);
 
     // SETBIT mykey 7 1
     try cmdSetbit(&storage, &[_][]const u8{ "SETBIT", "mykey", "7", "1" }, writer, testing.allocator);
@@ -321,12 +322,12 @@ test "SETBIT command" {
 
 test "GETBIT command" {
     const testing = std.testing;
-    var storage = Storage.init(testing.allocator);
+    var storage = Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var buf = std.ArrayList(u8).empty;
     defer buf.deinit(testing.allocator);
-    const writer = buf.writer(testing.allocator);
+    const writer = ListWriter.init(&buf, testing.allocator);
 
     // Set a bit first
     _ = try storage.setbit("mykey", 7, 1);
@@ -343,12 +344,12 @@ test "GETBIT command" {
 
 test "BITCOUNT command" {
     const testing = std.testing;
-    var storage = Storage.init(testing.allocator);
+    var storage = Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var buf = std.ArrayList(u8).empty;
     defer buf.deinit(testing.allocator);
-    const writer = buf.writer(testing.allocator);
+    const writer = ListWriter.init(&buf, testing.allocator);
 
     // Set some bits
     _ = try storage.setbit("mykey", 0, 1);
@@ -362,12 +363,12 @@ test "BITCOUNT command" {
 
 test "BITOP command" {
     const testing = std.testing;
-    var storage = Storage.init(testing.allocator);
+    var storage = Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var buf = std.ArrayList(u8).empty;
     defer buf.deinit(testing.allocator);
-    const writer = buf.writer(testing.allocator);
+    const writer = ListWriter.init(&buf, testing.allocator);
 
     // Set up test data
     try storage.set("key1", "foo", null);
@@ -380,12 +381,12 @@ test "BITOP command" {
 
 test "BITPOS command - find first 1" {
     const testing = std.testing;
-    var storage = Storage.init(testing.allocator);
+    var storage = Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var buf = std.ArrayList(u8).empty;
     defer buf.deinit(testing.allocator);
-    const writer = buf.writer(testing.allocator);
+    const writer = ListWriter.init(&buf, testing.allocator);
 
     // Set bits: byte 0 = 0b00000000, byte 1 = 0b10000000 (bit 8 is set)
     _ = try storage.setbit("mykey", 8, 1);
@@ -397,12 +398,12 @@ test "BITPOS command - find first 1" {
 
 test "BITPOS command - find first 0" {
     const testing = std.testing;
-    var storage = Storage.init(testing.allocator);
+    var storage = Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var buf = std.ArrayList(u8).empty;
     defer buf.deinit(testing.allocator);
-    const writer = buf.writer(testing.allocator);
+    const writer = ListWriter.init(&buf, testing.allocator);
 
     // Set all bits in byte 0
     for (0..8) |i| {
@@ -416,12 +417,12 @@ test "BITPOS command - find first 0" {
 
 test "BITPOS command - with range" {
     const testing = std.testing;
-    var storage = Storage.init(testing.allocator);
+    var storage = Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var buf = std.ArrayList(u8).empty;
     defer buf.deinit(testing.allocator);
-    const writer = buf.writer(testing.allocator);
+    const writer = ListWriter.init(&buf, testing.allocator);
 
     // Set bit 16 (byte 2, bit 0)
     _ = try storage.setbit("mykey", 16, 1);
@@ -438,12 +439,12 @@ test "BITPOS command - with range" {
 
 test "BITPOS command - non-existent key" {
     const testing = std.testing;
-    var storage = Storage.init(testing.allocator);
+    var storage = Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var buf = std.ArrayList(u8).empty;
     defer buf.deinit(testing.allocator);
-    const writer = buf.writer(testing.allocator);
+    const writer = ListWriter.init(&buf, testing.allocator);
 
     // BITPOS nonexistent 1 - should return -1
     try cmdBitpos(&storage, &[_][]const u8{ "BITPOS", "nonexistent", "1" }, writer, testing.allocator);
@@ -457,12 +458,12 @@ test "BITPOS command - non-existent key" {
 
 test "BITPOS command - BIT mode with positive indices" {
     const testing = std.testing;
-    var storage = Storage.init(testing.allocator);
+    var storage = Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var buf = std.ArrayList(u8).empty;
     defer buf.deinit(testing.allocator);
-    const writer = buf.writer(testing.allocator);
+    const writer = ListWriter.init(&buf, testing.allocator);
 
     // Set bit 10: byte 1, bit 2 (within 0b00100000)
     _ = try storage.setbit("mykey", 10, 1);
@@ -484,12 +485,12 @@ test "BITPOS command - BIT mode with positive indices" {
 
 test "BITPOS command - BIT mode with negative indices" {
     const testing = std.testing;
-    var storage = Storage.init(testing.allocator);
+    var storage = Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var buf = std.ArrayList(u8).empty;
     defer buf.deinit(testing.allocator);
-    const writer = buf.writer(testing.allocator);
+    const writer = ListWriter.init(&buf, testing.allocator);
 
     // Set bits to create pattern: 3 bytes = 24 bits
     // Byte 0: 0xFF (all 1s), Byte 1: 0x00, Byte 2: 0x80 (bit 16 set)
@@ -510,12 +511,12 @@ test "BITPOS command - BIT mode with negative indices" {
 
 test "BITPOS command - BIT vs BYTE mode comparison" {
     const testing = std.testing;
-    var storage = Storage.init(testing.allocator);
+    var storage = Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var buf = std.ArrayList(u8).empty;
     defer buf.deinit(testing.allocator);
-    const writer = buf.writer(testing.allocator);
+    const writer = ListWriter.init(&buf, testing.allocator);
 
     // Set bit 20: byte 2, bit 4
     _ = try storage.setbit("mykey", 20, 1);
@@ -542,12 +543,12 @@ test "BITPOS command - BIT vs BYTE mode comparison" {
 
 test "BITPOS command - invalid BYTE|BIT modifier" {
     const testing = std.testing;
-    var storage = Storage.init(testing.allocator);
+    var storage = Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var buf = std.ArrayList(u8).empty;
     defer buf.deinit(testing.allocator);
-    const writer = buf.writer(testing.allocator);
+    const writer = ListWriter.init(&buf, testing.allocator);
 
     // Invalid modifier should return error
     try cmdBitpos(&storage, &[_][]const u8{ "BITPOS", "mykey", "1", "0", "10", "INVALID" }, writer, testing.allocator);

@@ -14,7 +14,7 @@ const ClientRegistry = @import("../src/commands/client.zig").ClientRegistry;
 test "Lua libraries: cjson is available via require" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var script_store = try ScriptStore.init(allocator);
@@ -26,7 +26,7 @@ test "Lua libraries: cjson is available via require" {
     var tx_state = try TxState.init(allocator);
     defer tx_state.deinit();
 
-    var client_registry = try ClientRegistry.init(allocator);
+    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Script that uses cjson
@@ -46,7 +46,7 @@ test "Lua libraries: cjson is available via require" {
 test "Lua libraries: cmsgpack is available via require" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var script_store = try ScriptStore.init(allocator);
@@ -58,7 +58,7 @@ test "Lua libraries: cmsgpack is available via require" {
     var tx_state = try TxState.init(allocator);
     defer tx_state.deinit();
 
-    var client_registry = try ClientRegistry.init(allocator);
+    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const script =
@@ -76,7 +76,7 @@ test "Lua libraries: cmsgpack is available via require" {
 test "Lua libraries: struct is available via require" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var script_store = try ScriptStore.init(allocator);
@@ -88,7 +88,7 @@ test "Lua libraries: struct is available via require" {
     var tx_state = try TxState.init(allocator);
     defer tx_state.deinit();
 
-    var client_registry = try ClientRegistry.init(allocator);
+    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const script =
@@ -106,7 +106,7 @@ test "Lua libraries: struct is available via require" {
 test "Lua libraries: bit is available via require (built into LuaJIT)" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var script_store = try ScriptStore.init(allocator);
@@ -118,7 +118,7 @@ test "Lua libraries: bit is available via require (built into LuaJIT)" {
     var tx_state = try TxState.init(allocator);
     defer tx_state.deinit();
 
-    var client_registry = try ClientRegistry.init(allocator);
+    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const script =
@@ -137,7 +137,7 @@ test "Lua libraries: bit is available via require (built into LuaJIT)" {
 test "Lua libraries: cjson.encode works" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var script_store = try ScriptStore.init(allocator);
@@ -149,7 +149,7 @@ test "Lua libraries: cjson.encode works" {
     var tx_state = try TxState.init(allocator);
     defer tx_state.deinit();
 
-    var client_registry = try ClientRegistry.init(allocator);
+    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const script =
@@ -168,7 +168,7 @@ test "Lua libraries: cjson.encode works" {
 test "Lua libraries: cjson.decode works" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var script_store = try ScriptStore.init(allocator);
@@ -180,7 +180,7 @@ test "Lua libraries: cjson.decode works" {
     var tx_state = try TxState.init(allocator);
     defer tx_state.deinit();
 
-    var client_registry = try ClientRegistry.init(allocator);
+    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const script =
@@ -199,7 +199,7 @@ test "Lua libraries: cjson.decode works" {
 test "Lua libraries: cmsgpack.pack works" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var script_store = try ScriptStore.init(allocator);
@@ -211,7 +211,7 @@ test "Lua libraries: cmsgpack.pack works" {
     var tx_state = try TxState.init(allocator);
     defer tx_state.deinit();
 
-    var client_registry = try ClientRegistry.init(allocator);
+    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const script =
@@ -231,7 +231,7 @@ test "Lua libraries: cmsgpack.pack works" {
 test "Lua libraries: cmsgpack.pack/unpack round-trips a table through EVAL" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var script_store = try ScriptStore.init(allocator);
@@ -243,7 +243,7 @@ test "Lua libraries: cmsgpack.pack/unpack round-trips a table through EVAL" {
     var tx_state = try TxState.init(allocator);
     defer tx_state.deinit();
 
-    var client_registry = try ClientRegistry.init(allocator);
+    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const script =
@@ -263,7 +263,7 @@ test "Lua libraries: cmsgpack.pack/unpack round-trips a table through EVAL" {
 test "Lua libraries: struct.pack works" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var script_store = try ScriptStore.init(allocator);
@@ -275,7 +275,7 @@ test "Lua libraries: struct.pack works" {
     var tx_state = try TxState.init(allocator);
     defer tx_state.deinit();
 
-    var client_registry = try ClientRegistry.init(allocator);
+    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const script =
@@ -295,7 +295,7 @@ test "Lua libraries: struct.pack works" {
 test "Lua libraries: disallowed library is blocked" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var script_store = try ScriptStore.init(allocator);
@@ -307,7 +307,7 @@ test "Lua libraries: disallowed library is blocked" {
     var tx_state = try TxState.init(allocator);
     defer tx_state.deinit();
 
-    var client_registry = try ClientRegistry.init(allocator);
+    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const script =
@@ -327,7 +327,7 @@ test "Lua libraries: disallowed library is blocked" {
 test "Lua libraries: math, string, table libraries are allowed" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var script_store = try ScriptStore.init(allocator);
@@ -339,7 +339,7 @@ test "Lua libraries: math, string, table libraries are allowed" {
     var tx_state = try TxState.init(allocator);
     defer tx_state.deinit();
 
-    var client_registry = try ClientRegistry.init(allocator);
+    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const script =

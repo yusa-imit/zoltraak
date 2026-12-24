@@ -18,11 +18,12 @@ pub const DefragContext = struct {
 /// Scans the storage HashMap and reallocates fragmented values to compact memory.
 pub const DefragTask = struct {
     allocator: Allocator,
+    io: std.Io,
     thread: ?std.Thread = null,
     running: std.atomic.Value(bool),
-    mutex: std.Thread.Mutex,
+    mutex: std.Io.Mutex,
     /// Condition variable for signaling defrag work
-    cond: std.Thread.Condition,
+    cond: std.Io.Condition,
     /// Number of keys scanned in current cycle
     keys_scanned: usize,
     /// Number of keys defragmented (reallocated)
@@ -32,12 +33,13 @@ pub const DefragTask = struct {
     /// Defragmentation context for tracking scan progress
     context: DefragContext,
 
-    pub fn init(allocator: Allocator) !DefragTask {
+    pub fn init(allocator: Allocator, io: std.Io) !DefragTask {
         return DefragTask{
             .allocator = allocator,
+            .io = io,
             .running = std.atomic.Value(bool).init(false),
-            .mutex = std.Thread.Mutex{},
-            .cond = std.Thread.Condition{},
+            .mutex = .init,
+            .cond = .init,
             .keys_scanned = 0,
             .keys_defragmented = 0,
             .bytes_freed = 0,
@@ -65,7 +67,7 @@ pub const DefragTask = struct {
         }
         self.running.store(false, .release);
         // Signal the condition variable to wake up the thread
-        self.cond.signal();
+        self.cond.signal(self.io);
         if (self.thread) |thread| {
             thread.join();
             self.thread = null;
@@ -76,7 +78,9 @@ pub const DefragTask = struct {
     fn runDefragLoop(self: *DefragTask) void {
         while (self.running.load(.acquire)) {
             // Sleep for 100ms between defrag cycles (configurable in real impl)
-            std.Thread.sleep(100 * std.time.ns_per_ms);
+            self.io.sleep(.fromMilliseconds(100), .awake) catch |err| switch (err) {
+                error.Canceled => return,
+            };
 
             // Perform defragmentation cycle
             self.runCycle() catch |err| {
@@ -92,8 +96,8 @@ pub const DefragTask = struct {
     /// Note: Current implementation scans in-memory without actual storage reference.
     /// Real implementation would integrate with MemoryStorage to iterate keys.
     fn runCycle(self: *DefragTask) !void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         // Real defragmentation logic:
         // 1. Iterate over keys in Storage.data HashMap
@@ -120,8 +124,8 @@ pub const DefragTask = struct {
 
     /// Get current defragmentation statistics
     pub fn getStats(self: *DefragTask) DefragStats {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
         return DefragStats{
             .keys_scanned = self.keys_scanned,
             .keys_defragmented = self.keys_defragmented,
@@ -171,8 +175,8 @@ pub const DefragTask = struct {
 
     /// Reset defragmentation statistics and context (called when defrag is disabled)
     pub fn resetStats(self: *DefragTask) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
         self.keys_scanned = 0;
         self.keys_defragmented = 0;
         self.bytes_freed = 0;
@@ -210,7 +214,7 @@ pub const DefragConfig = struct {
 // Unit tests
 test "DefragTask init and deinit" {
     const allocator = std.testing.allocator;
-    var task = try DefragTask.init(allocator);
+    var task = try DefragTask.init(allocator, std.testing.io);
     defer task.deinit();
 
     try std.testing.expect(!task.running.load(.acquire));
@@ -219,14 +223,14 @@ test "DefragTask init and deinit" {
 
 test "DefragTask start and stop" {
     const allocator = std.testing.allocator;
-    var task = try DefragTask.init(allocator);
+    var task = try DefragTask.init(allocator, std.testing.io);
     defer task.deinit();
 
     try task.start();
     try std.testing.expect(task.running.load(.acquire));
 
     // Let it run briefly
-    std.Thread.sleep(50 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(50), .awake);
 
     task.stop();
     try std.testing.expect(!task.running.load(.acquire));
@@ -234,7 +238,7 @@ test "DefragTask start and stop" {
 
 test "DefragTask getStats" {
     const allocator = std.testing.allocator;
-    var task = try DefragTask.init(allocator);
+    var task = try DefragTask.init(allocator, std.testing.io);
     defer task.deinit();
 
     const stats = task.getStats();
@@ -246,15 +250,15 @@ test "DefragTask getStats" {
 
 test "DefragTask resetStats" {
     const allocator = std.testing.allocator;
-    var task = try DefragTask.init(allocator);
+    var task = try DefragTask.init(allocator, std.testing.io);
     defer task.deinit();
 
     // Manually set some stats
-    task.mutex.lock();
+    task.mutex.lockUncancelable(task.io);
     task.keys_scanned = 100;
     task.keys_defragmented = 10;
     task.bytes_freed = 1024;
-    task.mutex.unlock();
+    task.mutex.unlock(task.io);
 
     task.resetStats();
 
@@ -271,7 +275,7 @@ test "DefragTask resetStats" {
 // Test that DefragTask can be initialized with storage reference
 test "DefragTask real: init with storage context" {
     const allocator = std.testing.allocator;
-    var task = try DefragTask.init(allocator);
+    var task = try DefragTask.init(allocator, std.testing.io);
     defer task.deinit();
 
     // Should initialize with no storage reference yet (will be set after storage init)
@@ -285,7 +289,7 @@ test "DefragTask real: init with storage context" {
 // This test FAILS with current placeholder implementation that only increments keys_scanned once
 test "DefragTask real: runCycle increments correctly" {
     const allocator = std.testing.allocator;
-    var task = try DefragTask.init(allocator);
+    var task = try DefragTask.init(allocator, std.testing.io);
     defer task.deinit();
 
     // Run cycle once
@@ -303,7 +307,7 @@ test "DefragTask real: runCycle increments correctly" {
 // Test that defragmentation statistics are initialized
 test "DefragTask real: statistics initialized at zero" {
     const allocator = std.testing.allocator;
-    var task = try DefragTask.init(allocator);
+    var task = try DefragTask.init(allocator, std.testing.io);
     defer task.deinit();
 
     const stats = task.getStats();
@@ -317,7 +321,7 @@ test "DefragTask real: statistics initialized at zero" {
 // Test that bytes_freed can be tracked
 test "DefragTask real: bytes freed tracking" {
     const allocator = std.testing.allocator;
-    var task = try DefragTask.init(allocator);
+    var task = try DefragTask.init(allocator, std.testing.io);
     defer task.deinit();
 
     // Placeholder never modifies bytes_freed, so this passes trivially
@@ -329,7 +333,7 @@ test "DefragTask real: bytes freed tracking" {
 // Test that runCycle can be called multiple times without crashing
 test "DefragTask real: cursor state persists across cycles" {
     const allocator = std.testing.allocator;
-    var task = try DefragTask.init(allocator);
+    var task = try DefragTask.init(allocator, std.testing.io);
     defer task.deinit();
 
     // Run multiple cycles - should not crash
@@ -346,7 +350,7 @@ test "DefragTask real: cursor state persists across cycles" {
 // Test that resetStats clears all defragmentation state
 test "DefragTask real: reset clears cursor and statistics" {
     const allocator = std.testing.allocator;
-    var task = try DefragTask.init(allocator);
+    var task = try DefragTask.init(allocator, std.testing.io);
     defer task.deinit();
 
     // Run a cycle
@@ -368,7 +372,7 @@ test "DefragTask real: reset clears cursor and statistics" {
 // Test that context tracks scan progress across cycles
 test "DefragTask real: context progress tracking" {
     const allocator = std.testing.allocator;
-    var task = try DefragTask.init(allocator);
+    var task = try DefragTask.init(allocator, std.testing.io);
     defer task.deinit();
 
     // Context should start at zero
@@ -384,7 +388,7 @@ test "DefragTask real: context progress tracking" {
 // Test that context resets after scanning many keys
 test "DefragTask real: context resets on scan completion" {
     const allocator = std.testing.allocator;
-    var task = try DefragTask.init(allocator);
+    var task = try DefragTask.init(allocator, std.testing.io);
     defer task.deinit();
 
     // Run cycles until we hit 100 keys (scan completion threshold)
@@ -399,7 +403,7 @@ test "DefragTask real: context resets on scan completion" {
 // Test that statistics are independently tracked from context
 test "DefragTask real: statistics independence" {
     const allocator = std.testing.allocator;
-    var task = try DefragTask.init(allocator);
+    var task = try DefragTask.init(allocator, std.testing.io);
     defer task.deinit();
 
     // Run multiple cycles
@@ -418,7 +422,7 @@ test "DefragTask real: statistics independence" {
 // Test shouldDefragString heuristic
 test "DefragTask real: shouldDefragString small strings" {
     const allocator = std.testing.allocator;
-    var task = try DefragTask.init(allocator);
+    var task = try DefragTask.init(allocator, std.testing.io);
     defer task.deinit();
 
     // Small strings should not be defragmented (overhead > savings)
@@ -429,13 +433,13 @@ test "DefragTask real: shouldDefragString small strings" {
 // Test shouldDefragString larger strings
 test "DefragTask real: shouldDefragString large strings" {
     const allocator = std.testing.allocator;
-    var task = try DefragTask.init(allocator);
+    var task = try DefragTask.init(allocator, std.testing.io);
     defer task.deinit();
 
     // Current MVP implementation is conservative (always returns false)
     // This placeholder test documents intended behavior
-    const large = "x" ** 1000;
-    const should_defrag = task.shouldDefragString(large);
+    const large: [1000]u8 = @splat('x');
+    const should_defrag = task.shouldDefragString(&large);
 
     // MVP: returns false (no allocator capacity info)
     // Future: should return true for fragmented large strings
@@ -445,7 +449,7 @@ test "DefragTask real: shouldDefragString large strings" {
 // Test defragString returns 0 with MVP implementation
 test "DefragTask real: defragString returns zero" {
     const allocator = std.testing.allocator;
-    var task = try DefragTask.init(allocator);
+    var task = try DefragTask.init(allocator, std.testing.io);
     defer task.deinit();
 
     const data = "test string";

@@ -4,7 +4,7 @@ const storage_mod = @import("../src/storage/memory.zig");
 const sentinel_cmd = @import("../src/commands/sentinel.zig");
 
 test "SENTINEL SIMULATE-FAILURE: valid crash-after-election mode" {
-    var storage = try storage_mod.Storage.init(testing.allocator, .{
+    var storage = try storage_mod.Storage.init(testing.allocator, std.testing.io, .{
         .sentinel_enabled = true,
         .sentinel_id = "test-sentinel-123",
     });
@@ -19,7 +19,7 @@ test "SENTINEL SIMULATE-FAILURE: valid crash-after-election mode" {
 }
 
 test "SENTINEL SIMULATE-FAILURE: valid crash-after-promotion mode" {
-    var storage = try storage_mod.Storage.init(testing.allocator, .{
+    var storage = try storage_mod.Storage.init(testing.allocator, std.testing.io, .{
         .sentinel_enabled = true,
         .sentinel_id = "test-sentinel-456",
     });
@@ -34,7 +34,7 @@ test "SENTINEL SIMULATE-FAILURE: valid crash-after-promotion mode" {
 }
 
 test "SENTINEL SIMULATE-FAILURE: case-insensitive mode matching" {
-    var storage = try storage_mod.Storage.init(testing.allocator, .{
+    var storage = try storage_mod.Storage.init(testing.allocator, std.testing.io, .{
         .sentinel_enabled = true,
         .sentinel_id = "test-sentinel-789",
     });
@@ -49,7 +49,7 @@ test "SENTINEL SIMULATE-FAILURE: case-insensitive mode matching" {
 }
 
 test "SENTINEL SIMULATE-FAILURE: help mode returns array" {
-    var storage = try storage_mod.Storage.init(testing.allocator, .{
+    var storage = try storage_mod.Storage.init(testing.allocator, std.testing.io, .{
         .sentinel_enabled = true,
         .sentinel_id = "test-sentinel-help",
     });
@@ -66,7 +66,7 @@ test "SENTINEL SIMULATE-FAILURE: help mode returns array" {
 }
 
 test "SENTINEL SIMULATE-FAILURE: error on unknown mode" {
-    var storage = try storage_mod.Storage.init(testing.allocator, .{
+    var storage = try storage_mod.Storage.init(testing.allocator, std.testing.io, .{
         .sentinel_enabled = true,
         .sentinel_id = "test-sentinel-error",
     });
@@ -81,7 +81,7 @@ test "SENTINEL SIMULATE-FAILURE: error on unknown mode" {
 }
 
 test "SENTINEL SIMULATE-FAILURE: error on wrong arity" {
-    var storage = try storage_mod.Storage.init(testing.allocator, .{
+    var storage = try storage_mod.Storage.init(testing.allocator, std.testing.io, .{
         .sentinel_enabled = true,
         .sentinel_id = "test-sentinel-arity",
     });
@@ -96,7 +96,7 @@ test "SENTINEL SIMULATE-FAILURE: error on wrong arity" {
 }
 
 test "SENTINEL SIMULATE-FAILURE: error when sentinel disabled" {
-    var storage = try storage_mod.Storage.init(testing.allocator, .{
+    var storage = try storage_mod.Storage.init(testing.allocator, std.testing.io, .{
         .sentinel_enabled = false,
     });
     defer storage.deinit();
@@ -110,7 +110,7 @@ test "SENTINEL SIMULATE-FAILURE: error when sentinel disabled" {
 }
 
 test "SENTINEL PENDING-SCRIPTS: returns empty array (stub)" {
-    var storage = try storage_mod.Storage.init(testing.allocator, .{
+    var storage = try storage_mod.Storage.init(testing.allocator, std.testing.io, .{
         .sentinel_enabled = true,
         .sentinel_id = "test-sentinel-scripts",
     });
@@ -124,7 +124,7 @@ test "SENTINEL PENDING-SCRIPTS: returns empty array (stub)" {
 }
 
 test "SENTINEL PENDING-SCRIPTS: error on wrong arity" {
-    var storage = try storage_mod.Storage.init(testing.allocator, .{
+    var storage = try storage_mod.Storage.init(testing.allocator, std.testing.io, .{
         .sentinel_enabled = true,
         .sentinel_id = "test-sentinel-scripts-arity",
     });
@@ -139,7 +139,7 @@ test "SENTINEL PENDING-SCRIPTS: error on wrong arity" {
 }
 
 test "SENTINEL PENDING-SCRIPTS: error when sentinel disabled" {
-    var storage = try storage_mod.Storage.init(testing.allocator, .{
+    var storage = try storage_mod.Storage.init(testing.allocator, std.testing.io, .{
         .sentinel_enabled = false,
     });
     defer storage.deinit();
@@ -153,7 +153,7 @@ test "SENTINEL PENDING-SCRIPTS: error when sentinel disabled" {
 }
 
 test "SENTINEL INFO-CACHE: returns empty array for valid master (stub)" {
-    var storage = try storage_mod.Storage.init(testing.allocator, .{
+    var storage = try storage_mod.Storage.init(testing.allocator, std.testing.io, .{
         .sentinel_enabled = true,
         .sentinel_id = "test-sentinel-info",
     });
@@ -170,7 +170,7 @@ test "SENTINEL INFO-CACHE: returns empty array for valid master (stub)" {
 }
 
 test "SENTINEL INFO-CACHE: error on missing master-name" {
-    var storage = try storage_mod.Storage.init(testing.allocator, .{
+    var storage = try storage_mod.Storage.init(testing.allocator, std.testing.io, .{
         .sentinel_enabled = true,
         .sentinel_id = "test-sentinel-info-arity",
     });
@@ -185,7 +185,7 @@ test "SENTINEL INFO-CACHE: error on missing master-name" {
 }
 
 test "SENTINEL INFO-CACHE: error on unknown master" {
-    var storage = try storage_mod.Storage.init(testing.allocator, .{
+    var storage = try storage_mod.Storage.init(testing.allocator, std.testing.io, .{
         .sentinel_enabled = true,
         .sentinel_id = "test-sentinel-info-unknown",
     });
@@ -200,7 +200,7 @@ test "SENTINEL INFO-CACHE: error on unknown master" {
 }
 
 test "SENTINEL INFO-CACHE: error when sentinel disabled" {
-    var storage = try storage_mod.Storage.init(testing.allocator, .{
+    var storage = try storage_mod.Storage.init(testing.allocator, std.testing.io, .{
         .sentinel_enabled = false,
     });
     defer storage.deinit();

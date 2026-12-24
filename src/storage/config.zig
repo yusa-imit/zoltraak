@@ -116,22 +116,24 @@ pub const ConfigParam = struct {
 /// Thread-safe configuration management with parameter validation
 pub const Config = struct {
     allocator: std.mem.Allocator,
+    io: std.Io,
     /// Parameter name (case-insensitive) -> current value
     params: std.StringHashMap(ConfigValue),
     /// Parameter metadata (name, default, read-only flag)
     metadata: std.ArrayList(ConfigParam),
-    mutex: std.Thread.Mutex,
+    mutex: std.Io.Mutex,
 
     /// Initialize configuration with Redis-compatible defaults
-    pub fn init(allocator: std.mem.Allocator, port: u16, bind: []const u8) !*Config {
+    pub fn init(allocator: std.mem.Allocator, io: std.Io, port: u16, bind: []const u8) !*Config {
         const config = try allocator.create(Config);
         errdefer allocator.destroy(config);
 
         config.* = Config{
             .allocator = allocator,
+            .io = io,
             .params = std.StringHashMap(ConfigValue).init(allocator),
             .metadata = std.ArrayList(ConfigParam).empty,
-            .mutex = std.Thread.Mutex{},
+            .mutex = .init,
         };
 
         errdefer {
@@ -144,8 +146,8 @@ pub const Config = struct {
 
         // Resolve the working directory for the `dir` config param (matches Redis behavior).
         // Redis returns the absolute CWD when dir has not been explicitly set.
-        var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const cwd_str = std.fs.cwd().realpath(".", &cwd_buf) catch "";
+        var cwd_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const cwd_str = if (std.process.currentPath(io, &cwd_buf)) |len| cwd_buf[0..len] else |_| "";
 
         // Define default parameters
         const defaults = [_]struct {
@@ -462,7 +464,7 @@ pub const Config = struct {
 
     /// Deinitialize configuration and free all memory
     pub fn deinit(self: *Config) void {
-        self.mutex.lock();
+        self.mutex.lockUncancelable(self.io);
 
         // Free parameter values
         var it = self.params.iterator();
@@ -480,7 +482,7 @@ pub const Config = struct {
         self.metadata.deinit(self.allocator);
 
         const allocator = self.allocator;
-        self.mutex.unlock();
+        self.mutex.unlock(self.io);
         allocator.destroy(self);
     }
 
@@ -488,8 +490,8 @@ pub const Config = struct {
     /// Returns the value in its native type (bool, int, or string)
     /// Returns error if parameter not found
     pub fn get(self: *Config, param_name: []const u8) !ConfigValue {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const name_lower = try std.ascii.allocLowerString(self.allocator, param_name);
         defer self.allocator.free(name_lower);
@@ -504,8 +506,8 @@ pub const Config = struct {
     /// Returns owned string representation, caller must free
     /// Returns null if parameter not found
     pub fn getAsString(self: *Config, param_name: []const u8) !?[]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const name_lower = try std.ascii.allocLowerString(self.allocator, param_name);
         defer self.allocator.free(name_lower);
@@ -523,8 +525,8 @@ pub const Config = struct {
     /// Set configuration parameter value at runtime with typed ConfigValue
     /// Returns error if parameter is read-only or value is invalid
     pub fn setConfigValue(self: *Config, param_name: []const u8, value: ConfigValue) !void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const name_lower = try std.ascii.allocLowerString(self.allocator, param_name);
         defer self.allocator.free(name_lower);
@@ -607,8 +609,8 @@ pub const Config = struct {
     /// Internal: Set from string value
     /// Returns error if parameter is read-only or value is invalid
     fn setString(self: *Config, param_name: []const u8, value_str: []const u8) !void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const name_lower = try std.ascii.allocLowerString(self.allocator, param_name);
         defer self.allocator.free(name_lower);
@@ -750,8 +752,8 @@ pub const Config = struct {
     /// Get all parameter names matching glob pattern
     /// Returns owned array of owned strings, caller must free all
     pub fn getMatching(self: *Config, pattern: []const u8) ![][]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         var matches = std.ArrayList([]const u8).empty;
         errdefer {
@@ -774,8 +776,8 @@ pub const Config = struct {
 
     /// Reset all statistics (placeholder for future stats implementation)
     pub fn resetStats(self: *Config) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
         // In a full implementation, this would reset INFO stats like:
         // - total_commands_processed
         // - total_connections_received
@@ -791,7 +793,7 @@ pub const Config = struct {
 test "Config.init creates default parameters" {
     const allocator = std.testing.allocator;
 
-    const config = try Config.init(allocator, 6379, "127.0.0.1");
+    const config = try Config.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer config.deinit();
 
     // Check default values
@@ -814,7 +816,7 @@ test "Config.init creates default parameters" {
 test "Config.set updates writable parameters" {
     const allocator = std.testing.allocator;
 
-    const config = try Config.init(allocator, 6379, "127.0.0.1");
+    const config = try Config.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer config.deinit();
 
     // Set maxmemory
@@ -835,7 +837,7 @@ test "Config.set updates writable parameters" {
 test "Config.set rejects read-only parameters" {
     const allocator = std.testing.allocator;
 
-    const config = try Config.init(allocator, 6379, "127.0.0.1");
+    const config = try Config.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer config.deinit();
 
     // Attempt to set read-only port
@@ -851,7 +853,7 @@ test "Config.set rejects read-only parameters" {
 test "Config.set validates parameter values" {
     const allocator = std.testing.allocator;
 
-    const config = try Config.init(allocator, 6379, "127.0.0.1");
+    const config = try Config.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer config.deinit();
 
     // Invalid integer
@@ -876,7 +878,7 @@ test "Config.set validates parameter values" {
 test "Config.getMatching with glob patterns" {
     const allocator = std.testing.allocator;
 
-    const config = try Config.init(allocator, 6379, "127.0.0.1");
+    const config = try Config.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer config.deinit();
 
     // Match all
@@ -954,7 +956,7 @@ test "glob patterns for CONFIG GET" {
 test "Config.set case insensitive" {
     const allocator = std.testing.allocator;
 
-    const config = try Config.init(allocator, 6379, "127.0.0.1");
+    const config = try Config.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer config.deinit();
 
     // Set with mixed case
@@ -973,7 +975,7 @@ test "Config.set case insensitive" {
 test "Config.get returns null for unknown parameter" {
     const allocator = std.testing.allocator;
 
-    const config = try Config.init(allocator, 6379, "127.0.0.1");
+    const config = try Config.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer config.deinit();
 
     const result = try config.get("nonexistent");
@@ -1020,7 +1022,7 @@ test "ConfigValue.format conversions" {
 test "Config.set validates maxmemory-samples (1-10 range)" {
     const allocator = std.testing.allocator;
 
-    const config = try Config.init(allocator, 6379, "127.0.0.1");
+    const config = try Config.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer config.deinit();
 
     // Valid: 1
@@ -1048,7 +1050,7 @@ test "Config.set validates maxmemory-samples (1-10 range)" {
 test "Config.set validates lfu-log-factor (0-255 range)" {
     const allocator = std.testing.allocator;
 
-    const config = try Config.init(allocator, 6379, "127.0.0.1");
+    const config = try Config.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer config.deinit();
 
     // Valid: 0
@@ -1073,7 +1075,7 @@ test "Config.set validates lfu-log-factor (0-255 range)" {
 test "Config.set validates lfu-decay-time (non-negative)" {
     const allocator = std.testing.allocator;
 
-    const config = try Config.init(allocator, 6379, "127.0.0.1");
+    const config = try Config.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer config.deinit();
 
     // Valid: 0
@@ -1121,7 +1123,7 @@ test "parseMemoryValue - invalid input" {
 
 test "Config.set hz parameter" {
     const allocator = std.testing.allocator;
-    const config = try Config.init(allocator, 6379, "127.0.0.1");
+    const config = try Config.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer config.deinit();
 
     // Valid: 10 (default)
@@ -1144,7 +1146,7 @@ test "Config.set hz parameter" {
 
 test "Config.set maxmemory with size suffixes" {
     const allocator = std.testing.allocator;
-    const config = try Config.init(allocator, 6379, "127.0.0.1");
+    const config = try Config.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer config.deinit();
 
     // Set with mb suffix
@@ -1168,7 +1170,7 @@ test "Config.set maxmemory with size suffixes" {
 
 test "Config - requirepass default is empty" {
     const allocator = std.testing.allocator;
-    const config = try Config.init(allocator, 6379, "127.0.0.1");
+    const config = try Config.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer config.deinit();
 
     const val = try config.get("requirepass");
@@ -1183,7 +1185,7 @@ test "Config - requirepass default is empty" {
 
 test "Config - protected-mode default is yes" {
     const allocator = std.testing.allocator;
-    const config = try Config.init(allocator, 6379, "127.0.0.1");
+    const config = try Config.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer config.deinit();
 
     const val = try config.get("protected-mode");
@@ -1193,7 +1195,7 @@ test "Config - protected-mode default is yes" {
 
 test "Config - dir defaults to non-empty working directory" {
     const allocator = std.testing.allocator;
-    const config = try Config.init(allocator, 6379, "127.0.0.1");
+    const config = try Config.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer config.deinit();
 
     const val = try config.get("dir");
@@ -1205,7 +1207,7 @@ test "Config - dir defaults to non-empty working directory" {
 
 test "Config - replica params exist and have correct defaults" {
     const allocator = std.testing.allocator;
-    const config = try Config.init(allocator, 6379, "127.0.0.1");
+    const config = try Config.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer config.deinit();
 
     const serve = try config.get("replica-serve-stale-data");
@@ -1223,7 +1225,7 @@ test "Config - replica params exist and have correct defaults" {
 
 test "Config - latency-monitor-threshold default is 0" {
     const allocator = std.testing.allocator;
-    const config = try Config.init(allocator, 6379, "127.0.0.1");
+    const config = try Config.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer config.deinit();
 
     const val = try config.get("latency-monitor-threshold");
@@ -1238,7 +1240,7 @@ test "Config - latency-monitor-threshold default is 0" {
 
 test "Config - slave aliases match replica defaults" {
     const allocator = std.testing.allocator;
-    const config = try Config.init(allocator, 6379, "127.0.0.1");
+    const config = try Config.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer config.deinit();
 
     const slave_serve = try config.get("slave-serve-stale-data");
@@ -1252,7 +1254,7 @@ test "Config - slave aliases match replica defaults" {
 
 test "Config.set dynamic-hz boolean parameter" {
     const allocator = std.testing.allocator;
-    const config = try Config.init(allocator, 6379, "127.0.0.1");
+    const config = try Config.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer config.deinit();
 
     // Default: yes
@@ -1269,7 +1271,7 @@ test "Config.set dynamic-hz boolean parameter" {
 
 test "Config alias sync - setting ziplist alias updates listpack canonical" {
     const allocator = std.testing.allocator;
-    const config = try Config.init(allocator, 6379, "127.0.0.1");
+    const config = try Config.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer config.deinit();
 
     // Setting the ziplist alias should also update the listpack canonical
@@ -1287,7 +1289,7 @@ test "Config alias sync - setting ziplist alias updates listpack canonical" {
 
 test "Config alias sync - setting listpack canonical updates ziplist alias" {
     const allocator = std.testing.allocator;
-    const config = try Config.init(allocator, 6379, "127.0.0.1");
+    const config = try Config.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer config.deinit();
 
     // Setting the canonical should also update the alias
@@ -1304,7 +1306,7 @@ test "Config alias sync - setting listpack canonical updates ziplist alias" {
 
 test "Config alias sync - slave/replica parameter bidirectional sync" {
     const allocator = std.testing.allocator;
-    const config = try Config.init(allocator, 6379, "127.0.0.1");
+    const config = try Config.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer config.deinit();
 
     // Setting slave-serve-stale-data should update replica-serve-stale-data
@@ -1324,7 +1326,7 @@ test "Config alias sync - slave/replica parameter bidirectional sync" {
 
 test "Config alias sync - min-replicas integer aliases stay in sync" {
     const allocator = std.testing.allocator;
-    const config = try Config.init(allocator, 6379, "127.0.0.1");
+    const config = try Config.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer config.deinit();
 
     // Setting the old slave alias updates the new canonical
@@ -1337,7 +1339,7 @@ test "Config alias sync - min-replicas integer aliases stay in sync" {
 
 test "Config alias sync - list-max-ziplist-size syncs with list-max-listpack-size" {
     const allocator = std.testing.allocator;
-    const config = try Config.init(allocator, 6379, "127.0.0.1");
+    const config = try Config.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer config.deinit();
 
     try config.set("list-max-ziplist-size", "-1");
@@ -1349,7 +1351,7 @@ test "Config alias sync - list-max-ziplist-size syncs with list-max-listpack-siz
 
 test "Config alias sync - zset-max-ziplist-value syncs with zset-max-listpack-value" {
     const allocator = std.testing.allocator;
-    const config = try Config.init(allocator, 6379, "127.0.0.1");
+    const config = try Config.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer config.deinit();
 
     try config.set("zset-max-ziplist-value", "32");
@@ -1365,7 +1367,7 @@ test "Config alias sync - zset-max-ziplist-value syncs with zset-max-listpack-va
 
 test "Config - new params have correct defaults" {
     const allocator = std.testing.allocator;
-    const config = try Config.init(allocator, 6379, "127.0.0.1");
+    const config = try Config.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer config.deinit();
 
     const compress_depth = try config.get("list-compress-depth");
@@ -1391,7 +1393,7 @@ test "Config - new params have correct defaults" {
 
 test "Config alias sync - set-max-ziplist-entries syncs with set-max-listpack-entries" {
     const allocator = std.testing.allocator;
-    const config = try Config.init(allocator, 6379, "127.0.0.1");
+    const config = try Config.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer config.deinit();
 
     try config.set("set-max-ziplist-entries", "64");
@@ -1407,7 +1409,7 @@ test "Config alias sync - set-max-ziplist-entries syncs with set-max-listpack-en
 
 test "Config alias sync - set-max-ziplist-value syncs with set-max-listpack-value" {
     const allocator = std.testing.allocator;
-    const config = try Config.init(allocator, 6379, "127.0.0.1");
+    const config = try Config.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer config.deinit();
 
     try config.set("set-max-ziplist-value", "32");
@@ -1423,7 +1425,7 @@ test "Config alias sync - set-max-ziplist-value syncs with set-max-listpack-valu
 
 test "Config - Iteration 335 new params have correct defaults" {
     const allocator = std.testing.allocator;
-    const config = try Config.init(allocator, 6379, "127.0.0.1");
+    const config = try Config.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer config.deinit();
 
     const defrag_ignore = try config.getAsString("activedefrag-ignore-bytes");
@@ -1449,7 +1451,7 @@ test "Config - Iteration 335 new params have correct defaults" {
 
 test "Config alias sync - slave-ignore-maxmemory syncs to replica-ignore-maxmemory" {
     const allocator = std.testing.allocator;
-    const config = try Config.init(allocator, 6379, "127.0.0.1");
+    const config = try Config.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer config.deinit();
 
     try config.set("slave-ignore-maxmemory", @as([]const u8, "no"));

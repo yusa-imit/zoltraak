@@ -187,7 +187,7 @@ pub fn cmdHotkeysStart(allocator: std.mem.Allocator, storage: *Storage, args: []
         .duration_ms = if (duration) |d| @as(u64, d) * 1000 else null,
     };
 
-    const tracker = try HotkeyTracker.init(allocator, config);
+    const tracker = try HotkeyTracker.init(allocator, storage.io, config);
     errdefer tracker.deinit();
 
     // If a tracker already exists, clean it up
@@ -421,7 +421,7 @@ test "HOTKEYS HELP" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const result = try cmdHotkeys(allocator, &storage, &[_]RespValue{});
@@ -434,7 +434,7 @@ test "HOTKEYS START with CPU" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -454,7 +454,7 @@ test "HOTKEYS START with NET" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -474,7 +474,7 @@ test "HOTKEYS START with both CPU and NET" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -495,7 +495,7 @@ test "HOTKEYS START without CPU or NET" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -507,14 +507,14 @@ test "HOTKEYS START without CPU or NET" {
     const result = try cmdHotkeys(allocator, &storage, &args);
     defer allocator.free(result);
 
-    try testing.expect(std.mem.indexOf(u8, result, "at least one of CPU or NET") != null);
+    try testing.expect(std.mem.find(u8, result, "at least one of CPU or NET") != null);
 }
 
 test "HOTKEYS START with COUNT" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -536,7 +536,7 @@ test "HOTKEYS START with DURATION" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -558,7 +558,7 @@ test "HOTKEYS START with SAMPLE" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -580,7 +580,7 @@ test "HOTKEYS STOP" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -597,7 +597,7 @@ test "HOTKEYS GET" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -615,7 +615,7 @@ test "HOTKEYS RESET" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{

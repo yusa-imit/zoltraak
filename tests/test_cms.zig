@@ -12,10 +12,10 @@ test "CMS.INITBYDIM: creates new CMS with valid dimensions" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     const cmd = "*4\r\n$13\r\nCMS.INITBYDIM\r\n$8\r\nmysketch\r\n$3\r\n100\r\n$1\r\n5\r\n";
@@ -41,10 +41,10 @@ test "CMS.INITBYDIM: replaces existing CMS" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -74,10 +74,10 @@ test "CMS.INITBYDIM: returns WRONGTYPE for non-CMS key" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     // Create a string value
@@ -100,10 +100,10 @@ test "CMS.INITBYDIM: rejects zero width" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -123,10 +123,10 @@ test "CMS.INITBYDIM: rejects zero depth" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -146,10 +146,10 @@ test "CMS.INITBYDIM: rejects invalid width format" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -169,10 +169,10 @@ test "CMS.INITBYDIM: rejects wrong arity" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -205,10 +205,10 @@ test "CMS.INITBYPROB: creates CMS with error bounds" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -237,10 +237,10 @@ test "CMS.INITBYPROB: rejects invalid error_rate zero" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -260,10 +260,10 @@ test "CMS.INITBYPROB: rejects invalid error_rate one" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -283,10 +283,10 @@ test "CMS.INITBYPROB: rejects invalid probability zero" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -306,10 +306,10 @@ test "CMS.INITBYPROB: rejects invalid probability one" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -329,10 +329,10 @@ test "CMS.INITBYPROB: rejects invalid float format" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -352,10 +352,10 @@ test "CMS.INITBYPROB: calculates dimensions correctly for different params" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -388,10 +388,10 @@ test "CMS.INCRBY: increments single item" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -418,10 +418,10 @@ test "CMS.INCRBY: increments multiple items" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -451,10 +451,10 @@ test "CMS.INCRBY: accumulates increments" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -487,10 +487,10 @@ test "CMS.INCRBY: handles negative increments" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -523,10 +523,10 @@ test "CMS.INCRBY: returns error for nonexistent key" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -546,10 +546,10 @@ test "CMS.INCRBY: returns WRONGTYPE for non-CMS key" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     // Create string value
@@ -572,10 +572,10 @@ test "CMS.INCRBY: rejects invalid increment format" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -600,10 +600,10 @@ test "CMS.INCRBY: rejects odd number of item-increment pairs" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -633,10 +633,10 @@ test "CMS.QUERY: queries single item" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -670,10 +670,10 @@ test "CMS.QUERY: queries multiple items" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -706,10 +706,10 @@ test "CMS.QUERY: returns zero for nonexistent items" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -736,10 +736,10 @@ test "CMS.QUERY: returns error for nonexistent key" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -759,10 +759,10 @@ test "CMS.QUERY: returns WRONGTYPE for non-CMS key" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     // Create string value
@@ -785,10 +785,10 @@ test "CMS.QUERY: requires at least one item" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -818,10 +818,10 @@ test "CMS.MERGE: merges two sketches" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -874,10 +874,10 @@ test "CMS.MERGE: merges multiple sources" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -929,10 +929,10 @@ test "CMS.MERGE: returns error if destination not found" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -950,10 +950,10 @@ test "CMS.MERGE: returns error if source not found" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -978,10 +978,10 @@ test "CMS.MERGE: returns WRONGTYPE if dest is not CMS" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -1006,10 +1006,10 @@ test "CMS.MERGE: returns error for dimension mismatch" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -1040,10 +1040,10 @@ test "CMS.MERGE: requires at least one source" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -1065,10 +1065,10 @@ test "CMS.INFO: returns metadata for CMS" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -1099,10 +1099,10 @@ test "CMS.INFO: returns count after increments" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -1134,10 +1134,10 @@ test "CMS.INFO: returns error for nonexistent key" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -1155,10 +1155,10 @@ test "CMS.INFO: returns WRONGTYPE for non-CMS key" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);
@@ -1183,10 +1183,10 @@ test "CMS.INFO: requires exactly one argument" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config, null);
+    var storage = try Storage.init(allocator, std.testing.io, &config, null);
     defer storage.deinit();
 
-    var server = try Server.init(allocator, &config, @constCast(&[_]Storage{storage}), 1);
+    var server = try Server.init(allocator, std.testing.io, &config, @constCast(&[_]Storage{storage}), 1);
     defer server.deinit();
 
     var parser = Parser.init(allocator);

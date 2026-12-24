@@ -28,6 +28,8 @@ const defrag_mod = @import("defrag.zig");
 const tls_config_mod = @import("tls_config.zig");
 const modules_mod = @import("modules.zig");
 const intset_mod = @import("intset.zig");
+const clock = @import("../utils/clock.zig");
+const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
 pub const Config = config_mod.Config;
 pub const TlsConfig = tls_config_mod.TlsConfig;
@@ -310,17 +312,17 @@ pub const Value = union(ValueType) {
         seq: u64,
 
         /// Parse ID from string like "1234567890-0", "ms-*" (partial auto-seq), or "*" (full auto)
-        pub fn parse(s: []const u8, last_id: ?StreamId) !StreamId {
+        pub fn parse(io: std.Io, s: []const u8, last_id: ?StreamId) !StreamId {
             if (std.mem.eql(u8, s, "*")) {
                 // Auto-generate ID based on current time
-                const now = std.time.milliTimestamp();
+                const now = clock.unix_ms(io);
                 const ms = if (last_id) |lid| @max(now, lid.ms) else now;
                 const seq = if (last_id) |lid| (if (ms == lid.ms) lid.seq + 1 else 0) else 0;
                 return StreamId{ .ms = ms, .seq = seq };
             }
 
             // Parse "ms-seq" or "ms-*" (partial auto-seq) format
-            const dash = std.mem.indexOf(u8, s, "-") orelse return error.InvalidStreamId;
+            const dash = std.mem.find(u8, s, "-") orelse return error.InvalidStreamId;
             const ms = try std.fmt.parseInt(i64, s[0..dash], 10);
             const seq_str = s[dash + 1 ..];
             if (std.mem.eql(u8, seq_str, "*")) {
@@ -429,7 +431,7 @@ pub const Value = union(ValueType) {
         iids: std.StringHashMapUnmanaged(IdmpRecord) = .{},
         /// FIFO of iid strings in insertion order. Slices are owned by `iids`'
         /// keys (not duplicated here) — do not free through this list directly.
-        order: std.ArrayList([]const u8) = .{},
+        order: std.ArrayList([]const u8) = .empty,
 
         pub fn deinit(self: *ProducerIdmp, allocator: std.mem.Allocator) void {
             var it = self.iids.keyIterator();
@@ -492,7 +494,7 @@ pub const Value = union(ValueType) {
         /// Initialize a new HyperLogLog with all registers set to 0
         pub fn init() HyperLogLogValue {
             return HyperLogLogValue{
-                .registers = [_]u8{0} ** 16384,
+                .registers = @splat(0),
                 .expires_at = null,
             };
         }
@@ -740,6 +742,7 @@ fn inLexRange(member: []const u8, min: LexRange, max: LexRange) bool {
 /// Phase 2: HeavyKeeper probabilistic top-K tracking (current)
 pub const HotkeyTracker = struct {
     allocator: std.mem.Allocator,
+    io: std.Io,
     is_active: bool,
     metrics_count: u32, // Number of distinct metrics (usually 2: CPU + NET)
     track_cpu: bool,
@@ -769,7 +772,7 @@ pub const HotkeyTracker = struct {
 
     /// Initialize a new HotkeyTracker
     /// Takes ownership of allocator - caller must call deinit()
-    pub fn init(allocator: std.mem.Allocator, config: TrackerConfig) !*HotkeyTracker {
+    pub fn init(allocator: std.mem.Allocator, io: std.Io, config: TrackerConfig) !*HotkeyTracker {
         const tracker = try allocator.create(HotkeyTracker);
         errdefer allocator.destroy(tracker);
 
@@ -786,6 +789,7 @@ pub const HotkeyTracker = struct {
 
         tracker.* = HotkeyTracker{
             .allocator = allocator,
+            .io = io,
             .is_active = false,
             .metrics_count = config.metrics_count,
             .track_cpu = config.track_cpu,
@@ -812,7 +816,7 @@ pub const HotkeyTracker = struct {
     /// Start tracking (mark as active and record start time)
     pub fn start(self: *HotkeyTracker) void {
         self.is_active = true;
-        self.start_time_ms = std.time.milliTimestamp();
+        self.start_time_ms = clock.unix_ms(self.io);
     }
 
     /// Stop tracking (mark as inactive but preserve data)
@@ -857,7 +861,7 @@ pub const HotkeyTracker = struct {
             return false;
         }
 
-        const now_ms = std.time.milliTimestamp();
+        const now_ms = clock.unix_ms(self.io);
         const elapsed_ms = now_ms - self.start_time_ms;
         return elapsed_ms >= self.duration_ms.?;
     }
@@ -872,6 +876,7 @@ pub const HotkeyTracker = struct {
 /// Thread-safe in-memory storage engine with TTL support
 pub const Storage = struct {
     allocator: std.mem.Allocator,
+    io: std.Io,
     data: std.StringHashMap(Value),
     config: *Config,
     tls_config: TlsConfig, // TLS/SSL configuration (Phase 10)
@@ -884,7 +889,7 @@ pub const Storage = struct {
     search: SearchStore, // Search index storage
     cuckoo_load_contexts: std.StringHashMap(*cuckoo_mod.CuckooFilterValue.LoadContext), // Load contexts for CF.LOADCHUNK
     bloom_load_contexts: std.StringHashMap(*bloom_mod.BloomFilterValue.LoadContext), // Load contexts for BF.LOADCHUNK
-    mutex: std.Thread.Mutex,
+    mutex: std.Io.Mutex,
     last_save_time: i64, // Unix timestamp in seconds of last successful RDB save
     blocking_queue: BlockingQueue, // Clients blocked on XREAD/XREADGROUP BLOCK
     slowlog: SlowLog, // Slow query log
@@ -912,9 +917,9 @@ pub const Storage = struct {
     keyspace_misses: std.atomic.Value(u64), // Failed key lookups (used by INFO stats)
     expired_keys: std.atomic.Value(u64), // Total keys expired (lazy + active) since start
     run_id: [40]u8, // Server instance run ID (40 hex chars, random at startup)
-    command_stats_mutex: std.Thread.Mutex, // Protects command_stats
+    command_stats_mutex: std.Io.Mutex, // Protects command_stats
     command_stats: std.StringHashMapUnmanaged(CommandStatEntry), // Per-command call statistics
-    error_stats_mutex: std.Thread.Mutex, // Protects error_stats
+    error_stats_mutex: std.Io.Mutex, // Protects error_stats
     error_stats: std.StringHashMapUnmanaged(u64), // Per-error-type occurrence counts
     dirty_count: std.atomic.Value(u64), // Write operations since last RDB save (rdb_changes_since_last_save)
     peak_memory: std.atomic.Value(usize), // Peak memory usage in bytes (used by INFO memory used_memory_peak)
@@ -931,15 +936,15 @@ pub const Storage = struct {
         _ = std.fmt.bufPrint(dest, "{x:0>2}", .{byte}) catch unreachable; // u8 -> 2 hex chars, dest is 2 bytes
     }
 
-    pub fn init(allocator: std.mem.Allocator, port: u16, bind: []const u8) !*Storage {
+    pub fn init(allocator: std.mem.Allocator, io: std.Io, port: u16, bind: []const u8) !*Storage {
         assert(bind.len > 0); // Precondition: callers always pass a real bind address.
         const storage = try allocator.create(Storage);
         errdefer allocator.destroy(storage);
 
-        const cfg = try Config.init(allocator, port, bind);
+        const cfg = try Config.init(allocator, io, port, bind);
         errdefer cfg.deinit();
 
-        var latency_mon = try LatencyMonitor.init(allocator);
+        var latency_mon = try LatencyMonitor.init(allocator, io);
         errdefer latency_mon.deinit();
 
         const mem_tracker = MemoryTracker.init();
@@ -947,15 +952,15 @@ pub const Storage = struct {
         // Initialize ACL store with default user
         const acl_store = try allocator.create(ACLStore);
         errdefer allocator.destroy(acl_store);
-        acl_store.* = try ACLStore.init(allocator);
+        acl_store.* = try ACLStore.init(allocator, io);
         errdefer acl_store.deinit();
 
         // Initialize cluster state (single-node by default)
-        var cluster_state = ClusterState.init(allocator);
+        var cluster_state = ClusterState.init(allocator, io);
         errdefer cluster_state.deinit();
 
         // Generate random IDs: server run_id + cluster node_id (both 40-char hex strings)
-        var prng = std.Random.DefaultPrng.init(@as(u64, @intCast(std.time.microTimestamp())));
+        var prng = std.Random.DefaultPrng.init(@as(u64, @intCast(clock.unix_us(io))));
         var random = prng.random();
 
         var run_id: [40]u8 = undefined;
@@ -968,7 +973,7 @@ pub const Storage = struct {
         const node = try allocator.create(cluster_mod.ClusterNode);
         errdefer allocator.destroy(node);
 
-        node.* = try cluster_mod.ClusterNode.init(allocator, node_id, bind, port);
+        node.* = try cluster_mod.ClusterNode.init(allocator, io, node_id, bind, port);
         errdefer node.deinit(allocator);
 
         // Set as self
@@ -986,20 +991,20 @@ pub const Storage = struct {
         try cluster_state.assignSlots(node, 0, cluster_mod.CLUSTER_SLOTS - 1);
 
         // Initialize sentinel state (disabled by default)
-        const sentinel_state = sentinel_mod.SentinelState.init(allocator);
+        const sentinel_state = sentinel_mod.SentinelState.init(allocator, io);
 
         // Initialize function store (empty by default)
-        const function_store = functions_mod.FunctionStore.init(allocator);
+        const function_store = functions_mod.FunctionStore.init(allocator, io);
 
         // Initialize search store (empty by default)
-        const search_store = try search_mod.SearchStore.init(allocator);
+        const search_store = try search_mod.SearchStore.init(allocator, io);
 
         // Initialize lazy free task
-        var lazy_free = try LazyFreeTask.init(allocator);
+        var lazy_free = try LazyFreeTask.init(allocator, io);
         errdefer lazy_free.deinit();
 
         // Initialize defrag task
-        var defrag_task = try DefragTask.init(allocator);
+        var defrag_task = try DefragTask.init(allocator, io);
         errdefer defrag_task.deinit();
 
         // Initialize TLS config
@@ -1008,6 +1013,7 @@ pub const Storage = struct {
 
         storage.* = Storage{
             .allocator = allocator,
+            .io = io,
             .data = std.StringHashMap(Value).init(allocator),
             .config = cfg,
             .tls_config = tls_config,
@@ -1020,25 +1026,25 @@ pub const Storage = struct {
             .search = search_store,
             .cuckoo_load_contexts = std.StringHashMap(*cuckoo_mod.CuckooFilterValue.LoadContext).init(allocator),
             .bloom_load_contexts = std.StringHashMap(*bloom_mod.BloomFilterValue.LoadContext).init(allocator),
-            .mutex = std.Thread.Mutex{},
+            .mutex = .init,
             .last_save_time = 0, // Will be updated on first save
             .blocking_queue = BlockingQueue.init(allocator),
-            .slowlog = SlowLog.init(allocator, 128, 10000), // max 128 entries, 10ms threshold
+            .slowlog = SlowLog.init(allocator, io, 128, 10000), // max 128 entries, 10ms threshold
             .latency_monitor = latency_mon,
             .memory_tracker = mem_tracker,
             .active_expire_enabled = true, // Active expiration enabled by default
             .notification_flags = std.atomic.Value(u16).init(0), // Notifications disabled by default
             .lru_clock = LRUClock.init(allocator),
-            .lfu_counter = LFUCounter.init(allocator),
+            .lfu_counter = LFUCounter.init(allocator, io),
             .lfu_last_access = std.AutoHashMap(u64, i64).init(allocator), // Track last access times for LFU decay
             .evicted_keys = std.atomic.Value(u64).init(0),
             .lazyfree_task = lazy_free,
             .defrag_task = defrag_task,
-            .module_store = try ModuleStore.init(allocator),
+            .module_store = try ModuleStore.init(allocator, io),
             .pubsub_state = null, // Will be set by server after init
             .hotkey_tracker = null, // Will be created on HOTKEYS START
             .key_versions = std.StringHashMap(u64).init(allocator),
-            .server_start_time = std.time.timestamp(),
+            .server_start_time = clock.unix_s(io),
             .total_commands_processed = std.atomic.Value(u64).init(0),
             .total_connections_received = std.atomic.Value(u64).init(0),
             .lazy_expire = std.atomic.Value(bool).init(false),
@@ -1048,9 +1054,9 @@ pub const Storage = struct {
             .keyspace_misses = std.atomic.Value(u64).init(0),
             .expired_keys = std.atomic.Value(u64).init(0),
             .run_id = run_id,
-            .command_stats_mutex = std.Thread.Mutex{},
+            .command_stats_mutex = .init,
             .command_stats = std.StringHashMapUnmanaged(CommandStatEntry){},
-            .error_stats_mutex = std.Thread.Mutex{},
+            .error_stats_mutex = .init,
             .error_stats = std.StringHashMapUnmanaged(u64){},
             .dirty_count = std.atomic.Value(u64).init(0),
             .peak_memory = std.atomic.Value(usize).init(0),
@@ -1188,7 +1194,7 @@ pub const Storage = struct {
 
     /// Get uptime in seconds since server start
     pub fn getUptimeSeconds(self: *Storage) i64 {
-        return std.time.timestamp() - self.server_start_time;
+        return clock.unix_s(self.io) - self.server_start_time;
     }
 
     /// Increment keyspace_hits counter (successful key lookup)
@@ -1230,8 +1236,8 @@ pub const Storage = struct {
     /// Record a command invocation for INFO commandstats.
     /// Increments calls and usec for the named command.
     pub fn recordCommandStat(self: *Storage, name: []const u8, usec: u64) void {
-        self.command_stats_mutex.lock();
-        defer self.command_stats_mutex.unlock();
+        self.command_stats_mutex.lockUncancelable(self.io);
+        defer self.command_stats_mutex.unlock(self.io);
 
         const gop = self.command_stats.getOrPut(self.allocator, name) catch return;
         if (!gop.found_existing) {
@@ -1249,8 +1255,8 @@ pub const Storage = struct {
     /// Record an error response type for INFO errorstats.
     /// error_type is the prefix word from the RESP error string (e.g. "ERR", "WRONGTYPE").
     pub fn recordErrorStat(self: *Storage, error_type: []const u8) void {
-        self.error_stats_mutex.lock();
-        defer self.error_stats_mutex.unlock();
+        self.error_stats_mutex.lockUncancelable(self.io);
+        defer self.error_stats_mutex.unlock(self.io);
 
         const gop = self.error_stats.getOrPut(self.allocator, error_type) catch return;
         if (!gop.found_existing) {
@@ -1267,8 +1273,8 @@ pub const Storage = struct {
     /// Reset command and error statistics (called by CONFIG RESETSTAT).
     pub fn resetCommandStats(self: *Storage) void {
         {
-            self.command_stats_mutex.lock();
-            defer self.command_stats_mutex.unlock();
+            self.command_stats_mutex.lockUncancelable(self.io);
+            defer self.command_stats_mutex.unlock(self.io);
             var it = self.command_stats.iterator();
             while (it.next()) |entry| {
                 entry.value_ptr.calls = 0;
@@ -1278,8 +1284,8 @@ pub const Storage = struct {
             }
         }
         {
-            self.error_stats_mutex.lock();
-            defer self.error_stats_mutex.unlock();
+            self.error_stats_mutex.lockUncancelable(self.io);
+            defer self.error_stats_mutex.unlock(self.io);
             var it = self.error_stats.valueIterator();
             while (it.next()) |v| {
                 v.* = 0;
@@ -1289,8 +1295,8 @@ pub const Storage = struct {
 
     /// Snapshot command stats for INFO commandstats (caller must free the slice).
     pub fn snapshotCommandStats(self: *Storage, allocator: std.mem.Allocator) ![]CommandStatSnapshot {
-        self.command_stats_mutex.lock();
-        defer self.command_stats_mutex.unlock();
+        self.command_stats_mutex.lockUncancelable(self.io);
+        defer self.command_stats_mutex.unlock(self.io);
 
         var result = try std.ArrayList(CommandStatSnapshot).initCapacity(allocator, self.command_stats.count());
         var it = self.command_stats.iterator();
@@ -1302,8 +1308,8 @@ pub const Storage = struct {
 
     /// Snapshot error stats for INFO errorstats (caller must free the slice).
     pub fn snapshotErrorStats(self: *Storage, allocator: std.mem.Allocator) ![]ErrorStatSnapshot {
-        self.error_stats_mutex.lock();
-        defer self.error_stats_mutex.unlock();
+        self.error_stats_mutex.lockUncancelable(self.io);
+        defer self.error_stats_mutex.unlock(self.io);
 
         var result = try std.ArrayList(ErrorStatSnapshot).initCapacity(allocator, self.error_stats.count());
         var it = self.error_stats.iterator();
@@ -1316,8 +1322,8 @@ pub const Storage = struct {
     /// Record the last access time for a key (in milliseconds) for LFU decay tracking
     /// Should be called when a key is accessed
     pub fn setKeyAccessTime(self: *Storage, key: []const u8, time_ms: i64) !void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const key_hash = std.hash_map.hashString(key);
         try self.lfu_last_access.put(key_hash, time_ms);
@@ -1327,8 +1333,8 @@ pub const Storage = struct {
     /// Decay formula: counter -= (current_time_ms - last_access_time_ms) / (lfu_decay_time * 60000)
     /// Counter is clamped to minimum of 0
     pub fn applyLfuDecay(self: *Storage, key: []const u8) !void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         // Get last access time for this key
         const key_hash = std.hash_map.hashString(key);
@@ -1337,7 +1343,7 @@ pub const Storage = struct {
             return;
         };
 
-        const now_ms = getCurrentTimestamp();
+        const now_ms = getCurrentTimestamp(self.io);
         const time_elapsed_ms = now_ms - last_access_ms;
 
         // If time_elapsed is negative or zero, no decay
@@ -1380,9 +1386,9 @@ pub const Storage = struct {
     /// on both proves no concurrent holder, checked on two independent locks.
     fn assertStatsMutexesFree(self: *Storage) void {
         assert(self.command_stats_mutex.tryLock());
-        self.command_stats_mutex.unlock();
+        self.command_stats_mutex.unlock(self.io);
         assert(self.error_stats_mutex.tryLock());
-        self.error_stats_mutex.unlock();
+        self.error_stats_mutex.unlock(self.io);
     }
 
     /// Free every key and value owned by self.data, then destroy the map itself.
@@ -1404,7 +1410,7 @@ pub const Storage = struct {
     /// Deinitialize storage and free all keys and values
     pub fn deinit(self: *Storage) void {
         self.assertStatsMutexesFree();
-        self.mutex.lock();
+        self.mutex.lockUncancelable(self.io);
 
         // Free TLS config
         self.tls_config.deinit();
@@ -1491,7 +1497,7 @@ pub const Storage = struct {
         self.config.deinit();
 
         const allocator = self.allocator;
-        self.mutex.unlock();
+        self.mutex.unlock(self.io);
         allocator.destroy(self);
     }
 
@@ -1845,7 +1851,7 @@ pub const Storage = struct {
                 }
 
                 // Pick a random key
-                var prng = std.Random.DefaultPrng.init(@bitCast(std.time.nanoTimestamp()));
+                var prng = std.Random.DefaultPrng.init(@bitCast(clock.unix_ns(self.io)));
                 const rand = prng.random();
                 const idx = rand.intRangeAtMost(usize, 0, candidates.items.len - 1);
                 const key = candidates.items[idx];
@@ -1896,7 +1902,7 @@ pub const Storage = struct {
                 }
 
                 // Pick a random key
-                var prng = std.Random.DefaultPrng.init(@bitCast(std.time.nanoTimestamp()));
+                var prng = std.Random.DefaultPrng.init(@bitCast(clock.unix_ns(self.io)));
                 const rand = prng.random();
                 const idx = rand.intRangeAtMost(usize, 0, candidates.items.len - 1);
                 const key = candidates.items[idx];
@@ -1914,7 +1920,7 @@ pub const Storage = struct {
                 var candidates = std.ArrayList(struct { key: []const u8, ttl: i64 }).empty;
                 defer candidates.deinit();
 
-                const now_ms = std.time.milliTimestamp();
+                const now_ms = clock.unix_ms(self.io);
                 var it = self.data.iterator();
                 var count: usize = 0;
                 while (it.next()) |entry| {
@@ -1975,11 +1981,11 @@ pub const Storage = struct {
     /// Return the internal encoding of a set key: intset or hashmap.
     /// Returns null if key doesn't exist or is not a set.
     pub fn getSetEncoding(self: *Storage, key: []const u8) ?Value.SetEncoding {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) return null;
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) return null;
 
         return switch (entry.value_ptr.*) {
             .set => |sv| sv.encoding,
@@ -1990,13 +1996,13 @@ pub const Storage = struct {
     pub fn getType(self: *Storage, key: []const u8) ?ValueType {
         assert(key.len > 0); // Precondition: callers always pass a real key.
 
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
         // Check expiration
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -2017,12 +2023,12 @@ pub const Storage = struct {
     /// Returns "int" / "embstr" / "raw", or null if the key does not exist / is not a string.
     /// Used by OBJECT ENCODING to avoid spurious keyspace_hits increments.
     pub fn peekStringEncoding(self: *Storage, key: []const u8) ?[]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -2043,8 +2049,8 @@ pub const Storage = struct {
     /// Get the LFU frequency counter for a key (for OBJECT FREQ)
     /// Returns 0 if key doesn't exist or has no LFU data
     pub fn getObjectFreq(self: *Storage, key: []const u8) u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
         if (self.data.get(key) == null) return 0;
         return self.lfu_counter.getCounter(key);
     }
@@ -2052,8 +2058,8 @@ pub const Storage = struct {
     /// Get the idle time (seconds since last access) for a key (for OBJECT IDLETIME)
     /// Returns null if key doesn't exist; returns 0 if key exists but has no LRU tracking
     pub fn getObjectIdleTime(self: *Storage, key: []const u8) ?u32 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
         if (self.data.get(key) == null) return null;
         return self.lru_clock.getIdleTime(key) orelse 0;
     }
@@ -2062,11 +2068,11 @@ pub const Storage = struct {
     /// Used by OBJECT ENCODING to determine listpack vs hashtable encoding.
     /// Returns null if key does not exist or is not a hash.
     pub fn getHashMaxElementLength(self: *Storage, key: []const u8) ?usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) return null;
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) return null;
 
         const hv = switch (entry.value_ptr.*) {
             .hash => |*h| h,
@@ -2086,11 +2092,11 @@ pub const Storage = struct {
     /// Used by OBJECT ENCODING to determine listpack vs hashtable encoding.
     /// Returns null if key does not exist, is not a set, or uses intset encoding.
     pub fn getSetMaxMemberLength(self: *Storage, key: []const u8) ?usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) return null;
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) return null;
 
         const sv = switch (entry.value_ptr.*) {
             .set => |*s| s,
@@ -2111,11 +2117,11 @@ pub const Storage = struct {
     /// Used by OBJECT ENCODING to determine listpack vs skiplist encoding.
     /// Returns null if key does not exist or is not a sorted set.
     pub fn getZsetMaxMemberLength(self: *Storage, key: []const u8) ?usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) return null;
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) return null;
 
         const zv = switch (entry.value_ptr.*) {
             .sorted_set => |*z| z,
@@ -2134,11 +2140,11 @@ pub const Storage = struct {
     /// Used by OBJECT ENCODING to determine listpack vs quicklist encoding.
     /// Returns null if key does not exist or is not a list.
     pub fn getListMaxElementLength(self: *Storage, key: []const u8) ?usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) return null;
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) return null;
 
         const lv = switch (entry.value_ptr.*) {
             .list => |*l| l,
@@ -2156,11 +2162,11 @@ pub const Storage = struct {
     /// Used by OBJECT ENCODING to determine listpack vs quicklist with byte-limit mode
     /// (list-max-listpack-size < 0). Returns null if key does not exist or is not a list.
     pub fn getListTotalByteSize(self: *Storage, key: []const u8) ?usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) return null;
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) return null;
 
         const lv = switch (entry.value_ptr.*) {
             .list => |*l| l,
@@ -2178,11 +2184,11 @@ pub const Storage = struct {
     /// Used by OBJECT ENCODING to determine listpack vs stream encoding threshold.
     /// Returns null if key doesn't exist, is expired, or is not a stream.
     pub fn getStreamTotalFieldBytes(self: *Storage, key: []const u8) ?usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) return null;
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) return null;
 
         const sv = switch (entry.value_ptr.*) {
             .stream => |*s| s,
@@ -2202,8 +2208,8 @@ pub const Storage = struct {
     /// Starts at 1 on first write, increments on each subsequent write.
     /// Returns null if key does not exist or version is not tracked.
     pub fn getKeyVersion(self: *Storage, key: []const u8) ?u64 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
         if (self.data.get(key) == null) return null;
         return self.key_versions.get(key);
     }
@@ -2242,8 +2248,8 @@ pub const Storage = struct {
     pub fn set(self: *Storage, key: []const u8, value: []const u8, expires_at: ?i64) !void {
         if (expires_at) |exp| assert(exp >= 0); // Precondition: never a negative epoch-ms value.
 
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const count_before = self.data.count();
         const existed_before = self.data.contains(key);
@@ -2308,10 +2314,10 @@ pub const Storage = struct {
         if (keys.len != values.len) return error.InvalidArgument;
         if (keys.len == 0) return false;
 
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
-        const now = getCurrentTimestamp();
+        const now = getCurrentTimestamp(self.io);
 
         // Phase 1: Check conditions (NX or XX)
         if (nx_flag) {
@@ -2402,8 +2408,8 @@ pub const Storage = struct {
     /// Expired keys are lazily deleted.
     /// Tracks keyspace_hits/misses: hit when string found, miss when key absent or expired.
     pub fn get(self: *Storage, key: []const u8) ?[]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse {
             _ = self.keyspace_misses.fetchAdd(1, .monotonic);
@@ -2411,7 +2417,7 @@ pub const Storage = struct {
         };
 
         // Check expiration
-        const now = getCurrentTimestamp();
+        const now = getCurrentTimestamp(self.io);
         if (entry.value_ptr.isExpired(now)) {
             // Fire expired event before deletion (if notifications enabled and pubsub available)
             if (self.pubsub_state) |pubsub| {
@@ -2461,12 +2467,12 @@ pub const Storage = struct {
     /// Returns error.WrongType if the key exists and is not a string.
     /// Returns null if the key does not exist or has expired.
     pub fn getStringWithExpiry(self: *Storage, key: []const u8) error{WrongType}!?struct { value: []const u8, expires_at: ?i64 } {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             return null;
         }
 
@@ -2479,8 +2485,8 @@ pub const Storage = struct {
     /// Delete one or more keys
     /// Returns count of keys actually deleted (non-existent keys are ignored)
     pub fn del(self: *Storage, keys: []const []const u8) usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         var count: usize = 0;
         for (keys) |key| {
@@ -2503,8 +2509,8 @@ pub const Storage = struct {
     /// Check if key exists (respects expiration)
     /// Expired keys count as non-existent and are lazily deleted
     pub fn exists(self: *Storage, key: []const u8) bool {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse {
             _ = self.keyspace_misses.fetchAdd(1, .monotonic);
@@ -2512,7 +2518,7 @@ pub const Storage = struct {
         };
 
         // Check expiration
-        const now = getCurrentTimestamp();
+        const now = getCurrentTimestamp(self.io);
         if (entry.value_ptr.isExpired(now)) {
             // Fire expired event before deletion (if notifications enabled and pubsub available)
             if (self.pubsub_state) |pubsub| {
@@ -2548,17 +2554,14 @@ pub const Storage = struct {
     /// Remove all expired keys from storage
     /// Returns count of keys removed
     pub fn evictExpired(self: *Storage) usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
-        const now = getCurrentTimestamp();
+        const now = getCurrentTimestamp(self.io);
         var count: usize = 0;
 
         // Collect expired keys first (can't modify during iteration)
-        var expired_keys: std.ArrayList([]const u8) = .{
-            .items = &.{},
-            .capacity = 0,
-        };
+        var expired_keys: std.ArrayList([]const u8) = .empty;
         defer expired_keys.deinit(self.allocator);
 
         var it = self.data.iterator();
@@ -2616,8 +2619,8 @@ pub const Storage = struct {
     /// Creates list if it doesn't exist
     /// Returns length of list after push, or error if key exists and is not a list
     pub fn lpush(self: *Storage, key: []const u8, elements: []const []const u8, expires_at: ?i64) !usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.data.getEntry(key)) |entry| {
             // Key exists - verify it's a list
@@ -2637,10 +2640,7 @@ pub const Storage = struct {
             }
         } else {
             // Create new list
-            var list: std.ArrayList([]const u8) = .{
-                .items = &.{},
-                .capacity = 0,
-            };
+            var list: std.ArrayList([]const u8) = .empty;
             errdefer {
                 for (list.items) |elem| {
                     self.allocator.free(elem);
@@ -2677,8 +2677,8 @@ pub const Storage = struct {
     /// Creates list if it doesn't exist
     /// Returns length of list after push, or error if key exists and is not a list
     pub fn rpush(self: *Storage, key: []const u8, elements: []const []const u8, expires_at: ?i64) !usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.data.getEntry(key)) |entry| {
             // Key exists - verify it's a list
@@ -2698,10 +2698,7 @@ pub const Storage = struct {
             }
         } else {
             // Create new list
-            var list: std.ArrayList([]const u8) = .{
-                .items = &.{},
-                .capacity = 0,
-            };
+            var list: std.ArrayList([]const u8) = .empty;
             errdefer {
                 for (list.items) |elem| {
                     self.allocator.free(elem);
@@ -2736,8 +2733,8 @@ pub const Storage = struct {
     /// Returns owned slice of elements (caller must free), or null if key doesn't exist or is not a list
     /// Automatically deletes key if list becomes empty
     pub fn lpop(self: *Storage, allocator: std.mem.Allocator, key: []const u8, count: usize) !?[][]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
@@ -2774,8 +2771,8 @@ pub const Storage = struct {
     /// Returns owned slice of elements (caller must free), or null if key doesn't exist or is not a list
     /// Automatically deletes key if list becomes empty
     pub fn rpop(self: *Storage, allocator: std.mem.Allocator, key: []const u8, count: usize) !?[][]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
@@ -2812,8 +2809,8 @@ pub const Storage = struct {
     /// start and stop are inclusive, support negative indices (-1 = last element)
     /// Returns owned slice of elements (caller must free), or null if key doesn't exist or is not a list
     pub fn lrange(self: *Storage, allocator: std.mem.Allocator, key: []const u8, start: i64, stop: i64) !?[][]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
@@ -2860,8 +2857,8 @@ pub const Storage = struct {
     /// Get length of list
     /// Returns null if key doesn't exist or is not a list
     pub fn llen(self: *Storage, key: []const u8) ?usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
@@ -2875,8 +2872,8 @@ pub const Storage = struct {
     /// Returns null if key doesn't exist or index is out of range
     /// Returns error.WrongType if key exists but is not a list
     pub fn lindex(self: *Storage, key: []const u8, index: i64) error{WrongType}!?[]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
@@ -2895,8 +2892,8 @@ pub const Storage = struct {
     /// Returns error.WrongType if not a list, error.NoSuchKey if missing,
     /// error.IndexOutOfRange if index is out of bounds
     pub fn lset(self: *Storage, key: []const u8, index: i64, element: []const u8) error{ WrongType, NoSuchKey, IndexOutOfRange, OutOfMemory }!void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return error.NoSuchKey;
 
@@ -2917,8 +2914,8 @@ pub const Storage = struct {
     /// If result range is empty, deletes the key.
     /// Returns error.WrongType if key exists but is not a list; OK for missing key.
     pub fn ltrim(self: *Storage, key: []const u8, start: i64, stop: i64) error{WrongType}!void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return; // missing key is OK
 
@@ -2994,8 +2991,8 @@ pub const Storage = struct {
     /// Returns number of elements removed.
     /// Returns error.WrongType if key exists but is not a list.
     pub fn lrem(self: *Storage, key: []const u8, count: i64, element: []const u8) error{WrongType}!usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return 0;
 
@@ -3049,8 +3046,8 @@ pub const Storage = struct {
     /// Returns null if key doesn't exist, new length otherwise.
     /// Returns error.WrongType if key exists but is not a list.
     pub fn lpushx(self: *Storage, key: []const u8, elements: []const []const u8) error{ WrongType, OutOfMemory }!?usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
@@ -3059,7 +3056,7 @@ pub const Storage = struct {
                 // Pre-duplicate all elements before inserting to make the operation atomic:
                 // if any dupe or insert fails, previously-duped elements are freed and the
                 // list remains unmodified.
-                var owned_buf: std.ArrayList([]const u8) = .{};
+                var owned_buf: std.ArrayList([]const u8) = .empty;
                 defer owned_buf.deinit(self.allocator);
                 // On error, free any successfully duped elements not yet inserted
                 errdefer for (owned_buf.items) |o| self.allocator.free(o);
@@ -3084,15 +3081,15 @@ pub const Storage = struct {
     /// Returns null if key doesn't exist, new length otherwise.
     /// Returns error.WrongType if key exists but is not a list.
     pub fn rpushx(self: *Storage, key: []const u8, elements: []const []const u8) error{ WrongType, OutOfMemory }!?usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
         switch (entry.value_ptr.*) {
             .list => |*list_val| {
                 // Pre-duplicate all elements before appending for atomicity
-                var owned_buf: std.ArrayList([]const u8) = .{};
+                var owned_buf: std.ArrayList([]const u8) = .empty;
                 defer owned_buf.deinit(self.allocator);
                 errdefer for (owned_buf.items) |o| self.allocator.free(o);
 
@@ -3120,8 +3117,8 @@ pub const Storage = struct {
         pivot: []const u8,
         element: []const u8,
     ) error{ WrongType, OutOfMemory }!i64 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return 0;
 
@@ -3165,8 +3162,8 @@ pub const Storage = struct {
         // rank is 1-based; 0 is invalid and must be rejected before calling this function
         assert(rank != 0);
 
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse {
             return try allocator.alloc(usize, 0);
@@ -3230,8 +3227,8 @@ pub const Storage = struct {
         src_from_left: bool,
         dst_to_left: bool,
     ) error{ WrongType, OutOfMemory }!?[]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         // Get source list
         const src_entry = self.data.getEntry(src) orelse return null;
@@ -3315,10 +3312,7 @@ pub const Storage = struct {
             }
         } else {
             // Create new destination list
-            var new_list: std.ArrayList([]const u8) = .{
-                .items = &.{},
-                .capacity = 0,
-            };
+            var new_list: std.ArrayList([]const u8) = .empty;
             new_list.append(self.allocator, popped) catch |err| {
                 self.allocator.free(popped);
                 return err;
@@ -3356,8 +3350,8 @@ pub const Storage = struct {
         members: []const []const u8,
         expires_at: ?i64,
     ) !usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         var added_count: usize = 0;
 
@@ -3529,8 +3523,8 @@ pub const Storage = struct {
         members: []const []const u8,
     ) !usize {
         _ = allocator; // Not used in this function
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return 0;
 
@@ -3592,13 +3586,13 @@ pub const Storage = struct {
         key: []const u8,
         member: []const u8,
     ) !bool {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return false;
 
         // Check expiration
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -3631,13 +3625,13 @@ pub const Storage = struct {
         allocator: std.mem.Allocator,
         key: []const u8,
     ) !?[][]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
         // Check expiration
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -3688,13 +3682,13 @@ pub const Storage = struct {
         self: *Storage,
         key: []const u8,
     ) ?usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
         // Check expiration
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -3726,8 +3720,8 @@ pub const Storage = struct {
         values: []const []const u8,
         expires_at: ?i64,
     ) !usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         var added_count: usize = 0;
 
@@ -3823,13 +3817,13 @@ pub const Storage = struct {
         key: []const u8,
         field: []const u8,
     ) ?[]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
         // Check expiration
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -3843,7 +3837,7 @@ pub const Storage = struct {
                 const field_val = hash_val.data.get(field) orelse return null;
                 // Check field expiration
                 if (field_val.expires_at) |expires_at| {
-                    if (expires_at <= getCurrentTimestamp()) {
+                    if (expires_at <= getCurrentTimestamp(self.io)) {
                         // Field expired - return null (lazy cleanup will remove it later)
                         return null;
                     }
@@ -3863,8 +3857,8 @@ pub const Storage = struct {
         key: []const u8,
         fields: []const []const u8,
     ) !usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return 0;
 
@@ -3904,13 +3898,13 @@ pub const Storage = struct {
         allocator: std.mem.Allocator,
         key: []const u8,
     ) !?[][]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
         // Check expiration
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -3930,7 +3924,7 @@ pub const Storage = struct {
                 while (it.next()) |pair| {
                     // Skip expired fields
                     if (pair.value_ptr.*.expires_at) |expires_at| {
-                        if (expires_at <= getCurrentTimestamp()) {
+                        if (expires_at <= getCurrentTimestamp(self.io)) {
                             continue;
                         }
                     }
@@ -3957,13 +3951,13 @@ pub const Storage = struct {
         allocator: std.mem.Allocator,
         key: []const u8,
     ) !?[][]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
         // Check expiration
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -3997,13 +3991,13 @@ pub const Storage = struct {
         allocator: std.mem.Allocator,
         key: []const u8,
     ) !?[][]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
         // Check expiration
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -4023,7 +4017,7 @@ pub const Storage = struct {
                 while (it.next()) |value_ptr| {
                     // Skip expired fields
                     if (value_ptr.*.expires_at) |expires_at| {
-                        if (expires_at <= getCurrentTimestamp()) {
+                        if (expires_at <= getCurrentTimestamp(self.io)) {
                             continue;
                         }
                     }
@@ -4051,13 +4045,13 @@ pub const Storage = struct {
         key: []const u8,
         field: []const u8,
     ) !bool {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return false;
 
         // Check expiration
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -4080,13 +4074,13 @@ pub const Storage = struct {
         self: *Storage,
         key: []const u8,
     ) ?usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
         // Check expiration
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -4142,8 +4136,8 @@ pub const Storage = struct {
         options: u8,
         expires_at: ?i64,
     ) !struct { added: usize, changed: usize } {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const nx_flag = (options & 1) != 0;
         const xx_flag = (options & 2) != 0;
@@ -4214,10 +4208,7 @@ pub const Storage = struct {
                 member_map.deinit();
             }
 
-            var sorted: std.ArrayList(Value.ScoredMember) = .{
-                .items = &.{},
-                .capacity = 0,
-            };
+            var sorted: std.ArrayList(Value.ScoredMember) = .empty;
             errdefer sorted.deinit(self.allocator);
 
             for (scores, members) |score, member| {
@@ -4271,8 +4262,8 @@ pub const Storage = struct {
         key: []const u8,
         members: []const []const u8,
     ) !usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return 0;
 
@@ -4324,13 +4315,13 @@ pub const Storage = struct {
         stop: i64,
         with_scores: bool,
     ) !?[][]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
         // Check expiration
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -4411,13 +4402,13 @@ pub const Storage = struct {
         limit_offset: ?usize,
         limit_count: ?usize,
     ) !?[][]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
         // Check expiration
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -4428,10 +4419,7 @@ pub const Storage = struct {
 
         switch (entry.value_ptr.*) {
             .sorted_set => |*zset| {
-                var result_members: std.ArrayList(Value.ScoredMember) = .{
-                    .items = &.{},
-                    .capacity = 0,
-                };
+                var result_members: std.ArrayList(Value.ScoredMember) = .empty;
                 defer result_members.deinit(allocator);
 
                 for (zset.sorted_list.items) |item| {
@@ -4500,13 +4488,13 @@ pub const Storage = struct {
         key: []const u8,
         member: []const u8,
     ) ?f64 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
         // Check expiration
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -4527,13 +4515,13 @@ pub const Storage = struct {
         self: *Storage,
         key: []const u8,
     ) ?usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
         // Check expiration
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -4561,8 +4549,8 @@ pub const Storage = struct {
         field: []const u8,
         increment: i64,
     ) !i64 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         // Get or create the hash entry
         if (self.data.getEntry(key)) |entry| {
@@ -4649,8 +4637,8 @@ pub const Storage = struct {
             return error.NanOrInfinity;
         }
 
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.data.getEntry(key)) |entry| {
             switch (entry.value_ptr.*) {
@@ -4730,8 +4718,8 @@ pub const Storage = struct {
         value: []const u8,
     ) !bool {
         _ = allocator;
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.data.getEntry(key)) |entry| {
             switch (entry.value_ptr.*) {
@@ -4786,12 +4774,12 @@ pub const Storage = struct {
         key: []const u8,
         field: []const u8,
     ) error{WrongType}!usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return 0;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -4805,7 +4793,7 @@ pub const Storage = struct {
                 if (hash_val.data.get(field)) |field_val| {
                     // Check field expiration
                     if (field_val.expires_at) |expires_at| {
-                        if (expires_at <= getCurrentTimestamp()) {
+                        if (expires_at <= getCurrentTimestamp(self.io)) {
                             return 0; // Expired field
                         }
                     }
@@ -4833,12 +4821,12 @@ pub const Storage = struct {
         count: ?i64,
         with_values: bool,
     ) error{ WrongType, OutOfMemory }!?[]const []const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -4856,7 +4844,7 @@ pub const Storage = struct {
 
                 if (count == null) {
                     // Return single random field
-                    const idx = @as(usize, @intCast(@mod(std.time.nanoTimestamp(), @as(i128, @intCast(hash_size)))));
+                    const idx = @as(usize, @intCast(@mod(clock.unix_ns(self.io), @as(i128, @intCast(hash_size)))));
                     var it = hash_val.data.iterator();
                     var current: usize = 0;
                     while (it.next()) |entry_item| {
@@ -4892,7 +4880,7 @@ pub const Storage = struct {
                     if (allow_duplicates) {
                         // Can have repeats - just pick randomly
                         for (0..result_count) |i| {
-                            const idx = @as(usize, @intCast(@mod(std.time.nanoTimestamp() +% @as(i128, @intCast(i)), @as(i128, @intCast(hash_size)))));
+                            const idx = @as(usize, @intCast(@mod(clock.unix_ns(self.io) +% @as(i128, @intCast(i)), @as(i128, @intCast(hash_size)))));
                             const field = all_fields.items[idx];
                             if (with_values) {
                                 result[i * 2] = field;
@@ -4908,7 +4896,7 @@ pub const Storage = struct {
                         @memset(visited, false);
 
                         for (0..result_count) |i| {
-                            const rnd = @as(usize, @intCast(@mod(std.time.nanoTimestamp() +% @as(i128, @intCast(i)), @as(i128, @intCast(hash_size)))));
+                            const rnd = @as(usize, @intCast(@mod(clock.unix_ns(self.io) +% @as(i128, @intCast(i)), @as(i128, @intCast(hash_size)))));
                             // Find next unvisited starting at rnd
                             var j: usize = 0;
                             while (j < hash_size) : (j += 1) {
@@ -4946,12 +4934,12 @@ pub const Storage = struct {
         expires_at_ms: i64,
         options: u8,
     ) error{WrongType}!usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return 0;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -4997,12 +4985,12 @@ pub const Storage = struct {
         key: []const u8,
         fields: []const []const u8,
     ) error{WrongType}!usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return 0;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -5038,8 +5026,8 @@ pub const Storage = struct {
         key: []const u8,
         fields: []const []const u8,
     ) error{ WrongType, OutOfMemory }![]i64 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         var result = try allocator.alloc(i64, fields.len);
 
@@ -5049,7 +5037,7 @@ pub const Storage = struct {
             return result;
         };
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -5062,7 +5050,7 @@ pub const Storage = struct {
 
         switch (entry.value_ptr.*) {
             .hash => |*hash_val| {
-                const now = getCurrentTimestamp();
+                const now = getCurrentTimestamp(self.io);
                 for (fields, 0..) |field, i| {
                     if (hash_val.data.get(field)) |field_val| {
                         if (field_val.expires_at) |expires_at| {
@@ -5114,8 +5102,8 @@ pub const Storage = struct {
         key: []const u8,
         fields: []const []const u8,
     ) error{ WrongType, OutOfMemory }![]i64 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         var result = try allocator.alloc(i64, fields.len);
 
@@ -5124,7 +5112,7 @@ pub const Storage = struct {
             return result;
         };
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -5187,8 +5175,8 @@ pub const Storage = struct {
         key: []const u8,
         fields: []const []const u8,
     ) error{ WrongType, OutOfMemory }![]?[]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         // Allocate result array
         const values = try allocator.alloc(?[]const u8, fields.len);
@@ -5201,7 +5189,7 @@ pub const Storage = struct {
         };
 
         // Check key expiration
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -5218,7 +5206,7 @@ pub const Storage = struct {
                     if (hash_val.data.get(field)) |field_val| {
                         // Check field expiration
                         if (field_val.expires_at) |exp_time| {
-                            if (getCurrentTimestamp() >= exp_time) {
+                            if (getCurrentTimestamp(self.io) >= exp_time) {
                                 // Field expired
                                 values[i] = null;
                                 continue;
@@ -5266,8 +5254,8 @@ pub const Storage = struct {
         fields: []const []const u8,
         expires_at_ms: ?i64, // null means PERSIST (remove expiration)
     ) error{ WrongType, OutOfMemory }![]?[]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         // Allocate result array
         const values = try allocator.alloc(?[]const u8, fields.len);
@@ -5280,7 +5268,7 @@ pub const Storage = struct {
         };
 
         // Check key expiration
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -5297,7 +5285,7 @@ pub const Storage = struct {
                     if (hash_val.data.getEntry(field)) |field_entry| {
                         // Check field expiration
                         if (field_entry.value_ptr.expires_at) |exp_time| {
-                            if (getCurrentTimestamp() >= exp_time) {
+                            if (getCurrentTimestamp(self.io) >= exp_time) {
                                 // Field expired
                                 values[i] = null;
                                 continue;
@@ -5336,14 +5324,14 @@ pub const Storage = struct {
         expires_at_ms: ?i64, // null for no expiration
         expires_at: ?i64, // Key-level expiration (for new hashes)
     ) error{ WrongType, OutOfMemory }!u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key);
 
         if (entry) |kv_entry| {
             // Check key expiration
-            if (kv_entry.value_ptr.isExpired(getCurrentTimestamp())) {
+            if (kv_entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
                 const owned_key = kv_entry.key_ptr.*;
                 var value = kv_entry.value_ptr.*;
                 _ = self.removeKeyCleanup(key);
@@ -5475,12 +5463,12 @@ pub const Storage = struct {
         member: []const u8,
         reverse: bool,
     ) ?usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -5512,12 +5500,12 @@ pub const Storage = struct {
         key: []const u8,
         member: []const u8,
     ) ?f64 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -5544,8 +5532,8 @@ pub const Storage = struct {
         member: []const u8,
     ) !f64 {
         _ = allocator;
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.data.getEntry(key)) |entry| {
             switch (entry.value_ptr.*) {
@@ -5588,10 +5576,7 @@ pub const Storage = struct {
                 member_map.deinit();
             }
 
-            var sorted: std.ArrayList(Value.ScoredMember) = .{
-                .items = &.{},
-                .capacity = 0,
-            };
+            var sorted: std.ArrayList(Value.ScoredMember) = .empty;
             errdefer sorted.deinit(self.allocator);
 
             const owned_member = try self.allocator.dupe(u8, member);
@@ -5624,12 +5609,12 @@ pub const Storage = struct {
         min_excl: bool,
         max_excl: bool,
     ) usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return 0;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -5662,8 +5647,8 @@ pub const Storage = struct {
         allocator: std.mem.Allocator,
         keys: []const []const u8,
     ) ![][]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         // Accumulate unique members using a temporary string set
         var accum = std.StringHashMap(void).init(allocator);
@@ -5671,7 +5656,7 @@ pub const Storage = struct {
 
         for (keys) |key| {
             const entry = self.data.getEntry(key) orelse continue;
-            if (entry.value_ptr.isExpired(getCurrentTimestamp())) continue;
+            if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) continue;
             switch (entry.value_ptr.*) {
                 .set => |*set_val| {
                     switch (set_val.encoding) {
@@ -5717,8 +5702,8 @@ pub const Storage = struct {
         allocator: std.mem.Allocator,
         keys: []const []const u8,
     ) (error{ WrongType, OutOfMemory, IndexOutOfBounds } || std.fmt.ParseIntError)![][]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (keys.len == 0) return try allocator.alloc([]const u8, 0);
 
@@ -5729,7 +5714,7 @@ pub const Storage = struct {
                 // Key missing = empty set, intersection is empty
                 return try allocator.alloc([]const u8, 0);
             };
-            if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+            if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
                 return try allocator.alloc([]const u8, 0);
             }
             switch (entry.value_ptr.*) {
@@ -5744,10 +5729,7 @@ pub const Storage = struct {
         const first_set = candidates orelse return try allocator.alloc([]const u8, 0);
 
         // For each candidate in first set, check membership in all other sets
-        var result_list = std.ArrayList([]const u8){
-            .items = &.{},
-            .capacity = 0,
-        };
+        var result_list = std.ArrayList([]const u8).empty;
         defer result_list.deinit(allocator);
 
         switch (first_set.encoding) {
@@ -5760,7 +5742,7 @@ pub const Storage = struct {
 
                     for (keys[1..]) |key| {
                         const entry = self.data.getEntry(key) orelse continue :outer;
-                        if (entry.value_ptr.isExpired(getCurrentTimestamp())) continue :outer;
+                        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) continue :outer;
                         switch (entry.value_ptr.*) {
                             .set => |*sv| {
                                 if (!(try sv.contains(member))) continue :outer;
@@ -5777,7 +5759,7 @@ pub const Storage = struct {
                     const member = member_ptr.*;
                     for (keys[1..]) |key| {
                         const entry = self.data.getEntry(key) orelse continue :outer;
-                        if (entry.value_ptr.isExpired(getCurrentTimestamp())) continue :outer;
+                        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) continue :outer;
                         switch (entry.value_ptr.*) {
                             .set => |*sv| {
                                 if (!(try sv.contains(member))) continue :outer;
@@ -5803,8 +5785,8 @@ pub const Storage = struct {
         allocator: std.mem.Allocator,
         keys: []const []const u8,
     ) (error{ WrongType, OutOfMemory, IndexOutOfBounds } || std.fmt.ParseIntError)![][]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (keys.len == 0) return try allocator.alloc([]const u8, 0);
 
@@ -5812,7 +5794,7 @@ pub const Storage = struct {
         const first_entry = self.data.getEntry(keys[0]) orelse {
             return try allocator.alloc([]const u8, 0);
         };
-        if (first_entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (first_entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             return try allocator.alloc([]const u8, 0);
         }
 
@@ -5824,17 +5806,14 @@ pub const Storage = struct {
         // Validate remaining keys are sets
         for (keys[1..]) |key| {
             const entry = self.data.getEntry(key) orelse continue;
-            if (entry.value_ptr.isExpired(getCurrentTimestamp())) continue;
+            if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) continue;
             switch (entry.value_ptr.*) {
                 .set => {},
                 else => return error.WrongType,
             }
         }
 
-        var result_list = std.ArrayList([]const u8){
-            .items = &.{},
-            .capacity = 0,
-        };
+        var result_list = std.ArrayList([]const u8).empty;
         defer result_list.deinit(allocator);
 
         switch (first_set.encoding) {
@@ -5847,7 +5826,7 @@ pub const Storage = struct {
 
                     for (keys[1..]) |key| {
                         const entry = self.data.getEntry(key) orelse continue;
-                        if (entry.value_ptr.isExpired(getCurrentTimestamp())) continue;
+                        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) continue;
                         switch (entry.value_ptr.*) {
                             .set => |*sv| {
                                 if (try sv.contains(member)) continue :outer;
@@ -5864,7 +5843,7 @@ pub const Storage = struct {
                     const member = member_ptr.*;
                     for (keys[1..]) |key| {
                         const entry = self.data.getEntry(key) orelse continue;
-                        if (entry.value_ptr.isExpired(getCurrentTimestamp())) continue;
+                        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) continue;
                         switch (entry.value_ptr.*) {
                             .set => |*sv| {
                                 if (try sv.contains(member)) continue :outer;
@@ -5929,8 +5908,8 @@ pub const Storage = struct {
         members: []const []const u8,
     ) !usize {
         _ = allocator;
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         // Remove existing key at dest (if any)
         if (self.data.fetchRemove(dest)) |kv| {
@@ -5968,7 +5947,7 @@ pub const Storage = struct {
         // Use standard formatting then trim trailing zeros after decimal
         const s = std.fmt.bufPrint(buf, "{d}", .{value}) catch return "0";
         // If no decimal point, return as-is
-        if (std.mem.indexOf(u8, s, ".") == null) return s;
+        if (std.mem.find(u8, s, ".") == null) return s;
         // Trim trailing zeros
         var end = s.len;
         while (end > 0 and s[end - 1] == '0') end -= 1;
@@ -5979,10 +5958,10 @@ pub const Storage = struct {
     /// Get current Unix timestamp in milliseconds
     /// Return the number of keys in storage (excluding expired)
     pub fn dbSize(self: *Storage) usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
-        const now = getCurrentTimestamp();
+        const now = getCurrentTimestamp(self.io);
         var count: usize = 0;
         var it = self.data.iterator();
         while (it.next()) |entry| {
@@ -6002,13 +5981,13 @@ pub const Storage = struct {
         assert(key.len > 0); // Precondition: callers always pass a real key.
         if (expires_at) |exp| assert(exp >= 0); // Precondition: never a negative epoch-ms value.
 
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return false;
 
         // Lazily delete expired key
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -6076,11 +6055,11 @@ pub const Storage = struct {
     pub fn getTtlMs(self: *Storage, key: []const u8) i64 {
         assert(key.len > 0); // Precondition: callers always pass a real key.
 
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return -2;
-        const now = getCurrentTimestamp();
+        const now = getCurrentTimestamp(self.io);
 
         if (entry.value_ptr.isExpired(now)) {
             const owned_key = entry.key_ptr.*;
@@ -6110,14 +6089,14 @@ pub const Storage = struct {
     pub fn incrby(self: *Storage, key: []const u8, delta: i64) !i64 {
         assert(key.len > 0); // Precondition: callers always pass a real key.
 
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         var current: i64 = 0;
         var current_exp: ?i64 = null;
 
         if (self.data.getEntry(key)) |entry| {
-            if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+            if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
                 const owned_key = entry.key_ptr.*;
                 var value = entry.value_ptr.*;
                 _ = self.removeKeyCleanup(key);
@@ -6175,14 +6154,14 @@ pub const Storage = struct {
             return error.NanOrInfinity;
         }
 
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         var current: f64 = 0.0;
         var current_exp: ?i64 = null;
 
         if (self.data.getEntry(key)) |entry| {
-            if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+            if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
                 const owned_key = entry.key_ptr.*;
                 var value = entry.value_ptr.*;
                 _ = self.removeKeyCleanup(key);
@@ -6240,13 +6219,13 @@ pub const Storage = struct {
     /// Append suffix to a string value. Creates key as "" if missing.
     /// Returns the new length, or error.WrongType if not a string.
     pub fn appendString(self: *Storage, key: []const u8, suffix: []const u8) error{ WrongType, OutOfMemory, StringTooLarge }!usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const MAX_STRING_BYTES: usize = 512 * 1024 * 1024;
 
         if (self.data.getEntry(key)) |entry| {
-            if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+            if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
                 const owned_key = entry.key_ptr.*;
                 var value = entry.value_ptr.*;
                 _ = self.removeKeyCleanup(key);
@@ -6285,12 +6264,12 @@ pub const Storage = struct {
     /// Returns null if key doesn't exist. Returns error.WrongType if not a string.
     /// Caller owns the returned slice and must free it.
     pub fn getdel(self: *Storage, key: []const u8) !?[]u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -6319,12 +6298,12 @@ pub const Storage = struct {
     /// If persist=true, removes any expiry. If expires_at is non-null, sets new expiry.
     /// Caller owns the returned slice and must free it.
     pub fn getex(self: *Storage, key: []const u8, expires_at: ?i64, persist: bool) !?[]u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -6353,13 +6332,13 @@ pub const Storage = struct {
     /// Rename key to newkey. Returns error.NoSuchKey if source doesn't exist.
     /// If newkey already exists, it is overwritten.
     pub fn rename(self: *Storage, key: []const u8, newkey: []const u8) !void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         // Check source exists
         const src_entry = self.data.getEntry(key) orelse return error.NoSuchKey;
 
-        if (src_entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (src_entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = src_entry.key_ptr.*;
             var value = src_entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -6402,13 +6381,13 @@ pub const Storage = struct {
     /// Returns true if renamed, false if newkey already exists.
     /// Returns error.NoSuchKey if source doesn't exist.
     pub fn renamenx(self: *Storage, key: []const u8, newkey: []const u8) !bool {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         // Check source exists
         const src_entry = self.data.getEntry(key) orelse return error.NoSuchKey;
 
-        if (src_entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (src_entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = src_entry.key_ptr.*;
             var value = src_entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -6419,7 +6398,7 @@ pub const Storage = struct {
 
         // If destination exists and is not expired, return false
         if (self.data.getEntry(newkey)) |dst| {
-            if (!dst.value_ptr.isExpired(getCurrentTimestamp())) return false;
+            if (!dst.value_ptr.isExpired(getCurrentTimestamp(self.io))) return false;
             // Destination is expired — remove it
             const owned_key = dst.key_ptr.*;
             var value = dst.value_ptr.*;
@@ -6446,8 +6425,8 @@ pub const Storage = struct {
     /// Returns owned byte slice that caller must free.
     /// Returns null if key doesn't exist or is expired.
     pub fn dumpValue(self: *Storage, allocator: std.mem.Allocator, key: []const u8) !?[]u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         return self.dumpValueLocked(allocator, key);
     }
@@ -6457,14 +6436,14 @@ pub const Storage = struct {
     /// and would deadlock on the non-reentrant mutex if they called dumpValue() directly.
     pub fn dumpValueLocked(self: *Storage, allocator: std.mem.Allocator, key: []const u8) !?[]u8 {
         const entry = self.data.get(key) orelse return null;
-        const now = getCurrentTimestamp();
+        const now = getCurrentTimestamp(self.io);
         if (entry.isExpired(now)) return null;
 
         // Use the persistence module's RDB serialization format
         var buf = std.ArrayList(u8).empty;
         errdefer buf.deinit(allocator);
 
-        const w = buf.writer(allocator);
+        const w = ListWriter.init(&buf, allocator);
 
         // Write type byte.
         // NOTE: this scheme is local to dumpValue/restoreValue (DUMP/RESTORE/MIGRATE) and
@@ -6653,19 +6632,19 @@ pub const Storage = struct {
                 expires_at = ttl_ms;
             } else {
                 // Default: ttl_ms is relative TTL in milliseconds
-                expires_at = getCurrentTimestamp() + ttl_ms;
+                expires_at = getCurrentTimestamp(self.io) + ttl_ms;
             }
         } else if (ttl_ms == 0) {
             expires_at = null;
         }
 
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         // Check if key exists
         if (!replace) {
             if (self.data.get(key)) |existing| {
-                const now = getCurrentTimestamp();
+                const now = getCurrentTimestamp(self.io);
                 if (!existing.isExpired(now)) return error.KeyAlreadyExists;
             }
         }
@@ -6914,12 +6893,12 @@ pub const Storage = struct {
     /// replace: if true, overwrite destination; if false, fail if destination exists.
     /// Returns true if copy succeeded, false if destination exists and replace=false.
     pub fn copyKey(self: *Storage, source: []const u8, destination: []const u8, replace: bool) !bool {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         // Check source exists and is not expired
         const src_entry = self.data.get(source) orelse return error.NoSuchKey;
-        const now = getCurrentTimestamp();
+        const now = getCurrentTimestamp(self.io);
         if (src_entry.isExpired(now)) return error.NoSuchKey;
 
         // Check destination
@@ -6958,12 +6937,12 @@ pub const Storage = struct {
         // Step 1: Lock source, read value, deep copy to dest allocator, unlock source
         var copied_value: Value = undefined;
         {
-            self.mutex.lock();
-            defer self.mutex.unlock();
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
 
             // Check source exists and is not expired
             const src_entry = self.data.get(source_key) orelse return error.NoSuchKey;
-            const now = getCurrentTimestamp();
+            const now = getCurrentTimestamp(self.io);
             if (src_entry.isExpired(now)) return error.NoSuchKey;
 
             // Deep copy using destination storage's allocator
@@ -6972,13 +6951,13 @@ pub const Storage = struct {
         }
 
         // Step 2: Lock dest, check/insert value, unlock dest
-        dest.mutex.lock();
-        defer dest.mutex.unlock();
+        dest.mutex.lockUncancelable(dest.io);
+        defer dest.mutex.unlock(dest.io);
 
         // Check destination
         if (!replace) {
             if (dest.data.get(dest_key)) |dst| {
-                const now = getCurrentTimestamp();
+                const now = getCurrentTimestamp(self.io);
                 if (!dst.isExpired(now)) {
                     // Destination exists and is not expired, return false and clean up copied value
                     copied_value.deinit(dest.allocator);
@@ -7165,10 +7144,10 @@ pub const Storage = struct {
     /// eviction and OBJECT IDLETIME purposes without otherwise reading them.
     /// Returns count of existing non-expired keys touched.
     pub fn touch(self: *Storage, keys: []const []const u8) usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
-        const now = getCurrentTimestamp();
+        const now = getCurrentTimestamp(self.io);
         var count: usize = 0;
 
         for (keys) |key| {
@@ -7190,11 +7169,11 @@ pub const Storage = struct {
     /// The returned strings are copies.
     pub fn listKeys(self: *Storage, allocator: std.mem.Allocator, pattern: []const u8) ![][]const u8 {
         _ = pattern; // will be used by the caller via glob; we return all live keys here
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
-        const now = getCurrentTimestamp();
-        var result: std.ArrayList([]const u8) = .{ .items = &.{}, .capacity = 0 };
+        const now = getCurrentTimestamp(self.io);
+        var result: std.ArrayList([]const u8) = .empty;
         errdefer {
             for (result.items) |item| allocator.free(item);
             result.deinit(allocator);
@@ -7213,8 +7192,8 @@ pub const Storage = struct {
 
     /// Remove all keys from storage
     pub fn flushAll(self: *Storage) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         var it = self.data.iterator();
         while (it.next()) |entry| {
@@ -7228,8 +7207,8 @@ pub const Storage = struct {
 
     /// Flush all keys asynchronously (lazy freeing)
     pub fn flushAllAsync(self: *Storage) !void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         // Collect all keys first (can't mutate while iterating)
         var keys_to_remove = std.ArrayList([]const u8).empty;
@@ -7280,8 +7259,8 @@ pub const Storage = struct {
     /// Unlink keys asynchronously (lazy freeing)
     /// Returns the count of keys that existed and were scheduled for deletion
     pub fn unlinkAsync(self: *Storage, keys: []const []const u8) !usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         var deleted_count: usize = 0;
 
@@ -7326,8 +7305,8 @@ pub const Storage = struct {
         return deleted_count;
     }
 
-    pub fn getCurrentTimestamp() i64 {
-        return std.time.milliTimestamp();
+    pub fn getCurrentTimestamp(io: std.Io) i64 {
+        return clock.unix_ms(io);
     }
 
     // ── Set: new operations ───────────────────────────────────────────────────
@@ -7342,12 +7321,12 @@ pub const Storage = struct {
         key: []const u8,
         count: usize,
     ) (error{ WrongType, OutOfMemory, IndexOutOfBounds } || std.fmt.ParseIntError)!?[][]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -7377,7 +7356,7 @@ pub const Storage = struct {
                     // Pick a pseudo-random member by iterating to a random offset
                     const set_len = set_val.count();
                     if (set_len == 0) break;
-                    const rnd_idx = @as(usize, @intCast(@mod(std.time.nanoTimestamp() +% @as(i128, @intCast(i)), @as(i128, @intCast(set_len)))));
+                    const rnd_idx = @as(usize, @intCast(@mod(clock.unix_ns(self.io) +% @as(i128, @intCast(i)), @as(i128, @intCast(set_len)))));
                     var it = set_val.data.hashmap.keyIterator();
                     var idx: usize = 0;
                     while (it.next()) |member_ptr| {
@@ -7421,12 +7400,12 @@ pub const Storage = struct {
         key: []const u8,
         count: i64,
     ) (error{ WrongType, OutOfMemory, IndexOutOfBounds } || std.fmt.ParseIntError)!?[][]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -7474,7 +7453,7 @@ pub const Storage = struct {
                     @memset(visited, false);
                     var ri: usize = 0;
                     while (ri < n) : (ri += 1) {
-                        const rnd = @as(usize, @intCast(@mod(std.time.nanoTimestamp() +% @as(i128, @intCast(ri)), @as(i128, @intCast(set_len)))));
+                        const rnd = @as(usize, @intCast(@mod(clock.unix_ns(self.io) +% @as(i128, @intCast(ri)), @as(i128, @intCast(set_len)))));
                         // Find next unvisited starting at rnd
                         var j: usize = 0;
                         while (j < set_len) : (j += 1) {
@@ -7496,7 +7475,7 @@ pub const Storage = struct {
                         allocator.free(result);
                     }
                     for (0..n) |ri| {
-                        const rnd = @as(usize, @intCast(@mod(std.time.nanoTimestamp() +% @as(i128, @intCast(ri)), @as(i128, @intCast(set_len)))));
+                        const rnd = @as(usize, @intCast(@mod(clock.unix_ns(self.io) +% @as(i128, @intCast(ri)), @as(i128, @intCast(set_len)))));
                         result[ri] = try allocator.dupe(u8, all_members[rnd % set_len]);
                     }
                     return result;
@@ -7515,13 +7494,13 @@ pub const Storage = struct {
         destination: []const u8,
         member: []const u8,
     ) (error{ WrongType, OutOfMemory, IndexOutOfBounds } || std.fmt.ParseIntError)!bool {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         // Verify source
         const src_entry = self.data.getEntry(source) orelse return false;
 
-        if (src_entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (src_entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = src_entry.key_ptr.*;
             var value = src_entry.value_ptr.*;
             _ = self.data.remove(source);
@@ -7540,7 +7519,7 @@ pub const Storage = struct {
 
         // Check destination type (if it exists)
         if (self.data.getEntry(destination)) |dst_entry| {
-            if (!dst_entry.value_ptr.isExpired(getCurrentTimestamp())) {
+            if (!dst_entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
                 switch (dst_entry.value_ptr.*) {
                     .set => {},
                     else => return error.WrongType,
@@ -7576,7 +7555,7 @@ pub const Storage = struct {
 
         // Insert into destination
         if (self.data.getEntry(destination)) |dst_entry| {
-            if (dst_entry.value_ptr.isExpired(getCurrentTimestamp())) {
+            if (dst_entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
                 const owned_key = dst_entry.key_ptr.*;
                 var value = dst_entry.value_ptr.*;
                 _ = self.data.remove(destination);
@@ -7634,8 +7613,8 @@ pub const Storage = struct {
         key: []const u8,
         members: []const []const u8,
     ) (error{ WrongType, OutOfMemory, IndexOutOfBounds } || std.fmt.ParseIntError)![]bool {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         var result = try allocator.alloc(bool, members.len);
         errdefer allocator.free(result);
@@ -7645,7 +7624,7 @@ pub const Storage = struct {
             return result;
         };
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -7696,12 +7675,12 @@ pub const Storage = struct {
         key: []const u8,
         count: usize,
     ) error{ WrongType, OutOfMemory }!?[]Value.ScoredMember {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -7752,12 +7731,12 @@ pub const Storage = struct {
         key: []const u8,
         count: usize,
     ) error{ WrongType, OutOfMemory }!?[]Value.ScoredMember {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -7807,8 +7786,8 @@ pub const Storage = struct {
         key: []const u8,
         members: []const []const u8,
     ) error{ WrongType, OutOfMemory }![]?f64 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         var result = try allocator.alloc(?f64, members.len);
         errdefer allocator.free(result);
@@ -7818,7 +7797,7 @@ pub const Storage = struct {
             return result;
         };
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -7853,12 +7832,12 @@ pub const Storage = struct {
         key: []const u8,
         count: i64,
     ) error{ WrongType, OutOfMemory }!?[]Value.ScoredMember {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -7884,7 +7863,7 @@ pub const Storage = struct {
                     defer allocator.free(visited);
                     @memset(visited, false);
                     for (0..n) |ri| {
-                        const rnd = @as(usize, @intCast(@mod(std.time.nanoTimestamp() +% @as(i128, @intCast(ri)), @as(i128, @intCast(set_len)))));
+                        const rnd = @as(usize, @intCast(@mod(clock.unix_ns(self.io) +% @as(i128, @intCast(ri)), @as(i128, @intCast(set_len)))));
                         var j: usize = 0;
                         while (j < set_len) : (j += 1) {
                             const candidate = (rnd + j) % set_len;
@@ -7907,7 +7886,7 @@ pub const Storage = struct {
                         allocator.free(result);
                     }
                     for (0..n) |ri| {
-                        const rnd = @as(usize, @intCast(@mod(std.time.nanoTimestamp() +% @as(i128, @intCast(ri)), @as(i128, @intCast(set_len)))));
+                        const rnd = @as(usize, @intCast(@mod(clock.unix_ns(self.io) +% @as(i128, @intCast(ri)), @as(i128, @intCast(set_len)))));
                         result[ri] = Value.ScoredMember{
                             .score = items[rnd].score,
                             .member = try allocator.dupe(u8, items[rnd].member),
@@ -7930,12 +7909,12 @@ pub const Storage = struct {
         start: i64,
         stop: i64,
     ) error{ WrongType, OutOfMemory }!?[]Value.ScoredMember {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -8005,12 +7984,12 @@ pub const Storage = struct {
         offset: usize,
         limit: i64,
     ) error{ WrongType, OutOfMemory }!?[]Value.ScoredMember {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -8021,10 +8000,7 @@ pub const Storage = struct {
 
         switch (entry.value_ptr.*) {
             .sorted_set => |*zset| {
-                var result_list: std.ArrayList(Value.ScoredMember) = .{
-                    .items = &.{},
-                    .capacity = 0,
-                };
+                var result_list: std.ArrayList(Value.ScoredMember) = .empty;
                 defer result_list.deinit(allocator);
 
                 // Iterate sorted_list in reverse (highest score first)
@@ -8076,8 +8052,8 @@ pub const Storage = struct {
         allocator: std.mem.Allocator,
         keys: []const []const u8,
     ) error{ WrongType, OutOfMemory }![]Value.ScoredMember {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         // Accumulate members and their summed scores
         var score_map = std.StringHashMap(f64).init(allocator);
@@ -8085,7 +8061,7 @@ pub const Storage = struct {
 
         for (keys) |key| {
             const entry = self.data.getEntry(key) orelse continue;
-            if (entry.value_ptr.isExpired(getCurrentTimestamp())) continue;
+            if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) continue;
             switch (entry.value_ptr.*) {
                 .sorted_set => |*zset| {
                     var it = zset.members.iterator();
@@ -8136,8 +8112,8 @@ pub const Storage = struct {
         allocator: std.mem.Allocator,
         keys: []const []const u8,
     ) error{ WrongType, OutOfMemory }![]Value.ScoredMember {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (keys.len == 0) return try allocator.alloc(Value.ScoredMember, 0);
 
@@ -8148,7 +8124,7 @@ pub const Storage = struct {
                 // Key missing = empty set, intersection is empty
                 return try allocator.alloc(Value.ScoredMember, 0);
             };
-            if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+            if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
                 return try allocator.alloc(Value.ScoredMember, 0);
             }
             switch (entry.value_ptr.*) {
@@ -8175,7 +8151,7 @@ pub const Storage = struct {
             // Check in all remaining keys
             for (keys[1..]) |key| {
                 const entry = self.data.getEntry(key) orelse continue :outer;
-                if (entry.value_ptr.isExpired(getCurrentTimestamp())) continue :outer;
+                if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) continue :outer;
                 switch (entry.value_ptr.*) {
                     .sorted_set => |*zs| {
                         if (zs.members.get(member)) |score| {
@@ -8225,8 +8201,8 @@ pub const Storage = struct {
         allocator: std.mem.Allocator,
         keys: []const []const u8,
     ) error{ WrongType, OutOfMemory }![]Value.ScoredMember {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (keys.len == 0) return try allocator.alloc(Value.ScoredMember, 0);
 
@@ -8234,7 +8210,7 @@ pub const Storage = struct {
         const first_entry = self.data.getEntry(keys[0]) orelse {
             return try allocator.alloc(Value.ScoredMember, 0);
         };
-        if (first_entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (first_entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             return try allocator.alloc(Value.ScoredMember, 0);
         }
 
@@ -8246,7 +8222,7 @@ pub const Storage = struct {
         // Validate remaining keys are sorted sets
         for (keys[1..]) |key| {
             const entry = self.data.getEntry(key) orelse continue;
-            if (entry.value_ptr.isExpired(getCurrentTimestamp())) continue;
+            if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) continue;
             switch (entry.value_ptr.*) {
                 .sorted_set => {},
                 else => return error.WrongType,
@@ -8254,10 +8230,7 @@ pub const Storage = struct {
         }
 
         // Build result: members from first set not in any other set
-        var result_list = std.ArrayList(Value.ScoredMember){
-            .items = &.{},
-            .capacity = 0,
-        };
+        var result_list = std.ArrayList(Value.ScoredMember).empty;
         defer result_list.deinit(allocator);
 
         var it = first_zset.members.iterator();
@@ -8268,7 +8241,7 @@ pub const Storage = struct {
             // Check if member exists in any of the remaining sets
             for (keys[1..]) |key| {
                 const entry = self.data.getEntry(key) orelse continue;
-                if (entry.value_ptr.isExpired(getCurrentTimestamp())) continue;
+                if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) continue;
                 switch (entry.value_ptr.*) {
                     .sorted_set => |*zs| {
                         if (zs.members.contains(member)) continue :outer;
@@ -8401,12 +8374,12 @@ pub const Storage = struct {
         start: i64,
         stop: i64,
     ) !usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return 0;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -8482,12 +8455,12 @@ pub const Storage = struct {
         min_exclusive: bool,
         max_exclusive: bool,
     ) !usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return 0;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -8551,12 +8524,12 @@ pub const Storage = struct {
         min: []const u8,
         max: []const u8,
     ) !usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return 0;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -8624,14 +8597,14 @@ pub const Storage = struct {
         offset: ?usize,
         count: ?usize,
     ) ![][]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse {
             return try allocator.alloc([]const u8, 0);
         };
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -8684,14 +8657,14 @@ pub const Storage = struct {
         offset: ?usize,
         count: ?usize,
     ) ![][]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse {
             return try allocator.alloc([]const u8, 0);
         };
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -8744,12 +8717,12 @@ pub const Storage = struct {
         min: []const u8,
         max: []const u8,
     ) !usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return 0;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -8789,12 +8762,12 @@ pub const Storage = struct {
     ) !usize {
         _ = allocator;
         _ = with_scores;
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(source) orelse return 0;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.data.remove(source);
@@ -8852,10 +8825,7 @@ pub const Storage = struct {
                     dest_members.deinit();
                 }
 
-                var dest_sorted: std.ArrayList(Value.ScoredMember) = .{
-                    .items = &.{},
-                    .capacity = 0,
-                };
+                var dest_sorted: std.ArrayList(Value.ScoredMember) = .empty;
                 errdefer dest_sorted.deinit(self.allocator);
 
                 for (zset.sorted_list.items[u_start .. u_stop + 1]) |item| {
@@ -8904,14 +8874,14 @@ pub const Storage = struct {
         limit: usize,
     ) !usize {
         _ = allocator;
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (keys.len == 0) return 0;
 
         // Get first set as baseline
         const first_entry = self.data.getEntry(keys[0]) orelse return 0;
-        if (first_entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (first_entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             return 0;
         }
 
@@ -8934,7 +8904,7 @@ pub const Storage = struct {
                     break;
                 };
 
-                if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+                if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
                     in_all = false;
                     break;
                 }
@@ -8970,14 +8940,14 @@ pub const Storage = struct {
         start: i64,
         end: i64,
     ) error{ WrongType, OutOfMemory }![]u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse {
             return try allocator.dupe(u8, "");
         };
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -9015,13 +8985,13 @@ pub const Storage = struct {
         offset: usize,
         value: []const u8,
     ) error{ WrongType, OutOfMemory }!usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const required_len = offset + value.len;
 
         if (self.data.getEntry(key)) |entry| {
-            if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+            if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
                 const owned_key = entry.key_ptr.*;
                 var old_value = entry.value_ptr.*;
                 _ = self.removeKeyCleanup(key);
@@ -9075,15 +9045,15 @@ pub const Storage = struct {
         offset: usize,
         value: u1,
     ) error{ WrongType, OutOfMemory }!u1 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const byte_offset = offset / 8;
         const bit_offset: u3 = @intCast(offset % 8);
         const required_len = byte_offset + 1;
 
         if (self.data.getEntry(key)) |entry| {
-            if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+            if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
                 const owned_key = entry.key_ptr.*;
                 var old_value = entry.value_ptr.*;
                 _ = self.removeKeyCleanup(key);
@@ -9147,14 +9117,14 @@ pub const Storage = struct {
         key: []const u8,
         offset: usize,
     ) error{WrongType}!u1 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const byte_offset = offset / 8;
         const bit_offset: u3 = @intCast(offset % 8);
 
         if (self.data.get(key)) |value| {
-            if (value.isExpired(getCurrentTimestamp())) {
+            if (value.isExpired(getCurrentTimestamp(self.io))) {
                 return 0;
             }
 
@@ -9182,11 +9152,11 @@ pub const Storage = struct {
         end: ?i64,
         unit: RangeUnit,
     ) error{WrongType}!i64 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.data.get(key)) |value| {
-            if (value.isExpired(getCurrentTimestamp())) {
+            if (value.isExpired(getCurrentTimestamp(self.io))) {
                 return 0;
             }
 
@@ -9279,10 +9249,10 @@ pub const Storage = struct {
         destkey: []const u8,
         srckeys: []const []const u8,
     ) error{ WrongType, OutOfMemory }!usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
-        const now = getCurrentTimestamp();
+        const now = getCurrentTimestamp(self.io);
 
         // Collect source string data
         var max_len: usize = 0;
@@ -9505,11 +9475,11 @@ pub const Storage = struct {
         end: ?i64,
         unit: RangeUnit,
     ) error{WrongType}!i64 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.data.get(key)) |value| {
-            if (value.isExpired(getCurrentTimestamp())) {
+            if (value.isExpired(getCurrentTimestamp(self.io))) {
                 // Expired key - treat as non-existent
                 // If searching for 0, first bit (position 0) is 0
                 // If searching for 1, not found
@@ -9686,10 +9656,10 @@ pub const Storage = struct {
         expires_at: ?i64,
         opts: XAddOptions,
     ) error{ WrongType, OutOfMemory, InvalidStreamId, StreamIdTooSmall, Overflow, InvalidCharacter }!?Value.StreamId {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
-        const now = getCurrentTimestamp();
+        const now = getCurrentTimestamp(self.io);
 
         // Get or create stream
         const entry = try self.data.getOrPut(key);
@@ -9760,7 +9730,7 @@ pub const Storage = struct {
                 }
 
                 // Parse and validate ID
-                const id = try Value.StreamId.parse(id_str, stream_val.last_id);
+                const id = try Value.StreamId.parse(self.io, id_str, stream_val.last_id);
 
                 // Validate ID is greater than last_id
                 if (stream_val.last_id) |last| {
@@ -9812,12 +9782,12 @@ pub const Storage = struct {
     /// Get stream length (number of entries).
     /// Returns null if key doesn't exist, error.WrongType if not a stream.
     pub fn xlen(self: *Storage, key: []const u8) error{WrongType}!?usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -9836,12 +9806,12 @@ pub const Storage = struct {
     /// Returns null if the key doesn't exist, has expired, or is not a stream.
     /// Used for resolving "$" IDs in blocking XREAD operations.
     pub fn getStreamLastId(self: *Storage, key: []const u8) ?Value.StreamId {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             return null;
         }
 
@@ -9862,12 +9832,12 @@ pub const Storage = struct {
         end_str: []const u8,
         count: ?usize,
     ) error{ WrongType, OutOfMemory, InvalidStreamId, Overflow, InvalidCharacter }!?[]const Value.StreamEntry {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -9882,12 +9852,12 @@ pub const Storage = struct {
                 const start_id = if (std.mem.eql(u8, start_str, "-"))
                     Value.StreamId{ .ms = std.math.minInt(i64), .seq = 0 }
                 else
-                    try Value.StreamId.parse(start_str, null);
+                    try Value.StreamId.parse(self.io, start_str, null);
 
                 const end_id = if (std.mem.eql(u8, end_str, "+"))
                     Value.StreamId{ .ms = std.math.maxInt(i64), .seq = std.math.maxInt(u64) }
                 else
-                    try Value.StreamId.parse(end_str, null);
+                    try Value.StreamId.parse(self.io, end_str, null);
 
                 // Filter entries in range - just reference existing entries
                 var result = std.ArrayList(Value.StreamEntry).empty;
@@ -9923,12 +9893,12 @@ pub const Storage = struct {
         end_str: []const u8,
         count: ?usize,
     ) error{ WrongType, OutOfMemory, InvalidStreamId, Overflow, InvalidCharacter }!?[]const Value.StreamEntry {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -9943,12 +9913,12 @@ pub const Storage = struct {
                 const start_id = if (std.mem.eql(u8, start_str, "+"))
                     Value.StreamId{ .ms = std.math.maxInt(i64), .seq = std.math.maxInt(u64) }
                 else
-                    try Value.StreamId.parse(start_str, null);
+                    try Value.StreamId.parse(self.io, start_str, null);
 
                 const end_id = if (std.mem.eql(u8, end_str, "-"))
                     Value.StreamId{ .ms = std.math.minInt(i64), .seq = 0 }
                 else
-                    try Value.StreamId.parse(end_str, null);
+                    try Value.StreamId.parse(self.io, end_str, null);
 
                 // Filter entries in range (reverse order)
                 var result = std.ArrayList(Value.StreamEntry).empty;
@@ -9983,12 +9953,12 @@ pub const Storage = struct {
         key: []const u8,
         ids: []const []const u8,
     ) error{ WrongType, OutOfMemory, InvalidStreamId, Overflow, InvalidCharacter }!usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return 0;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -10004,7 +9974,7 @@ pub const Storage = struct {
                 defer target_ids.deinit(self.allocator);
 
                 for (ids) |id_str| {
-                    const id = try Value.StreamId.parse(id_str, null);
+                    const id = try Value.StreamId.parse(self.io, id_str, null);
                     try target_ids.append(self.allocator, id);
                 }
 
@@ -10046,7 +10016,7 @@ pub const Storage = struct {
     ) !usize {
         const entry = self.data.getEntry(key) orelse return 0;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -10086,11 +10056,11 @@ pub const Storage = struct {
         minid_str: []const u8,
         limit: ?usize,
     ) !usize {
-        const minid = Value.StreamId.parse(minid_str, null) catch return error.InvalidStreamId;
+        const minid = Value.StreamId.parse(self.io, minid_str, null) catch return error.InvalidStreamId;
 
         const entry = self.data.getEntry(key) orelse return 0;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -10135,8 +10105,8 @@ pub const Storage = struct {
         key: []const u8,
         maxlen: usize,
     ) !usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         return try self.xtrimByMaxlen(key, maxlen, null);
     }
@@ -10149,8 +10119,8 @@ pub const Storage = struct {
         maxlen: usize,
         limit: ?usize,
     ) !usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         return try self.xtrimByMaxlen(key, maxlen, limit);
     }
@@ -10163,8 +10133,8 @@ pub const Storage = struct {
         minid_str: []const u8,
         limit: ?usize,
     ) !usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         return try self.xtrimByMinId(key, minid_str, limit);
     }
@@ -10177,12 +10147,12 @@ pub const Storage = struct {
         id_str: []const u8,
         entries_read: ?u64,
     ) !void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return error.NoKey;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             return error.NoKey;
         }
 
@@ -10199,7 +10169,7 @@ pub const Storage = struct {
                 else if (std.mem.eql(u8, id_str, "0"))
                     Value.StreamId{ .ms = 0, .seq = 0 }
                 else
-                    try Value.StreamId.parse(id_str, null);
+                    try Value.StreamId.parse(self.io, id_str, null);
 
                 // Determine if this is an arbitrary start (affects lag calculation).
                 // When entries_read is explicitly provided, treat as non-arbitrary.
@@ -10219,7 +10189,7 @@ pub const Storage = struct {
                 const owned_name = try self.allocator.dupe(u8, group_name);
                 errdefer self.allocator.free(owned_name);
 
-                const now_ms = std.time.milliTimestamp();
+                const now_ms = clock.unix_ms(self.io);
 
                 try stream_val.consumer_groups.put(owned_name, Value.ConsumerGroup{
                     .name = owned_name,
@@ -10241,12 +10211,12 @@ pub const Storage = struct {
         key: []const u8,
         group_name: []const u8,
     ) !bool {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return false;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             return false;
         }
 
@@ -10271,12 +10241,12 @@ pub const Storage = struct {
         id_str: []const u8,
         entries_read: ?u64,
     ) !void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return error.NoKey;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             return error.NoKey;
         }
 
@@ -10287,7 +10257,7 @@ pub const Storage = struct {
                 const new_id = if (std.mem.eql(u8, id_str, "$"))
                     stream_val.last_id orelse Value.StreamId{ .ms = 0, .seq = 0 }
                 else
-                    try Value.StreamId.parse(id_str, null);
+                    try Value.StreamId.parse(self.io, id_str, null);
 
                 group_ptr.last_delivered_id = new_id;
 
@@ -10314,12 +10284,12 @@ pub const Storage = struct {
         group_name: []const u8,
         consumer_name: []const u8,
     ) !bool {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return error.NoKey;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             return error.NoKey;
         }
 
@@ -10336,7 +10306,7 @@ pub const Storage = struct {
                 const owned_consumer_name = try self.allocator.dupe(u8, consumer_name);
                 errdefer self.allocator.free(owned_consumer_name);
 
-                const now_ms = std.time.milliTimestamp();
+                const now_ms = clock.unix_ms(self.io);
 
                 try group_ptr.consumers.put(owned_consumer_name, Value.Consumer{
                     .name = owned_consumer_name,
@@ -10360,12 +10330,12 @@ pub const Storage = struct {
         group_name: []const u8,
         consumer_name: []const u8,
     ) !i64 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return error.NoKey;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             return error.NoKey;
         }
 
@@ -10410,12 +10380,12 @@ pub const Storage = struct {
         count: ?usize,
         noack: bool,
     ) !?std.ArrayList(Value.StreamEntry) {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             return null;
         }
 
@@ -10423,7 +10393,7 @@ pub const Storage = struct {
             .stream => |*stream_val| {
                 const group_ptr = stream_val.consumer_groups.getPtr(group_name) orelse return error.NoGroup;
 
-                const now_ms = std.time.milliTimestamp();
+                const now_ms = clock.unix_ms(self.io);
 
                 // Get or create consumer
                 const consumer_entry = try group_ptr.consumers.getOrPut(consumer_name);
@@ -10451,7 +10421,7 @@ pub const Storage = struct {
                     // For now, we'll return an empty list as pending message delivery is complex
                     return std.ArrayList(Value.StreamEntry).empty;
                 } else blk: {
-                    break :blk try Value.StreamId.parse(id_str, null);
+                    break :blk try Value.StreamId.parse(self.io, id_str, null);
                 };
 
                 // Collect entries
@@ -10491,7 +10461,7 @@ pub const Storage = struct {
                         try group_ptr.pending.append(self.allocator, Value.PendingEntry{
                             .id = entry_item.id,
                             .consumer = try self.allocator.dupe(u8, consumer_name),
-                            .delivery_time = std.time.milliTimestamp(),
+                            .delivery_time = clock.unix_ms(self.io),
                             .delivery_count = 1,
                         });
                     }
@@ -10519,12 +10489,12 @@ pub const Storage = struct {
         group_name: []const u8,
         ids: []const []const u8,
     ) !usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return 0;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             return 0;
         }
 
@@ -10535,7 +10505,7 @@ pub const Storage = struct {
                 var acked: usize = 0;
 
                 for (ids) |id_str| {
-                    const id = Value.StreamId.parse(id_str, null) catch continue;
+                    const id = Value.StreamId.parse(self.io, id_str, null) catch continue;
 
                     // Find and remove from pending list
                     var i: usize = 0;
@@ -10637,8 +10607,8 @@ pub const Storage = struct {
         ids: []const []const u8,
         mode: XRefMode,
     ) ![]i8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         var result = try std.ArrayList(i8).initCapacity(allocator, ids.len);
         errdefer result.deinit(allocator);
@@ -10651,7 +10621,7 @@ pub const Storage = struct {
             return try result.toOwnedSlice(allocator);
         };
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             for (ids) |_| {
                 try result.append(allocator, -1);
             }
@@ -10665,7 +10635,7 @@ pub const Storage = struct {
                 };
 
                 for (ids) |id_str| {
-                    const id = Value.StreamId.parse(id_str, null) catch {
+                    const id = Value.StreamId.parse(self.io, id_str, null) catch {
                         try result.append(allocator, -1);
                         continue;
                     };
@@ -10777,8 +10747,8 @@ pub const Storage = struct {
         ids: []const []const u8,
         mode: XRefMode,
     ) ![]i8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         var result = try std.ArrayList(i8).initCapacity(allocator, ids.len);
         errdefer result.deinit(allocator);
@@ -10791,7 +10761,7 @@ pub const Storage = struct {
             return try result.toOwnedSlice(allocator);
         };
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             for (ids) |_| {
                 try result.append(allocator, -1);
             }
@@ -10801,7 +10771,7 @@ pub const Storage = struct {
         switch (entry.value_ptr.*) {
             .stream => |*stream_val| {
                 for (ids) |id_str| {
-                    const id = Value.StreamId.parse(id_str, null) catch {
+                    const id = Value.StreamId.parse(self.io, id_str, null) catch {
                         try result.append(allocator, -1);
                         continue;
                     };
@@ -10890,12 +10860,12 @@ pub const Storage = struct {
         force: bool,
         justid: bool,
     ) !?std.ArrayList(Value.StreamEntry) {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return error.NoKey;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             return error.NoKey;
         }
 
@@ -10903,7 +10873,7 @@ pub const Storage = struct {
             .stream => |*stream_val| {
                 const group_ptr = stream_val.consumer_groups.getPtr(group_name) orelse return error.NoGroup;
 
-                const current_time = time orelse std.time.milliTimestamp();
+                const current_time = time orelse clock.unix_ms(self.io);
 
                 // Ensure target consumer exists
                 const consumer_entry = try group_ptr.consumers.getOrPut(consumer_name);
@@ -10924,7 +10894,7 @@ pub const Storage = struct {
                 var result = std.ArrayList(Value.StreamEntry).empty;
 
                 for (ids) |id_str| {
-                    const id = Value.StreamId.parse(id_str, null) catch continue;
+                    const id = Value.StreamId.parse(self.io, id_str, null) catch continue;
 
                     // Find the pending entry
                     var pending_idx: ?usize = null;
@@ -11052,12 +11022,12 @@ pub const Storage = struct {
         count: usize,
         justid: bool,
     ) !struct { entries: ?std.ArrayList(Value.StreamEntry), next_cursor: []const u8, deleted_ids: std.ArrayList(Value.StreamId) } {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return error.NoKey;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             return error.NoKey;
         }
 
@@ -11065,7 +11035,7 @@ pub const Storage = struct {
             .stream => |*stream_val| {
                 const group_ptr = stream_val.consumer_groups.getPtr(group_name) orelse return error.NoGroup;
 
-                const current_time = std.time.milliTimestamp();
+                const current_time = clock.unix_ms(self.io);
 
                 // Ensure target consumer exists
                 const consumer_entry = try group_ptr.consumers.getOrPut(consumer_name);
@@ -11095,7 +11065,7 @@ pub const Storage = struct {
                 const start_id = if (std.mem.eql(u8, start, "0") or std.mem.eql(u8, start, "0-0"))
                     Value.StreamId{ .ms = 0, .seq = 0 }
                 else
-                    Value.StreamId.parse(start, null) catch Value.StreamId{ .ms = 0, .seq = 0 };
+                    Value.StreamId.parse(self.io, start, null) catch Value.StreamId{ .ms = 0, .seq = 0 };
 
                 // Scan through pending entries looking for old ones
                 for (group_ptr.pending.items, 0..) |*pending, pending_idx| {
@@ -11221,12 +11191,12 @@ pub const Storage = struct {
         key: []const u8,
         group_name: []const u8,
     ) ![]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return error.NoSuchKey;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             return error.NoSuchKey;
         }
 
@@ -11263,7 +11233,7 @@ pub const Storage = struct {
                 var buf = std.ArrayList(u8).empty;
                 defer buf.deinit(allocator);
 
-                const writer = buf.writer(allocator);
+                const writer = ListWriter.init(&buf, allocator);
                 try writer.print("*4\r\n:{d}\r\n${d}\r\n{d}-{d}\r\n${d}\r\n{d}-{d}\r\n*{d}\r\n", .{
                     group_ptr.pending.items.len,
                     std.fmt.count("{d}-{d}", .{ min_id.ms, min_id.seq }),
@@ -11302,12 +11272,12 @@ pub const Storage = struct {
         consumer_name: ?[]const u8,
         idle_time: ?i64,
     ) ![]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return error.NoSuchKey;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             return error.NoSuchKey;
         }
 
@@ -11319,18 +11289,18 @@ pub const Storage = struct {
                 const start_id = if (std.mem.eql(u8, start, "-"))
                     Value.StreamId{ .ms = 0, .seq = 0 }
                 else
-                    try Value.StreamId.parse(start, null);
+                    try Value.StreamId.parse(self.io, start, null);
 
                 const end_id = if (std.mem.eql(u8, end, "+"))
                     Value.StreamId{ .ms = std.math.maxInt(i64), .seq = std.math.maxInt(u64) }
                 else
-                    try Value.StreamId.parse(end, null);
+                    try Value.StreamId.parse(self.io, end, null);
 
                 // Collect matching pending entries
                 var result_list = std.ArrayList(Value.PendingEntry).empty;
                 defer result_list.deinit(allocator);
 
-                const now = std.time.milliTimestamp();
+                const now = clock.unix_ms(self.io);
 
                 for (group_ptr.pending.items) |pending| {
                     if (pending.id.lessThan(start_id) or end_id.lessThan(pending.id)) {
@@ -11363,7 +11333,7 @@ pub const Storage = struct {
                 var buf = std.ArrayList(u8).empty;
                 defer buf.deinit(allocator);
 
-                const writer = buf.writer(allocator);
+                const writer = ListWriter.init(&buf, allocator);
                 try writer.print("*{d}\r\n", .{result_list.items.len});
 
                 for (result_list.items) |pending| {
@@ -11396,12 +11366,12 @@ pub const Storage = struct {
         count_limit: ?usize,
         resp3: bool,
     ) ![]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return error.NoSuchKey;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             return error.NoSuchKey;
         }
 
@@ -11410,7 +11380,7 @@ pub const Storage = struct {
                 var buf = std.ArrayList(u8).empty;
                 defer buf.deinit(allocator);
 
-                const writer = buf.writer(allocator);
+                const writer = ListWriter.init(&buf, allocator);
 
                 if (!full_mode) {
                     // Simple mode: Redis 7.x format — 10 key-value pairs
@@ -11669,16 +11639,16 @@ pub const Storage = struct {
 
     /// Get the Unix timestamp (seconds) of the last successful RDB save
     pub fn getLastSaveTime(self: *Storage) i64 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
         return self.last_save_time;
     }
 
     /// Update the last save time to current Unix timestamp and reset dirty counter
     pub fn updateLastSaveTime(self: *Storage) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
-        self.last_save_time = @divFloor(std.time.milliTimestamp(), 1000);
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.last_save_time = @divFloor(clock.unix_ms(self.io), 1000);
         _ = self.dirty_count.store(0, .monotonic);
     }
 
@@ -11718,12 +11688,12 @@ pub const Storage = struct {
         group_name: []const u8,
         resp3: bool,
     ) ![]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return error.NoGroup;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             return error.NoGroup;
         }
 
@@ -11731,9 +11701,9 @@ pub const Storage = struct {
             .stream => |*stream_val| {
                 const group_ptr = stream_val.consumer_groups.getPtr(group_name) orelse return error.NoGroup;
 
-                const now_ms = std.time.milliTimestamp();
+                const now_ms = clock.unix_ms(self.io);
                 var buf = std.ArrayList(u8).empty;
-                const writer = buf.writer(allocator);
+                const writer = ListWriter.init(&buf, allocator);
 
                 // RESP array header for consumers
                 try writer.print("*{d}\r\n", .{group_ptr.consumers.count()});
@@ -11784,22 +11754,22 @@ pub const Storage = struct {
         key: []const u8,
         resp3: bool,
     ) ![]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse {
             // Key not found - return empty array (different from CONSUMERS which returns NOGROUP)
             return try allocator.dupe(u8, "*0\r\n");
         };
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp())) {
+        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
             return try allocator.dupe(u8, "*0\r\n");
         }
 
         switch (entry.value_ptr.*) {
             .stream => |*stream_val| {
                 var buf = std.ArrayList(u8).empty;
-                const writer = buf.writer(allocator);
+                const writer = ListWriter.init(&buf, allocator);
 
                 // RESP array header for groups
                 try writer.print("*{d}\r\n", .{stream_val.consumer_groups.count()});
@@ -11879,10 +11849,10 @@ pub const Storage = struct {
         entries_added: ?u64,
         max_deleted_id: ?[]const u8,
     ) error{ WrongType, InvalidStreamId, OutOfMemory, Overflow, InvalidCharacter }!void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
-        const now = getCurrentTimestamp();
+        const now = getCurrentTimestamp(self.io);
 
         // Get or create stream
         const entry = try self.data.getOrPut(key);
@@ -11899,11 +11869,11 @@ pub const Storage = struct {
             const parsed_id = if (std.mem.eql(u8, new_last_id, "$"))
                 Value.StreamId{ .ms = 0, .seq = 0 }
             else
-                try Value.StreamId.parse(new_last_id, null);
+                try Value.StreamId.parse(self.io, new_last_id, null);
 
             // Parse max_deleted_id if provided
             const parsed_max_deleted = if (max_deleted_id) |mdid|
-                try Value.StreamId.parse(mdid, null)
+                try Value.StreamId.parse(self.io, mdid, null)
             else
                 Value.StreamId{ .ms = 0, .seq = 0 };
 
@@ -11927,11 +11897,11 @@ pub const Storage = struct {
                 const parsed_id = if (std.mem.eql(u8, new_last_id, "$"))
                     Value.StreamId{ .ms = 0, .seq = 0 }
                 else
-                    try Value.StreamId.parse(new_last_id, null);
+                    try Value.StreamId.parse(self.io, new_last_id, null);
 
                 // Parse max_deleted_id if provided
                 const parsed_max_deleted = if (max_deleted_id) |mdid|
-                    try Value.StreamId.parse(mdid, null)
+                    try Value.StreamId.parse(self.io, mdid, null)
                 else
                     Value.StreamId{ .ms = 0, .seq = 0 };
 
@@ -11953,7 +11923,7 @@ pub const Storage = struct {
                         const parsed_id = if (std.mem.eql(u8, new_last_id, "$"))
                             stream_val.last_id orelse Value.StreamId{ .ms = 0, .seq = 0 }
                         else
-                            try Value.StreamId.parse(new_last_id, null);
+                            try Value.StreamId.parse(self.io, new_last_id, null);
 
                         stream_val.last_id = parsed_id;
 
@@ -11964,7 +11934,7 @@ pub const Storage = struct {
 
                         // Update max_deleted_entry_id if provided
                         if (max_deleted_id) |mdid| {
-                            const parsed_max_deleted = try Value.StreamId.parse(mdid, null);
+                            const parsed_max_deleted = try Value.StreamId.parse(self.io, mdid, null);
                             stream_val.max_deleted_entry_id = parsed_max_deleted;
                         }
                     },
@@ -11994,14 +11964,14 @@ pub const Storage = struct {
         duration: ?u32,
         maxsize: ?u32,
     ) error{ NoSuchKey, WrongType, InvalidDuration, InvalidMaxsize }!void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         // At least one parameter must be provided (validated by caller)
         // Stream must exist (no implicit creation)
         const entry = self.data.getEntry(key) orelse return error.NoSuchKey;
 
-        const now = getCurrentTimestamp();
+        const now = getCurrentTimestamp(self.io);
         if (entry.value_ptr.isExpired(now)) {
             return error.NoSuchKey;
         }
@@ -12041,13 +12011,13 @@ pub const Storage = struct {
 
 test "storage - init and deinit" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 }
 
 test "storage - set and get string" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("key1", "value1", null);
@@ -12058,7 +12028,7 @@ test "storage - set and get string" {
 
 test "storage - get non-existent key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const result = storage.get("nosuchkey");
@@ -12067,7 +12037,7 @@ test "storage - get non-existent key" {
 
 test "storage - set overwrites existing key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("key1", "value1", null);
@@ -12079,7 +12049,7 @@ test "storage - set overwrites existing key" {
 
 test "storage - del single key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("key1", "value1", null);
@@ -12093,7 +12063,7 @@ test "storage - del single key" {
 
 test "storage - del multiple keys" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("key1", "value1", null);
@@ -12111,7 +12081,7 @@ test "storage - del multiple keys" {
 
 test "storage - del non-existent key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const keys = [_][]const u8{"nosuchkey"};
@@ -12121,7 +12091,7 @@ test "storage - del non-existent key" {
 
 test "storage - exists returns true for existing key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("key1", "value1", null);
@@ -12130,7 +12100,7 @@ test "storage - exists returns true for existing key" {
 
 test "storage - exists returns false for non-existent key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try std.testing.expect(!storage.exists("nosuchkey"));
@@ -12138,10 +12108,10 @@ test "storage - exists returns false for non-existent key" {
 
 test "storage - set with expiration in future" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    const now = Storage.getCurrentTimestamp();
+    const now = Storage.getCurrentTimestamp(std.testing.io);
     const expires_at = now + 10000; // 10 seconds in future
 
     try storage.set("key1", "value1", expires_at);
@@ -12152,10 +12122,10 @@ test "storage - set with expiration in future" {
 
 test "storage - get expired key returns null and deletes" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    const now = Storage.getCurrentTimestamp();
+    const now = Storage.getCurrentTimestamp(std.testing.io);
     const expires_at = now - 1000; // 1 second in past (already expired)
 
     try storage.set("key1", "value1", expires_at);
@@ -12168,10 +12138,10 @@ test "storage - get expired key returns null and deletes" {
 
 test "storage - exists on expired key returns false and deletes" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    const now = Storage.getCurrentTimestamp();
+    const now = Storage.getCurrentTimestamp(std.testing.io);
     const expires_at = now - 1000; // Already expired
 
     try storage.set("key1", "value1", expires_at);
@@ -12180,10 +12150,10 @@ test "storage - exists on expired key returns false and deletes" {
 
 test "storage - set updates expiration" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    const now = Storage.getCurrentTimestamp();
+    const now = Storage.getCurrentTimestamp(std.testing.io);
 
     // Set with expiration
     try storage.set("key1", "value1", now + 10000);
@@ -12198,10 +12168,10 @@ test "storage - set updates expiration" {
 
 test "storage - evictExpired removes expired keys" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    const now = Storage.getCurrentTimestamp();
+    const now = Storage.getCurrentTimestamp(std.testing.io);
 
     // Set some keys with different expirations
     try storage.set("key1", "value1", now - 1000); // Expired
@@ -12221,7 +12191,7 @@ test "storage - evictExpired removes expired keys" {
 
 test "storage - incrby creates key at delta when missing" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const result = try storage.incrby("counter", 5);
@@ -12231,7 +12201,7 @@ test "storage - incrby creates key at delta when missing" {
 
 test "storage - incrby on existing integer accumulates" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("counter", "10", null);
@@ -12241,7 +12211,7 @@ test "storage - incrby on existing integer accumulates" {
 
 test "storage - incrby on non-integer value returns NotInteger" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("counter", "not-a-number", null);
@@ -12250,7 +12220,7 @@ test "storage - incrby on non-integer value returns NotInteger" {
 
 test "storage - incrby on non-string value returns WrongType" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     _ = try storage.lpush("mylist", &.{"a"}, null);
@@ -12259,7 +12229,7 @@ test "storage - incrby on non-string value returns WrongType" {
 
 test "storage - incrby at i64 boundary returns Overflow" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("counter", "9223372036854775807", null); // i64 max
@@ -12268,7 +12238,7 @@ test "storage - incrby at i64 boundary returns Overflow" {
 
 test "storage - incrbyfloat creates key at delta when missing" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const result = try storage.incrbyfloat("counter", 2.5);
@@ -12278,7 +12248,7 @@ test "storage - incrbyfloat creates key at delta when missing" {
 
 test "storage - incrbyfloat rejects NaN and infinite deltas" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const nan_val = std.math.nan(f64);
@@ -12289,7 +12259,7 @@ test "storage - incrbyfloat rejects NaN and infinite deltas" {
 
 test "storage - incrbyfloat on non-float value returns NotFloat" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("counter", "not-a-float", null);
@@ -12298,11 +12268,11 @@ test "storage - incrbyfloat on non-float value returns NotFloat" {
 
 test "storage - setExpiry NX only sets when no current expiry" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("key1", "value1", null);
-    const now = Storage.getCurrentTimestamp();
+    const now = Storage.getCurrentTimestamp(std.testing.io);
 
     try std.testing.expect(storage.setExpiry("key1", now + 10000, 1)); // NX succeeds
     try std.testing.expect(!storage.setExpiry("key1", now + 20000, 1)); // NX fails, has expiry
@@ -12310,26 +12280,26 @@ test "storage - setExpiry NX only sets when no current expiry" {
 
 test "storage - setExpiry XX only sets when current expiry exists" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("key1", "value1", null);
-    const now = Storage.getCurrentTimestamp();
+    const now = Storage.getCurrentTimestamp(std.testing.io);
     try std.testing.expect(!storage.setExpiry("key1", now + 10000, 2)); // XX fails, no expiry yet
 }
 
 test "storage - setExpiry on missing key returns false" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    const now = Storage.getCurrentTimestamp();
+    const now = Storage.getCurrentTimestamp(std.testing.io);
     try std.testing.expect(!storage.setExpiry("nosuchkey", now + 1000, 0));
 }
 
 test "storage - getTtlMs returns -2 for missing key and -1 for no expiry" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try std.testing.expectEqual(@as(i64, -2), storage.getTtlMs("nosuchkey"));
@@ -12340,7 +12310,7 @@ test "storage - getTtlMs returns -2 for missing key and -1 for no expiry" {
 
 test "storage - multiple operations" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Set multiple keys
@@ -12369,7 +12339,7 @@ test "storage - multiple operations" {
 
 test "storage - getType returns correct type" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("mystring", "value", null);
@@ -12384,7 +12354,7 @@ test "storage - getType returns correct type" {
 
 test "storage - lpush creates new list" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const elements = [_][]const u8{"world"};
@@ -12394,7 +12364,7 @@ test "storage - lpush creates new list" {
 
 test "storage - lpush multiple elements order" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const elements = [_][]const u8{ "a", "b", "c" };
@@ -12414,7 +12384,7 @@ test "storage - lpush multiple elements order" {
 
 test "storage - lpush on existing string returns error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("mykey", "string", null);
@@ -12424,7 +12394,7 @@ test "storage - lpush on existing string returns error" {
 
 test "storage - rpush creates new list" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const elements = [_][]const u8{"hello"};
@@ -12434,7 +12404,7 @@ test "storage - rpush creates new list" {
 
 test "storage - rpush multiple elements order" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const elements = [_][]const u8{ "a", "b", "c" };
@@ -12454,7 +12424,7 @@ test "storage - rpush multiple elements order" {
 
 test "storage - rpush on existing string returns error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("mykey", "string", null);
@@ -12464,7 +12434,7 @@ test "storage - rpush on existing string returns error" {
 
 test "storage - lpop single element" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const elements = [_][]const u8{ "a", "b", "c" };
@@ -12482,7 +12452,7 @@ test "storage - lpop single element" {
 
 test "storage - lpop multiple elements" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const elements = [_][]const u8{ "a", "b", "c", "d" };
@@ -12501,7 +12471,7 @@ test "storage - lpop multiple elements" {
 
 test "storage - lpop auto-deletes empty list" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const elements = [_][]const u8{"a"};
@@ -12518,7 +12488,7 @@ test "storage - lpop auto-deletes empty list" {
 
 test "storage - lpop on non-existent key returns null" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const result = try storage.lpop(allocator, "nosuchkey", 1);
@@ -12527,7 +12497,7 @@ test "storage - lpop on non-existent key returns null" {
 
 test "storage - lpop count greater than length" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const elements = [_][]const u8{ "a", "b" };
@@ -12544,7 +12514,7 @@ test "storage - lpop count greater than length" {
 
 test "storage - rpop single element" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const elements = [_][]const u8{ "a", "b", "c" };
@@ -12562,7 +12532,7 @@ test "storage - rpop single element" {
 
 test "storage - rpop multiple elements" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const elements = [_][]const u8{ "a", "b", "c", "d" };
@@ -12581,7 +12551,7 @@ test "storage - rpop multiple elements" {
 
 test "storage - rpop auto-deletes empty list" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const elements = [_][]const u8{"a"};
@@ -12598,7 +12568,7 @@ test "storage - rpop auto-deletes empty list" {
 
 test "storage - lrange all elements" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const elements = [_][]const u8{ "a", "b", "c" };
@@ -12615,7 +12585,7 @@ test "storage - lrange all elements" {
 
 test "storage - lrange with positive indices" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const elements = [_][]const u8{ "a", "b", "c", "d", "e" };
@@ -12632,7 +12602,7 @@ test "storage - lrange with positive indices" {
 
 test "storage - lrange with negative indices" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const elements = [_][]const u8{ "a", "b", "c", "d", "e" };
@@ -12649,7 +12619,7 @@ test "storage - lrange with negative indices" {
 
 test "storage - lrange out of bounds returns empty" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const elements = [_][]const u8{ "a", "b", "c" };
@@ -12663,7 +12633,7 @@ test "storage - lrange out of bounds returns empty" {
 
 test "storage - lrange on non-existent key returns null" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const result = try storage.lrange(allocator, "nosuchkey", 0, -1);
@@ -12672,7 +12642,7 @@ test "storage - lrange on non-existent key returns null" {
 
 test "storage - llen returns length" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const elements = [_][]const u8{ "a", "b", "c" };
@@ -12684,7 +12654,7 @@ test "storage - llen returns length" {
 
 test "storage - llen on non-existent key returns null" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const len = storage.llen("nosuchkey");
@@ -12693,7 +12663,7 @@ test "storage - llen on non-existent key returns null" {
 
 test "storage - llen on string key returns null" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("mykey", "value", null);
@@ -12703,7 +12673,7 @@ test "storage - llen on string key returns null" {
 
 test "storage - lindex returns element at positive index" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const elements = [_][]const u8{ "a", "b", "c" };
@@ -12716,7 +12686,7 @@ test "storage - lindex returns element at positive index" {
 
 test "storage - lindex returns element at negative index" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const elements = [_][]const u8{ "a", "b", "c" };
@@ -12729,7 +12699,7 @@ test "storage - lindex returns element at negative index" {
 
 test "storage - lindex out of range returns null" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const elements = [_][]const u8{ "a", "b" };
@@ -12741,7 +12711,7 @@ test "storage - lindex out of range returns null" {
 
 test "storage - lindex on non-existent key returns null" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try std.testing.expect((try storage.lindex("nosuchkey", 0)) == null);
@@ -12749,7 +12719,7 @@ test "storage - lindex on non-existent key returns null" {
 
 test "storage - lindex wrong type returns error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("mykey", "value", null);
@@ -12758,7 +12728,7 @@ test "storage - lindex wrong type returns error" {
 
 test "storage - lset updates element" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const elements = [_][]const u8{ "a", "b", "c" };
@@ -12771,7 +12741,7 @@ test "storage - lset updates element" {
 
 test "storage - lset negative index" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const elements = [_][]const u8{ "a", "b", "c" };
@@ -12784,7 +12754,7 @@ test "storage - lset negative index" {
 
 test "storage - lset out of range returns error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const elements = [_][]const u8{"a"};
@@ -12795,7 +12765,7 @@ test "storage - lset out of range returns error" {
 
 test "storage - ltrim basic range" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const elements = [_][]const u8{ "a", "b", "c", "d", "e" };
@@ -12812,7 +12782,7 @@ test "storage - ltrim basic range" {
 
 test "storage - ltrim start greater than stop deletes key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const elements = [_][]const u8{ "a", "b", "c" };
@@ -12824,7 +12794,7 @@ test "storage - ltrim start greater than stop deletes key" {
 
 test "storage - lrem removes from head" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const elements = [_][]const u8{ "a", "b", "a", "c", "a" };
@@ -12843,7 +12813,7 @@ test "storage - lrem removes from head" {
 
 test "storage - lrem count zero removes all" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const elements = [_][]const u8{ "a", "b", "a", "a" };
@@ -12860,7 +12830,7 @@ test "storage - lrem count zero removes all" {
 
 test "storage - lpushx on existing list" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const init_elems = [_][]const u8{"a"};
@@ -12874,7 +12844,7 @@ test "storage - lpushx on existing list" {
 
 test "storage - lpushx on missing key returns null" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const elems = [_][]const u8{"a"};
@@ -12885,7 +12855,7 @@ test "storage - lpushx on missing key returns null" {
 
 test "storage - rpushx on existing list" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const init_elems = [_][]const u8{"a"};
@@ -12899,7 +12869,7 @@ test "storage - rpushx on existing list" {
 
 test "storage - rpushx on missing key returns null" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const elems = [_][]const u8{"a"};
@@ -12909,7 +12879,7 @@ test "storage - rpushx on missing key returns null" {
 
 test "storage - linsert before pivot" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const elements = [_][]const u8{ "a", "b", "c" };
@@ -12926,7 +12896,7 @@ test "storage - linsert before pivot" {
 
 test "storage - linsert after pivot" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const elements = [_][]const u8{ "a", "b", "c" };
@@ -12943,7 +12913,7 @@ test "storage - linsert after pivot" {
 
 test "storage - linsert pivot not found returns -1" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const elements = [_][]const u8{ "a", "b" };
@@ -12955,7 +12925,7 @@ test "storage - linsert pivot not found returns -1" {
 
 test "storage - linsert on missing key returns 0" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const result = try storage.linsert("nosuchkey", true, "pivot", "elem");
@@ -12964,7 +12934,7 @@ test "storage - linsert on missing key returns 0" {
 
 test "storage - lpos finds first occurrence" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const elements = [_][]const u8{ "a", "b", "a", "c", "a" };
@@ -12978,7 +12948,7 @@ test "storage - lpos finds first occurrence" {
 
 test "storage - lpos count 0 finds all" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const elements = [_][]const u8{ "a", "b", "a", "c", "a" };
@@ -12994,7 +12964,7 @@ test "storage - lpos count 0 finds all" {
 
 test "storage - lmove left to right" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const src_elems = [_][]const u8{ "a", "b", "c" };
@@ -13019,7 +12989,7 @@ test "storage - lmove left to right" {
 
 test "storage - lmove on empty source returns null" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const result = try storage.lmove(allocator, "nosuchkey", "dst", true, true);
@@ -13028,7 +12998,7 @@ test "storage - lmove on empty source returns null" {
 
 test "storage - sadd creates new set" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const members = [_][]const u8{"hello"};
@@ -13038,7 +13008,7 @@ test "storage - sadd creates new set" {
 
 test "storage - sadd adds multiple members" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const members = [_][]const u8{ "one", "two", "three" };
@@ -13048,7 +13018,7 @@ test "storage - sadd adds multiple members" {
 
 test "storage - sadd ignores duplicates" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const members1 = [_][]const u8{ "one", "two" };
@@ -13061,7 +13031,7 @@ test "storage - sadd ignores duplicates" {
 
 test "storage - sadd on existing string returns error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("mykey", "string", null);
@@ -13071,7 +13041,7 @@ test "storage - sadd on existing string returns error" {
 
 test "storage - sadd with mixed new and existing members" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const members1 = [_][]const u8{ "one", "two" };
@@ -13084,7 +13054,7 @@ test "storage - sadd with mixed new and existing members" {
 
 test "storage - srem removes members" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const members = [_][]const u8{ "one", "two", "three" };
@@ -13097,7 +13067,7 @@ test "storage - srem removes members" {
 
 test "storage - srem returns count of removed" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const members = [_][]const u8{ "one", "two", "three" };
@@ -13110,7 +13080,7 @@ test "storage - srem returns count of removed" {
 
 test "storage - srem auto-deletes empty set" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const members = [_][]const u8{"one"};
@@ -13124,7 +13094,7 @@ test "storage - srem auto-deletes empty set" {
 
 test "storage - srem on non-existent key returns 0" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const to_remove = [_][]const u8{"one"};
@@ -13134,7 +13104,7 @@ test "storage - srem on non-existent key returns 0" {
 
 test "storage - srem on non-existent member returns 0" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const members = [_][]const u8{"one"};
@@ -13147,7 +13117,7 @@ test "storage - srem on non-existent member returns 0" {
 
 test "storage - sismember returns true for member" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const members = [_][]const u8{ "one", "two" };
@@ -13159,7 +13129,7 @@ test "storage - sismember returns true for member" {
 
 test "storage - sismember returns false for non-member" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const members = [_][]const u8{ "one", "two" };
@@ -13171,7 +13141,7 @@ test "storage - sismember returns false for non-member" {
 
 test "storage - sismember returns false for non-existent key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const is_member = try storage.sismember("nosuchkey", "one");
@@ -13180,7 +13150,7 @@ test "storage - sismember returns false for non-existent key" {
 
 test "storage - sismember on string key returns error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("mykey", "string", null);
@@ -13189,7 +13159,7 @@ test "storage - sismember on string key returns error" {
 
 test "storage - smembers returns all members" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const members = [_][]const u8{ "one", "two", "three" };
@@ -13203,7 +13173,7 @@ test "storage - smembers returns all members" {
 
 test "storage - smembers returns null for non-existent key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const result = try storage.smembers(allocator, "nosuchkey");
@@ -13212,7 +13182,7 @@ test "storage - smembers returns null for non-existent key" {
 
 test "storage - smembers returns null for string key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("mykey", "string", null);
@@ -13222,7 +13192,7 @@ test "storage - smembers returns null for string key" {
 
 test "storage - scard returns cardinality" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const members = [_][]const u8{ "one", "two", "three" };
@@ -13234,7 +13204,7 @@ test "storage - scard returns cardinality" {
 
 test "storage - scard returns null for non-existent key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const cardinality = storage.scard("nosuchkey");
@@ -13243,7 +13213,7 @@ test "storage - scard returns null for non-existent key" {
 
 test "storage - scard returns null for string key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("mykey", "string", null);
@@ -13253,10 +13223,10 @@ test "storage - scard returns null for string key" {
 
 test "storage - set respects expiration" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    const now = Storage.getCurrentTimestamp();
+    const now = Storage.getCurrentTimestamp(std.testing.io);
     const expires_at = now - 1000; // Already expired
 
     const members = [_][]const u8{"one"};
@@ -13269,7 +13239,7 @@ test "storage - set respects expiration" {
 
 test "storage - getType returns set type" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const members = [_][]const u8{"one"};
@@ -13282,7 +13252,7 @@ test "storage - getType returns set type" {
 
 test "storage - zadd creates new sorted set" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const scores = [_]f64{1.0};
@@ -13294,7 +13264,7 @@ test "storage - zadd creates new sorted set" {
 
 test "storage - zadd multiple members" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const scores = [_]f64{ 1.0, 2.0, 3.0 };
@@ -13305,7 +13275,7 @@ test "storage - zadd multiple members" {
 
 test "storage - zadd updates existing member score" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const scores1 = [_]f64{1.0};
@@ -13325,7 +13295,7 @@ test "storage - zadd updates existing member score" {
 
 test "storage - zadd with NX flag skips existing members" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const scores1 = [_]f64{1.0};
@@ -13345,7 +13315,7 @@ test "storage - zadd with NX flag skips existing members" {
 
 test "storage - zadd with XX flag skips new members" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // XX = 2: only update existing, don't create new
@@ -13360,7 +13330,7 @@ test "storage - zadd with XX flag skips new members" {
 
 test "storage - zadd on non-sorted-set returns error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("mykey", "string", null);
@@ -13371,7 +13341,7 @@ test "storage - zadd on non-sorted-set returns error" {
 
 test "storage - zrem removes members" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const scores = [_]f64{ 1.0, 2.0, 3.0 };
@@ -13386,7 +13356,7 @@ test "storage - zrem removes members" {
 
 test "storage - zrem non-existent member returns 0" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const scores = [_]f64{1.0};
@@ -13400,7 +13370,7 @@ test "storage - zrem non-existent member returns 0" {
 
 test "storage - zrem auto-deletes empty sorted set" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const scores = [_]f64{1.0};
@@ -13415,7 +13385,7 @@ test "storage - zrem auto-deletes empty sorted set" {
 
 test "storage - zrem non-existent key returns 0" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const to_remove = [_][]const u8{"one"};
@@ -13425,7 +13395,7 @@ test "storage - zrem non-existent key returns 0" {
 
 test "storage - zscore returns score for existing member" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const scores = [_]f64{3.14};
@@ -13439,7 +13409,7 @@ test "storage - zscore returns score for existing member" {
 
 test "storage - zscore returns null for non-existent member" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const scores = [_]f64{1.0};
@@ -13452,7 +13422,7 @@ test "storage - zscore returns null for non-existent member" {
 
 test "storage - zscore returns null for non-existent key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const score = storage.zscore("nosuchkey", "member");
@@ -13461,7 +13431,7 @@ test "storage - zscore returns null for non-existent key" {
 
 test "storage - zcard returns count" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const scores = [_]f64{ 1.0, 2.0, 3.0 };
@@ -13473,7 +13443,7 @@ test "storage - zcard returns count" {
 
 test "storage - zcard returns null for non-existent key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try std.testing.expect(storage.zcard("nosuchkey") == null);
@@ -13481,7 +13451,7 @@ test "storage - zcard returns null for non-existent key" {
 
 test "storage - zrange returns members in order" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const scores = [_]f64{ 3.0, 1.0, 2.0 };
@@ -13499,7 +13469,7 @@ test "storage - zrange returns members in order" {
 
 test "storage - zrange with WITHSCORES" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const scores = [_]f64{ 1.0, 2.0 };
@@ -13523,7 +13493,7 @@ test "storage - zrange with WITHSCORES" {
 
 test "storage - zrange with negative indices" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const scores = [_]f64{ 1.0, 2.0, 3.0, 4.0, 5.0 };
@@ -13541,7 +13511,7 @@ test "storage - zrange with negative indices" {
 
 test "storage - zrange out of bounds returns empty" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const scores = [_]f64{ 1.0, 2.0 };
@@ -13556,7 +13526,7 @@ test "storage - zrange out of bounds returns empty" {
 
 test "storage - zrangebyscore returns members in score range" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const scores = [_]f64{ 1.0, 2.0, 3.0, 4.0, 5.0 };
@@ -13574,7 +13544,7 @@ test "storage - zrangebyscore returns members in score range" {
 
 test "storage - zrangebyscore with exclusive intervals" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const scores = [_]f64{ 1.0, 2.0, 3.0 };
@@ -13591,7 +13561,7 @@ test "storage - zrangebyscore with exclusive intervals" {
 
 test "storage - zrangebyscore with LIMIT" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const scores = [_]f64{ 1.0, 2.0, 3.0, 4.0, 5.0 };
@@ -13609,7 +13579,7 @@ test "storage - zrangebyscore with LIMIT" {
 
 test "storage - sorted set lexicographic ordering for equal scores" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const scores = [_]f64{ 1.0, 1.0, 1.0 };
@@ -13627,7 +13597,7 @@ test "storage - sorted set lexicographic ordering for equal scores" {
 
 test "storage - getType returns sorted_set type" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const scores = [_]f64{1.0};
@@ -13641,7 +13611,7 @@ test "storage - getType returns sorted_set type" {
 
 test "storage - xadd creates stream with auto-generated ID" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const fields = [_][]const u8{ "temp", "25", "humidity", "60" };
@@ -13653,7 +13623,7 @@ test "storage - xadd creates stream with auto-generated ID" {
 
 test "storage - xadd with explicit ID" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const fields = [_][]const u8{ "field1", "value1" };
@@ -13665,7 +13635,7 @@ test "storage - xadd with explicit ID" {
 
 test "storage - xadd enforces ID ordering" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const fields = [_][]const u8{ "a", "1" };
@@ -13678,7 +13648,7 @@ test "storage - xadd enforces ID ordering" {
 
 test "storage - xadd with partial auto-seq ID (ms-*)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const fields = [_][]const u8{ "field", "value" };
@@ -13691,7 +13661,7 @@ test "storage - xadd with partial auto-seq ID (ms-*)" {
 
 test "storage - xadd partial auto-seq increments seq when same ms" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const fields = [_][]const u8{ "f", "v" };
@@ -13705,7 +13675,7 @@ test "storage - xadd partial auto-seq increments seq when same ms" {
 
 test "storage - xadd partial auto-seq resets seq for new ms" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const fields = [_][]const u8{ "f", "v" };
@@ -13718,7 +13688,7 @@ test "storage - xadd partial auto-seq resets seq for new ms" {
 
 test "storage - xadd partial auto-seq on empty stream starts at 0" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const fields = [_][]const u8{ "f", "v" };
@@ -13729,7 +13699,7 @@ test "storage - xadd partial auto-seq on empty stream starts at 0" {
 
 test "storage - xadd partial auto-seq enforces ms ordering" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const fields = [_][]const u8{ "f", "v" };
@@ -13741,7 +13711,7 @@ test "storage - xadd partial auto-seq enforces ms ordering" {
 
 test "storage - xlen returns entry count" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const fields = [_][]const u8{ "a", "1" };
@@ -13755,7 +13725,7 @@ test "storage - xlen returns entry count" {
 
 test "storage - xlen on non-existent key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const len = try storage.xlen("nosuchkey");
@@ -13764,7 +13734,7 @@ test "storage - xlen on non-existent key" {
 
 test "storage - xrange returns entries in range" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const fields = [_][]const u8{ "data", "x" };
@@ -13781,7 +13751,7 @@ test "storage - xrange returns entries in range" {
 
 test "storage - xrange with - and + bounds" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const fields = [_][]const u8{ "x", "y" };
@@ -13796,7 +13766,7 @@ test "storage - xrange with - and + bounds" {
 
 test "storage - xrange with COUNT limit" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const fields = [_][]const u8{ "a", "b" };
@@ -13812,7 +13782,7 @@ test "storage - xrange with COUNT limit" {
 
 test "storage - xrange COUNT 0 returns all entries (no limit)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const fields = [_][]const u8{ "a", "b" };
@@ -13830,7 +13800,7 @@ test "storage - xrange COUNT 0 returns all entries (no limit)" {
 
 test "storage - xrevrange COUNT 0 returns all entries (no limit)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const fields = [_][]const u8{ "x", "y" };
@@ -13850,7 +13820,7 @@ test "storage - xrevrange COUNT 0 returns all entries (no limit)" {
 
 test "storage - getType returns stream type" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const fields = [_][]const u8{ "a", "1" };
@@ -13882,7 +13852,7 @@ fn readBlob(data: []const u8, pos: *usize, allocator: std.mem.Allocator) ![]u8 {
 
 test "storage - dump and restore string" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("mykey", "hello", null);
@@ -13898,7 +13868,7 @@ test "storage - dump and restore string" {
 
 test "storage - xinfoConsumers returns consumer list with timing fields" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create stream and group
@@ -13914,15 +13884,15 @@ test "storage - xinfoConsumers returns consumer list with timing fields" {
     defer allocator.free(info);
 
     // Should contain consumer "c1" with pending, idle, inactive fields
-    try std.testing.expect(std.mem.indexOf(u8, info, "c1") != null);
-    try std.testing.expect(std.mem.indexOf(u8, info, "pending") != null);
-    try std.testing.expect(std.mem.indexOf(u8, info, "idle") != null);
-    try std.testing.expect(std.mem.indexOf(u8, info, "inactive") != null);
+    try std.testing.expect(std.mem.find(u8, info, "c1") != null);
+    try std.testing.expect(std.mem.find(u8, info, "pending") != null);
+    try std.testing.expect(std.mem.find(u8, info, "idle") != null);
+    try std.testing.expect(std.mem.find(u8, info, "inactive") != null);
 }
 
 test "storage - xinfoConsumers returns NOGROUP for missing group" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const fields = [_][]const u8{ "x", "1" };
@@ -13934,7 +13904,7 @@ test "storage - xinfoConsumers returns NOGROUP for missing group" {
 
 test "storage - xinfoGroups returns group list with lag" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create stream with 3 entries
@@ -13960,16 +13930,16 @@ test "storage - xinfoGroups returns group list with lag" {
     defer allocator.free(info);
 
     // Should contain group "g" with lag field
-    try std.testing.expect(std.mem.indexOf(u8, info, "name") != null);
-    try std.testing.expect(std.mem.indexOf(u8, info, "consumers") != null);
-    try std.testing.expect(std.mem.indexOf(u8, info, "pending") != null);
-    try std.testing.expect(std.mem.indexOf(u8, info, "entries-read") != null);
-    try std.testing.expect(std.mem.indexOf(u8, info, "lag") != null);
+    try std.testing.expect(std.mem.find(u8, info, "name") != null);
+    try std.testing.expect(std.mem.find(u8, info, "consumers") != null);
+    try std.testing.expect(std.mem.find(u8, info, "pending") != null);
+    try std.testing.expect(std.mem.find(u8, info, "entries-read") != null);
+    try std.testing.expect(std.mem.find(u8, info, "lag") != null);
 }
 
 test "storage - xinfoGroups lag is null for arbitrary start" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const fields = [_][]const u8{ "x", "1" };
@@ -13983,12 +13953,12 @@ test "storage - xinfoGroups lag is null for arbitrary start" {
     defer allocator.free(info);
 
     // Lag should be null ($-1 in RESP)
-    try std.testing.expect(std.mem.indexOf(u8, info, "$-1") != null);
+    try std.testing.expect(std.mem.find(u8, info, "$-1") != null);
 }
 
 test "storage - xinfoGroups returns empty array for missing key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const info = try storage.xinfoGroups(allocator, "nosuchkey", false);
@@ -13999,7 +13969,7 @@ test "storage - xinfoGroups returns empty array for missing key" {
 
 test "storage - xgroupCreate with ENTRIESREAD sets non-arbitrary lag" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const fields = [_][]const u8{ "x", "1" };
@@ -14014,13 +13984,13 @@ test "storage - xgroupCreate with ENTRIESREAD sets non-arbitrary lag" {
     defer allocator.free(info);
 
     // entries_added=3, entries_read=1 → lag=2; no null lag
-    try std.testing.expect(std.mem.indexOf(u8, info, "$-1") == null);
-    try std.testing.expect(std.mem.indexOf(u8, info, ":2") != null);
+    try std.testing.expect(std.mem.find(u8, info, "$-1") == null);
+    try std.testing.expect(std.mem.find(u8, info, ":2") != null);
 }
 
 test "storage - xgroupCreate ENTRIESREAD=0 with $ id overrides default" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const fields = [_][]const u8{ "x", "1" };
@@ -14034,13 +14004,13 @@ test "storage - xgroupCreate ENTRIESREAD=0 with $ id overrides default" {
     defer allocator.free(info);
 
     // entries_added=2, entries_read=0 → lag=2
-    try std.testing.expect(std.mem.indexOf(u8, info, "$-1") == null);
-    try std.testing.expect(std.mem.indexOf(u8, info, ":2") != null);
+    try std.testing.expect(std.mem.find(u8, info, "$-1") == null);
+    try std.testing.expect(std.mem.find(u8, info, ":2") != null);
 }
 
 test "storage - xgroupSetId with ENTRIESREAD enables accurate lag" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const fields = [_][]const u8{ "x", "1" };
@@ -14058,13 +14028,13 @@ test "storage - xgroupSetId with ENTRIESREAD enables accurate lag" {
     defer allocator.free(info);
 
     // Lag should now be available (not null): entries_added=3, entries_read=1, lag=2
-    try std.testing.expect(std.mem.indexOf(u8, info, "$-1") == null); // no null lag
-    try std.testing.expect(std.mem.indexOf(u8, info, ":2") != null); // lag is 2
+    try std.testing.expect(std.mem.find(u8, info, "$-1") == null); // no null lag
+    try std.testing.expect(std.mem.find(u8, info, ":2") != null); // lag is 2
 }
 
 test "storage - xgroupSetId without ENTRIESREAD preserves arbitrary_start" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const fields = [_][]const u8{ "x", "1" };
@@ -14081,12 +14051,12 @@ test "storage - xgroupSetId without ENTRIESREAD preserves arbitrary_start" {
     defer allocator.free(info);
 
     // Lag should be null because arbitrary_start is still true
-    try std.testing.expect(std.mem.indexOf(u8, info, "$-1") != null);
+    try std.testing.expect(std.mem.find(u8, info, "$-1") != null);
 }
 
 test "storage - dump and restore list" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const elements = [_][]const u8{ "a", "b", "c" };
@@ -14103,7 +14073,7 @@ test "storage - dump and restore list" {
 
 test "storage - dump and restore with TTL" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("mykey", "value", null);
@@ -14124,7 +14094,7 @@ test "storage - dump and restore with TTL" {
 
 test "storage - restore fails if key exists" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("key1", "value1", null);
@@ -14140,7 +14110,7 @@ test "storage - restore fails if key exists" {
 
 test "storage - restore with replace overwrites" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("key1", "value1", null);
@@ -14158,7 +14128,7 @@ test "storage - restore with replace overwrites" {
 
 test "storage - restore with ABSTTL uses absolute timestamp" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("src", "absttl_val", null);
@@ -14180,7 +14150,7 @@ test "storage - restore with ABSTTL uses absolute timestamp" {
 
 test "storage - restore ABSTTL with past timestamp expires key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("src2", "expired_val", null);
@@ -14198,7 +14168,7 @@ test "storage - restore ABSTTL with past timestamp expires key" {
 
 test "storage - copy key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("source", "hello", null);
@@ -14216,7 +14186,7 @@ test "storage - copy key" {
 
 test "storage - copy fails if destination exists" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("source", "value1", null);
@@ -14232,7 +14202,7 @@ test "storage - copy fails if destination exists" {
 
 test "storage - copy with replace overwrites" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("source", "new_value", null);
@@ -14247,9 +14217,9 @@ test "storage - copy with replace overwrites" {
 
 test "storage - copy key to different storage (cross-database)" {
     const allocator = std.testing.allocator;
-    var storage1 = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage1 = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage1.deinit();
-    var storage2 = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage2 = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage2.deinit();
 
     try storage1.set("mykey", "hello", null);
@@ -14268,9 +14238,9 @@ test "storage - copy key to different storage (cross-database)" {
 
 test "storage - cross-database copy fails if destination exists" {
     const allocator = std.testing.allocator;
-    var storage1 = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage1 = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage1.deinit();
-    var storage2 = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage2 = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage2.deinit();
 
     try storage1.set("source", "value1", null);
@@ -14286,9 +14256,9 @@ test "storage - cross-database copy fails if destination exists" {
 
 test "storage - cross-database copy with replace overwrites" {
     const allocator = std.testing.allocator;
-    var storage1 = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage1 = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage1.deinit();
-    var storage2 = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage2 = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage2.deinit();
 
     try storage1.set("source", "new_value", null);
@@ -14303,9 +14273,9 @@ test "storage - cross-database copy with replace overwrites" {
 
 test "storage - cross-database copy list" {
     const allocator = std.testing.allocator;
-    var storage1 = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage1 = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage1.deinit();
-    var storage2 = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage2 = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage2.deinit();
 
     const items = [_][]const u8{ "a", "b", "c" };
@@ -14321,9 +14291,9 @@ test "storage - cross-database copy list" {
 
 test "storage - cross-database copy hash" {
     const allocator = std.testing.allocator;
-    var storage1 = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage1 = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage1.deinit();
-    var storage2 = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage2 = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage2.deinit();
 
     const fields = [_][]const u8{ "f1", "f2" };
@@ -14343,9 +14313,9 @@ test "storage - cross-database copy hash" {
 
 test "storage - cross-database copy nonexistent key returns error" {
     const allocator = std.testing.allocator;
-    var storage1 = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage1 = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage1.deinit();
-    var storage2 = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage2 = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage2.deinit();
 
     const result = storage1.copyKeyToStorage("nonexistent", &storage2, "dest", false);
@@ -14354,7 +14324,7 @@ test "storage - cross-database copy nonexistent key returns error" {
 
 test "storage - copy bloom filter deep copies bits (no shared memory)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var bf = try BloomFilterValue.init(allocator, 0.01, 100, 2, false);
@@ -14375,11 +14345,11 @@ test "storage - copy bloom filter deep copies bits (no shared memory)" {
 
 test "storage - copy cuckoo filter deep copies buckets (no shared memory)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var cf = try CuckooFilterValue.init(allocator, 100, 2, 20, 1);
-    _ = try cf.add("hello");
+    _ = try cf.add(std.testing.io, "hello");
     const owned_key = try allocator.dupe(u8, "source");
     try storage.data.put(owned_key, Value{ .cuckoo = cf });
 
@@ -14395,7 +14365,7 @@ test "storage - copy cuckoo filter deep copies buckets (no shared memory)" {
 
 test "storage - copy count-min sketch deep copies counters (no shared memory)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var cms = try CountMinSketchValue.initByDim(allocator, 100, 5);
@@ -14414,7 +14384,7 @@ test "storage - copy count-min sketch deep copies counters (no shared memory)" {
 
 test "storage - copy top-k deep copies hash table and heap (no shared memory)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tk = try TopKValue.init(allocator, 3, 8, 7, 0.9);
@@ -14433,7 +14403,7 @@ test "storage - copy top-k deep copies hash table and heap (no shared memory)" {
 
 test "storage - copy t-digest deep copies centroids (no shared memory)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var td = try TDigestValue.init(allocator, 100);
@@ -14452,7 +14422,7 @@ test "storage - copy t-digest deep copies centroids (no shared memory)" {
 
 test "storage - copy vector set deep copies entries (no shared memory)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var vs = try VectorSetValue.init(allocator, 3, .l2);
@@ -14472,7 +14442,7 @@ test "storage - copy vector set deep copies entries (no shared memory)" {
 
 test "storage - copy time series deep copies samples and labels (no shared memory)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var ts = try TimeSeriesValue.init(allocator);
@@ -14493,7 +14463,7 @@ test "storage - copy time series deep copies samples and labels (no shared memor
 
 test "storage - touch counts existing keys" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("key1", "a", null);
@@ -14507,7 +14477,7 @@ test "storage - touch counts existing keys" {
 
 test "storage - touch actually updates LRU access time (not a no-op)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("stale", "a", null);
@@ -14530,7 +14500,7 @@ test "storage - touch actually updates LRU access time (not a no-op)" {
 
 test "storage - touch does not leak a dangling key pointer after DEL" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Key content assembled from a request-scoped buffer, distinct from any
@@ -14551,7 +14521,7 @@ test "storage - touch does not leak a dangling key pointer after DEL" {
 
 test "BITOP DIFF operation" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("k1", &[_]u8{0xF0}, null);
@@ -14565,7 +14535,7 @@ test "BITOP DIFF operation" {
 
 test "BITOP DIFF1 operation" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("k1", &[_]u8{0xF0}, null);
@@ -14579,7 +14549,7 @@ test "BITOP DIFF1 operation" {
 
 test "BITOP ANDOR operation" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("k1", &[_]u8{0xF0}, null);
@@ -14595,7 +14565,7 @@ test "BITOP ANDOR operation" {
 
 test "BITOP ONE operation" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("k1", &[_]u8{0xF0}, null);
@@ -14612,14 +14582,14 @@ test "BITOP ONE operation" {
 
 test "keyspace notifications - lazy expiration (get)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Enable expired notifications
     const flags = notifications_mod.parseNotificationFlags("Kx");
     storage.notification_flags.store(flags, .monotonic);
 
-    const now = Storage.getCurrentTimestamp();
+    const now = Storage.getCurrentTimestamp(std.testing.io);
     const expires_at = now - 1000; // Already expired
 
     // Set an expired key
@@ -14635,14 +14605,14 @@ test "keyspace notifications - lazy expiration (get)" {
 
 test "keyspace notifications - lazy expiration (exists)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Enable expired notifications
     const flags = notifications_mod.parseNotificationFlags("Ex");
     storage.notification_flags.store(flags, .monotonic);
 
-    const now = Storage.getCurrentTimestamp();
+    const now = Storage.getCurrentTimestamp(std.testing.io);
     const expires_at = now - 1000;
 
     try storage.set("key1", "value1", expires_at);
@@ -14657,14 +14627,14 @@ test "keyspace notifications - lazy expiration (exists)" {
 
 test "keyspace notifications - active expiration" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Enable expired notifications
     const flags = notifications_mod.parseNotificationFlags("Ex");
     storage.notification_flags.store(flags, .monotonic);
 
-    const now = Storage.getCurrentTimestamp();
+    const now = Storage.getCurrentTimestamp(std.testing.io);
 
     // Set multiple keys with different expirations
     try storage.set("key1", "value1", now - 1000); // Expired
@@ -14683,13 +14653,13 @@ test "keyspace notifications - active expiration" {
 
 test "keyspace notifications - disabled when flags are zero" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // notification_flags should be 0 by default - no overhead
     storage.notification_flags.store(0, .monotonic);
 
-    const now = Storage.getCurrentTimestamp();
+    const now = Storage.getCurrentTimestamp(std.testing.io);
     const expires_at = now - 1000;
 
     try storage.set("key1", "value1", expires_at);
@@ -14703,14 +14673,14 @@ test "keyspace notifications - disabled when flags are zero" {
 
 test "keyspace notifications - expired flag required" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Enable keyspace/keyevent but NOT expired flag
     const flags = notifications_mod.parseNotificationFlags("KE");
     storage.notification_flags.store(flags, .monotonic);
 
-    const now = Storage.getCurrentTimestamp();
+    const now = Storage.getCurrentTimestamp(std.testing.io);
     const expires_at = now - 1000;
 
     try storage.set("key1", "value1", expires_at);
@@ -14722,7 +14692,7 @@ test "keyspace notifications - expired flag required" {
 
 test "keyspace notifications - evicted event infrastructure" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Enable evicted notifications
@@ -14741,7 +14711,7 @@ test "keyspace notifications - evicted event infrastructure" {
 
 test "LFU decay - counter decreases over time" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Set lfu-decay-time to 1 minute
@@ -14757,7 +14727,7 @@ test "LFU decay - counter decreases over time" {
     try std.testing.expect(initial_counter > 0);
 
     // Manually set last access time to 61 seconds ago (decay_time = 1 minute = 60 seconds)
-    const now_ms = Storage.getCurrentTimestamp();
+    const now_ms = Storage.getCurrentTimestamp(std.testing.io);
     const old_time_ms = now_ms - (61 * 1000); // 61 seconds ago
     try storage.setKeyAccessTime("key1", old_time_ms);
 
@@ -14771,7 +14741,7 @@ test "LFU decay - counter decreases over time" {
 
 test "LFU decay - respects lfu_decay_time config" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create two keys
@@ -14782,7 +14752,7 @@ test "LFU decay - respects lfu_decay_time config" {
     try storage.lfu_counter.counters.put("key_fast_decay", 10);
     try storage.lfu_counter.counters.put("key_slow_decay", 10);
 
-    const now_ms = Storage.getCurrentTimestamp();
+    const now_ms = Storage.getCurrentTimestamp(std.testing.io);
     const old_time_ms = now_ms - (5 * 60 * 1000); // 5 minutes ago
 
     // Fast decay: lfu_decay_time = 1 minute
@@ -14803,7 +14773,7 @@ test "LFU decay - respects lfu_decay_time config" {
 
 test "LFU decay - counter never goes negative" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.config.set(allocator, "lfu-decay-time", "1");
@@ -14812,7 +14782,7 @@ test "LFU decay - counter never goes negative" {
     // Set counter to 1
     try storage.lfu_counter.counters.put("key1", 1);
 
-    const now_ms = Storage.getCurrentTimestamp();
+    const now_ms = Storage.getCurrentTimestamp(std.testing.io);
     // Simulate 10 decay periods (10 minutes with 1 minute decay_time)
     const very_old_time_ms = now_ms - (10 * 60 * 1000);
     try storage.setKeyAccessTime("key1", very_old_time_ms);
@@ -14828,7 +14798,7 @@ test "LFU decay - counter never goes negative" {
 
 test "LFU decay - recent access prevents decay" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.config.set(allocator, "lfu-decay-time", "1");
@@ -14837,7 +14807,7 @@ test "LFU decay - recent access prevents decay" {
     try storage.lfu_counter.counters.put("key1", 5);
 
     // Set access time to NOW
-    const now_ms = Storage.getCurrentTimestamp();
+    const now_ms = Storage.getCurrentTimestamp(std.testing.io);
     try storage.setKeyAccessTime("key1", now_ms);
 
     const initial_counter = storage.lfu_counter.getCounter("key1");
@@ -14850,7 +14820,7 @@ test "LFU decay - recent access prevents decay" {
 
 test "LFU decay - multiple periods accumulate" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.config.set(allocator, "lfu-decay-time", "1");
@@ -14858,7 +14828,7 @@ test "LFU decay - multiple periods accumulate" {
     try storage.set("key1", "value1", null);
     try storage.lfu_counter.counters.put("key1", 10);
 
-    const now_ms = Storage.getCurrentTimestamp();
+    const now_ms = Storage.getCurrentTimestamp(std.testing.io);
     // Simulate 5 minutes elapsed with 1 minute decay_time
     const old_time_ms = now_ms - (5 * 60 * 1000);
     try storage.setKeyAccessTime("key1", old_time_ms);
@@ -14886,7 +14856,7 @@ test "HotkeyTracker init creates tracker with correct config" {
         .duration_ms = null,
     };
 
-    const tracker = try HotkeyTracker.init(allocator, config);
+    const tracker = try HotkeyTracker.init(allocator, std.testing.io, config);
     defer tracker.deinit();
 
     try std.testing.expect(!tracker.is_active);
@@ -14913,7 +14883,7 @@ test "HotkeyTracker start marks active and records time" {
         .duration_ms = 60000,
     };
 
-    const tracker = try HotkeyTracker.init(allocator, config);
+    const tracker = try HotkeyTracker.init(allocator, std.testing.io, config);
     defer tracker.deinit();
 
     try std.testing.expect(!tracker.is_active);
@@ -14936,7 +14906,7 @@ test "HotkeyTracker stop marks inactive" {
         .duration_ms = null,
     };
 
-    const tracker = try HotkeyTracker.init(allocator, config);
+    const tracker = try HotkeyTracker.init(allocator, std.testing.io, config);
     defer tracker.deinit();
 
     tracker.start();
@@ -14958,7 +14928,7 @@ test "HotkeyTracker reset clears counters" {
         .duration_ms = null,
     };
 
-    const tracker = try HotkeyTracker.init(allocator, config);
+    const tracker = try HotkeyTracker.init(allocator, std.testing.io, config);
     defer tracker.deinit();
 
     tracker.start();
@@ -14989,7 +14959,7 @@ test "HotkeyTracker recordAccess with CPU metric" {
         .duration_ms = null,
     };
 
-    const tracker = try HotkeyTracker.init(allocator, config);
+    const tracker = try HotkeyTracker.init(allocator, std.testing.io, config);
     defer tracker.deinit();
 
     tracker.recordAccess("key1", 123, 456);
@@ -15011,7 +14981,7 @@ test "HotkeyTracker recordAccess with NET metric" {
         .duration_ms = null,
     };
 
-    const tracker = try HotkeyTracker.init(allocator, config);
+    const tracker = try HotkeyTracker.init(allocator, std.testing.io, config);
     defer tracker.deinit();
 
     tracker.recordAccess("key1", 123, 456);
@@ -15033,7 +15003,7 @@ test "HotkeyTracker recordAccess with both CPU and NET metrics" {
         .duration_ms = null,
     };
 
-    const tracker = try HotkeyTracker.init(allocator, config);
+    const tracker = try HotkeyTracker.init(allocator, std.testing.io, config);
     defer tracker.deinit();
 
     tracker.recordAccess("key1", 100, 200);
@@ -15057,7 +15027,7 @@ test "HotkeyTracker isExpired returns false when not active" {
         .duration_ms = 1000,
     };
 
-    const tracker = try HotkeyTracker.init(allocator, config);
+    const tracker = try HotkeyTracker.init(allocator, std.testing.io, config);
     defer tracker.deinit();
 
     // Not active, should return false regardless of duration
@@ -15076,7 +15046,7 @@ test "HotkeyTracker isExpired returns false when duration is null" {
         .duration_ms = null,
     };
 
-    const tracker = try HotkeyTracker.init(allocator, config);
+    const tracker = try HotkeyTracker.init(allocator, std.testing.io, config);
     defer tracker.deinit();
 
     tracker.start();
@@ -15097,7 +15067,7 @@ test "HotkeyTracker state transitions: init -> start -> stop -> reset" {
         .duration_ms = null,
     };
 
-    const tracker = try HotkeyTracker.init(allocator, config);
+    const tracker = try HotkeyTracker.init(allocator, std.testing.io, config);
     defer tracker.deinit();
 
     // Initial state: not active, zero counters
@@ -15140,7 +15110,7 @@ test "HotkeyTracker multiple recordAccess accumulates correctly" {
         .duration_ms = null,
     };
 
-    const tracker = try HotkeyTracker.init(allocator, config);
+    const tracker = try HotkeyTracker.init(allocator, std.testing.io, config);
     defer tracker.deinit();
 
     // Record multiple accesses
@@ -15156,7 +15126,7 @@ test "HotkeyTracker multiple recordAccess accumulates correctly" {
 
 test "storage - xadd with NOMKSTREAM returns null when stream doesn't exist" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const fields = [_][]const u8{ "a", "1" };
@@ -15168,7 +15138,7 @@ test "storage - xadd with NOMKSTREAM returns null when stream doesn't exist" {
 
 test "storage - xadd with NOMKSTREAM adds when stream exists" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create stream first
@@ -15186,7 +15156,7 @@ test "storage - xadd with NOMKSTREAM adds when stream exists" {
 
 test "storage - xtrimByMinId removes entries less than threshold" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Add entries at 1000-0, 2000-0, 3000-0
@@ -15208,7 +15178,7 @@ test "storage - xtrimByMinId removes entries less than threshold" {
 
 test "storage - xtrimByMinId with LIMIT respects deletion limit" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Add 5 entries: 1000-0 through 5000-0
@@ -15232,7 +15202,7 @@ test "storage - xtrimByMinId with LIMIT respects deletion limit" {
 
 test "storage - xtrimByMaxlen with LIMIT respects deletion limit" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Add 5 entries
@@ -15260,7 +15230,7 @@ test "storage - xtrimByMaxlen with LIMIT respects deletion limit" {
 
 test "storage - bitcount BYTE mode full string" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("k", "\xFF\x00", null);
@@ -15271,7 +15241,7 @@ test "storage - bitcount BYTE mode full string" {
 
 test "storage - bitcount BYTE mode range" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("k", "\xFF\x00", null);
@@ -15286,7 +15256,7 @@ test "storage - bitcount BYTE mode range" {
 
 test "storage - bitcount BIT mode full byte" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("k", "\xFF", null);
@@ -15297,7 +15267,7 @@ test "storage - bitcount BIT mode full byte" {
 
 test "storage - bitcount BIT mode single bit" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // 0x80 = 10000000: MSB set, rest clear
@@ -15314,7 +15284,7 @@ test "storage - bitcount BIT mode single bit" {
 
 test "storage - bitcount BIT mode cross-byte" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // "\xFF\xFF": all 16 bits set
@@ -15327,7 +15297,7 @@ test "storage - bitcount BIT mode cross-byte" {
 
 test "storage - bitcount BIT mode negative indices" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // 0xF0 = 11110000: bits 0-3 set, bits 4-7 clear
@@ -15344,7 +15314,7 @@ test "storage - bitcount BIT mode negative indices" {
 
 test "storage - bitcount BIT mode empty range returns 0" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("k", "\xFF", null);
@@ -15355,7 +15325,7 @@ test "storage - bitcount BIT mode empty range returns 0" {
 
 test "storage - bitcount non-existent key returns 0" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const result = try storage.bitcount("nosuchkey", null, null, .byte);
@@ -15364,7 +15334,7 @@ test "storage - bitcount non-existent key returns 0" {
 
 test "storage - bitcount WRONGTYPE error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.lpush("mylist", &[_][]const u8{"value"});
@@ -15376,7 +15346,7 @@ test "storage - bitcount WRONGTYPE error" {
 
 test "keyspace hits - GET on existing string key increments hit counter" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("mykey", "hello", null);
@@ -15391,7 +15361,7 @@ test "keyspace hits - GET on existing string key increments hit counter" {
 
 test "keyspace misses - GET on non-existent key increments miss counter" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const initial_hits = storage.getKeyspaceHits();
@@ -15405,7 +15375,7 @@ test "keyspace misses - GET on non-existent key increments miss counter" {
 
 test "keyspace hits/misses - multiple GETs accumulate correctly" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("k1", "v1", null);
@@ -15423,7 +15393,7 @@ test "keyspace hits/misses - multiple GETs accumulate correctly" {
 
 test "keyspace stats - resetKeyspaceStats clears both counters" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("mykey", "hello", null);
@@ -15442,7 +15412,7 @@ test "keyspace stats - resetKeyspaceStats clears both counters" {
 
 test "keyspace hits - GET on expired key counts as miss" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Set with expiry far in the past (1 ms after epoch = already expired)
@@ -15459,7 +15429,7 @@ test "keyspace hits - GET on expired key counts as miss" {
 
 test "commandstats - recordCommandStat increments calls and usec" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.recordCommandStat("GET", 10);
@@ -15489,7 +15459,7 @@ test "commandstats - recordCommandStat increments calls and usec" {
 
 test "commandstats - resetCommandStats zeroes all entries" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.recordCommandStat("GET", 100);
@@ -15507,7 +15477,7 @@ test "commandstats - resetCommandStats zeroes all entries" {
 
 test "errorstats - recordErrorStat increments count per type" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.recordErrorStat("ERR");
@@ -15529,7 +15499,7 @@ test "errorstats - recordErrorStat increments count per type" {
 
 test "errorstats - resetCommandStats zeroes error counts" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.recordErrorStat("ERR");
@@ -15545,7 +15515,7 @@ test "errorstats - resetCommandStats zeroes error counts" {
 
 test "getStringWithExpiry - returns null for missing key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const result = try storage.getStringWithExpiry("nokey");
@@ -15554,7 +15524,7 @@ test "getStringWithExpiry - returns null for missing key" {
 
 test "getStringWithExpiry - returns value and null expiry for string without TTL" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("mykey", "hello", null);
@@ -15566,10 +15536,10 @@ test "getStringWithExpiry - returns value and null expiry for string without TTL
 
 test "getStringWithExpiry - returns value and expiry for string with TTL" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    const future = Storage.getCurrentTimestamp() + 5000;
+    const future = Storage.getCurrentTimestamp(std.testing.io) + 5000;
     try storage.set("mykey", "world", future);
     const result = try storage.getStringWithExpiry("mykey");
     try std.testing.expect(result != null);
@@ -15580,7 +15550,7 @@ test "getStringWithExpiry - returns value and expiry for string with TTL" {
 
 test "getStringWithExpiry - returns WrongType for non-string key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     _ = try storage.lpush("listkey", &[_][]const u8{"a"}, true);
@@ -15590,10 +15560,10 @@ test "getStringWithExpiry - returns WrongType for non-string key" {
 
 test "getStringWithExpiry - returns null for expired key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    const past = Storage.getCurrentTimestamp() - 1000;
+    const past = Storage.getCurrentTimestamp(std.testing.io) - 1000;
     try storage.set("mykey", "expired", past);
     const result = try storage.getStringWithExpiry("mykey");
     try std.testing.expect(result == null);
@@ -15601,12 +15571,12 @@ test "getStringWithExpiry - returns null for expired key" {
 
 test "storage - expired_keys counter increments on lazy expiration" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try std.testing.expectEqual(@as(u64, 0), storage.getExpiredKeysCount());
 
-    const past = Storage.getCurrentTimestamp() - 1000;
+    const past = Storage.getCurrentTimestamp(std.testing.io) - 1000;
     try storage.set("key1", "val1", past);
     try storage.set("key2", "val2", past);
 
@@ -15619,10 +15589,10 @@ test "storage - expired_keys counter increments on lazy expiration" {
 
 test "storage - expired_keys counter increments on active expiration" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    const past = Storage.getCurrentTimestamp() - 1000;
+    const past = Storage.getCurrentTimestamp(std.testing.io) - 1000;
     try storage.set("key1", "val1", past);
     try storage.set("key2", "val2", past);
 
@@ -15634,7 +15604,7 @@ test "storage - expired_keys counter increments on active expiration" {
 
 test "storage - run_id is 40 hex chars" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try std.testing.expectEqual(@as(usize, 40), storage.run_id.len);
@@ -15646,7 +15616,7 @@ test "storage - run_id is 40 hex chars" {
 
 test "storage - dirty_count increments on set()" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try std.testing.expectEqual(@as(u64, 0), storage.getDirtyCount());
@@ -15663,7 +15633,7 @@ test "storage - dirty_count increments on set()" {
 
 test "storage - dirty_count increments on del()" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("a", "1", null);
@@ -15682,7 +15652,7 @@ test "storage - dirty_count increments on del()" {
 
 test "storage - dirty_count resets after updateLastSaveTime()" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("k1", "v1", null);
@@ -15699,7 +15669,7 @@ test "storage - dirty_count resets after updateLastSaveTime()" {
 
 test "storage - dirty_count increments on lpush()" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const before = storage.getDirtyCount();
@@ -15712,7 +15682,7 @@ test "storage - dirty_count increments on lpush()" {
 
 test "storage - dirty_count increments on hset()" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const before = storage.getDirtyCount();
@@ -15724,7 +15694,7 @@ test "storage - dirty_count increments on hset()" {
 
 test "storage - checkMemoryLimitAndEvict allows writes when maxmemory is unlimited (default)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Default maxmemory is 0 (unlimited). Pretend memory usage is enormous;
@@ -15735,7 +15705,7 @@ test "storage - checkMemoryLimitAndEvict allows writes when maxmemory is unlimit
 
 test "storage - checkMemoryLimitAndEvict allows non-memory-growing commands over the limit" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.config.set("maxmemory", "1");
@@ -15748,7 +15718,7 @@ test "storage - checkMemoryLimitAndEvict allows non-memory-growing commands over
 
 test "storage - checkMemoryLimitAndEvict returns OOM under noeviction policy when over the limit" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.config.set("maxmemory", "1");
@@ -15760,7 +15730,7 @@ test "storage - checkMemoryLimitAndEvict returns OOM under noeviction policy whe
 
 test "storage - checkMemoryLimitAndEvict evicts a candidate and counts it under allkeys-random" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("victim", "v", null);
@@ -15778,20 +15748,20 @@ test "storage - checkMemoryLimitAndEvict evicts a candidate and counts it under 
 
 test "storage - getUptimeSeconds reflects elapsed time since server_start_time" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try std.testing.expect(storage.getUptimeSeconds() >= 0);
 
     // Reuse the existing millisecond clock helper (rather than a fresh
     // direct stdlib time call) to push server_start_time 100s into the past.
-    storage.server_start_time = @divFloor(Storage.getCurrentTimestamp(), 1000) - 100;
+    storage.server_start_time = @divFloor(Storage.getCurrentTimestamp(std.testing.io), 1000) - 100;
     try std.testing.expect(storage.getUptimeSeconds() >= 100);
 }
 
 test "storage - incrementCommandsProcessed and incrementConnectionsReceived are independent" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try std.testing.expectEqual(@as(u64, 0), storage.total_commands_processed.load(.monotonic));
@@ -15807,7 +15777,7 @@ test "storage - incrementCommandsProcessed and incrementConnectionsReceived are 
 
 test "storage - getKeyVersion starts at one, increments on overwrite, null when absent" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try std.testing.expectEqual(@as(?u64, null), storage.getKeyVersion("nokey"));
@@ -15824,7 +15794,7 @@ test "storage - getKeyVersion starts at one, increments on overwrite, null when 
 
 test "storage - getSetEncoding is intset for integers, hashmap after a non-integer promotes it" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try std.testing.expectEqual(@as(?Value.SetEncoding, null), storage.getSetEncoding("noset"));
@@ -15841,7 +15811,7 @@ test "storage - getSetEncoding is intset for integers, hashmap after a non-integ
 
 test "storage - getObjectFreq returns zero for an untracked and for a nonexistent key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try std.testing.expectEqual(@as(u8, 0), storage.getObjectFreq("nokey"));
@@ -15855,7 +15825,7 @@ test "storage - getObjectFreq returns zero for an untracked and for a nonexisten
 
 test "storage - getObjectIdleTime is zero for an untouched key, null for a nonexistent one" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try std.testing.expectEqual(@as(?u32, null), storage.getObjectIdleTime("nokey"));
@@ -15868,7 +15838,7 @@ test "storage - getObjectIdleTime is zero for an untouched key, null for a nonex
 
 test "storage - getHashMaxElementLength returns the longest field or value, null otherwise" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try std.testing.expectEqual(@as(?usize, null), storage.getHashMaxElementLength("nokey"));
@@ -15888,7 +15858,7 @@ test "storage - getHashMaxElementLength returns the longest field or value, null
 
 test "storage - getSetMaxMemberLength is null for intset encoding, correct for hashmap encoding" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try std.testing.expectEqual(@as(?usize, null), storage.getSetMaxMemberLength("nokey"));
@@ -15905,7 +15875,7 @@ test "storage - getSetMaxMemberLength is null for intset encoding, correct for h
 
 test "storage - getZsetMaxMemberLength returns the longest member, null for missing or wrong type" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try std.testing.expectEqual(@as(?usize, null), storage.getZsetMaxMemberLength("nokey"));
@@ -15924,7 +15894,7 @@ test "storage - getZsetMaxMemberLength returns the longest member, null for miss
 
 test "storage - getListMaxElementLength and getListTotalByteSize compute correctly" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try std.testing.expectEqual(@as(?usize, null), storage.getListMaxElementLength("nokey"));
@@ -15937,7 +15907,7 @@ test "storage - getListMaxElementLength and getListTotalByteSize compute correct
 
 test "storage - getStreamTotalFieldBytes sums field+value bytes, null for missing or wrong type" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try std.testing.expectEqual(@as(?usize, null), storage.getStreamTotalFieldBytes("nokey"));
@@ -15956,7 +15926,7 @@ test "storage - getStreamTotalFieldBytes sums field+value bytes, null for missin
 
 test "storage - updateNotificationFlags parses known characters and ignores unknown ones" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try std.testing.expectEqual(@as(u16, 0), storage.getNotificationFlags());
@@ -15977,7 +15947,7 @@ test "storage - updateNotificationFlags parses known characters and ignores unkn
 
 test "storage - updateRequirepass sets and then clears the default ACL user's password" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Fresh storage starts nopass.
@@ -15994,7 +15964,7 @@ test "storage - updateRequirepass sets and then clears the default ACL user's pa
 
 test "storage - updateLazyfreeFlags sets each flag independently and ignores unknown names" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try std.testing.expect(!storage.lazy_expire.load(.acquire));
@@ -16021,10 +15991,10 @@ test "storage - updateLazyfreeFlags sets each flag independently and ignores unk
 
 test "storage - msetex sets multiple keys atomically with a shared expiration" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    const future = Storage.getCurrentTimestamp() + 60_000;
+    const future = Storage.getCurrentTimestamp(std.testing.io) + 60_000;
     const ok = try storage.msetex(
         &[_][]const u8{ "a", "b" },
         &[_][]const u8{ "1", "2" },
@@ -16040,7 +16010,7 @@ test "storage - msetex sets multiple keys atomically with a shared expiration" {
 
 test "storage - msetex NX fails and changes nothing when any key already exists" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("a", "original", null);
@@ -16059,7 +16029,7 @@ test "storage - msetex NX fails and changes nothing when any key already exists"
 
 test "storage - msetex XX fails and creates nothing when any key is missing" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("a", "original", null);
@@ -16078,7 +16048,7 @@ test "storage - msetex XX fails and creates nothing when any key is missing" {
 
 test "storage - msetex rejects mismatched lengths and treats an empty key list as a no-op" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try std.testing.expectError(
@@ -16094,7 +16064,7 @@ test "storage - msetex rejects mismatched lengths and treats an empty key list a
 
 test "storage - xinfoStream FULL empty group has 12 elements" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     _ = try storage.xadd(allocator, "mystream", null, null, false, &[_][]const u8{ "f", "v" });
@@ -16104,18 +16074,18 @@ test "storage - xinfoStream FULL empty group has 12 elements" {
     defer allocator.free(result);
 
     // Full mode group should have *12 elements (6 key-value pairs)
-    try std.testing.expect(std.mem.indexOf(u8, result, "*12\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "*12\r\n") != null);
     // Should include all 6 keys
-    try std.testing.expect(std.mem.indexOf(u8, result, "entries-read") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "pel-count") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "last-delivered-id") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "consumers") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "pending") != null);
+    try std.testing.expect(std.mem.find(u8, result, "entries-read") != null);
+    try std.testing.expect(std.mem.find(u8, result, "pel-count") != null);
+    try std.testing.expect(std.mem.find(u8, result, "last-delivered-id") != null);
+    try std.testing.expect(std.mem.find(u8, result, "consumers") != null);
+    try std.testing.expect(std.mem.find(u8, result, "pending") != null);
 }
 
 test "storage - xinfoStream FULL entries-read is nil for arbitrary_start" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     _ = try storage.xadd(allocator, "mystream", null, null, false, &[_][]const u8{ "f", "v" });
@@ -16126,12 +16096,12 @@ test "storage - xinfoStream FULL entries-read is nil for arbitrary_start" {
     defer allocator.free(result);
 
     // entries-read should be nil ($-1\r\n) for arbitrary_start groups
-    try std.testing.expect(std.mem.indexOf(u8, result, "entries-read\r\n$-1\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "entries-read\r\n$-1\r\n") != null);
 }
 
 test "storage - xinfoStream FULL entries-read is numeric for groups starting at 0" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     _ = try storage.xadd(allocator, "mystream", null, null, false, &[_][]const u8{ "f", "v" });
@@ -16143,12 +16113,12 @@ test "storage - xinfoStream FULL entries-read is numeric for groups starting at 
 
     // entries-read should be integer (not $-1) for non-arbitrary groups
     // 0 entries have been read (no XREADGROUP yet)
-    try std.testing.expect(std.mem.indexOf(u8, result, "entries-read\r\n:0\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "entries-read\r\n:0\r\n") != null);
 }
 
 test "storage - xinfoStream FULL pending array has id/consumer/time/count" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     _ = try storage.xadd(allocator, "mystream", null, null, false, &[_][]const u8{ "f", "v" });
@@ -16165,16 +16135,16 @@ test "storage - xinfoStream FULL pending array has id/consumer/time/count" {
     defer allocator.free(result);
 
     // Group's pending array should have *4 entries (id, consumer, delivery_time, delivery_count)
-    try std.testing.expect(std.mem.indexOf(u8, result, "*4\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "*4\r\n") != null);
     // Consumer name "c1" should appear in pending
-    try std.testing.expect(std.mem.indexOf(u8, result, "$2\r\nc1\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$2\r\nc1\r\n") != null);
     // pel-count should be 1
-    try std.testing.expect(std.mem.indexOf(u8, result, "pel-count\r\n:1\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "pel-count\r\n:1\r\n") != null);
 }
 
 test "storage - xinfoStream FULL consumers array has proper objects" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     _ = try storage.xadd(allocator, "mystream", null, null, false, &[_][]const u8{ "f", "v" });
@@ -16190,17 +16160,17 @@ test "storage - xinfoStream FULL consumers array has proper objects" {
     defer allocator.free(result);
 
     // Each consumer object has 10 elements (5 key-value pairs)
-    try std.testing.expect(std.mem.indexOf(u8, result, "*10\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "*10\r\n") != null);
     // Consumer name should appear
-    try std.testing.expect(std.mem.indexOf(u8, result, "$4\r\nname\r\n$9\r\nconsumer1\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$4\r\nname\r\n$9\r\nconsumer1\r\n") != null);
     // Consumer should have seen-time and active-time
-    try std.testing.expect(std.mem.indexOf(u8, result, "seen-time") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "active-time") != null);
+    try std.testing.expect(std.mem.find(u8, result, "seen-time") != null);
+    try std.testing.expect(std.mem.find(u8, result, "active-time") != null);
 }
 
 test "storage - getStreamLastId returns null for non-existent key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try std.testing.expectEqual(@as(?Value.StreamId, null), storage.getStreamLastId("nonexistent"));
@@ -16208,7 +16178,7 @@ test "storage - getStreamLastId returns null for non-existent key" {
 
 test "storage - getStreamLastId returns null for non-stream type" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     _ = try storage.set(allocator, "mykey", "value");
@@ -16218,7 +16188,7 @@ test "storage - getStreamLastId returns null for non-stream type" {
 
 test "storage - getStreamLastId returns correct last ID after XADD" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const fields = [_][]const u8{ "name", "alice" };
@@ -16233,18 +16203,18 @@ test "storage - getStreamLastId returns correct last ID after XADD" {
 
 test "storage - getStreamLastId returns null for expired stream" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const fields = [_][]const u8{ "name", "alice" };
     _ = try storage.xadd("s", "1000-0", &fields, null, .{});
 
     // Set key to expire in 1 millisecond
-    const now_ms = storage.getCurrentTimestamp();
+    const now_ms = storage.getCurrentTimestamp(std.testing.io);
     try storage.expireAt("s", now_ms + 1);
 
     // Sleep to ensure expiration
-    std.Thread.sleep(10 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(10), .awake);
 
     try std.testing.expectEqual(@as(?Value.StreamId, null), storage.getStreamLastId("s"));
 }

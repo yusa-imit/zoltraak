@@ -40,7 +40,7 @@ pub const JsonNode = union(enum) {
                 break :blk JsonNode{ .string = owned_str };
             },
             .array => |arr| blk: {
-                var list: std.ArrayList(*JsonNode) = .{};
+                var list: std.ArrayList(*JsonNode) = .empty;
                 errdefer {
                     for (list.items) |item| {
                         item.deinit(allocator);
@@ -88,7 +88,7 @@ pub const JsonNode = union(enum) {
     /// Serialize JsonNode tree to JSON string
     /// Caller owns the returned string
     pub fn stringify(self: *const JsonNode, allocator: std.mem.Allocator) ![]const u8 {
-        var buf: std.ArrayList(u8) = .{};
+        var buf: std.ArrayList(u8) = .empty;
         errdefer buf.deinit(allocator);
 
         try stringifyInternal(self, &buf, allocator);
@@ -179,7 +179,7 @@ pub const JsonNode = union(enum) {
                 break :blk JsonNode{ .string = owned_str };
             },
             .array => |arr| blk: {
-                var list: std.ArrayList(*JsonNode) = .{};
+                var list: std.ArrayList(*JsonNode) = .empty;
                 errdefer {
                     for (list.items) |item| {
                         item.deinit(allocator);

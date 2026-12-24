@@ -8,6 +8,7 @@
 ///
 /// Full T-Digest algorithm (merging, compression) deferred to iteration 227.
 const std = @import("std");
+const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
 pub const TDigestError = error{
     InvalidCompression,
@@ -81,7 +82,7 @@ pub const TDigestValue = struct {
     pub fn rdbSerialize(self: *const TDigestValue, allocator: std.mem.Allocator) ![]u8 {
         var buf = std.ArrayList(u8).empty;
         errdefer buf.deinit(allocator);
-        const w = buf.writer(allocator);
+        const w = ListWriter.init(&buf, allocator);
 
         try w.writeInt(u32, self.compression, .little);
         try w.writeInt(u64, @bitCast(self.min), .little);

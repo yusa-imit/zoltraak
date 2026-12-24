@@ -57,8 +57,8 @@ pub fn cmdCmsInitByDim(
     };
     errdefer cms.deinit();
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Check if key exists
     if (storage.data.getPtr(key)) |entry| {
@@ -108,8 +108,8 @@ pub fn cmdCmsIncrBy(
         else => return RespValue{ .error_string = "ERR invalid key" },
     };
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Look up key
     const entry = storage.data.getEntry(key) orelse {
@@ -198,8 +198,8 @@ pub fn cmdCmsQuery(
         else => return RespValue{ .error_string = "ERR invalid key" },
     };
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Look up key
     const entry = storage.data.getEntry(key) orelse {
@@ -295,8 +295,8 @@ pub fn cmdCmsInitByProb(
     };
     errdefer cms.deinit();
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Check if key exists
     if (storage.data.getPtr(key)) |entry| {
@@ -346,8 +346,8 @@ pub fn cmdCmsMerge(
         else => return RespValue{ .error_string = "ERR invalid destination key" },
     };
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Look up destination
     const dest_entry = storage.data.getEntry(dest_key) orelse {
@@ -431,8 +431,8 @@ pub fn cmdCmsInfo(
         else => return RespValue{ .error_string = "ERR invalid key" },
     };
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Look up key
     const entry = storage.data.getEntry(key) orelse {
@@ -467,7 +467,7 @@ pub fn cmdCmsInfo(
 
 test "cmdCmsInitByDim: creates new CMS with valid dimensions" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, null, null);
+    var storage = try Storage.init(allocator, std.testing.io, null, null);
     defer storage.deinit();
 
     const args = [_][]const u8{ "CMS.INITBYDIM", "mysketch", "100", "5" };
@@ -484,7 +484,7 @@ test "cmdCmsInitByDim: creates new CMS with valid dimensions" {
 
 test "cmdCmsInitByDim: replaces existing CMS" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, null, null);
+    var storage = try Storage.init(allocator, std.testing.io, null, null);
     defer storage.deinit();
 
     // Create initial CMS
@@ -504,7 +504,7 @@ test "cmdCmsInitByDim: replaces existing CMS" {
 
 test "cmdCmsInitByDim: returns WRONGTYPE if key is not CMS" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, null, null);
+    var storage = try Storage.init(allocator, std.testing.io, null, null);
     defer storage.deinit();
 
     // Create a string value
@@ -518,54 +518,54 @@ test "cmdCmsInitByDim: returns WRONGTYPE if key is not CMS" {
 
 test "cmdCmsInitByDim: rejects zero width" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, null, null);
+    var storage = try Storage.init(allocator, std.testing.io, null, null);
     defer storage.deinit();
 
     const args = [_][]const u8{ "CMS.INITBYDIM", "mysketch", "0", "5" };
     const result = try cmdCmsInitByDim(allocator, &storage, &args);
 
-    try std.testing.expect(std.mem.indexOf(u8, result.error_string, "width") != null);
+    try std.testing.expect(std.mem.find(u8, result.error_string, "width") != null);
 }
 
 test "cmdCmsInitByDim: rejects zero depth" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, null, null);
+    var storage = try Storage.init(allocator, std.testing.io, null, null);
     defer storage.deinit();
 
     const args = [_][]const u8{ "CMS.INITBYDIM", "mysketch", "100", "0" };
     const result = try cmdCmsInitByDim(allocator, &storage, &args);
 
-    try std.testing.expect(std.mem.indexOf(u8, result.error_string, "depth") != null);
+    try std.testing.expect(std.mem.find(u8, result.error_string, "depth") != null);
 }
 
 test "cmdCmsInitByDim: rejects invalid width format" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, null, null);
+    var storage = try Storage.init(allocator, std.testing.io, null, null);
     defer storage.deinit();
 
     const args = [_][]const u8{ "CMS.INITBYDIM", "mysketch", "abc", "5" };
     const result = try cmdCmsInitByDim(allocator, &storage, &args);
 
-    try std.testing.expect(std.mem.indexOf(u8, result.error_string, "width") != null);
+    try std.testing.expect(std.mem.find(u8, result.error_string, "width") != null);
 }
 
 test "cmdCmsInitByDim: rejects wrong arity" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, null, null);
+    var storage = try Storage.init(allocator, std.testing.io, null, null);
     defer storage.deinit();
 
     const args1 = [_][]const u8{ "CMS.INITBYDIM", "mysketch" };
     const result1 = try cmdCmsInitByDim(allocator, &storage, &args1);
-    try std.testing.expect(std.mem.indexOf(u8, result1.error_string, "wrong number") != null);
+    try std.testing.expect(std.mem.find(u8, result1.error_string, "wrong number") != null);
 
     const args2 = [_][]const u8{ "CMS.INITBYDIM", "mysketch", "100", "5", "extra" };
     const result2 = try cmdCmsInitByDim(allocator, &storage, &args2);
-    try std.testing.expect(std.mem.indexOf(u8, result2.error_string, "wrong number") != null);
+    try std.testing.expect(std.mem.find(u8, result2.error_string, "wrong number") != null);
 }
 
 test "cmdCmsInitByProb: creates CMS with error bounds" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, null, null);
+    var storage = try Storage.init(allocator, std.testing.io, null, null);
     defer storage.deinit();
 
     const args = [_][]const u8{ "CMS.INITBYPROB", "mysketch", "0.01", "0.01" };
@@ -585,50 +585,50 @@ test "cmdCmsInitByProb: creates CMS with error bounds" {
 
 test "cmdCmsInitByProb: rejects invalid error_rate" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, null, null);
+    var storage = try Storage.init(allocator, std.testing.io, null, null);
     defer storage.deinit();
 
     const args1 = [_][]const u8{ "CMS.INITBYPROB", "mysketch", "0.0", "0.01" };
     const result1 = try cmdCmsInitByProb(allocator, &storage, &args1);
-    try std.testing.expect(std.mem.indexOf(u8, result1.error_string, "error_rate") != null);
+    try std.testing.expect(std.mem.find(u8, result1.error_string, "error_rate") != null);
 
     const args2 = [_][]const u8{ "CMS.INITBYPROB", "mysketch", "1.0", "0.01" };
     const result2 = try cmdCmsInitByProb(allocator, &storage, &args2);
-    try std.testing.expect(std.mem.indexOf(u8, result2.error_string, "error_rate") != null);
+    try std.testing.expect(std.mem.find(u8, result2.error_string, "error_rate") != null);
 
     const args3 = [_][]const u8{ "CMS.INITBYPROB", "mysketch", "-0.1", "0.01" };
     const result3 = try cmdCmsInitByProb(allocator, &storage, &args3);
-    try std.testing.expect(std.mem.indexOf(u8, result3.error_string, "error_rate") != null);
+    try std.testing.expect(std.mem.find(u8, result3.error_string, "error_rate") != null);
 }
 
 test "cmdCmsInitByProb: rejects invalid probability" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, null, null);
+    var storage = try Storage.init(allocator, std.testing.io, null, null);
     defer storage.deinit();
 
     const args1 = [_][]const u8{ "CMS.INITBYPROB", "mysketch", "0.01", "0.0" };
     const result1 = try cmdCmsInitByProb(allocator, &storage, &args1);
-    try std.testing.expect(std.mem.indexOf(u8, result1.error_string, "probability") != null);
+    try std.testing.expect(std.mem.find(u8, result1.error_string, "probability") != null);
 
     const args2 = [_][]const u8{ "CMS.INITBYPROB", "mysketch", "0.01", "1.0" };
     const result2 = try cmdCmsInitByProb(allocator, &storage, &args2);
-    try std.testing.expect(std.mem.indexOf(u8, result2.error_string, "probability") != null);
+    try std.testing.expect(std.mem.find(u8, result2.error_string, "probability") != null);
 }
 
 test "cmdCmsInitByProb: rejects invalid float format" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, null, null);
+    var storage = try Storage.init(allocator, std.testing.io, null, null);
     defer storage.deinit();
 
     const args = [_][]const u8{ "CMS.INITBYPROB", "mysketch", "abc", "0.01" };
     const result = try cmdCmsInitByProb(allocator, &storage, &args);
 
-    try std.testing.expect(std.mem.indexOf(u8, result.error_string, "error_rate") != null);
+    try std.testing.expect(std.mem.find(u8, result.error_string, "error_rate") != null);
 }
 
 test "cmdCmsIncrBy: increments single item" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, null, null);
+    var storage = try Storage.init(allocator, std.testing.io, null, null);
     defer storage.deinit();
 
     // Create CMS
@@ -647,7 +647,7 @@ test "cmdCmsIncrBy: increments single item" {
 
 test "cmdCmsIncrBy: increments multiple items" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, null, null);
+    var storage = try Storage.init(allocator, std.testing.io, null, null);
     defer storage.deinit();
 
     const init_args = [_][]const u8{ "CMS.INITBYDIM", "mysketch", "100", "5" };
@@ -666,7 +666,7 @@ test "cmdCmsIncrBy: increments multiple items" {
 
 test "cmdCmsIncrBy: accumulates increments" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, null, null);
+    var storage = try Storage.init(allocator, std.testing.io, null, null);
     defer storage.deinit();
 
     const init_args = [_][]const u8{ "CMS.INITBYDIM", "mysketch", "100", "5" };
@@ -686,7 +686,7 @@ test "cmdCmsIncrBy: accumulates increments" {
 
 test "cmdCmsIncrBy: handles negative increments" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, null, null);
+    var storage = try Storage.init(allocator, std.testing.io, null, null);
     defer storage.deinit();
 
     const init_args = [_][]const u8{ "CMS.INITBYDIM", "mysketch", "100", "5" };
@@ -705,18 +705,18 @@ test "cmdCmsIncrBy: handles negative increments" {
 
 test "cmdCmsIncrBy: returns error for nonexistent key" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, null, null);
+    var storage = try Storage.init(allocator, std.testing.io, null, null);
     defer storage.deinit();
 
     const args = [_][]const u8{ "CMS.INCRBY", "nonexistent", "apple", "5" };
     const result = try cmdCmsIncrBy(allocator, &storage, &args);
 
-    try std.testing.expect(std.mem.indexOf(u8, result.error_string, "not found") != null);
+    try std.testing.expect(std.mem.find(u8, result.error_string, "not found") != null);
 }
 
 test "cmdCmsIncrBy: returns WRONGTYPE for non-CMS key" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, null, null);
+    var storage = try Storage.init(allocator, std.testing.io, null, null);
     defer storage.deinit();
 
     try storage.set("mykey", Value{ .string = try allocator.dupe(u8, "hello") });
@@ -729,7 +729,7 @@ test "cmdCmsIncrBy: returns WRONGTYPE for non-CMS key" {
 
 test "cmdCmsIncrBy: rejects invalid increment format" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, null, null);
+    var storage = try Storage.init(allocator, std.testing.io, null, null);
     defer storage.deinit();
 
     const init_args = [_][]const u8{ "CMS.INITBYDIM", "mysketch", "100", "5" };
@@ -738,12 +738,12 @@ test "cmdCmsIncrBy: rejects invalid increment format" {
     const args = [_][]const u8{ "CMS.INCRBY", "mysketch", "apple", "abc" };
     const result = try cmdCmsIncrBy(allocator, &storage, &args);
 
-    try std.testing.expect(std.mem.indexOf(u8, result.error_string, "increment") != null);
+    try std.testing.expect(std.mem.find(u8, result.error_string, "increment") != null);
 }
 
 test "cmdCmsIncrBy: rejects odd number of item-increment pairs" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, null, null);
+    var storage = try Storage.init(allocator, std.testing.io, null, null);
     defer storage.deinit();
 
     const init_args = [_][]const u8{ "CMS.INITBYDIM", "mysketch", "100", "5" };
@@ -753,12 +753,12 @@ test "cmdCmsIncrBy: rejects odd number of item-increment pairs" {
     const args = [_][]const u8{ "CMS.INCRBY", "mysketch", "apple", "5", "banana" };
     const result = try cmdCmsIncrBy(allocator, &storage, &args);
 
-    try std.testing.expect(std.mem.indexOf(u8, result.error_string, "pairs") != null);
+    try std.testing.expect(std.mem.find(u8, result.error_string, "pairs") != null);
 }
 
 test "cmdCmsIncrBy: detects overflow" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, null, null);
+    var storage = try Storage.init(allocator, std.testing.io, null, null);
     defer storage.deinit();
 
     const init_args = [_][]const u8{ "CMS.INITBYDIM", "mysketch", "100", "5" };
@@ -774,12 +774,12 @@ test "cmdCmsIncrBy: detects overflow" {
     const args2 = [_][]const u8{ "CMS.INCRBY", "mysketch", "apple", "1" };
     const result = try cmdCmsIncrBy(allocator, &storage, &args2);
 
-    try std.testing.expect(std.mem.indexOf(u8, result.error_string, "overflow") != null);
+    try std.testing.expect(std.mem.find(u8, result.error_string, "overflow") != null);
 }
 
 test "cmdCmsQuery: queries single item" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, null, null);
+    var storage = try Storage.init(allocator, std.testing.io, null, null);
     defer storage.deinit();
 
     const init_args = [_][]const u8{ "CMS.INITBYDIM", "mysketch", "100", "5" };
@@ -798,7 +798,7 @@ test "cmdCmsQuery: queries single item" {
 
 test "cmdCmsQuery: queries multiple items" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, null, null);
+    var storage = try Storage.init(allocator, std.testing.io, null, null);
     defer storage.deinit();
 
     const init_args = [_][]const u8{ "CMS.INITBYDIM", "mysketch", "1000", "7" };
@@ -820,7 +820,7 @@ test "cmdCmsQuery: queries multiple items" {
 
 test "cmdCmsQuery: returns zero for nonexistent items" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, null, null);
+    var storage = try Storage.init(allocator, std.testing.io, null, null);
     defer storage.deinit();
 
     const init_args = [_][]const u8{ "CMS.INITBYDIM", "mysketch", "100", "5" };
@@ -834,18 +834,18 @@ test "cmdCmsQuery: returns zero for nonexistent items" {
 
 test "cmdCmsQuery: returns error for nonexistent key" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, null, null);
+    var storage = try Storage.init(allocator, std.testing.io, null, null);
     defer storage.deinit();
 
     const args = [_][]const u8{ "CMS.QUERY", "nonexistent", "apple" };
     const result = try cmdCmsQuery(allocator, &storage, &args);
 
-    try std.testing.expect(std.mem.indexOf(u8, result.error_string, "not found") != null);
+    try std.testing.expect(std.mem.find(u8, result.error_string, "not found") != null);
 }
 
 test "cmdCmsQuery: returns WRONGTYPE for non-CMS key" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, null, null);
+    var storage = try Storage.init(allocator, std.testing.io, null, null);
     defer storage.deinit();
 
     try storage.set("mykey", Value{ .string = try allocator.dupe(u8, "hello") });
@@ -858,7 +858,7 @@ test "cmdCmsQuery: returns WRONGTYPE for non-CMS key" {
 
 test "cmdCmsQuery: requires at least one item" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, null, null);
+    var storage = try Storage.init(allocator, std.testing.io, null, null);
     defer storage.deinit();
 
     const init_args = [_][]const u8{ "CMS.INITBYDIM", "mysketch", "100", "5" };
@@ -867,5 +867,5 @@ test "cmdCmsQuery: requires at least one item" {
     const args = [_][]const u8{ "CMS.QUERY", "mysketch" };
     const result = try cmdCmsQuery(allocator, &storage, &args);
 
-    try std.testing.expect(std.mem.indexOf(u8, result.error_string, "wrong number") != null);
+    try std.testing.expect(std.mem.find(u8, result.error_string, "wrong number") != null);
 }

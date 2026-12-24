@@ -51,8 +51,8 @@ pub fn cmdPfadd(
 
     const elements = args[2..];
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     var updated = false;
 
@@ -111,8 +111,8 @@ pub fn cmdPfcount(
         return w.writeError("ERR wrong number of arguments for 'pfcount' command");
     }
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     if (args.len == 2) {
         // Single key case
@@ -180,8 +180,8 @@ pub fn cmdPfmerge(
     };
     const sourcekeys = args[2..];
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Create merged HyperLogLog
     var merged = Value.HyperLogLogValue.init();
@@ -226,7 +226,7 @@ pub fn cmdPfmerge(
 
 test "HyperLogLog: PFADD creates key and returns 1" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
@@ -247,7 +247,7 @@ test "HyperLogLog: PFADD creates key and returns 1" {
 
 test "HyperLogLog: PFADD same elements returns 0" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
@@ -274,7 +274,7 @@ test "HyperLogLog: PFADD same elements returns 0" {
 
 test "HyperLogLog: PFCOUNT returns approximate cardinality" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
@@ -298,7 +298,7 @@ test "HyperLogLog: PFCOUNT returns approximate cardinality" {
 
     // Should be non-zero — approximate cardinality of {a, b, c}
     try std.testing.expect(std.mem.startsWith(u8, result, ":"));
-    const colon_idx = std.mem.indexOf(u8, result, ":").?;
+    const colon_idx = std.mem.find(u8, result, ":").?;
     const num_str = result[colon_idx + 1 .. result.len - 2]; // strip leading ':' and trailing '\r\n'
     const count = try std.fmt.parseInt(i64, num_str, 10);
     try std.testing.expect(count > 0);
@@ -306,7 +306,7 @@ test "HyperLogLog: PFCOUNT returns approximate cardinality" {
 
 test "HyperLogLog: PFCOUNT nonexistent key returns 0" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -320,7 +320,7 @@ test "HyperLogLog: PFCOUNT nonexistent key returns 0" {
 
 test "HyperLogLog: PFMERGE merges two HLLs" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
@@ -364,7 +364,7 @@ test "HyperLogLog: PFMERGE merges two HLLs" {
 
 test "HyperLogLog: PFADD WRONGTYPE error" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
@@ -378,5 +378,5 @@ test "HyperLogLog: PFADD WRONGTYPE error" {
     };
     const result = try cmdPfadd(allocator, &storage, &args, &pubsub, 0);
     defer allocator.free(result);
-    try std.testing.expect(std.mem.indexOf(u8, result, "-WRONGTYPE") != null);
+    try std.testing.expect(std.mem.find(u8, result, "-WRONGTYPE") != null);
 }

@@ -12,7 +12,7 @@ const Storage = storage_mod.Storage;
 
 test "XREAD BLOCK with timeout" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Add initial entry
@@ -27,7 +27,7 @@ test "XREAD BLOCK with timeout" {
     defer allocator.free(add_result);
 
     // XREAD BLOCK 100 with $ (no new data, should timeout)
-    const start_time = std.time.milliTimestamp();
+    const start_time = std.Io.Clock.real.now(std.testing.io).toMilliseconds();
     const xread_args = [_]RespValue{
         RespValue{ .bulk_string = "XREAD" },
         RespValue{ .bulk_string = "BLOCK" },
@@ -38,7 +38,7 @@ test "XREAD BLOCK with timeout" {
     };
     const result = try streams_adv.cmdXread(allocator, &storage, &xread_args);
     defer allocator.free(result);
-    const elapsed = std.time.milliTimestamp() - start_time;
+    const elapsed = std.Io.Clock.real.now(std.testing.io).toMilliseconds() - start_time;
 
     // Should return null array after ~100ms (Redis returns *-1\r\n, not $-1\r\n)
     try testing.expectEqualStrings("*-1\r\n", result);
@@ -48,7 +48,7 @@ test "XREAD BLOCK with timeout" {
 
 test "XREAD BLOCK returns immediately if data available" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Add entry
@@ -63,7 +63,7 @@ test "XREAD BLOCK returns immediately if data available" {
     defer allocator.free(add_result);
 
     // XREAD BLOCK 1000 with 0-0 (data available, should return immediately)
-    const start_time = std.time.milliTimestamp();
+    const start_time = std.Io.Clock.real.now(std.testing.io).toMilliseconds();
     const xread_args = [_]RespValue{
         RespValue{ .bulk_string = "XREAD" },
         RespValue{ .bulk_string = "BLOCK" },
@@ -74,7 +74,7 @@ test "XREAD BLOCK returns immediately if data available" {
     };
     const result = try streams_adv.cmdXread(allocator, &storage, &xread_args);
     defer allocator.free(result);
-    const elapsed = std.time.milliTimestamp() - start_time;
+    const elapsed = std.Io.Clock.real.now(std.testing.io).toMilliseconds() - start_time;
 
     // Should return immediately (< 50ms)
     try testing.expect(elapsed < 50);
@@ -84,7 +84,7 @@ test "XREAD BLOCK returns immediately if data available" {
 
 test "XREADGROUP BLOCK with timeout" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create stream and group
@@ -101,7 +101,7 @@ test "XREADGROUP BLOCK with timeout" {
     try storage.xgroupCreate("mystream", "mygroup", "$", null);
 
     // XREADGROUP BLOCK 100 with > (no new data, should timeout)
-    const start_time = std.time.milliTimestamp();
+    const start_time = std.Io.Clock.real.now(std.testing.io).toMilliseconds();
     const xreadgroup_args = [_]RespValue{
         RespValue{ .bulk_string = "XREADGROUP" },
         RespValue{ .bulk_string = "GROUP" },
@@ -115,7 +115,7 @@ test "XREADGROUP BLOCK with timeout" {
     };
     const result = try streams_adv.cmdXreadgroup(allocator, &storage, &xreadgroup_args);
     defer allocator.free(result);
-    const elapsed = std.time.milliTimestamp() - start_time;
+    const elapsed = std.Io.Clock.real.now(std.testing.io).toMilliseconds() - start_time;
 
     // Should return null array after ~100ms (Redis returns *-1\r\n, not $-1\r\n)
     try testing.expectEqualStrings("*-1\r\n", result);
@@ -125,7 +125,7 @@ test "XREADGROUP BLOCK with timeout" {
 
 test "XREADGROUP BLOCK with ID=0 returns immediately" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create stream and group
@@ -155,7 +155,7 @@ test "XREADGROUP BLOCK with ID=0 returns immediately" {
     defer allocator.free(result1);
 
     // XREADGROUP BLOCK 1000 with ID=0 (should return immediately with pending)
-    const start_time = std.time.milliTimestamp();
+    const start_time = std.Io.Clock.real.now(std.testing.io).toMilliseconds();
     const xreadgroup_args2 = [_]RespValue{
         RespValue{ .bulk_string = "XREADGROUP" },
         RespValue{ .bulk_string = "GROUP" },
@@ -169,7 +169,7 @@ test "XREADGROUP BLOCK with ID=0 returns immediately" {
     };
     const result2 = try streams_adv.cmdXreadgroup(allocator, &storage, &xreadgroup_args2);
     defer allocator.free(result2);
-    const elapsed = std.time.milliTimestamp() - start_time;
+    const elapsed = std.Io.Clock.real.now(std.testing.io).toMilliseconds() - start_time;
 
     // Should return immediately (< 50ms) even with BLOCK
     try testing.expect(elapsed < 50);

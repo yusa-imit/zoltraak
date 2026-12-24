@@ -48,7 +48,7 @@ fn execLatency(
 }
 
 test "LATENCY LATEST - no events" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     var ps = PubSub.init(std.testing.allocator);
@@ -57,7 +57,7 @@ test "LATENCY LATEST - no events" {
     var tx = TxState.init(std.testing.allocator);
     defer tx.deinit();
 
-    var client_registry = ClientRegistry.init(std.testing.allocator);
+    var client_registry = ClientRegistry.init(std.testing.allocator, std.testing.io);
     defer client_registry.deinit();
 
     var script_store = ScriptStore.init(std.testing.allocator);
@@ -79,7 +79,7 @@ test "LATENCY LATEST - no events" {
 }
 
 test "LATENCY LATEST - with events" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     var ps = PubSub.init(std.testing.allocator);
@@ -88,7 +88,7 @@ test "LATENCY LATEST - with events" {
     var tx = TxState.init(std.testing.allocator);
     defer tx.deinit();
 
-    var client_registry = ClientRegistry.init(std.testing.allocator);
+    var client_registry = ClientRegistry.init(std.testing.allocator, std.testing.io);
     defer client_registry.deinit();
 
     var script_store = ScriptStore.init(std.testing.allocator);
@@ -115,7 +115,7 @@ test "LATENCY LATEST - with events" {
 }
 
 test "LATENCY HISTORY - specific event" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     var ps = PubSub.init(std.testing.allocator);
@@ -124,7 +124,7 @@ test "LATENCY HISTORY - specific event" {
     var tx = TxState.init(std.testing.allocator);
     defer tx.deinit();
 
-    var client_registry = ClientRegistry.init(std.testing.allocator);
+    var client_registry = ClientRegistry.init(std.testing.allocator, std.testing.io);
     defer client_registry.deinit();
 
     var script_store = ScriptStore.init(std.testing.allocator);
@@ -152,7 +152,7 @@ test "LATENCY HISTORY - specific event" {
 }
 
 test "LATENCY HISTORY - invalid event" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     var ps = PubSub.init(std.testing.allocator);
@@ -161,7 +161,7 @@ test "LATENCY HISTORY - invalid event" {
     var tx = TxState.init(std.testing.allocator);
     defer tx.deinit();
 
-    var client_registry = ClientRegistry.init(std.testing.allocator);
+    var client_registry = ClientRegistry.init(std.testing.allocator, std.testing.io);
     defer client_registry.deinit();
 
     var script_store = ScriptStore.init(std.testing.allocator);
@@ -183,7 +183,7 @@ test "LATENCY HISTORY - invalid event" {
 }
 
 test "LATENCY RESET - specific events" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     var ps = PubSub.init(std.testing.allocator);
@@ -192,7 +192,7 @@ test "LATENCY RESET - specific events" {
     var tx = TxState.init(std.testing.allocator);
     defer tx.deinit();
 
-    var client_registry = ClientRegistry.init(std.testing.allocator);
+    var client_registry = ClientRegistry.init(std.testing.allocator, std.testing.io);
     defer client_registry.deinit();
 
     var script_store = ScriptStore.init(std.testing.allocator);
@@ -218,7 +218,7 @@ test "LATENCY RESET - specific events" {
 }
 
 test "LATENCY RESET - all events" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     var ps = PubSub.init(std.testing.allocator);
@@ -227,7 +227,7 @@ test "LATENCY RESET - all events" {
     var tx = TxState.init(std.testing.allocator);
     defer tx.deinit();
 
-    var client_registry = ClientRegistry.init(std.testing.allocator);
+    var client_registry = ClientRegistry.init(std.testing.allocator, std.testing.io);
     defer client_registry.deinit();
 
     var script_store = ScriptStore.init(std.testing.allocator);
@@ -253,7 +253,7 @@ test "LATENCY RESET - all events" {
 }
 
 test "LATENCY GRAPH - event with data" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     var ps = PubSub.init(std.testing.allocator);
@@ -262,7 +262,7 @@ test "LATENCY GRAPH - event with data" {
     var tx = TxState.init(std.testing.allocator);
     defer tx.deinit();
 
-    var client_registry = ClientRegistry.init(std.testing.allocator);
+    var client_registry = ClientRegistry.init(std.testing.allocator, std.testing.io);
     defer client_registry.deinit();
 
     var script_store = ScriptStore.init(std.testing.allocator);
@@ -289,7 +289,7 @@ test "LATENCY GRAPH - event with data" {
 }
 
 test "LATENCY HISTOGRAM - command histograms" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     var ps = PubSub.init(std.testing.allocator);
@@ -298,7 +298,7 @@ test "LATENCY HISTOGRAM - command histograms" {
     var tx = TxState.init(std.testing.allocator);
     defer tx.deinit();
 
-    var client_registry = ClientRegistry.init(std.testing.allocator);
+    var client_registry = ClientRegistry.init(std.testing.allocator, std.testing.io);
     defer client_registry.deinit();
 
     var script_store = ScriptStore.init(std.testing.allocator);
@@ -326,7 +326,7 @@ test "LATENCY HISTOGRAM - command histograms" {
 }
 
 test "LATENCY DOCTOR - no events" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     var ps = PubSub.init(std.testing.allocator);
@@ -335,7 +335,7 @@ test "LATENCY DOCTOR - no events" {
     var tx = TxState.init(std.testing.allocator);
     defer tx.deinit();
 
-    var client_registry = ClientRegistry.init(std.testing.allocator);
+    var client_registry = ClientRegistry.init(std.testing.allocator, std.testing.io);
     defer client_registry.deinit();
 
     var script_store = ScriptStore.init(std.testing.allocator);
@@ -358,7 +358,7 @@ test "LATENCY DOCTOR - no events" {
 }
 
 test "LATENCY DOCTOR - high latency detected" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     var ps = PubSub.init(std.testing.allocator);
@@ -367,7 +367,7 @@ test "LATENCY DOCTOR - high latency detected" {
     var tx = TxState.init(std.testing.allocator);
     defer tx.deinit();
 
-    var client_registry = ClientRegistry.init(std.testing.allocator);
+    var client_registry = ClientRegistry.init(std.testing.allocator, std.testing.io);
     defer client_registry.deinit();
 
     var script_store = ScriptStore.init(std.testing.allocator);
@@ -393,7 +393,7 @@ test "LATENCY DOCTOR - high latency detected" {
 }
 
 test "LATENCY HELP" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     var ps = PubSub.init(std.testing.allocator);
@@ -402,7 +402,7 @@ test "LATENCY HELP" {
     var tx = TxState.init(std.testing.allocator);
     defer tx.deinit();
 
-    var client_registry = ClientRegistry.init(std.testing.allocator);
+    var client_registry = ClientRegistry.init(std.testing.allocator, std.testing.io);
     defer client_registry.deinit();
 
     var script_store = ScriptStore.init(std.testing.allocator);
@@ -425,7 +425,7 @@ test "LATENCY HELP" {
 }
 
 test "LATENCY - wrong number of arguments" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     var ps = PubSub.init(std.testing.allocator);
@@ -434,7 +434,7 @@ test "LATENCY - wrong number of arguments" {
     var tx = TxState.init(std.testing.allocator);
     defer tx.deinit();
 
-    var client_registry = ClientRegistry.init(std.testing.allocator);
+    var client_registry = ClientRegistry.init(std.testing.allocator, std.testing.io);
     defer client_registry.deinit();
 
     var script_store = ScriptStore.init(std.testing.allocator);
@@ -457,7 +457,7 @@ test "LATENCY - wrong number of arguments" {
 }
 
 test "LATENCY - unknown subcommand" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     var ps = PubSub.init(std.testing.allocator);
@@ -466,7 +466,7 @@ test "LATENCY - unknown subcommand" {
     var tx = TxState.init(std.testing.allocator);
     defer tx.deinit();
 
-    var client_registry = ClientRegistry.init(std.testing.allocator);
+    var client_registry = ClientRegistry.init(std.testing.allocator, std.testing.io);
     defer client_registry.deinit();
 
     var script_store = ScriptStore.init(std.testing.allocator);

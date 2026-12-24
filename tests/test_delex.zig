@@ -121,8 +121,8 @@ pub const TestServer = struct {
 
     pub fn start(allocator: std.mem.Allocator) !TestServer {
         // Clean up persistence files so each test starts with fresh state
-        std.fs.cwd().deleteFile("dump.rdb") catch {};
-        std.fs.cwd().deleteFile("appendonly.aof") catch {};
+        std.Io.Dir.cwd().deleteFile(std.testing.io, "dump.rdb") catch {};
+        std.Io.Dir.cwd().deleteFile(std.testing.io, "appendonly.aof") catch {};
 
         var process = std.process.Child.init(&[_][]const u8{"./zig-out/bin/zoltraak"}, allocator);
         process.stdout_behavior = .Ignore;
@@ -131,7 +131,7 @@ pub const TestServer = struct {
         try process.spawn();
 
         // Wait a bit for server to start
-        std.Thread.sleep(500 * std.time.ns_per_ms);
+        try std.testing.io.sleep(.fromMilliseconds(500), .awake);
 
         return TestServer{
             .process = process,
@@ -143,8 +143,8 @@ pub const TestServer = struct {
         _ = self.process.kill() catch {};
         _ = self.process.wait() catch {};
         // Clean up persistence files after test
-        std.fs.cwd().deleteFile("dump.rdb") catch {};
-        std.fs.cwd().deleteFile("appendonly.aof") catch {};
+        std.Io.Dir.cwd().deleteFile(std.testing.io, "dump.rdb") catch {};
+        std.Io.Dir.cwd().deleteFile(std.testing.io, "appendonly.aof") catch {};
     }
 };
 
@@ -531,7 +531,9 @@ test "DELEX - long string value with IFEQ" {
     defer client.deinit();
 
     // Create a long string
-    const long_value = "The quick brown fox jumps over the lazy dog. " ** 10;
+    const sentence = "The quick brown fox jumps over the lazy dog. ";
+    const long_value_parts: [10][sentence.len]u8 = @splat(sentence.*);
+    const long_value: []const u8 = @ptrCast(&long_value_parts);
 
     // Set the long value
     const set_response = try client.sendCommand(&[_][]const u8{ "SET", "longkey", long_value });

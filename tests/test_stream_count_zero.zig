@@ -6,7 +6,7 @@ const XAddOptions = zoltraak.storage.XAddOptions;
 
 test "stream - XRANGE COUNT 0 returns all entries (no limit)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const fields = [_][]const u8{ "a", "b" };
@@ -25,7 +25,7 @@ test "stream - XRANGE COUNT 0 returns all entries (no limit)" {
 
 test "stream - XRANGE COUNT 2 limits entries correctly" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const fields = [_][]const u8{ "x", "y" };
@@ -42,7 +42,7 @@ test "stream - XRANGE COUNT 2 limits entries correctly" {
 
 test "stream - XREVRANGE COUNT 0 returns all entries (no limit)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const fields = [_][]const u8{ "p", "q" };
@@ -63,7 +63,7 @@ test "stream - XREVRANGE COUNT 0 returns all entries (no limit)" {
 
 test "stream - XREVRANGE COUNT 1 limits to single entry" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const fields = [_][]const u8{ "k", "v" };

@@ -1,4 +1,5 @@
 const std = @import("std");
+const clock = @import("../utils/clock.zig");
 
 /// A single slow log entry
 pub const SlowLogEntry = struct {
@@ -19,26 +20,28 @@ pub const SlowLogEntry = struct {
 /// Slow log - ring buffer tracking commands exceeding threshold
 pub const SlowLog = struct {
     allocator: std.mem.Allocator,
+    io: std.Io,
     entries: std.ArrayList(SlowLogEntry),
     next_id: u64,
     max_len: usize,
     threshold_us: i64, // Commands slower than this are logged (microseconds)
-    mutex: std.Thread.Mutex,
+    mutex: std.Io.Mutex,
 
-    pub fn init(allocator: std.mem.Allocator, max_len: usize, threshold_us: i64) SlowLog {
+    pub fn init(allocator: std.mem.Allocator, io: std.Io, max_len: usize, threshold_us: i64) SlowLog {
         return SlowLog{
             .allocator = allocator,
+            .io = io,
             .entries = std.ArrayList(SlowLogEntry).empty,
             .next_id = 0,
             .max_len = max_len,
             .threshold_us = threshold_us,
-            .mutex = std.Thread.Mutex{},
+            .mutex = .init,
         };
     }
 
     pub fn deinit(self: *SlowLog) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         for (self.entries.items) |*entry| {
             entry.deinit(self.allocator);
@@ -60,13 +63,13 @@ pub const SlowLog = struct {
             return false;
         }
 
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         // Create entry with owned strings
         const entry = SlowLogEntry{
             .id = self.next_id,
-            .timestamp = std.time.microTimestamp(),
+            .timestamp = clock.unix_us(self.io),
             .duration_us = duration_us,
             .command = try self.allocator.dupe(u8, command),
             .client_addr = try self.allocator.dupe(u8, client_addr),
@@ -96,8 +99,8 @@ pub const SlowLog = struct {
     /// Returns a slice of entries (most recent first).
     /// Caller must NOT free the returned slice or entries.
     pub fn getEntries(self: *SlowLog, count: ?usize) []const SlowLogEntry {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const entries = self.entries.items;
         if (entries.len == 0) {
@@ -114,15 +117,15 @@ pub const SlowLog = struct {
 
     /// Get the current length of the slow log
     pub fn len(self: *SlowLog) usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
         return self.entries.items.len;
     }
 
     /// Reset the slow log (clear all entries)
     pub fn reset(self: *SlowLog) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         for (self.entries.items) |*entry| {
             entry.deinit(self.allocator);
@@ -132,8 +135,8 @@ pub const SlowLog = struct {
 
     /// Update the max length (resize ring buffer)
     pub fn setMaxLen(self: *SlowLog, new_max_len: usize) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         self.max_len = new_max_len;
 
@@ -146,8 +149,8 @@ pub const SlowLog = struct {
 
     /// Update the threshold
     pub fn setThreshold(self: *SlowLog, new_threshold_us: i64) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
         self.threshold_us = new_threshold_us;
     }
 };
@@ -155,7 +158,7 @@ pub const SlowLog = struct {
 // Unit tests
 test "SlowLog init and deinit" {
     const allocator = std.testing.allocator;
-    var slowlog = SlowLog.init(allocator, 10, 1000);
+    var slowlog = SlowLog.init(allocator, std.testing.io, 10, 1000);
     defer slowlog.deinit();
 
     try std.testing.expectEqual(@as(usize, 0), slowlog.len());
@@ -163,7 +166,7 @@ test "SlowLog init and deinit" {
 
 test "SlowLog logging below threshold" {
     const allocator = std.testing.allocator;
-    var slowlog = SlowLog.init(allocator, 10, 1000);
+    var slowlog = SlowLog.init(allocator, std.testing.io, 10, 1000);
     defer slowlog.deinit();
 
     const logged = try slowlog.logCommand(500, "GET key", "127.0.0.1:12345", "");
@@ -173,7 +176,7 @@ test "SlowLog logging below threshold" {
 
 test "SlowLog logging above threshold" {
     const allocator = std.testing.allocator;
-    var slowlog = SlowLog.init(allocator, 10, 1000);
+    var slowlog = SlowLog.init(allocator, std.testing.io, 10, 1000);
     defer slowlog.deinit();
 
     const logged = try slowlog.logCommand(1500, "GET key", "127.0.0.1:12345", "myclient");
@@ -190,7 +193,7 @@ test "SlowLog logging above threshold" {
 
 test "SlowLog ring buffer eviction" {
     const allocator = std.testing.allocator;
-    var slowlog = SlowLog.init(allocator, 3, 1000);
+    var slowlog = SlowLog.init(allocator, std.testing.io, 3, 1000);
     defer slowlog.deinit();
 
     // Add 5 entries (should evict first 2)
@@ -212,7 +215,7 @@ test "SlowLog ring buffer eviction" {
 
 test "SlowLog reset" {
     const allocator = std.testing.allocator;
-    var slowlog = SlowLog.init(allocator, 10, 1000);
+    var slowlog = SlowLog.init(allocator, std.testing.io, 10, 1000);
     defer slowlog.deinit();
 
     _ = try slowlog.logCommand(1100, "CMD1", "127.0.0.1:1", "");
@@ -226,7 +229,7 @@ test "SlowLog reset" {
 
 test "SlowLog getEntries with count" {
     const allocator = std.testing.allocator;
-    var slowlog = SlowLog.init(allocator, 10, 1000);
+    var slowlog = SlowLog.init(allocator, std.testing.io, 10, 1000);
     defer slowlog.deinit();
 
     _ = try slowlog.logCommand(1100, "CMD1", "127.0.0.1:1", "");
@@ -242,7 +245,7 @@ test "SlowLog getEntries with count" {
 
 test "SlowLog disabled (negative threshold)" {
     const allocator = std.testing.allocator;
-    var slowlog = SlowLog.init(allocator, 10, -1);
+    var slowlog = SlowLog.init(allocator, std.testing.io, 10, -1);
     defer slowlog.deinit();
 
     const logged = try slowlog.logCommand(999999, "GET key", "127.0.0.1:12345", "");
@@ -252,7 +255,7 @@ test "SlowLog disabled (negative threshold)" {
 
 test "SlowLog setMaxLen shrinks buffer" {
     const allocator = std.testing.allocator;
-    var slowlog = SlowLog.init(allocator, 10, 1000);
+    var slowlog = SlowLog.init(allocator, std.testing.io, 10, 1000);
     defer slowlog.deinit();
 
     _ = try slowlog.logCommand(1100, "CMD1", "127.0.0.1:1", "");

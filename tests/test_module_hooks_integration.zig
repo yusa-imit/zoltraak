@@ -8,7 +8,7 @@ const KeyInfo = @import("../src/storage/modules.zig").KeyInfo;
 // Integration tests for module hooks via commands
 
 test "MODULE: hook registration survives module lifecycle" {
-    var storage = try Storage.init(testing.allocator, 1000000, 16);
+    var storage = try Storage.init(testing.allocator, std.testing.io, 1000000, 16);
     defer storage.deinit();
 
     var call_count: usize = 0;
@@ -36,7 +36,7 @@ test "MODULE: hook registration survives module lifecycle" {
 }
 
 test "MODULE: hooks cleaned up on module unload" {
-    var storage = try Storage.init(testing.allocator, 1000000, 16);
+    var storage = try Storage.init(testing.allocator, std.testing.io, 1000000, 16);
     defer storage.deinit();
 
     var call_count: usize = 0;
@@ -74,7 +74,7 @@ test "MODULE: hooks cleaned up on module unload" {
 }
 
 test "MODULE: multiple modules can register hooks" {
-    var storage = try Storage.init(testing.allocator, 1000000, 16);
+    var storage = try Storage.init(testing.allocator, std.testing.io, 1000000, 16);
     defer storage.deinit();
 
     var count1: usize = 0;
@@ -125,7 +125,7 @@ test "MODULE: multiple modules can register hooks" {
 }
 
 test "MODULE: hook types are isolated" {
-    var storage = try Storage.init(testing.allocator, 1000000, 16);
+    var storage = try Storage.init(testing.allocator, std.testing.io, 1000000, 16);
     defer storage.deinit();
 
     var ks_count: usize = 0;
@@ -175,7 +175,7 @@ test "MODULE: hook types are isolated" {
 }
 
 test "MODULE: hook with null context doesn't crash" {
-    var storage = try Storage.init(testing.allocator, 1000000, 16);
+    var storage = try Storage.init(testing.allocator, std.testing.io, 1000000, 16);
     defer storage.deinit();
 
     const null_ctx_hook = struct {
@@ -198,7 +198,7 @@ test "MODULE: hook with null context doesn't crash" {
 }
 
 test "MODULE: removing specific module hooks" {
-    var storage = try Storage.init(testing.allocator, 1000000, 16);
+    var storage = try Storage.init(testing.allocator, std.testing.io, 1000000, 16);
     defer storage.deinit();
 
     var count1: usize = 0;
@@ -236,7 +236,7 @@ test "MODULE: removing specific module hooks" {
 }
 
 test "MODULE: hook event parameter passing" {
-    var storage = try Storage.init(testing.allocator, 1000000, 16);
+    var storage = try Storage.init(testing.allocator, std.testing.io, 1000000, 16);
     defer storage.deinit();
 
     const EventCapture = struct {

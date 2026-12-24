@@ -59,10 +59,10 @@ fn execCmd(
 
 test "iter353 - CLIENT LIST shows multi=-1 when not in transaction" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9101", 10, "127.0.0.1:6379");
 
@@ -82,10 +82,10 @@ test "iter353 - CLIENT LIST reads multi_count from registry directly" {
     // Test that CLIENT LIST correctly reads and formats the multi_count field.
     // We set it directly via updateTxCounts to simulate being in a MULTI block.
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9102", 10, "127.0.0.1:6379");
 
@@ -106,10 +106,10 @@ test "iter353 - CLIENT LIST reads multi_count from registry directly" {
 
 test "iter353 - MULTI command sets multi_count to 0 in registry" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9103", 10, "127.0.0.1:6379");
 
@@ -141,10 +141,10 @@ test "iter353 - MULTI command sets multi_count to 0 in registry" {
 
 test "iter353 - CLIENT LIST shows watch=0 initially" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9105", 10, "127.0.0.1:6379");
 
@@ -161,10 +161,10 @@ test "iter353 - CLIENT LIST shows watch=0 initially" {
 
 test "iter353 - CLIENT LIST shows watch=N after WATCH N keys" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9106", 10, "127.0.0.1:6379");
 
@@ -188,10 +188,10 @@ test "iter353 - CLIENT LIST shows watch=N after WATCH N keys" {
 
 test "iter353 - CLIENT LIST shows watch=0 after UNWATCH" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9107", 10, "127.0.0.1:6379");
 
@@ -211,10 +211,10 @@ test "iter353 - CLIENT LIST shows watch=0 after UNWATCH" {
 
 test "iter353 - CLIENT LIST shows laddr field populated" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9108", 10, "127.0.0.1:6379");
 
@@ -232,10 +232,10 @@ test "iter353 - CLIENT LIST shows laddr field populated" {
 
 test "iter353 - CLIENT LIST laddr empty string gives empty laddr" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     // Register with empty laddr (legacy call from tests)
     const client_id = try registry.registerClient("127.0.0.1:9109", 10, "");
@@ -254,10 +254,10 @@ test "iter353 - CLIENT LIST laddr empty string gives empty laddr" {
 
 test "iter353 - CLIENT INFO shows real multi/watch/laddr" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9110", 10, "127.0.0.1:6379");
 
@@ -283,10 +283,10 @@ test "iter353 - CLIENT INFO shows real multi/watch/laddr" {
 test "iter353 - updateTxCounts reflects in CLIENT LIST" {
     // Direct test of updateTxCounts method
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9111", 10, "127.0.0.1:6379");
 

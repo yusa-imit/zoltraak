@@ -17,7 +17,7 @@ pub const poll_interval_ms: u32 = 10;
 pub const poll_count_max: u64 = @as(u64, 365 * 24 * 60 * 60 * 1000) / poll_interval_ms;
 
 /// Absolute deadline, in milliseconds on the same clock as `now_ms`, saturating at `u64` max.
-/// Precondition: `now_ms` is a wall-clock time at or after the epoch.
+/// Precondition: `now_ms` is not negative.
 pub fn deadline_ms(now_ms: i64, timeout_ms: u64) u64 {
     assert(now_ms >= 0);
     const now: u64 = @intCast(now_ms);

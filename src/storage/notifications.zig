@@ -47,21 +47,21 @@ pub fn parseNotificationFlags(config_str: []const u8) u16 {
 
     for (config_str) |c| {
         switch (c) {
-            'K' => flags |= @intFromEnum(NotificationFlag.keyspace),
-            'E' => flags |= @intFromEnum(NotificationFlag.keyevent),
-            'g' => flags |= @intFromEnum(NotificationFlag.generic),
-            '$' => flags |= @intFromEnum(NotificationFlag.string),
-            'l' => flags |= @intFromEnum(NotificationFlag.list),
-            's' => flags |= @intFromEnum(NotificationFlag.set),
-            'h' => flags |= @intFromEnum(NotificationFlag.hash),
-            'z' => flags |= @intFromEnum(NotificationFlag.sorted_set),
-            't' => flags |= @intFromEnum(NotificationFlag.stream),
-            'd' => flags |= @intFromEnum(NotificationFlag.module),
-            'x' => flags |= @intFromEnum(NotificationFlag.expired),
-            'e' => flags |= @intFromEnum(NotificationFlag.evicted),
-            'm' => flags |= @intFromEnum(NotificationFlag.missed),
-            'n' => flags |= @intFromEnum(NotificationFlag.new),
-            'A' => flags |= @intFromEnum(NotificationFlag.all),
+            'K' => flags |= @backingInt(NotificationFlag.keyspace),
+            'E' => flags |= @backingInt(NotificationFlag.keyevent),
+            'g' => flags |= @backingInt(NotificationFlag.generic),
+            '$' => flags |= @backingInt(NotificationFlag.string),
+            'l' => flags |= @backingInt(NotificationFlag.list),
+            's' => flags |= @backingInt(NotificationFlag.set),
+            'h' => flags |= @backingInt(NotificationFlag.hash),
+            'z' => flags |= @backingInt(NotificationFlag.sorted_set),
+            't' => flags |= @backingInt(NotificationFlag.stream),
+            'd' => flags |= @backingInt(NotificationFlag.module),
+            'x' => flags |= @backingInt(NotificationFlag.expired),
+            'e' => flags |= @backingInt(NotificationFlag.evicted),
+            'm' => flags |= @backingInt(NotificationFlag.missed),
+            'n' => flags |= @backingInt(NotificationFlag.new),
+            'A' => flags |= @backingInt(NotificationFlag.all),
             else => {},
         }
     }
@@ -71,7 +71,7 @@ pub fn parseNotificationFlags(config_str: []const u8) u16 {
 
 /// Check if a specific notification type should fire
 pub fn shouldNotify(flags: u16, event_flag: NotificationFlag) bool {
-    return (flags & @intFromEnum(event_flag)) != 0;
+    return (flags & @backingInt(event_flag)) != 0;
 }
 
 /// Publish keyspace notification to pub/sub channels
@@ -137,7 +137,7 @@ test "parseNotificationFlags - empty (disabled)" {
 }
 
 test "shouldNotify - individual flags" {
-    const flags = @intFromEnum(NotificationFlag.keyspace) | @intFromEnum(NotificationFlag.generic);
+    const flags = @backingInt(NotificationFlag.keyspace) | @backingInt(NotificationFlag.generic);
     try std.testing.expect(shouldNotify(flags, .keyspace));
     try std.testing.expect(shouldNotify(flags, .generic));
     try std.testing.expect(!shouldNotify(flags, .keyevent));
@@ -167,7 +167,7 @@ test "publishNotification - keyspace only" {
     _ = try ps.subscribe(1, "__keyspace@0__:mykey");
     _ = try ps.subscribe(2, "__keyevent@0__:set");
 
-    const flags = @intFromEnum(NotificationFlag.keyspace);
+    const flags = @backingInt(NotificationFlag.keyspace);
     try publishNotification(allocator, &ps, 0, "mykey", "set", flags);
 
     try expect_frame_delivered(allocator, &ps, 1, "__keyspace@0__:mykey", "set");
@@ -182,7 +182,7 @@ test "publishNotification - keyevent only" {
     _ = try ps.subscribe(1, "__keyspace@0__:mykey");
     _ = try ps.subscribe(2, "__keyevent@0__:set");
 
-    const flags = @intFromEnum(NotificationFlag.keyevent);
+    const flags = @backingInt(NotificationFlag.keyevent);
     try publishNotification(allocator, &ps, 0, "mykey", "set", flags);
 
     try std.testing.expectEqual(@as(usize, 0), ps.pendingMessages(1).len);
@@ -197,7 +197,7 @@ test "publishNotification - both keyspace and keyevent" {
     _ = try ps.subscribe(1, "__keyspace@3__:mykey");
     _ = try ps.subscribe(2, "__keyevent@3__:del");
 
-    const flags = @intFromEnum(NotificationFlag.keyspace) | @intFromEnum(NotificationFlag.keyevent);
+    const flags = @backingInt(NotificationFlag.keyspace) | @backingInt(NotificationFlag.keyevent);
     try publishNotification(allocator, &ps, 3, "mykey", "del", flags);
 
     try expect_frame_delivered(allocator, &ps, 1, "__keyspace@3__:mykey", "del");

@@ -11,6 +11,7 @@ const TxState = @import("../commands/transactions.zig").TxState;
 const ReplicationState = @import("../storage/replication.zig").ReplicationState;
 const ClientRegistry = @import("../commands/client.zig").ClientRegistry;
 const RespProtocol = @import("../commands/client.zig").RespProtocol;
+const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
 const library_exists_message = "ERR library already exists (use REPLACE to overwrite)";
 const function_exists_message = "ERR function name already exists in another library";
@@ -48,8 +49,8 @@ pub fn cmdFunctionLoad(
     }
 
     // Lock storage
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Check if library exists
     if (!replace and storage.functions.getLibrary(shebang.library_name) != null) {
@@ -65,7 +66,7 @@ pub fn cmdFunctionLoad(
     defer reg_context.deinit();
 
     // Create Lua engine without RedisContext (FUNCTION LOAD doesn't need redis.call())
-    var lua_engine = scripting.LuaEngine.init(allocator, null, 5000) catch |err| {
+    var lua_engine = scripting.LuaEngine.init(allocator, storage.io, null, 5000) catch |err| {
         const err_msg = try std.fmt.allocPrint(allocator, "ERR Failed to initialize Lua engine: {}", .{err});
         return RespValue{ .error_string = err_msg };
     };
@@ -119,7 +120,7 @@ pub fn cmdFcall(
     tx: *TxState,
     repl: ?*ReplicationState,
     my_port: u16,
-    replica_stream: ?std.net.Stream,
+    replica_stream: ?std.Io.net.Stream,
     replica_idx: ?usize,
     client_registry: *ClientRegistry,
     client_id: u64,
@@ -149,8 +150,8 @@ pub fn cmdFcall(
     const argv = if (args.len > 2 + numkeys) args[2 + numkeys ..] else &[_][]const u8{};
 
     // Lock storage
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Lookup function
     const func_info = storage.functions.getFunction(function_name) orelse {
@@ -188,7 +189,7 @@ pub fn cmdFcall(
     };
 
     // Create Lua engine with RedisContext
-    var lua_engine = scripting.LuaEngine.init(allocator, redis_ctx, 5000) catch |err| {
+    var lua_engine = scripting.LuaEngine.init(allocator, storage.io, redis_ctx, 5000) catch |err| {
         allocator.destroy(redis_ctx);
         const err_msg = try std.fmt.allocPrint(allocator, "-ERR Failed to initialize Lua engine: {}\r\n", .{err});
         return err_msg;
@@ -217,7 +218,7 @@ pub fn cmdFcallRo(
     tx: *TxState,
     repl: ?*ReplicationState,
     my_port: u16,
-    replica_stream: ?std.net.Stream,
+    replica_stream: ?std.Io.net.Stream,
     replica_idx: ?usize,
     client_registry: *ClientRegistry,
     client_id: u64,
@@ -247,8 +248,8 @@ pub fn cmdFcallRo(
     const argv = if (args.len > 2 + numkeys) args[2 + numkeys ..] else &[_][]const u8{};
 
     // Lock storage
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Lookup function
     const func_info = storage.functions.getFunction(function_name) orelse {
@@ -287,7 +288,7 @@ pub fn cmdFcallRo(
     };
 
     // Create Lua engine with RedisContext
-    var lua_engine = scripting.LuaEngine.init(allocator, redis_ctx, 5000) catch |err| {
+    var lua_engine = scripting.LuaEngine.init(allocator, storage.io, redis_ctx, 5000) catch |err| {
         allocator.destroy(redis_ctx);
         return try std.fmt.allocPrint(allocator, "-ERR Failed to initialize Lua engine: {}\r\n", .{err});
     };
@@ -321,8 +322,8 @@ pub fn cmdFunctionFlush(
         }
     }
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     storage.functions.flush();
 
@@ -342,8 +343,8 @@ pub fn cmdFunctionDelete(
 
     const library_name = args[2];
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     storage.functions.removeLibrary(library_name) catch |err| switch (err) {
         error.LibraryNotFound => {
@@ -373,7 +374,7 @@ fn deinitRespValue(value: *const RespValue, allocator: std.mem.Allocator) void {
 
 /// Write a bulk string to a buffer (helper for RESP building)
 fn appendBulkString(buf: *std.ArrayList(u8), alloc: std.mem.Allocator, s: []const u8) !void {
-    try std.fmt.format(buf.writer(alloc), "${d}\r\n", .{s.len});
+    try buf.print(alloc, "${d}\r\n", .{s.len});
     try buf.appendSlice(alloc, s);
     try buf.appendSlice(alloc, "\r\n");
 }
@@ -415,8 +416,8 @@ pub fn cmdFunctionList(
 
     const resp3 = protocol_version == .RESP3;
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // First pass: count matching libraries
     var lib_count: usize = 0;
@@ -430,9 +431,9 @@ pub fn cmdFunctionList(
         }
     }
 
-    var buf = std.ArrayList(u8){ .items = &[_]u8{}, .capacity = 0 };
+    var buf = std.ArrayList(u8).empty;
     errdefer buf.deinit(allocator);
-    const w = buf.writer(allocator);
+    const w = ListWriter.init(&buf, allocator);
 
     // Outer array: one entry per library
     try w.print("*{d}\r\n", .{lib_count});
@@ -517,8 +518,8 @@ pub fn cmdFunctionDump(
         return RespValue{ .error_string = try allocator.dupe(u8, "ERR wrong number of arguments for 'function dump' command") };
     }
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     const payload = try storage.functions.dump(allocator);
 
@@ -553,8 +554,8 @@ pub fn cmdFunctionRestore(
         }
     }
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     storage.functions.restore(payload, mode) catch |err| {
         const err_msg = switch (err) {
@@ -588,12 +589,12 @@ pub fn cmdFunctionStats(
 
     const resp3 = protocol_version == .RESP3;
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
-    var buf = std.ArrayList(u8){ .items = &[_]u8{}, .capacity = 0 };
+    var buf = std.ArrayList(u8).empty;
     errdefer buf.deinit(allocator);
-    const writer = buf.writer(allocator);
+    const writer = ListWriter.init(&buf, allocator);
 
     // Outer: RESP3 map (%2), RESP2 flat array (*4)
     if (resp3) {
@@ -672,8 +673,8 @@ pub fn cmdFunctionKill(
         return RespValue{ .error_string = try allocator.dupe(u8, "ERR wrong number of arguments for 'function kill' command") };
     }
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     storage.functions.requestKill() catch |err| {
         const err_msg = switch (err) {

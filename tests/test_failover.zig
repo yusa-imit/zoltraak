@@ -15,10 +15,10 @@ const ReplicationState = repl_mod.ReplicationState;
 test "FAILOVER - basic command" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     // Parse FAILOVER command
@@ -55,10 +55,10 @@ test "FAILOVER - basic command" {
 test "FAILOVER - with TIMEOUT" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     // Parse FAILOVER TIMEOUT 5000 command
@@ -96,10 +96,10 @@ test "FAILOVER - with TIMEOUT" {
 test "FAILOVER - ABORT without ongoing failover" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     // Parse FAILOVER ABORT command
@@ -136,10 +136,10 @@ test "FAILOVER - ABORT without ongoing failover" {
 test "FAILOVER - ABORT cancels ongoing failover" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     // Start failover
@@ -202,10 +202,10 @@ test "FAILOVER - ABORT cancels ongoing failover" {
 test "FAILOVER - already in progress" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     // Start first failover
@@ -266,10 +266,10 @@ test "FAILOVER - already in progress" {
 test "FAILOVER - on replica fails" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var repl = try ReplicationState.initReplica(allocator, "127.0.0.1", 6379);
+    var repl = try ReplicationState.initReplica(allocator, std.testing.io, "127.0.0.1", 6379);
     defer repl.deinit();
 
     // Parse FAILOVER command
@@ -306,10 +306,10 @@ test "FAILOVER - on replica fails" {
 test "FAILOVER - INFO replication shows master_failover_state" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     // Parse INFO replication command
@@ -345,10 +345,10 @@ test "FAILOVER - INFO replication shows master_failover_state" {
 test "FAILOVER - INFO replication shows waiting-for-sync during failover" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     // Start failover

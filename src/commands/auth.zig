@@ -78,10 +78,10 @@ pub fn cmdAuth(
 
 test "AUTH - successful authentication with default user nopass" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const client_id = try client_registry.registerClient("127.0.0.1:54321", 10);
 
@@ -103,10 +103,10 @@ test "AUTH - successful authentication with default user nopass" {
 
 test "AUTH - successful authentication with username and password" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const client_id = try client_registry.registerClient("127.0.0.1:54321", 10);
 
@@ -133,10 +133,10 @@ test "AUTH - successful authentication with username and password" {
 
 test "AUTH - wrong password" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const client_id = try client_registry.registerClient("127.0.0.1:54321", 10);
 
@@ -158,10 +158,10 @@ test "AUTH - wrong password" {
 
 test "AUTH - non-existent user" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const client_id = try client_registry.registerClient("127.0.0.1:54321", 10);
 
@@ -179,10 +179,10 @@ test "AUTH - non-existent user" {
 
 test "AUTH - disabled user" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const client_id = try client_registry.registerClient("127.0.0.1:54321", 10);
 
@@ -204,10 +204,10 @@ test "AUTH - disabled user" {
 
 test "AUTH - wrong number of arguments" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const client_id = try client_registry.registerClient("127.0.0.1:54321", 10);
 
@@ -237,10 +237,10 @@ test "AUTH - wrong number of arguments" {
 
 test "AUTH - legacy single argument form with default user" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const client_id = try client_registry.registerClient("127.0.0.1:54321", 10);
 

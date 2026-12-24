@@ -72,8 +72,8 @@ fn setup(allocator: std.mem.Allocator, port_str: []const u8) !struct {
     ps: PubSub,
     client_id: u64,
 } {
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
-    var registry = ClientRegistry.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     const client_id = try registry.registerClient(port_str, 10, "127.0.0.1:6379");
     const ps = PubSub.init(allocator);
     return .{ .storage = storage, .registry = registry, .ps = ps, .client_id = client_id };
@@ -150,7 +150,7 @@ test "iter417 - BumpChart.withTimepointLabels/withShowTimepointLabels/withShowLa
 test "iter417 - BumpChart.seriesCount caps at MAX_SERIES" {
     const sailor = @import("sailor");
     const BumpSeries = sailor.tui.widgets.BumpSeries;
-    const series = [_]BumpSeries{.{}} ** 10;
+    const series: [10]BumpSeries = @splat(.{});
     const chart = sailor.tui.widgets.BumpChart.init().withSeries(&series);
     try testing.expectEqual(@as(usize, 8), chart.seriesCount());
 }

@@ -13,7 +13,7 @@ fn createBulkString(str: []const u8) RespValue {
 // CF.INSERT Tests (12 tests)
 
 test "CF.INSERT - basic batch insert returns [1,1,1]" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // CF.INSERT myfilter ITEMS item1 item2 item3
@@ -40,7 +40,7 @@ test "CF.INSERT - basic batch insert returns [1,1,1]" {
 }
 
 test "CF.INSERT - with CAPACITY on new key auto-creates with custom capacity" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // CF.INSERT newfilter CAPACITY 500 ITEMS item1
@@ -73,7 +73,7 @@ test "CF.INSERT - with CAPACITY on new key auto-creates with custom capacity" {
 }
 
 test "CF.INSERT - with NOCREATE on non-existent key returns error" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // CF.INSERT nonexistent NOCREATE ITEMS item1
@@ -90,7 +90,7 @@ test "CF.INSERT - with NOCREATE on non-existent key returns error" {
 }
 
 test "CF.INSERT - with NOCREATE on existing key succeeds" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "myfilter";
@@ -128,7 +128,7 @@ test "CF.INSERT - with NOCREATE on existing key succeeds" {
 }
 
 test "CF.INSERT - with both CAPACITY and NOCREATE returns error (mutually exclusive)" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // CF.INSERT newfilter CAPACITY 500 NOCREATE ITEMS item1
@@ -148,7 +148,7 @@ test "CF.INSERT - with both CAPACITY and NOCREATE returns error (mutually exclus
 }
 
 test "CF.INSERT - on WRONGTYPE key returns error" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Create a string key
@@ -169,7 +169,7 @@ test "CF.INSERT - on WRONGTYPE key returns error" {
 }
 
 test "CF.INSERT - arity error when missing ITEMS keyword" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // CF.INSERT myfilter item1 (missing ITEMS keyword)
@@ -184,7 +184,7 @@ test "CF.INSERT - arity error when missing ITEMS keyword" {
 }
 
 test "CF.INSERT - arity error when no items after ITEMS keyword" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // CF.INSERT myfilter ITEMS (no items)
@@ -199,7 +199,7 @@ test "CF.INSERT - arity error when no items after ITEMS keyword" {
 }
 
 test "CF.INSERT - case-insensitive options (ITEMS, items, Items all valid)" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Test with lowercase 'items'
@@ -238,7 +238,7 @@ test "CF.INSERT - case-insensitive options (ITEMS, items, Items all valid)" {
 }
 
 test "CF.INSERT - verify items actually added via CF.MEXISTS" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "myfilter";
@@ -282,7 +282,7 @@ test "CF.INSERT - verify items actually added via CF.MEXISTS" {
 }
 
 test "CF.INSERT - empty key auto-creates filter" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // CF.INSERT newfilter ITEMS item1
@@ -321,7 +321,7 @@ test "CF.INSERT - empty key auto-creates filter" {
 }
 
 test "CF.INSERT - CAPACITY ignored on existing filter" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "myfilter";
@@ -362,7 +362,7 @@ test "CF.INSERT - CAPACITY ignored on existing filter" {
 // CF.INSERTNX Tests (10 tests)
 
 test "CF.INSERTNX - basic batch insert on new filter returns [1,1,1]" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // CF.INSERTNX newfilter ITEMS item1 item2 item3
@@ -389,7 +389,7 @@ test "CF.INSERTNX - basic batch insert on new filter returns [1,1,1]" {
 }
 
 test "CF.INSERTNX - duplicate items in same batch returns [1,0,0]" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // CF.INSERTNX myfilter ITEMS item1 item1 item1
@@ -416,7 +416,7 @@ test "CF.INSERTNX - duplicate items in same batch returns [1,0,0]" {
 }
 
 test "CF.INSERTNX - items where some already exist returns [0,1,0]" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "myfilter";
@@ -458,7 +458,7 @@ test "CF.INSERTNX - items where some already exist returns [0,1,0]" {
 }
 
 test "CF.INSERTNX - with CAPACITY auto-creates filter" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // CF.INSERTNX newfilter CAPACITY 2000 ITEMS item1 item2
@@ -485,7 +485,7 @@ test "CF.INSERTNX - with CAPACITY auto-creates filter" {
 }
 
 test "CF.INSERTNX - with NOCREATE on non-existent key returns error" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // CF.INSERTNX nonexistent NOCREATE ITEMS item1
@@ -502,7 +502,7 @@ test "CF.INSERTNX - with NOCREATE on non-existent key returns error" {
 }
 
 test "CF.INSERTNX - on WRONGTYPE key returns error" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Create a string key
@@ -523,7 +523,7 @@ test "CF.INSERTNX - on WRONGTYPE key returns error" {
 }
 
 test "CF.INSERTNX - mixed results new/existing [1,0,1]" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "myfilter";
@@ -564,7 +564,7 @@ test "CF.INSERTNX - mixed results new/existing [1,0,1]" {
 }
 
 test "CF.INSERTNX - CAPACITY ignored on existing filter" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "myfilter";
@@ -603,7 +603,7 @@ test "CF.INSERTNX - CAPACITY ignored on existing filter" {
 }
 
 test "CF.INSERTNX - CAPACITY and NOCREATE mutual exclusivity error" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // CF.INSERTNX newfilter CAPACITY 500 NOCREATE ITEMS item1
@@ -623,7 +623,7 @@ test "CF.INSERTNX - CAPACITY and NOCREATE mutual exclusivity error" {
 }
 
 test "CF.INSERTNX - arity errors" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Missing ITEMS keyword
@@ -652,7 +652,7 @@ test "CF.INSERTNX - arity errors" {
 // CF.MEXISTS Tests (8 tests)
 
 test "CF.MEXISTS - basic batch exists check [1,1,0]" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "myfilter";
@@ -693,7 +693,7 @@ test "CF.MEXISTS - basic batch exists check [1,1,0]" {
 }
 
 test "CF.MEXISTS - all items exist [1,1,1]" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "myfilter";
@@ -735,7 +735,7 @@ test "CF.MEXISTS - all items exist [1,1,1]" {
 }
 
 test "CF.MEXISTS - no items exist [0,0,0]" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "myfilter";
@@ -775,7 +775,7 @@ test "CF.MEXISTS - no items exist [0,0,0]" {
 }
 
 test "CF.MEXISTS - non-existent key returns all zeros" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Check on non-existent key (not an error)
@@ -799,7 +799,7 @@ test "CF.MEXISTS - non-existent key returns all zeros" {
 }
 
 test "CF.MEXISTS - WRONGTYPE key returns error" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Create a string key
@@ -819,7 +819,7 @@ test "CF.MEXISTS - WRONGTYPE key returns error" {
 }
 
 test "CF.MEXISTS - single item edge case" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "myfilter";
@@ -855,7 +855,7 @@ test "CF.MEXISTS - single item edge case" {
 }
 
 test "CF.MEXISTS - items added via CF.INSERT are found" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "myfilter";
@@ -903,7 +903,7 @@ test "CF.MEXISTS - items added via CF.INSERT are found" {
 }
 
 test "CF.MEXISTS - items added via CF.INSERTNX are found" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "myfilter";
@@ -946,7 +946,7 @@ test "CF.MEXISTS - items added via CF.INSERTNX are found" {
 // CF.DEL Tests (10 tests)
 
 test "CF.DEL - delete existing item returns 1" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Add item first
@@ -970,7 +970,7 @@ test "CF.DEL - delete existing item returns 1" {
 }
 
 test "CF.DEL - delete non-existent item returns 0" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Create filter with one item
@@ -994,7 +994,7 @@ test "CF.DEL - delete non-existent item returns 0" {
 }
 
 test "CF.DEL - item no longer exists after deletion" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Add item
@@ -1031,7 +1031,7 @@ test "CF.DEL - item no longer exists after deletion" {
 }
 
 test "CF.DEL - delete from non-existent key returns 0" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1047,7 +1047,7 @@ test "CF.DEL - delete from non-existent key returns 0" {
 }
 
 test "CF.DEL - WRONGTYPE error for non-cuckoo key" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Add a string value
@@ -1069,7 +1069,7 @@ test "CF.DEL - WRONGTYPE error for non-cuckoo key" {
 }
 
 test "CF.DEL - wrong number of arguments error" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1084,7 +1084,7 @@ test "CF.DEL - wrong number of arguments error" {
 }
 
 test "CF.DEL - delete multiple different items" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Add three items
@@ -1135,7 +1135,7 @@ test "CF.DEL - delete multiple different items" {
 }
 
 test "CF.DEL - delete all items from filter" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Add three items
@@ -1176,7 +1176,7 @@ test "CF.DEL - delete all items from filter" {
 }
 
 test "CF.DEL - add delete add cycle" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "myfilter";
@@ -1212,7 +1212,7 @@ test "CF.DEL - add delete add cycle" {
 }
 
 test "CF.DEL - delete item that was added with CF.INSERT" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Add item using CF.INSERT

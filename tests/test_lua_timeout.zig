@@ -11,7 +11,7 @@ const ClientRegistry = @import("../src/commands/client.zig").ClientRegistry;
 test "Lua timeout: fast script completes within timeout" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var script_store = try ScriptStore.init(allocator);
@@ -22,7 +22,7 @@ test "Lua timeout: fast script completes within timeout" {
 
     var tx = TxState{};
 
-    var client_registry = try ClientRegistry.init(allocator);
+    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Set lua-time-limit to 5000ms
@@ -75,7 +75,7 @@ test "Lua timeout: fast script completes within timeout" {
 test "Lua timeout: long computation is terminated" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var script_store = try ScriptStore.init(allocator);
@@ -86,7 +86,7 @@ test "Lua timeout: long computation is terminated" {
 
     var tx = TxState{};
 
-    var client_registry = try ClientRegistry.init(allocator);
+    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Set lua-time-limit to 50ms
@@ -120,7 +120,7 @@ test "Lua timeout: long computation is terminated" {
 test "Lua timeout: CONFIG GET lua-time-limit" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Default should be 5000ms
@@ -133,7 +133,7 @@ test "Lua timeout: CONFIG GET lua-time-limit" {
 test "Lua timeout: CONFIG SET lua-time-limit" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Set to 10000ms
@@ -148,7 +148,7 @@ test "Lua timeout: CONFIG SET lua-time-limit" {
 test "Lua timeout: zero timeout disables timeout" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var script_store = try ScriptStore.init(allocator);
@@ -159,7 +159,7 @@ test "Lua timeout: zero timeout disables timeout" {
 
     var tx = TxState{};
 
-    var client_registry = try ClientRegistry.init(allocator);
+    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Set lua-time-limit to 0 (disabled)

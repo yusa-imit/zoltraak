@@ -70,7 +70,7 @@ fn usageText(buf: []u8, program_name: []const u8) std.fmt.BufPrintError![]const 
 
 /// Print usage information to stderr. Help output is the program's own product, not a
 /// diagnostic, so it bypasses `std.log` (which would prefix every line with a level).
-fn printUsage(program_name: []const u8) void {
+fn printUsage(io: std.Io, program_name: []const u8) void {
     var buf: [usage_size_max]u8 = undefined;
     const text = usageText(&buf, program_name) catch |err| switch (err) {
         error.NoSpaceLeft => {
@@ -78,7 +78,7 @@ fn printUsage(program_name: []const u8) void {
             return;
         },
     };
-    std.fs.File.stderr().writeAll(text) catch |err| {
+    std.Io.File.stderr().writeStreamingAll(io, text) catch |err| {
         std.log.err("could not write usage text: {s}", .{@errorName(err)});
     };
 }
@@ -98,7 +98,11 @@ const ParsedArgs = struct {
 };
 
 /// Parse command-line arguments into a Config.
-fn parseArgs(allocator: std.mem.Allocator) !ParsedArgs {
+fn parseArgs(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    process_args: std.process.Args,
+) !ParsedArgs {
     // Define flags using sailor
     const flags = [_]sailor.arg.FlagDef{
         .{ .name = "help", .short = 'h', .type = .bool, .help = "Show this help message" },
@@ -112,7 +116,7 @@ fn parseArgs(allocator: std.mem.Allocator) !ParsedArgs {
     defer parser.deinit();
 
     // Get args (skip program name)
-    var args = try std.process.argsWithAllocator(allocator);
+    var args = try process_args.iterateAllocator(allocator);
     defer args.deinit();
     _ = args.next(); // Skip program name
 
@@ -135,7 +139,7 @@ fn parseArgs(allocator: std.mem.Allocator) !ParsedArgs {
 
     // Check for --help
     if (parser.getBool("help", false)) {
-        printUsage("zoltraak");
+        printUsage(io, "zoltraak");
         std.process.exit(0);
     }
 
@@ -158,7 +162,7 @@ fn parseArgs(allocator: std.mem.Allocator) !ParsedArgs {
         const replica_str = try replica_val.asString();
 
         // Parse HOST:PORT format
-        if (std.mem.indexOf(u8, replica_str, ":")) |colon_pos| {
+        if (std.mem.find(u8, replica_str, ":")) |colon_pos| {
             const host_part = replica_str[0..colon_pos];
             const port_part = replica_str[colon_pos + 1 ..];
 
@@ -179,14 +183,16 @@ fn parseArgs(allocator: std.mem.Allocator) !ParsedArgs {
     return parsed;
 }
 
-pub fn main() !void {
+pub fn main(init: std.process.Init) !void {
+    const io = init.io;
+
     // Set up allocator
-    var gpa = std.heap.DebugAllocator(.{}){};
+    var gpa: std.heap.DebugAllocator(.{}) = .init;
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
     // Parse command-line arguments
-    var parsed = parseArgs(allocator) catch |err| {
+    var parsed = parseArgs(allocator, io, init.minimal.args) catch |err| {
         if (err == error.InvalidArgument) {
             std.process.exit(1);
         }
@@ -197,13 +203,13 @@ pub fn main() !void {
     const config = parsed.config;
 
     // Initialize server
-    var server_instance = try Server.init(allocator, config);
+    var server_instance = try Server.init(allocator, io, config);
     defer server_instance.deinit();
 
     // Load RDB snapshot if it exists (skip when starting as a replica — RDB comes from primary)
     if (config.replicaof_host == null) {
         const Persistence = persistence.Persistence;
-        const loaded = Persistence.load(server_instance.databases, "dump.rdb", allocator) catch |err| blk: {
+        const loaded = Persistence.load(io, server_instance.databases, "dump.rdb", allocator) catch |err| blk: {
             std.log.warn("could not load dump.rdb: {any}", .{err});
             break :blk 0;
         };
@@ -223,7 +229,7 @@ pub fn main() !void {
 
         // Open AOF for appending (creates file if not present)
         const Aof2 = aof.Aof;
-        server_instance.aof = Aof2.open("appendonly.aof") catch |err| blk: {
+        server_instance.aof = Aof2.open(io, "appendonly.aof") catch |err| blk: {
             std.log.warn("could not open appendonly.aof for writing: {any}", .{err});
             break :blk null;
         };
@@ -235,7 +241,7 @@ pub fn main() !void {
     const sigint_handler = struct {
         var srv: ?*Server = null;
 
-        fn handle(sig: i32) callconv(.c) void {
+        fn handle(sig: std.posix.SIG) callconv(.c) void {
             _ = sig;
             if (srv) |s| {
                 std.log.info("received interrupt signal, shutting down", .{});
@@ -251,8 +257,8 @@ pub fn main() !void {
         .mask = std.posix.sigemptyset(),
         .flags = 0,
     };
-    _ = std.posix.sigaction(std.posix.SIG.INT, &act, null);
-    _ = std.posix.sigaction(std.posix.SIG.TERM, &act, null);
+    std.posix.sigaction(.INT, &act, null);
+    std.posix.sigaction(.TERM, &act, null);
 
     // Start server (blocks until shutdown)
     try server_instance.start();
@@ -263,9 +269,9 @@ test "usageText - names every option and substitutes the program name" {
     const text = try usageText(&buf, "zoltraak-test");
     try std.testing.expect(std.mem.startsWith(u8, text, "Usage: zoltraak-test [OPTIONS]\n"));
     for ([_][]const u8{ "--host HOST", "-p, --port PORT", "--replicaof HOST:PORT", "-h, --help" }) |opt| {
-        try std.testing.expect(std.mem.indexOf(u8, text, opt) != null);
+        try std.testing.expect(std.mem.find(u8, text, opt) != null);
     }
-    try std.testing.expect(std.mem.indexOf(u8, text, "{s}") == null);
+    try std.testing.expect(std.mem.find(u8, text, "{s}") == null);
     try std.testing.expect(std.mem.endsWith(u8, text, "--replicaof 127.0.0.1:6379\n"));
 }
 
@@ -302,6 +308,10 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("network/reply_line.zig");
     _ = @import("utils/wait_poll.zig");
     _ = @import("utils/block_poll.zig");
+    _ = @import("utils/clock.zig");
+    _ = @import("utils/list_writer.zig");
+    _ = @import("network/stream_io.zig");
+    _ = @import("network/tls.zig");
     _ = @import("scripting/lua_array.zig");
 }
 

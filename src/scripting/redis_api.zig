@@ -30,7 +30,7 @@ pub const RedisContext = struct {
     tx: *TxState,
     repl: ?*ReplicationState,
     my_port: u16,
-    replica_stream: ?std.net.Stream,
+    replica_stream: ?std.Io.net.Stream,
     replica_idx: ?usize,
     client_registry: *ClientRegistry,
     client_id: u64,
@@ -119,7 +119,7 @@ fn redis_call_or_pcall(L: *lua.lua_State) !c_int {
                 if (cmd_type == .write) {
                     const err_msg = try std.fmt.allocPrint(ctx.allocator, "ERR Write commands are not allowed from scripts in read-only mode (command: {s})", .{cmd_name});
                     defer ctx.allocator.free(err_msg);
-                    const err_z = try ctx.allocator.dupeZ(u8, err_msg);
+                    const err_z = try ctx.allocator.dupeSentinel(u8, err_msg, 0);
                     defer ctx.allocator.free(err_z);
                     return pushErrTable(L, err_z);
                 }
@@ -197,7 +197,7 @@ fn redis_call_or_pcall(L: *lua.lua_State) !c_int {
     ) catch |err| {
         const err_msg = try std.fmt.allocPrint(ctx.allocator, "ERR {s}", .{@errorName(err)});
         defer ctx.allocator.free(err_msg);
-        const err_z = try ctx.allocator.dupeZ(u8, err_msg);
+        const err_z = try ctx.allocator.dupeSentinel(u8, err_msg, 0);
         defer ctx.allocator.free(err_z);
         return pushErrTable(L, err_z);
     };
@@ -212,7 +212,7 @@ fn redis_call_or_pcall(L: *lua.lua_State) !c_int {
     // Check if result is an error
     if (parsed == .error_string or parsed == .bulk_error) {
         const err_msg = if (parsed == .error_string) parsed.error_string else parsed.bulk_error;
-        const err_z = try ctx.allocator.dupeZ(u8, err_msg);
+        const err_z = try ctx.allocator.dupeSentinel(u8, err_msg, 0);
         defer ctx.allocator.free(err_z);
         return pushErrTable(L, err_z);
     }

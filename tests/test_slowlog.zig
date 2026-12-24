@@ -32,7 +32,7 @@ test "SLOWLOG basic commands" {
 
     // Start server
     const port: u16 = 6380;
-    var server = try Server.init(allocator, port, "127.0.0.1");
+    var server = try Server.init(allocator, std.testing.io, port, "127.0.0.1");
     defer server.deinit();
 
     const server_thread = try std.Thread.spawn(.{}, Server.run, .{&server});
@@ -41,7 +41,7 @@ test "SLOWLOG basic commands" {
         server_thread.join();
     }
 
-    std.Thread.sleep(100 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
 
     // Connect client
     const addr = try std.net.Address.parseIp("127.0.0.1", port);
@@ -78,7 +78,7 @@ test "SLOWLOG GET with count parameter" {
     const allocator = std.testing.allocator;
 
     const port: u16 = 6381;
-    var server = try Server.init(allocator, port, "127.0.0.1");
+    var server = try Server.init(allocator, std.testing.io, port, "127.0.0.1");
     defer server.deinit();
 
     const server_thread = try std.Thread.spawn(.{}, Server.run, .{&server});
@@ -87,7 +87,7 @@ test "SLOWLOG GET with count parameter" {
         server_thread.join();
     }
 
-    std.Thread.sleep(100 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
 
     const addr = try std.net.Address.parseIp("127.0.0.1", port);
     const stream = try std.net.tcpConnectToAddress(addr);
@@ -114,7 +114,7 @@ test "SLOWLOG HELP command" {
     const allocator = std.testing.allocator;
 
     const port: u16 = 6382;
-    var server = try Server.init(allocator, port, "127.0.0.1");
+    var server = try Server.init(allocator, std.testing.io, port, "127.0.0.1");
     defer server.deinit();
 
     const server_thread = try std.Thread.spawn(.{}, Server.run, .{&server});
@@ -123,7 +123,7 @@ test "SLOWLOG HELP command" {
         server_thread.join();
     }
 
-    std.Thread.sleep(100 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
 
     const addr = try std.net.Address.parseIp("127.0.0.1", port);
     const stream = try std.net.tcpConnectToAddress(addr);
@@ -142,7 +142,7 @@ test "SLOWLOG unknown subcommand" {
     const allocator = std.testing.allocator;
 
     const port: u16 = 6383;
-    var server = try Server.init(allocator, port, "127.0.0.1");
+    var server = try Server.init(allocator, std.testing.io, port, "127.0.0.1");
     defer server.deinit();
 
     const server_thread = try std.Thread.spawn(.{}, Server.run, .{&server});
@@ -151,7 +151,7 @@ test "SLOWLOG unknown subcommand" {
         server_thread.join();
     }
 
-    std.Thread.sleep(100 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
 
     const addr = try std.net.Address.parseIp("127.0.0.1", port);
     const stream = try std.net.tcpConnectToAddress(addr);
@@ -168,7 +168,7 @@ test "SLOWLOG with no arguments" {
     const allocator = std.testing.allocator;
 
     const port: u16 = 6384;
-    var server = try Server.init(allocator, port, "127.0.0.1");
+    var server = try Server.init(allocator, std.testing.io, port, "127.0.0.1");
     defer server.deinit();
 
     const server_thread = try std.Thread.spawn(.{}, Server.run, .{&server});
@@ -177,7 +177,7 @@ test "SLOWLOG with no arguments" {
         server_thread.join();
     }
 
-    std.Thread.sleep(100 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
 
     const addr = try std.net.Address.parseIp("127.0.0.1", port);
     const stream = try std.net.tcpConnectToAddress(addr);

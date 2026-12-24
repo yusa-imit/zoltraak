@@ -20,7 +20,7 @@ fn resetTestState() void {
 
 test "ModuleTimerStore: init and deinit" {
     const allocator = std.testing.allocator;
-    var timer_store = ModuleTimerStore.init(allocator);
+    var timer_store = ModuleTimerStore.init(allocator, std.testing.io);
     defer timer_store.deinit();
 
     try std.testing.expectEqual(@as(usize, 0), timer_store.timerCount());
@@ -28,7 +28,7 @@ test "ModuleTimerStore: init and deinit" {
 
 test "ModuleTimerStore: create one-shot timer" {
     const allocator = std.testing.allocator;
-    var timer_store = ModuleTimerStore.init(allocator);
+    var timer_store = ModuleTimerStore.init(allocator, std.testing.io);
     defer timer_store.deinit();
     resetTestState();
 
@@ -47,7 +47,7 @@ test "ModuleTimerStore: create one-shot timer" {
 
 test "ModuleTimerStore: create periodic timer" {
     const allocator = std.testing.allocator;
-    var timer_store = ModuleTimerStore.init(allocator);
+    var timer_store = ModuleTimerStore.init(allocator, std.testing.io);
     defer timer_store.deinit();
     resetTestState();
 
@@ -66,7 +66,7 @@ test "ModuleTimerStore: create periodic timer" {
 
 test "ModuleTimerStore: stop timer" {
     const allocator = std.testing.allocator;
-    var timer_store = ModuleTimerStore.init(allocator);
+    var timer_store = ModuleTimerStore.init(allocator, std.testing.io);
     defer timer_store.deinit();
     resetTestState();
 
@@ -85,7 +85,7 @@ test "ModuleTimerStore: stop timer" {
 
 test "ModuleTimerStore: stop nonexistent timer returns error" {
     const allocator = std.testing.allocator;
-    var timer_store = ModuleTimerStore.init(allocator);
+    var timer_store = ModuleTimerStore.init(allocator, std.testing.io);
     defer timer_store.deinit();
 
     const result = timer_store.stopTimer(9999);
@@ -94,7 +94,7 @@ test "ModuleTimerStore: stop nonexistent timer returns error" {
 
 test "ModuleTimerStore: process one-shot timer" {
     const allocator = std.testing.allocator;
-    var timer_store = ModuleTimerStore.init(allocator);
+    var timer_store = ModuleTimerStore.init(allocator, std.testing.io);
     defer timer_store.deinit();
     resetTestState();
 
@@ -108,7 +108,7 @@ test "ModuleTimerStore: process one-shot timer" {
     );
 
     // Wait a bit to ensure timer has passed
-    std.time.sleep(10 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(10), .awake);
 
     // Process timers
     const fired = timer_store.processTimers();
@@ -121,7 +121,7 @@ test "ModuleTimerStore: process one-shot timer" {
 
 test "ModuleTimerStore: process periodic timer" {
     const allocator = std.testing.allocator;
-    var timer_store = ModuleTimerStore.init(allocator);
+    var timer_store = ModuleTimerStore.init(allocator, std.testing.io);
     defer timer_store.deinit();
     resetTestState();
 
@@ -135,7 +135,7 @@ test "ModuleTimerStore: process periodic timer" {
     );
 
     // Wait for timer to fire
-    std.time.sleep(15 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(15), .awake);
     const fired1 = timer_store.processTimers();
     try std.testing.expectEqual(@as(usize, 1), fired1);
     try std.testing.expectEqual(@as(u32, 1), test_callback_invocations);
@@ -144,7 +144,7 @@ test "ModuleTimerStore: process periodic timer" {
     try std.testing.expectEqual(@as(usize, 1), timer_store.timerCount());
 
     // Wait for it to fire again
-    std.time.sleep(15 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(15), .awake);
     const fired2 = timer_store.processTimers();
     try std.testing.expectEqual(@as(usize, 1), fired2);
     try std.testing.expectEqual(@as(u32, 2), test_callback_invocations);
@@ -155,7 +155,7 @@ test "ModuleTimerStore: process periodic timer" {
 
 test "ModuleTimerStore: timer with private data" {
     const allocator = std.testing.allocator;
-    var timer_store = ModuleTimerStore.init(allocator);
+    var timer_store = ModuleTimerStore.init(allocator, std.testing.io);
     defer timer_store.deinit();
     resetTestState();
 
@@ -168,7 +168,7 @@ test "ModuleTimerStore: timer with private data" {
         null,
     );
 
-    std.time.sleep(10 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(10), .awake);
     _ = timer_store.processTimers();
 
     try std.testing.expect(test_callback_data != null);
@@ -178,7 +178,7 @@ test "ModuleTimerStore: timer with private data" {
 
 test "ModuleTimerStore: removeModuleTimers" {
     const allocator = std.testing.allocator;
-    var timer_store = ModuleTimerStore.init(allocator);
+    var timer_store = ModuleTimerStore.init(allocator, std.testing.io);
     defer timer_store.deinit();
     resetTestState();
 
@@ -200,7 +200,7 @@ test "ModuleTimerStore: removeModuleTimers" {
 
 test "ModuleTimerStore: unique timer IDs" {
     const allocator = std.testing.allocator;
-    var timer_store = ModuleTimerStore.init(allocator);
+    var timer_store = ModuleTimerStore.init(allocator, std.testing.io);
     defer timer_store.deinit();
 
     const id1 = try timer_store.createTimer("test", 100, null, testCallback, null);
@@ -214,7 +214,7 @@ test "ModuleTimerStore: unique timer IDs" {
 
 test "ModuleTimerStore: multiple timers fire independently" {
     const allocator = std.testing.allocator;
-    var timer_store = ModuleTimerStore.init(allocator);
+    var timer_store = ModuleTimerStore.init(allocator, std.testing.io);
     defer timer_store.deinit();
     resetTestState();
 
@@ -223,7 +223,7 @@ test "ModuleTimerStore: multiple timers fire independently" {
     _ = try timer_store.createTimer("test", 0, null, testCallback, null);
     _ = try timer_store.createTimer("test", 0, null, testCallback, null);
 
-    std.time.sleep(10 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(10), .awake);
 
     const fired = timer_store.processTimers();
     try std.testing.expectEqual(@as(usize, 3), fired);
@@ -233,7 +233,7 @@ test "ModuleTimerStore: multiple timers fire independently" {
 
 test "ModuleTimerStore: processTimers with no timers returns 0" {
     const allocator = std.testing.allocator;
-    var timer_store = ModuleTimerStore.init(allocator);
+    var timer_store = ModuleTimerStore.init(allocator, std.testing.io);
     defer timer_store.deinit();
 
     const fired = timer_store.processTimers();
@@ -242,7 +242,7 @@ test "ModuleTimerStore: processTimers with no timers returns 0" {
 
 test "ModuleTimerStore: timer not yet ready doesn't fire" {
     const allocator = std.testing.allocator;
-    var timer_store = ModuleTimerStore.init(allocator);
+    var timer_store = ModuleTimerStore.init(allocator, std.testing.io);
     defer timer_store.deinit();
     resetTestState();
 

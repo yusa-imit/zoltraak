@@ -69,10 +69,10 @@ fn checkNotificationFired(
 
 test "SETBIT fires notification when bit changes (0→1)" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "K$");
     storage.config = &config;
@@ -84,9 +84,9 @@ test "SETBIT fires notification when bit changes (0→1)" {
 
     try setupNotificationSubscription(allocator, &pubsub_state, db_index, "mykey", "setbit");
 
-    var buf = std.ArrayList(u8){};
+    var buf = std.ArrayList(u8).empty;
     defer buf.deinit(allocator);
-    const writer = buf.writer(allocator);
+    const writer = ListWriter.init(&buf, allocator);
 
     // THIS WILL FAIL TO COMPILE - cmdSetbit doesn't have ps/db_index parameters yet
     // zig-implementor needs to update signature to:
@@ -99,10 +99,10 @@ test "SETBIT fires notification when bit changes (0→1)" {
 
 test "SETBIT does NOT fire when bit value unchanged" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "K$");
     storage.config = &config;
@@ -112,9 +112,9 @@ test "SETBIT does NOT fire when bit value unchanged" {
 
     const db_index: u32 = 0;
 
-    var buf = std.ArrayList(u8){};
+    var buf = std.ArrayList(u8).empty;
     defer buf.deinit(allocator);
-    const writer = buf.writer(allocator);
+    const writer = ListWriter.init(&buf, allocator);
 
     // Set bit to 1 first
     try bits_mod.cmdSetbit(&storage, &[_][]const u8{ "SETBIT", "mykey", "7", "1" }, writer, allocator, &pubsub_state, db_index);
@@ -137,10 +137,10 @@ test "SETBIT does NOT fire when bit value unchanged" {
 
 test "SETBIT fires when string grows" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "K$");
     storage.config = &config;
@@ -152,9 +152,9 @@ test "SETBIT fires when string grows" {
 
     try setupNotificationSubscription(allocator, &pubsub_state, db_index, "mykey", "setbit");
 
-    var buf = std.ArrayList(u8){};
+    var buf = std.ArrayList(u8).empty;
     defer buf.deinit(allocator);
-    const writer = buf.writer(allocator);
+    const writer = ListWriter.init(&buf, allocator);
 
     // SETBIT at large offset causes string growth
     try bits_mod.cmdSetbit(&storage, &[_][]const u8{ "SETBIT", "mykey", "1000", "1" }, writer, allocator, &pubsub_state, db_index);
@@ -164,10 +164,10 @@ test "SETBIT fires when string grows" {
 
 test "SETBIT does NOT fire on WRONGTYPE error" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "K$");
     storage.config = &config;
@@ -186,9 +186,9 @@ test "SETBIT does NOT fire on WRONGTYPE error" {
     defer allocator.free(keyspace_ch);
     const initial_count = pubsub_state.getSubscriberCount(keyspace_ch);
 
-    var buf = std.ArrayList(u8){};
+    var buf = std.ArrayList(u8).empty;
     defer buf.deinit(allocator);
-    const writer = buf.writer(allocator);
+    const writer = ListWriter.init(&buf, allocator);
 
     // Try SETBIT on list (should error)
     try bits_mod.cmdSetbit(&storage, &[_][]const u8{ "SETBIT", "mylist", "0", "1" }, writer, allocator, &pubsub_state, db_index);
@@ -207,10 +207,10 @@ test "SETBIT does NOT fire on WRONGTYPE error" {
 
 test "BITOP fires 'set' notification when result has content" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "K$");
     storage.config = &config;
@@ -225,9 +225,9 @@ test "BITOP fires 'set' notification when result has content" {
 
     try setupNotificationSubscription(allocator, &pubsub_state, db_index, "dest", "set");
 
-    var buf = std.ArrayList(u8){};
+    var buf = std.ArrayList(u8).empty;
     defer buf.deinit(allocator);
-    const writer = buf.writer(allocator);
+    const writer = ListWriter.init(&buf, allocator);
 
     // THIS WILL FAIL TO COMPILE - cmdBitop needs ps/db_index parameters
     try bits_mod.cmdBitop(&storage, &[_][]const u8{ "BITOP", "AND", "dest", "key1", "key2" }, writer, allocator, &pubsub_state, db_index);
@@ -237,10 +237,10 @@ test "BITOP fires 'set' notification when result has content" {
 
 test "BITOP fires 'del' when result empty and destkey existed" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "Kg"); // generic flag for 'del'
     storage.config = &config;
@@ -254,9 +254,9 @@ test "BITOP fires 'del' when result empty and destkey existed" {
 
     try setupNotificationSubscription(allocator, &pubsub_state, db_index, "dest", "del");
 
-    var buf = std.ArrayList(u8){};
+    var buf = std.ArrayList(u8).empty;
     defer buf.deinit(allocator);
-    const writer = buf.writer(allocator);
+    const writer = ListWriter.init(&buf, allocator);
 
     // BITOP with non-existent keys yields empty result
     try bits_mod.cmdBitop(&storage, &[_][]const u8{ "BITOP", "AND", "dest", "nonexist1", "nonexist2" }, writer, allocator, &pubsub_state, db_index);
@@ -266,10 +266,10 @@ test "BITOP fires 'del' when result empty and destkey existed" {
 
 test "BITOP does NOT fire when result empty and destkey didn't exist" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "KEg");
     storage.config = &config;
@@ -285,9 +285,9 @@ test "BITOP does NOT fire when result empty and destkey didn't exist" {
     defer allocator.free(keyevent_ch);
     const initial_count = pubsub_state.getSubscriberCount(keyevent_ch);
 
-    var buf = std.ArrayList(u8){};
+    var buf = std.ArrayList(u8).empty;
     defer buf.deinit(allocator);
-    const writer = buf.writer(allocator);
+    const writer = ListWriter.init(&buf, allocator);
 
     // BITOP with empty result, destkey doesn't exist
     try bits_mod.cmdBitop(&storage, &[_][]const u8{ "BITOP", "AND", "newdest", "nonexist1", "nonexist2" }, writer, allocator, &pubsub_state, db_index);
@@ -303,10 +303,10 @@ test "BITOP does NOT fire when result empty and destkey didn't exist" {
 
 test "BITFIELD fires 'setbit' when SET modifies string" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "K$");
     storage.config = &config;
@@ -336,10 +336,10 @@ test "BITFIELD fires 'setbit' when SET modifies string" {
 
 test "BITFIELD does NOT fire for GET-only operations" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "K$");
     storage.config = &config;
@@ -375,10 +375,10 @@ test "BITFIELD does NOT fire for GET-only operations" {
 
 test "BITFIELD does NOT fire when OVERFLOW FAIL prevents modification" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "K$");
     storage.config = &config;

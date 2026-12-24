@@ -8,7 +8,7 @@ test "TS.RANGE basic range query with no filters" {
     const allocator = std.testing.allocator;
 
     var config = @import("../src/storage/memory.zig").Config.default();
-    var storage = try @import("../src/storage/memory.zig").Storage.init(allocator, &config);
+    var storage = try @import("../src/storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create time series and add samples
@@ -52,7 +52,7 @@ test "TS.RANGE empty range (no samples in range)" {
     const allocator = std.testing.allocator;
 
     var config = @import("../src/storage/memory.zig").Config.default();
-    var storage = try @import("../src/storage/memory.zig").Storage.init(allocator, &config);
+    var storage = try @import("../src/storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create time series
@@ -78,7 +78,7 @@ test "TS.RANGE with COUNT limit" {
     const allocator = std.testing.allocator;
 
     var config = @import("../src/storage/memory.zig").Config.default();
-    var storage = try @import("../src/storage/memory.zig").Storage.init(allocator, &config);
+    var storage = try @import("../src/storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create time series
@@ -113,7 +113,7 @@ test "TS.REVRANGE basic reverse range query" {
     const allocator = std.testing.allocator;
 
     var config = @import("../src/storage/memory.zig").Config.default();
-    var storage = try @import("../src/storage/memory.zig").Storage.init(allocator, &config);
+    var storage = try @import("../src/storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create time series
@@ -151,7 +151,7 @@ test "TS.RANGE WRONGTYPE error" {
     const allocator = std.testing.allocator;
 
     var config = @import("../src/storage/memory.zig").Config.default();
-    var storage = try @import("../src/storage/memory.zig").Storage.init(allocator, &config);
+    var storage = try @import("../src/storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Set a string key
@@ -171,7 +171,7 @@ test "TS.RANGE nonexistent key error" {
     const allocator = std.testing.allocator;
 
     var config = @import("../src/storage/memory.zig").Config.default();
-    var storage = try @import("../src/storage/memory.zig").Storage.init(allocator, &config);
+    var storage = try @import("../src/storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // TS.RANGE nonexistent 1000 2000
@@ -186,7 +186,7 @@ test "TS.RANGE invalid timestamp error" {
     const allocator = std.testing.allocator;
 
     var config = @import("../src/storage/memory.zig").Config.default();
-    var storage = try @import("../src/storage/memory.zig").Storage.init(allocator, &config);
+    var storage = try @import("../src/storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create time series
@@ -206,7 +206,7 @@ test "TS.RANGE from > to error" {
     const allocator = std.testing.allocator;
 
     var config = @import("../src/storage/memory.zig").Config.default();
-    var storage = try @import("../src/storage/memory.zig").Storage.init(allocator, &config);
+    var storage = try @import("../src/storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create time series
@@ -226,7 +226,7 @@ test "TS.RANGE arity error" {
     const allocator = std.testing.allocator;
 
     var config = @import("../src/storage/memory.zig").Config.default();
-    var storage = try @import("../src/storage/memory.zig").Storage.init(allocator, &config);
+    var storage = try @import("../src/storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // TS.RANGE myts (missing both timestamps)
@@ -241,7 +241,7 @@ test "TS.RANGE with FILTER_BY_VALUE" {
     const allocator = std.testing.allocator;
 
     var config = @import("../src/storage/memory.zig").Config.default();
-    var storage = try @import("../src/storage/memory.zig").Storage.init(allocator, &config);
+    var storage = try @import("../src/storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create time series
@@ -283,7 +283,7 @@ test "TS.RANGE with FILTER_BY_TS" {
     const allocator = std.testing.allocator;
 
     var config = @import("../src/storage/memory.zig").Config.default();
-    var storage = try @import("../src/storage/memory.zig").Storage.init(allocator, &config);
+    var storage = try @import("../src/storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create time series
@@ -321,7 +321,7 @@ test "TS.RANGE special timestamp - operator" {
     const allocator = std.testing.allocator;
 
     var config = @import("../src/storage/memory.zig").Config.default();
-    var storage = try @import("../src/storage/memory.zig").Storage.init(allocator, &config);
+    var storage = try @import("../src/storage/memory.zig").Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create time series

@@ -20,7 +20,7 @@ fn ftAggregate(storage: *Storage, allocator: std.mem.Allocator, args: []const []
 test "FT.AGGREGATE: basic arity validation" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, .{});
+    var storage = try Storage.init(allocator, std.testing.io, .{});
     defer storage.deinit();
 
     // Missing query argument
@@ -35,7 +35,7 @@ test "FT.AGGREGATE: basic arity validation" {
 test "FT.AGGREGATE: nonexistent index" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, .{});
+    var storage = try Storage.init(allocator, std.testing.io, .{});
     defer storage.deinit();
 
     const resp = try ftAggregate(&storage, allocator, &[_][]const u8{ "nosuchindex", "*" });
@@ -46,7 +46,7 @@ test "FT.AGGREGATE: nonexistent index" {
 test "FT.AGGREGATE: LOAD clause parsing" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, .{});
+    var storage = try Storage.init(allocator, std.testing.io, .{});
     defer storage.deinit();
 
     // Create index first
@@ -80,7 +80,7 @@ test "FT.AGGREGATE: LOAD clause parsing" {
 test "FT.AGGREGATE: GROUPBY clause parsing" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, .{});
+    var storage = try Storage.init(allocator, std.testing.io, .{});
     defer storage.deinit();
 
     _ = try strings.handleCommand(&storage, allocator, "FT.CREATE", &[_][]const u8{
@@ -112,7 +112,7 @@ test "FT.AGGREGATE: GROUPBY clause parsing" {
 test "FT.AGGREGATE: REDUCE clause parsing" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, .{});
+    var storage = try Storage.init(allocator, std.testing.io, .{});
     defer storage.deinit();
 
     _ = try strings.handleCommand(&storage, allocator, "FT.CREATE", &[_][]const u8{
@@ -159,7 +159,7 @@ test "FT.AGGREGATE: REDUCE clause parsing" {
 test "FT.AGGREGATE: SORTBY clause parsing" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, .{});
+    var storage = try Storage.init(allocator, std.testing.io, .{});
     defer storage.deinit();
 
     _ = try strings.handleCommand(&storage, allocator, "FT.CREATE", &[_][]const u8{
@@ -211,7 +211,7 @@ test "FT.AGGREGATE: SORTBY clause parsing" {
 test "FT.AGGREGATE: LIMIT clause parsing" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, .{});
+    var storage = try Storage.init(allocator, std.testing.io, .{});
     defer storage.deinit();
 
     _ = try strings.handleCommand(&storage, allocator, "FT.CREATE", &[_][]const u8{
@@ -253,7 +253,7 @@ test "FT.AGGREGATE: LIMIT clause parsing" {
 test "FT.AGGREGATE: unknown clause" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, .{});
+    var storage = try Storage.init(allocator, std.testing.io, .{});
     defer storage.deinit();
 
     _ = try strings.handleCommand(&storage, allocator, "FT.CREATE", &[_][]const u8{
@@ -269,7 +269,7 @@ test "FT.AGGREGATE: unknown clause" {
 test "FT.AGGREGATE: full pipeline stub" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, .{});
+    var storage = try Storage.init(allocator, std.testing.io, .{});
     defer storage.deinit();
 
     _ = try strings.handleCommand(&storage, allocator, "FT.CREATE", &[_][]const u8{
@@ -318,7 +318,7 @@ test "FT.AGGREGATE: full pipeline stub" {
 test "FT.AGGREGATE: response format for empty results" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, .{});
+    var storage = try Storage.init(allocator, std.testing.io, .{});
     defer storage.deinit();
 
     _ = try strings.handleCommand(&storage, allocator, "FT.CREATE", &[_][]const u8{

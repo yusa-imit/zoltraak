@@ -104,7 +104,7 @@ pub fn cmdHello(
     }
 
     // Build response based on negotiated protocol
-    var response_buf = std.ArrayList(u8){ .items = &.{}, .capacity = 0 };
+    var response_buf = std.ArrayList(u8).empty;
     errdefer response_buf.deinit(allocator);
 
     if (protocol_version == 3) {
@@ -114,9 +114,9 @@ pub fn cmdHello(
         try response_buf.appendSlice(allocator, "$7\r\nversion\r\n$5\r\n0.1.0\r\n");
         try response_buf.appendSlice(allocator, "$5\r\nproto\r\n:3\r\n");
 
-        var id_buf = std.ArrayList(u8){ .items = &.{}, .capacity = 0 };
+        var id_buf = std.ArrayList(u8).empty;
         defer id_buf.deinit(allocator);
-        try id_buf.writer(allocator).print("$2\r\nid\r\n:{d}\r\n", .{client_id});
+        try id_buf.print(allocator, "$2\r\nid\r\n:{d}\r\n", .{client_id});
         try response_buf.appendSlice(allocator, id_buf.items);
 
         try response_buf.appendSlice(allocator, "$4\r\nmode\r\n$10\r\nstandalone\r\n");
@@ -129,9 +129,9 @@ pub fn cmdHello(
         try response_buf.appendSlice(allocator, "$7\r\nversion\r\n$5\r\n0.1.0\r\n");
         try response_buf.appendSlice(allocator, "$5\r\nproto\r\n:2\r\n");
 
-        var id_buf = std.ArrayList(u8){ .items = &.{}, .capacity = 0 };
+        var id_buf = std.ArrayList(u8).empty;
         defer id_buf.deinit(allocator);
-        try id_buf.writer(allocator).print("$2\r\nid\r\n:{d}\r\n", .{client_id});
+        try id_buf.print(allocator, "$2\r\nid\r\n:{d}\r\n", .{client_id});
         try response_buf.appendSlice(allocator, id_buf.items);
 
         try response_buf.appendSlice(allocator, "$4\r\nmode\r\n$10\r\nstandalone\r\n");
@@ -172,10 +172,10 @@ fn authenticateHello(
 test "HELLO command - default RESP2 with no args" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_id = try registry.registerClient("127.0.0.1:12345", 42);
@@ -187,7 +187,7 @@ test "HELLO command - default RESP2 with no args" {
 
     // Should return RESP2 array (default protocol)
     try std.testing.expect(std.mem.startsWith(u8, result, "*14\r\n"));
-    try std.testing.expect(std.mem.indexOf(u8, result, "zoltraak") != null);
+    try std.testing.expect(std.mem.find(u8, result, "zoltraak") != null);
 
     // Protocol unchanged (still RESP2)
     try std.testing.expectEqual(RespProtocol.RESP2, registry.getProtocol(client_id));
@@ -196,10 +196,10 @@ test "HELLO command - default RESP2 with no args" {
 test "HELLO command - no args preserves RESP3 if already set" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_id = try registry.registerClient("127.0.0.1:12345", 42);
@@ -224,10 +224,10 @@ test "HELLO command - no args preserves RESP3 if already set" {
 test "HELLO command - negotiate RESP2" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_id = try registry.registerClient("127.0.0.1:12345", 42);
@@ -240,17 +240,17 @@ test "HELLO command - negotiate RESP2" {
     defer allocator.free(result);
 
     try std.testing.expect(std.mem.startsWith(u8, result, "*14\r\n"));
-    try std.testing.expect(std.mem.indexOf(u8, result, "$5\r\nproto\r\n:2\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$5\r\nproto\r\n:2\r\n") != null);
     try std.testing.expectEqual(RespProtocol.RESP2, registry.getProtocol(client_id));
 }
 
 test "HELLO command - negotiate RESP3 uses bulk string keys" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_id = try registry.registerClient("127.0.0.1:12345", 42);
@@ -265,20 +265,20 @@ test "HELLO command - negotiate RESP3 uses bulk string keys" {
     // RESP3 map header
     try std.testing.expect(std.mem.startsWith(u8, result, "%7\r\n"));
     // Keys are bulk strings (not simple strings)
-    try std.testing.expect(std.mem.indexOf(u8, result, "$6\r\nserver\r\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$5\r\nproto\r\n:3\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$6\r\nserver\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$5\r\nproto\r\n:3\r\n") != null);
     // No simple string keys (would be "+server")
-    try std.testing.expect(std.mem.indexOf(u8, result, "+server\r\n") == null);
+    try std.testing.expect(std.mem.find(u8, result, "+server\r\n") == null);
     try std.testing.expectEqual(RespProtocol.RESP3, registry.getProtocol(client_id));
 }
 
 test "HELLO command - with SETNAME" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_id = try registry.registerClient("127.0.0.1:12345", 42);
@@ -303,10 +303,10 @@ test "HELLO command - with SETNAME" {
 test "HELLO command - AUTH with nopass default user" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_id = try registry.registerClient("127.0.0.1:12345", 42);
@@ -333,13 +333,13 @@ test "HELLO command - AUTH with nopass default user" {
 test "HELLO command - AUTH with explicit username and password" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const acl_store = storage.acl.?;
     try acl_store.setUser("alice", true, "secret");
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_id = try registry.registerClient("127.0.0.1:12345", 42);
@@ -364,13 +364,13 @@ test "HELLO command - AUTH with explicit username and password" {
 test "HELLO command - AUTH with wrong password returns WRONGPASS" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const acl_store = storage.acl.?;
     try acl_store.setUser("bob", true, "correct");
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_id = try registry.registerClient("127.0.0.1:12345", 42);
@@ -391,10 +391,10 @@ test "HELLO command - AUTH with wrong password returns WRONGPASS" {
 test "HELLO command - AUTH with nonexistent user returns WRONGPASS" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_id = try registry.registerClient("127.0.0.1:12345", 42);
@@ -415,10 +415,10 @@ test "HELLO command - AUTH with nonexistent user returns WRONGPASS" {
 test "HELLO command - AUTH with RESP3 and SETNAME combined" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_id = try registry.registerClient("127.0.0.1:12345", 42);
@@ -449,10 +449,10 @@ test "HELLO command - AUTH with RESP3 and SETNAME combined" {
 test "HELLO command - AUTH missing args returns error" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_id = try registry.registerClient("127.0.0.1:12345", 42);
@@ -473,10 +473,10 @@ test "HELLO command - AUTH missing args returns error" {
 test "HELLO command - invalid protocol version" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_id = try registry.registerClient("127.0.0.1:12345", 42);

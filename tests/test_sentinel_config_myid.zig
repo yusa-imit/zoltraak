@@ -7,7 +7,7 @@ const Storage = storage_mod.Storage;
 
 test "SENTINEL MYID: returns 40-char bulk string" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, .{});
+    var storage = try Storage.init(allocator, std.testing.io, .{});
     defer storage.deinit();
 
     // Enable Sentinel mode
@@ -38,7 +38,7 @@ test "SENTINEL MYID: returns 40-char bulk string" {
 
 test "SENTINEL MYID: rejects extra arguments" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, .{});
+    var storage = try Storage.init(allocator, std.testing.io, .{});
     defer storage.deinit();
 
     storage.sentinel.enabled = true;
@@ -53,7 +53,7 @@ test "SENTINEL MYID: rejects extra arguments" {
 
 test "SENTINEL MYID: returns error when Sentinel disabled" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, .{});
+    var storage = try Storage.init(allocator, std.testing.io, .{});
     defer storage.deinit();
 
     // Sentinel mode disabled (default)
@@ -69,7 +69,7 @@ test "SENTINEL MYID: returns error when Sentinel disabled" {
 
 test "SENTINEL MYID: returns same ID on multiple calls" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, .{});
+    var storage = try Storage.init(allocator, std.testing.io, .{});
     defer storage.deinit();
 
     storage.sentinel.enabled = true;
@@ -88,7 +88,7 @@ test "SENTINEL MYID: returns same ID on multiple calls" {
 
 test "SENTINEL CONFIG GET sentinel-config-file: returns array with path" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, .{});
+    var storage = try Storage.init(allocator, std.testing.io, .{});
     defer storage.deinit();
 
     storage.sentinel.enabled = true;
@@ -105,7 +105,7 @@ test "SENTINEL CONFIG GET sentinel-config-file: returns array with path" {
 
 test "SENTINEL CONFIG GET unknown-param: returns empty array" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, .{});
+    var storage = try Storage.init(allocator, std.testing.io, .{});
     defer storage.deinit();
 
     storage.sentinel.enabled = true;
@@ -120,7 +120,7 @@ test "SENTINEL CONFIG GET unknown-param: returns empty array" {
 
 test "SENTINEL CONFIG GET: rejects wrong number of arguments" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, .{});
+    var storage = try Storage.init(allocator, std.testing.io, .{});
     defer storage.deinit();
 
     storage.sentinel.enabled = true;
@@ -140,7 +140,7 @@ test "SENTINEL CONFIG GET: rejects wrong number of arguments" {
 
 test "SENTINEL CONFIG GET: returns error when Sentinel disabled" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, .{});
+    var storage = try Storage.init(allocator, std.testing.io, .{});
     defer storage.deinit();
 
     // Sentinel mode disabled (default)
@@ -154,7 +154,7 @@ test "SENTINEL CONFIG GET: returns error when Sentinel disabled" {
 
 test "SENTINEL CONFIG SET sentinel-config-file: rejects runtime change" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, .{});
+    var storage = try Storage.init(allocator, std.testing.io, .{});
     defer storage.deinit();
 
     storage.sentinel.enabled = true;
@@ -169,7 +169,7 @@ test "SENTINEL CONFIG SET sentinel-config-file: rejects runtime change" {
 
 test "SENTINEL CONFIG SET unknown-param: returns error" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, .{});
+    var storage = try Storage.init(allocator, std.testing.io, .{});
     defer storage.deinit();
 
     storage.sentinel.enabled = true;
@@ -183,7 +183,7 @@ test "SENTINEL CONFIG SET unknown-param: returns error" {
 
 test "SENTINEL CONFIG SET: rejects wrong number of arguments" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, .{});
+    var storage = try Storage.init(allocator, std.testing.io, .{});
     defer storage.deinit();
 
     storage.sentinel.enabled = true;
@@ -203,7 +203,7 @@ test "SENTINEL CONFIG SET: rejects wrong number of arguments" {
 
 test "SENTINEL CONFIG SET: returns error when Sentinel disabled" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, .{});
+    var storage = try Storage.init(allocator, std.testing.io, .{});
     defer storage.deinit();
 
     // Sentinel mode disabled (default)

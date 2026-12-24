@@ -9,7 +9,7 @@ const RespValue = protocol.RespValue;
 test "FUNCTION DUMP empty store" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, .{ .max_memory = 1024 * 1024 * 100 });
+    var storage = try Storage.init(allocator, std.testing.io, .{ .max_memory = 1024 * 1024 * 100 });
     defer storage.deinit();
 
     var args = [_][]const u8{ "FUNCTION", "DUMP" };
@@ -32,7 +32,7 @@ test "FUNCTION DUMP empty store" {
 test "FUNCTION DUMP and RESTORE single library" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, .{ .max_memory = 1024 * 1024 * 100 });
+    var storage = try Storage.init(allocator, std.testing.io, .{ .max_memory = 1024 * 1024 * 100 });
     defer storage.deinit();
 
     // Load a library
@@ -66,7 +66,7 @@ test "FUNCTION DUMP and RESTORE single library" {
     const payload = dump_result.bulk_string;
 
     // Create new storage and restore
-    var storage2 = try Storage.init(allocator, .{ .max_memory = 1024 * 1024 * 100 });
+    var storage2 = try Storage.init(allocator, std.testing.io, .{ .max_memory = 1024 * 1024 * 100 });
     defer storage2.deinit();
 
     var restore_args = [_][]const u8{ "FUNCTION", "RESTORE", payload };
@@ -82,8 +82,8 @@ test "FUNCTION DUMP and RESTORE single library" {
     try std.testing.expectEqualStrings("OK", restore_result.simple_string);
 
     // Verify restored library exists
-    storage2.mutex.lock();
-    defer storage2.mutex.unlock();
+    storage2.mutex.lockUncancelable(storage2.io);
+    defer storage2.mutex.unlock(storage2.io);
     const lib = storage2.functions.getLibrary("mylib");
     try std.testing.expect(lib != null);
     try std.testing.expectEqual(@as(usize, 2), lib.?.functions.count());
@@ -92,7 +92,7 @@ test "FUNCTION DUMP and RESTORE single library" {
 test "FUNCTION RESTORE with FLUSH mode" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, .{ .max_memory = 1024 * 1024 * 100 });
+    var storage = try Storage.init(allocator, std.testing.io, .{ .max_memory = 1024 * 1024 * 100 });
     defer storage.deinit();
 
     // Load first library
@@ -138,9 +138,9 @@ test "FUNCTION RESTORE with FLUSH mode" {
         }
     }
 
-    storage.mutex.lock();
+    storage.mutex.lockUncancelable(storage.io);
     try std.testing.expectEqual(@as(usize, 2), storage.functions.libraries.count());
-    storage.mutex.unlock();
+    storage.mutex.unlock(storage.io);
 
     // Restore with FLUSH should remove lib2 and restore lib1
     var restore_args = [_][]const u8{ "FUNCTION", "RESTORE", payload, "FLUSH" };
@@ -154,8 +154,8 @@ test "FUNCTION RESTORE with FLUSH mode" {
     }
     try std.testing.expect(restore_result == .simple_string);
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
     try std.testing.expectEqual(@as(usize, 1), storage.functions.libraries.count());
     try std.testing.expect(storage.functions.getLibrary("lib1") != null);
     try std.testing.expect(storage.functions.getLibrary("lib2") == null);
@@ -164,7 +164,7 @@ test "FUNCTION RESTORE with FLUSH mode" {
 test "FUNCTION RESTORE with APPEND mode duplicate error" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, .{ .max_memory = 1024 * 1024 * 100 });
+    var storage = try Storage.init(allocator, std.testing.io, .{ .max_memory = 1024 * 1024 * 100 });
     defer storage.deinit();
 
     // Load a library
@@ -211,7 +211,7 @@ test "FUNCTION RESTORE with APPEND mode duplicate error" {
 test "FUNCTION RESTORE with REPLACE mode" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, .{ .max_memory = 1024 * 1024 * 100 });
+    var storage = try Storage.init(allocator, std.testing.io, .{ .max_memory = 1024 * 1024 * 100 });
     defer storage.deinit();
 
     // Load first version
@@ -231,7 +231,7 @@ test "FUNCTION RESTORE with REPLACE mode" {
     }
 
     // Create second version in temp storage
-    var storage2 = try Storage.init(allocator, .{ .max_memory = 1024 * 1024 * 100 });
+    var storage2 = try Storage.init(allocator, std.testing.io, .{ .max_memory = 1024 * 1024 * 100 });
     defer storage2.deinit();
 
     const code2 =
@@ -272,8 +272,8 @@ test "FUNCTION RESTORE with REPLACE mode" {
     }
     try std.testing.expect(restore_result == .simple_string);
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
     try std.testing.expect(storage.functions.getFunction("old_func") == null);
     try std.testing.expect(storage.functions.getFunction("new_func") != null);
 }
@@ -281,7 +281,7 @@ test "FUNCTION RESTORE with REPLACE mode" {
 test "FUNCTION RESTORE invalid payload" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, .{ .max_memory = 1024 * 1024 * 100 });
+    var storage = try Storage.init(allocator, std.testing.io, .{ .max_memory = 1024 * 1024 * 100 });
     defer storage.deinit();
 
     // Invalid magic header
@@ -302,7 +302,7 @@ test "FUNCTION RESTORE invalid payload" {
 test "FUNCTION RESTORE invalid mode" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, .{ .max_memory = 1024 * 1024 * 100 });
+    var storage = try Storage.init(allocator, std.testing.io, .{ .max_memory = 1024 * 1024 * 100 });
     defer storage.deinit();
 
     const dummy_payload = "ZOLFUNC\x01\x00\x00\x00\x00"; // Valid magic + 0 libraries
@@ -322,7 +322,7 @@ test "FUNCTION RESTORE invalid mode" {
 test "FUNCTION DUMP arity error" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, .{ .max_memory = 1024 * 1024 * 100 });
+    var storage = try Storage.init(allocator, std.testing.io, .{ .max_memory = 1024 * 1024 * 100 });
     defer storage.deinit();
 
     var args = [_][]const u8{ "FUNCTION", "DUMP", "extra_arg" };
@@ -339,7 +339,7 @@ test "FUNCTION DUMP arity error" {
 test "FUNCTION RESTORE arity error" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, .{ .max_memory = 1024 * 1024 * 100 });
+    var storage = try Storage.init(allocator, std.testing.io, .{ .max_memory = 1024 * 1024 * 100 });
     defer storage.deinit();
 
     var args = [_][]const u8{ "FUNCTION", "RESTORE" };

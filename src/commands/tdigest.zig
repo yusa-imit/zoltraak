@@ -875,7 +875,7 @@ pub fn cmdTdigestByrevrank(allocator: std.mem.Allocator, storage: *Storage, args
 
 test "cmdTdigestCreate basic" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]protocol.RespValue{
@@ -897,7 +897,7 @@ test "cmdTdigestCreate basic" {
 
 test "cmdTdigestCreate with compression parameter" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]protocol.RespValue{
@@ -919,7 +919,7 @@ test "cmdTdigestCreate with compression parameter" {
 
 test "cmdTdigestCreate rejects duplicate key" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args1 = [_]protocol.RespValue{
@@ -942,7 +942,7 @@ test "cmdTdigestCreate rejects duplicate key" {
 
 test "cmdTdigestCreate invalid compression" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]protocol.RespValue{
@@ -960,7 +960,7 @@ test "cmdTdigestCreate invalid compression" {
 
 test "cmdTdigestAdd single value" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create first
@@ -989,7 +989,7 @@ test "cmdTdigestAdd single value" {
 
 test "cmdTdigestAdd multiple values" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const create_args = [_]protocol.RespValue{
@@ -1017,7 +1017,7 @@ test "cmdTdigestAdd multiple values" {
 
 test "cmdTdigestAdd no auto-create" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const add_args = [_]protocol.RespValue{
@@ -1034,7 +1034,7 @@ test "cmdTdigestAdd no auto-create" {
 
 test "cmdTdigestAdd wrong type" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create a string instead
@@ -1058,7 +1058,7 @@ test "cmdTdigestAdd wrong type" {
 
 test "cmdTdigestReset" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create
@@ -1100,7 +1100,7 @@ test "cmdTdigestReset" {
 
 test "cmdTdigestReset nonexistent key" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const reset_args = [_]protocol.RespValue{
@@ -1120,7 +1120,7 @@ test "cmdTdigestReset nonexistent key" {
 
 test "cmdTdigestMerge basic two sources" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create source sketches
@@ -1174,7 +1174,7 @@ test "cmdTdigestMerge basic two sources" {
 
 test "cmdTdigestMerge with COMPRESSION override" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create source
@@ -1212,7 +1212,7 @@ test "cmdTdigestMerge with COMPRESSION override" {
 
 test "cmdTdigestMerge with OVERRIDE flag" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create dest and source
@@ -1264,7 +1264,7 @@ test "cmdTdigestMerge with OVERRIDE flag" {
 
 test "cmdTdigestMerge error when dest exists without OVERRIDE" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create dest
@@ -1296,7 +1296,7 @@ test "cmdTdigestMerge error when dest exists without OVERRIDE" {
 
 test "cmdTdigestMerge numkeys mismatch" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const create = [_]protocol.RespValue{
@@ -1321,7 +1321,7 @@ test "cmdTdigestMerge numkeys mismatch" {
 
 test "cmdTdigestMerge invalid numkeys" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const merge_args = [_]protocol.RespValue{
@@ -1338,7 +1338,7 @@ test "cmdTdigestMerge invalid numkeys" {
 
 test "cmdTdigestMerge zero numkeys" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const merge_args = [_]protocol.RespValue{
@@ -1355,7 +1355,7 @@ test "cmdTdigestMerge zero numkeys" {
 
 test "cmdTdigestMerge nonexistent source key" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const merge_args = [_]protocol.RespValue{
@@ -1373,7 +1373,7 @@ test "cmdTdigestMerge nonexistent source key" {
 
 test "cmdTdigestMerge source wrong type" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create a string instead of T-Digest
@@ -1398,7 +1398,7 @@ test "cmdTdigestMerge source wrong type" {
 
 test "cmdTdigestMerge invalid compression value" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const create = [_]protocol.RespValue{
@@ -1424,7 +1424,7 @@ test "cmdTdigestMerge invalid compression value" {
 
 test "cmdTdigestMerge three sources" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create three sources
@@ -1470,7 +1470,7 @@ test "cmdTdigestMerge three sources" {
 
 test "cmdTdigestMerge too few arguments" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const merge_args = [_]protocol.RespValue{
@@ -1490,7 +1490,7 @@ test "cmdTdigestMerge too few arguments" {
 
 test "cmdTdigestQuantile single quantile" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create and populate
@@ -1525,7 +1525,7 @@ test "cmdTdigestQuantile single quantile" {
 
 test "cmdTdigestQuantile multiple quantiles" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const create_args = [_]protocol.RespValue{
@@ -1559,7 +1559,7 @@ test "cmdTdigestQuantile multiple quantiles" {
 
 test "cmdTdigestQuantile nonexistent key" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const quantile_args = [_]protocol.RespValue{
@@ -1576,7 +1576,7 @@ test "cmdTdigestQuantile nonexistent key" {
 
 test "cmdTdigestQuantile invalid quantile" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const create_args = [_]protocol.RespValue{
@@ -1606,7 +1606,7 @@ test "cmdTdigestQuantile invalid quantile" {
 
 test "cmdTdigestCdf single value" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const create_args = [_]protocol.RespValue{
@@ -1639,7 +1639,7 @@ test "cmdTdigestCdf single value" {
 
 test "cmdTdigestCdf multiple values" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const create_args = [_]protocol.RespValue{
@@ -1673,7 +1673,7 @@ test "cmdTdigestCdf multiple values" {
 
 test "cmdTdigestMin basic" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const create_args = [_]protocol.RespValue{
@@ -1704,7 +1704,7 @@ test "cmdTdigestMin basic" {
 
 test "cmdTdigestMax basic" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const create_args = [_]protocol.RespValue{
@@ -1735,7 +1735,7 @@ test "cmdTdigestMax basic" {
 
 test "cmdTdigestMin empty sketch" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const create_args = [_]protocol.RespValue{
@@ -1757,7 +1757,7 @@ test "cmdTdigestMin empty sketch" {
 
 test "cmdTdigestMax wrong type" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const key_copy = try allocator.dupe(u8, "notdigest");

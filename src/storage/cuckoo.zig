@@ -1,5 +1,7 @@
 const std = @import("std");
 const bloom_mod = @import("./bloom.zig");
+const clock = @import("../utils/clock.zig");
+const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
 /// Error set for Cuckoo filter operations
 pub const CuckooError = error{
@@ -352,7 +354,7 @@ pub const CuckooFilterValue = struct {
     pub fn rdbSerialize(self: *const CuckooFilterValue, allocator: std.mem.Allocator) ![]u8 {
         var buf = std.ArrayList(u8).empty;
         errdefer buf.deinit(allocator);
-        const w = buf.writer(allocator);
+        const w = ListWriter.init(&buf, allocator);
 
         try w.writeInt(u64, self.capacity, .little);
         try w.writeInt(u32, self.bucketsize, .little);
@@ -469,9 +471,9 @@ pub const CuckooFilterValue = struct {
     /// Add an item to the Cuckoo filter
     /// Uses cuckoo hashing with eviction chain up to max_iterations
     /// Returns CuckooError.FilterFull if unable to find a bucket after max iterations
-    pub fn add(self: *CuckooFilterValue, item: []const u8) !void {
+    pub fn add(self: *CuckooFilterValue, io: std.Io, item: []const u8) !void {
         const fp = fingerprint(item);
-        var prng = std.Random.DefaultPrng.init(@as(u64, @intCast(std.time.milliTimestamp())));
+        var prng = std.Random.DefaultPrng.init(@as(u64, @intCast(clock.unix_ms(io))));
 
         var filter = &self.filters.items[self.filters.items.len - 1];
 
@@ -520,11 +522,11 @@ pub const CuckooFilterValue = struct {
 
     /// Add an item only if it doesn't already exist
     /// Returns true if item was added, false if it already existed
-    pub fn addnx(self: *CuckooFilterValue, item: []const u8) !bool {
+    pub fn addnx(self: *CuckooFilterValue, io: std.Io, item: []const u8) !bool {
         if (self.exists(item)) {
             return false;
         }
-        try self.add(item);
+        try self.add(io, item);
         return true;
     }
 
@@ -905,7 +907,7 @@ test "cuckoo filter add basic item" {
     var cf = try CuckooFilterValue.init(allocator, 100, 2, 20, 1);
     defer cf.deinit();
 
-    try cf.add("hello");
+    try cf.add(std.testing.io, "hello");
     try std.testing.expect(cf.exists("hello"));
 }
 
@@ -922,7 +924,7 @@ test "cuckoo filter addnx returns true for new item" {
     var cf = try CuckooFilterValue.init(allocator, 100, 2, 20, 1);
     defer cf.deinit();
 
-    const added = try cf.addnx("newitem");
+    const added = try cf.addnx(std.testing.io, "newitem");
     try std.testing.expect(added);
     try std.testing.expect(cf.exists("newitem"));
 }
@@ -932,8 +934,8 @@ test "cuckoo filter addnx returns false for existing item" {
     var cf = try CuckooFilterValue.init(allocator, 100, 2, 20, 1);
     defer cf.deinit();
 
-    _ = try cf.addnx("item");
-    const added_again = try cf.addnx("item");
+    _ = try cf.addnx(std.testing.io, "item");
+    const added_again = try cf.addnx(std.testing.io, "item");
     try std.testing.expect(!added_again);
 }
 
@@ -945,7 +947,7 @@ test "cuckoo filter no false negatives" {
     const items = [_][]const u8{ "item1", "item2", "item3", "item4", "item5" };
 
     for (items) |item| {
-        try cf.add(item);
+        try cf.add(std.testing.io, item);
     }
 
     for (items) |item| {
@@ -985,7 +987,7 @@ test "cuckoo filter delete removes item" {
     var cf = try CuckooFilterValue.init(allocator, 100, 2, 20, 1);
     defer cf.deinit();
 
-    try cf.add("testitem");
+    try cf.add(std.testing.io, "testitem");
     try std.testing.expect(cf.exists("testitem"));
 
     const deleted = cf.delete("testitem");
@@ -1008,8 +1010,8 @@ test "cuckoo filter delete only removes one instance" {
     defer cf.deinit();
 
     // Add same item twice
-    try cf.add("duplicate");
-    try cf.add("duplicate");
+    try cf.add(std.testing.io, "duplicate");
+    try cf.add(std.testing.io, "duplicate");
 
     // First delete succeeds
     const deleted1 = cf.delete("duplicate");
@@ -1029,7 +1031,7 @@ test "cuckoo filter delete multiple different items" {
     const items = [_][]const u8{ "item1", "item2", "item3" };
 
     for (items) |item| {
-        try cf.add(item);
+        try cf.add(std.testing.io, item);
     }
 
     // Delete item2
@@ -1089,7 +1091,7 @@ test "cuckoo filter count returns 1 for single add" {
     var cf = try CuckooFilterValue.init(allocator, 100, 2, 20, 1);
     defer cf.deinit();
 
-    try cf.add("item");
+    try cf.add(std.testing.io, "item");
     const count = cf.count("item");
     try std.testing.expectEqual(@as(u64, 1), count);
 }
@@ -1100,9 +1102,9 @@ test "cuckoo filter count returns correct count for multiple adds" {
     defer cf.deinit();
 
     // Add same item 3 times
-    try cf.add("duplicate");
-    try cf.add("duplicate");
-    try cf.add("duplicate");
+    try cf.add(std.testing.io, "duplicate");
+    try cf.add(std.testing.io, "duplicate");
+    try cf.add(std.testing.io, "duplicate");
 
     const count = cf.count("duplicate");
     try std.testing.expectEqual(@as(u64, 3), count);
@@ -1114,8 +1116,8 @@ test "cuckoo filter count decreases after delete" {
     defer cf.deinit();
 
     // Add same item twice
-    try cf.add("item");
-    try cf.add("item");
+    try cf.add(std.testing.io, "item");
+    try cf.add(std.testing.io, "item");
 
     const count_before = cf.count("item");
     try std.testing.expectEqual(@as(u64, 2), count_before);
@@ -1133,9 +1135,9 @@ test "cuckoo filter count different items independently" {
     var cf = try CuckooFilterValue.init(allocator, 100, 2, 20, 1);
     defer cf.deinit();
 
-    try cf.add("item1");
-    try cf.add("item2");
-    try cf.add("item2");
+    try cf.add(std.testing.io, "item1");
+    try cf.add(std.testing.io, "item2");
+    try cf.add(std.testing.io, "item2");
 
     try std.testing.expectEqual(@as(u64, 1), cf.count("item1"));
     try std.testing.expectEqual(@as(u64, 2), cf.count("item2"));
@@ -1146,9 +1148,9 @@ test "getTotalItems returns sum of all fingerprints" {
     var cf = try CuckooFilterValue.init(allocator, 100, 4, 20, 2);
     defer cf.deinit();
 
-    try cf.add("item1");
-    try cf.add("item2");
-    try cf.add("item3");
+    try cf.add(std.testing.io, "item1");
+    try cf.add(std.testing.io, "item2");
+    try cf.add(std.testing.io, "item3");
 
     const total = cf.getTotalItems();
     try std.testing.expectEqual(@as(u64, 3), total);
@@ -1170,7 +1172,7 @@ test "scanDump returns single chunk for small filter" {
     var cf = try CuckooFilterValue.init(allocator, 10, 2, 20, 2);
     defer cf.deinit();
 
-    try cf.add("test");
+    try cf.add(std.testing.io, "test");
 
     const result = try cf.scanDump(allocator, 0);
     defer if (result.data) |data| allocator.free(data);
@@ -1214,9 +1216,9 @@ test "loadChunk restores filter from serialized data" {
     var original = try CuckooFilterValue.init(allocator, 100, 4, 20, 2);
     defer original.deinit();
 
-    try original.add("item1");
-    try original.add("item2");
-    try original.add("item3");
+    try original.add(std.testing.io, "item1");
+    try original.add(std.testing.io, "item2");
+    try original.add(std.testing.io, "item3");
 
     // Dump filter
     const dump_result = try original.scanDump(allocator, 0);

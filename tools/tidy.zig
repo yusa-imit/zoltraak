@@ -48,7 +48,7 @@ pub const FunctionSpan = struct {
 pub fn isWireFormatFile(path: []const u8) bool {
     assert(path.len > 0);
     for (wire_format_markers) |marker| {
-        if (std.mem.indexOf(u8, path, marker) != null) return true;
+        if (std.mem.find(u8, path, marker) != null) return true;
     }
     return false;
 }
@@ -69,7 +69,7 @@ pub fn scanLongLines(source: []const u8, max: usize) LongLines {
     var lines = std.mem.splitScalar(u8, source, '\n');
     var line_no: u32 = 1;
     while (lines.next()) |line| : (line_no += 1) {
-        const trimmed = std.mem.trimRight(u8, line, "\r");
+        const trimmed = std.mem.trimEnd(u8, line, "\r");
         if (trimmed.len > max) {
             count += 1;
             if (first_line == 0) first_line = line_no;
@@ -82,7 +82,7 @@ pub fn countSubstring(source: []const u8, needle: []const u8) u32 {
     assert(needle.len > 0);
     var count: u32 = 0;
     var index: usize = 0;
-    while (std.mem.indexOfPos(u8, source, index, needle)) |found| {
+    while (std.mem.findPos(u8, source, index, needle)) |found| {
         count += 1;
         index = found + needle.len;
     }
@@ -93,8 +93,8 @@ pub fn countUnprovenCatchUnreachable(source: []const u8) u32 {
     var count: u32 = 0;
     var lines = std.mem.splitScalar(u8, source, '\n');
     while (lines.next()) |line| {
-        if (std.mem.indexOf(u8, line, "catch unreachable") == null) continue;
-        if (std.mem.indexOf(u8, line, "//") != null) continue;
+        if (std.mem.find(u8, line, "catch unreachable") == null) continue;
+        if (std.mem.find(u8, line, "//") != null) continue;
         count += 1;
     }
     return count;
@@ -138,7 +138,7 @@ pub fn stripLineForBraces(buf: []u8, line: []const u8) []u8 {
 
 fn findFnName(stripped: []const u8) ?[]const u8 {
     const marker = "fn ";
-    const at = std.mem.indexOf(u8, stripped, marker) orelse return null;
+    const at = std.mem.find(u8, stripped, marker) orelse return null;
     var start = at + marker.len;
     while (start < stripped.len and stripped[start] == ' ') start += 1;
     var end = start;
@@ -205,7 +205,7 @@ pub fn scanFunctionSpans(arena: Allocator, source: []const u8) ![]FunctionSpan {
 
         if (pending) |p| {
             if (!p.opened) {
-                const trimmed = std.mem.trimRight(u8, stripped, " \t\r");
+                const trimmed = std.mem.trimEnd(u8, stripped, " \t\r");
                 if (trimmed.len > 0 and (trimmed[trimmed.len - 1] == ';' or trimmed[trimmed.len - 1] == ',')) {
                     pending = null;
                 }
@@ -310,25 +310,30 @@ pub fn checkReport(report: FileReport, baseline: Baseline, out: *std.Io.Writer) 
     return ok;
 }
 
-fn collectReports(arena: Allocator, src_dir_path: []const u8) ![]FileReport {
-    var src_dir = try std.fs.cwd().openDir(src_dir_path, .{ .iterate = true });
-    defer src_dir.close();
+fn collectReports(arena: Allocator, io: std.Io, src_dir_path: []const u8) ![]FileReport {
+    var src_dir = try std.Io.Dir.cwd().openDir(io, src_dir_path, .{ .iterate = true });
+    defer src_dir.close(io);
 
     var reports: std.ArrayListUnmanaged(FileReport) = .empty;
     var walker = try src_dir.walk(arena);
     defer walker.deinit();
-    while (try walker.next()) |entry| {
+    while (try walker.next(io)) |entry| {
         if (entry.kind != .file) continue;
         if (!std.mem.endsWith(u8, entry.path, ".zig")) continue;
 
-        const source = try src_dir.readFileAlloc(arena, entry.path, 16 * 1024 * 1024);
+        const source = try src_dir.readFileAlloc(io, entry.path, arena, .limited(16 * 1024 * 1024));
         const rel_path = try arena.dupe(u8, entry.path);
         try reports.append(arena, try scanFile(arena, rel_path, source));
     }
     return reports.toOwnedSlice(arena);
 }
 
-fn writeBaseline(arena: Allocator, reports: []const FileReport, baseline_path: []const u8) !void {
+fn writeBaseline(
+    arena: Allocator,
+    io: std.Io,
+    reports: []const FileReport,
+    baseline_path: []const u8,
+) !void {
     var files: std.ArrayListUnmanaged(FileMetrics) = .empty;
     var functions: std.ArrayListUnmanaged(FunctionMetrics) = .empty;
     for (reports) |report| {
@@ -352,7 +357,7 @@ fn writeBaseline(arena: Allocator, reports: []const FileReport, baseline_path: [
     var allocating = std.Io.Writer.Allocating.init(arena);
     try std.zon.stringify.serialize(baseline, .{}, &allocating.writer);
     const bytes = try allocating.toOwnedSlice();
-    try std.fs.cwd().writeFile(.{ .sub_path = baseline_path, .data = bytes });
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = baseline_path, .data = bytes });
 }
 
 fn fatal(comptime msg: []const u8) noreturn {
@@ -360,46 +365,43 @@ fn fatal(comptime msg: []const u8) noreturn {
     std.process.exit(2);
 }
 
-pub fn main() !void {
-    var arena_state = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
+pub fn main(init: std.process.Init) !void {
+    const io = init.io;
+    const arena = init.arena.allocator();
 
-    const args = try std.process.argsAlloc(arena);
+    const args = try init.minimal.args.toSlice(arena);
     if (args.len < 4) fatal("usage: tidy <check|record> <src_dir> <baseline_path>");
     const mode = args[1];
     const src_dir_path = args[2];
     const baseline_path = args[3];
 
-    const reports = try collectReports(arena, src_dir_path);
+    const reports = try collectReports(arena, io, src_dir_path);
 
     if (std.mem.eql(u8, mode, "record")) {
-        try writeBaseline(arena, reports, baseline_path);
+        try writeBaseline(arena, io, reports, baseline_path);
         return;
     }
     if (!std.mem.eql(u8, mode, "check")) fatal("unknown mode: expected check or record");
 
-    const baseline_source = std.fs.cwd().readFileAllocOptions(
-        arena,
+    const baseline_source = std.Io.Dir.cwd().readFileAllocOptions(
+        io,
         baseline_path,
-        16 * 1024 * 1024,
-        null,
+        arena,
+        .limited(16 * 1024 * 1024),
         .of(u8),
         0,
     ) catch |err| switch (err) {
         error.FileNotFound => "",
         else => return err,
     };
+    var diagnostics: std.zon.parse.Diagnostics = undefined;
     const baseline: Baseline = if (baseline_source.len == 0) .{} else try std.zon.parse.fromSlice(
         Baseline,
-        arena,
-        baseline_source,
-        null,
-        .{},
+        .{ .gpa = arena, .arena = arena, .source = baseline_source, .diagnostics = &diagnostics },
     );
 
     var stderr_buf: [4096]u8 = undefined;
-    var stderr_writer = std.fs.File.stderr().writer(&stderr_buf);
+    var stderr_writer = std.Io.File.stderr().writerStreaming(io, &stderr_buf);
     const out = &stderr_writer.interface;
 
     var all_ok = true;
@@ -420,11 +422,11 @@ test "hasModuleHeader: present vs missing vs later in file" {
 }
 
 test "scanLongLines: flags a 101-column line, allows 100" {
-    const ok_line = "x" ** line_len_max;
-    try std.testing.expectEqual(@as(u32, 0), scanLongLines(ok_line, line_len_max).count);
+    const ok_line: [line_len_max]u8 = @splat('x');
+    try std.testing.expectEqual(@as(u32, 0), scanLongLines(&ok_line, line_len_max).count);
 
-    const bad_line = "x" ** (line_len_max + 1);
-    const result = scanLongLines(bad_line, line_len_max);
+    const bad_line: [line_len_max + 1]u8 = @splat('x');
+    const result = scanLongLines(&bad_line, line_len_max);
     try std.testing.expectEqual(@as(u32, 1), result.count);
     try std.testing.expectEqual(@as(u32, 1), result.first_line);
 }

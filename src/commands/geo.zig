@@ -288,7 +288,7 @@ pub fn cmdGeopos(allocator: std.mem.Allocator, storage: *Storage, args: []const 
     errdefer buf.deinit(allocator);
 
     const member_count = args.len - 2;
-    try std.fmt.format(buf.writer(allocator), "*{d}\r\n", .{member_count});
+    try buf.print(allocator, "*{d}\r\n", .{member_count});
 
     var i: usize = 2;
     while (i < args.len) : (i += 1) {
@@ -314,9 +314,9 @@ pub fn cmdGeopos(allocator: std.mem.Allocator, storage: *Storage, args: []const 
             const lat_str = try std.fmt.bufPrint(&lat_buf, "{d:.6}", .{coords.lat});
 
             if (protocol_version == .RESP3) {
-                try std.fmt.format(buf.writer(allocator), ",{s}\r\n,{s}\r\n", .{ lon_str, lat_str });
+                try buf.print(allocator, ",{s}\r\n,{s}\r\n", .{ lon_str, lat_str });
             } else {
-                try std.fmt.format(buf.writer(allocator), "${d}\r\n{s}\r\n${d}\r\n{s}\r\n", .{ lon_str.len, lon_str, lat_str.len, lat_str });
+                try buf.print(allocator, "${d}\r\n{s}\r\n${d}\r\n{s}\r\n", .{ lon_str.len, lon_str, lat_str.len, lat_str });
             }
         } else {
             if (protocol_version == .RESP3) {
@@ -416,7 +416,7 @@ pub fn cmdGeohash(allocator: std.mem.Allocator, storage: *Storage, args: []const
     errdefer buf.deinit(allocator);
 
     const member_count = args.len - 2;
-    try std.fmt.format(buf.writer(allocator), "*{d}\r\n", .{member_count});
+    try buf.print(allocator, "*{d}\r\n", .{member_count});
 
     var i: usize = 2;
     while (i < args.len) : (i += 1) {
@@ -434,7 +434,7 @@ pub fn cmdGeohash(allocator: std.mem.Allocator, storage: *Storage, args: []const
             const geohash: u64 = @intFromFloat(score);
             var hash_buf: [32]u8 = undefined;
             const hash_str = try encodeGeohashBase32(geohash, &hash_buf);
-            try std.fmt.format(buf.writer(allocator), "${d}\r\n{s}\r\n", .{ hash_str.len, hash_str });
+            try buf.print(allocator, "${d}\r\n{s}\r\n", .{ hash_str.len, hash_str });
         } else {
             try buf.appendSlice(allocator, "$-1\r\n");
         }
@@ -685,7 +685,7 @@ pub fn cmdGeoradius(allocator: std.mem.Allocator, storage: *Storage, args: []con
 
         var buf = std.ArrayList(u8).empty;
         defer buf.deinit(allocator);
-        try std.fmt.format(buf.writer(allocator), ":{d}\r\n", .{result_count});
+        try buf.print(allocator, ":{d}\r\n", .{result_count});
         return buf.toOwnedSlice(allocator);
     }
 
@@ -693,7 +693,7 @@ pub fn cmdGeoradius(allocator: std.mem.Allocator, storage: *Storage, args: []con
     var buf = std.ArrayList(u8).empty;
     errdefer buf.deinit(allocator);
 
-    try std.fmt.format(buf.writer(allocator), "*{d}\r\n", .{result_count});
+    try buf.print(allocator, "*{d}\r\n", .{result_count});
 
     for (results.items[0..result_count]) |result| {
         var field_count: usize = 1;
@@ -702,11 +702,11 @@ pub fn cmdGeoradius(allocator: std.mem.Allocator, storage: *Storage, args: []con
         if (with_coord) field_count += 1;
 
         if (field_count > 1) {
-            try std.fmt.format(buf.writer(allocator), "*{d}\r\n", .{field_count});
+            try buf.print(allocator, "*{d}\r\n", .{field_count});
         }
 
         // Member name
-        try std.fmt.format(buf.writer(allocator), "${d}\r\n{s}\r\n", .{ result.member.len, result.member });
+        try buf.print(allocator, "${d}\r\n{s}\r\n", .{ result.member.len, result.member });
 
         // Distance
         if (with_dist) {
@@ -721,15 +721,15 @@ pub fn cmdGeoradius(allocator: std.mem.Allocator, storage: *Storage, args: []con
             var dist_buf: [64]u8 = undefined;
             const dist_str = try std.fmt.bufPrint(&dist_buf, "{d:.4}", .{dist});
             if (protocol_version == .RESP3) {
-                try std.fmt.format(buf.writer(allocator), ",{s}\r\n", .{dist_str});
+                try buf.print(allocator, ",{s}\r\n", .{dist_str});
             } else {
-                try std.fmt.format(buf.writer(allocator), "${d}\r\n{s}\r\n", .{ dist_str.len, dist_str });
+                try buf.print(allocator, "${d}\r\n{s}\r\n", .{ dist_str.len, dist_str });
             }
         }
 
         // Geohash (always integer regardless of protocol)
         if (with_hash) {
-            try std.fmt.format(buf.writer(allocator), ":{d}\r\n", .{result.geohash});
+            try buf.print(allocator, ":{d}\r\n", .{result.geohash});
         }
 
         // Coordinates
@@ -740,9 +740,9 @@ pub fn cmdGeoradius(allocator: std.mem.Allocator, storage: *Storage, args: []con
             var lat_buf: [64]u8 = undefined;
             const lat_str_result = try std.fmt.bufPrint(&lat_buf, "{d:.6}", .{result.coords.lat});
             if (protocol_version == .RESP3) {
-                try std.fmt.format(buf.writer(allocator), ",{s}\r\n,{s}\r\n", .{ lon_str_result, lat_str_result });
+                try buf.print(allocator, ",{s}\r\n,{s}\r\n", .{ lon_str_result, lat_str_result });
             } else {
-                try std.fmt.format(buf.writer(allocator), "${d}\r\n{s}\r\n${d}\r\n{s}\r\n", .{ lon_str_result.len, lon_str_result, lat_str_result.len, lat_str_result });
+                try buf.print(allocator, "${d}\r\n{s}\r\n${d}\r\n{s}\r\n", .{ lon_str_result.len, lon_str_result, lat_str_result.len, lat_str_result });
             }
         }
     }
@@ -997,7 +997,7 @@ pub fn cmdGeoradiusbymember(allocator: std.mem.Allocator, storage: *Storage, arg
 
         var buf = std.ArrayList(u8).empty;
         defer buf.deinit(allocator);
-        try std.fmt.format(buf.writer(allocator), ":{d}\r\n", .{result_count});
+        try buf.print(allocator, ":{d}\r\n", .{result_count});
         return buf.toOwnedSlice(allocator);
     }
 
@@ -1005,7 +1005,7 @@ pub fn cmdGeoradiusbymember(allocator: std.mem.Allocator, storage: *Storage, arg
     var buf = std.ArrayList(u8).empty;
     errdefer buf.deinit(allocator);
 
-    try std.fmt.format(buf.writer(allocator), "*{d}\r\n", .{result_count});
+    try buf.print(allocator, "*{d}\r\n", .{result_count});
 
     for (results.items[0..result_count]) |result| {
         var field_count: usize = 1;
@@ -1014,11 +1014,11 @@ pub fn cmdGeoradiusbymember(allocator: std.mem.Allocator, storage: *Storage, arg
         if (with_coord) field_count += 1;
 
         if (field_count > 1) {
-            try std.fmt.format(buf.writer(allocator), "*{d}\r\n", .{field_count});
+            try buf.print(allocator, "*{d}\r\n", .{field_count});
         }
 
         // Member name
-        try std.fmt.format(buf.writer(allocator), "${d}\r\n{s}\r\n", .{ result.member.len, result.member });
+        try buf.print(allocator, "${d}\r\n{s}\r\n", .{ result.member.len, result.member });
 
         // Distance
         if (with_dist) {
@@ -1033,15 +1033,15 @@ pub fn cmdGeoradiusbymember(allocator: std.mem.Allocator, storage: *Storage, arg
             var dist_buf: [64]u8 = undefined;
             const dist_str = try std.fmt.bufPrint(&dist_buf, "{d:.4}", .{dist});
             if (protocol_version == .RESP3) {
-                try std.fmt.format(buf.writer(allocator), ",{s}\r\n", .{dist_str});
+                try buf.print(allocator, ",{s}\r\n", .{dist_str});
             } else {
-                try std.fmt.format(buf.writer(allocator), "${d}\r\n{s}\r\n", .{ dist_str.len, dist_str });
+                try buf.print(allocator, "${d}\r\n{s}\r\n", .{ dist_str.len, dist_str });
             }
         }
 
         // Geohash (always integer regardless of protocol)
         if (with_hash) {
-            try std.fmt.format(buf.writer(allocator), ":{d}\r\n", .{result.geohash});
+            try buf.print(allocator, ":{d}\r\n", .{result.geohash});
         }
 
         // Coordinates
@@ -1052,9 +1052,9 @@ pub fn cmdGeoradiusbymember(allocator: std.mem.Allocator, storage: *Storage, arg
             var lat_buf: [64]u8 = undefined;
             const lat_str_result = try std.fmt.bufPrint(&lat_buf, "{d:.6}", .{result.coords.lat});
             if (protocol_version == .RESP3) {
-                try std.fmt.format(buf.writer(allocator), ",{s}\r\n,{s}\r\n", .{ lon_str_result, lat_str_result });
+                try buf.print(allocator, ",{s}\r\n,{s}\r\n", .{ lon_str_result, lat_str_result });
             } else {
-                try std.fmt.format(buf.writer(allocator), "${d}\r\n{s}\r\n${d}\r\n{s}\r\n", .{ lon_str_result.len, lon_str_result, lat_str_result.len, lat_str_result });
+                try buf.print(allocator, "${d}\r\n{s}\r\n${d}\r\n{s}\r\n", .{ lon_str_result.len, lon_str_result, lat_str_result.len, lat_str_result });
             }
         }
     }
@@ -1349,7 +1349,7 @@ pub fn cmdGeosearch(allocator: std.mem.Allocator, storage: *Storage, args: []con
     var buf = std.ArrayList(u8).empty;
     errdefer buf.deinit(allocator);
 
-    try std.fmt.format(buf.writer(allocator), "*{d}\r\n", .{result_count});
+    try buf.print(allocator, "*{d}\r\n", .{result_count});
 
     for (results.items[0..result_count]) |result| {
         var field_count: usize = 1;
@@ -1358,10 +1358,10 @@ pub fn cmdGeosearch(allocator: std.mem.Allocator, storage: *Storage, args: []con
         if (with_coord) field_count += 1;
 
         if (field_count > 1) {
-            try std.fmt.format(buf.writer(allocator), "*{d}\r\n", .{field_count});
+            try buf.print(allocator, "*{d}\r\n", .{field_count});
         }
 
-        try std.fmt.format(buf.writer(allocator), "${d}\r\n{s}\r\n", .{ result.member.len, result.member });
+        try buf.print(allocator, "${d}\r\n{s}\r\n", .{ result.member.len, result.member });
 
         if (with_dist) {
             var dist = result.distance;
@@ -1375,14 +1375,14 @@ pub fn cmdGeosearch(allocator: std.mem.Allocator, storage: *Storage, args: []con
             var dist_buf: [64]u8 = undefined;
             const dist_str = try std.fmt.bufPrint(&dist_buf, "{d:.4}", .{dist});
             if (protocol_version == .RESP3) {
-                try std.fmt.format(buf.writer(allocator), ",{s}\r\n", .{dist_str});
+                try buf.print(allocator, ",{s}\r\n", .{dist_str});
             } else {
-                try std.fmt.format(buf.writer(allocator), "${d}\r\n{s}\r\n", .{ dist_str.len, dist_str });
+                try buf.print(allocator, "${d}\r\n{s}\r\n", .{ dist_str.len, dist_str });
             }
         }
 
         if (with_hash) {
-            try std.fmt.format(buf.writer(allocator), ":{d}\r\n", .{result.geohash});
+            try buf.print(allocator, ":{d}\r\n", .{result.geohash});
         }
 
         if (with_coord) {
@@ -1392,9 +1392,9 @@ pub fn cmdGeosearch(allocator: std.mem.Allocator, storage: *Storage, args: []con
             var lat_buf: [64]u8 = undefined;
             const lat_str_result = try std.fmt.bufPrint(&lat_buf, "{d:.6}", .{result.coords.lat});
             if (protocol_version == .RESP3) {
-                try std.fmt.format(buf.writer(allocator), ",{s}\r\n,{s}\r\n", .{ lon_str_result, lat_str_result });
+                try buf.print(allocator, ",{s}\r\n,{s}\r\n", .{ lon_str_result, lat_str_result });
             } else {
-                try std.fmt.format(buf.writer(allocator), "${d}\r\n{s}\r\n${d}\r\n{s}\r\n", .{ lon_str_result.len, lon_str_result, lat_str_result.len, lat_str_result });
+                try buf.print(allocator, "${d}\r\n{s}\r\n${d}\r\n{s}\r\n", .{ lon_str_result.len, lon_str_result, lat_str_result.len, lat_str_result });
             }
         }
     }
@@ -1746,7 +1746,7 @@ pub fn cmdGeosearchstore(allocator: std.mem.Allocator, storage: *Storage, args: 
 
     var buf = std.ArrayList(u8).empty;
     defer buf.deinit(allocator);
-    try std.fmt.format(buf.writer(allocator), ":{d}\r\n", .{result_count});
+    try buf.print(allocator, ":{d}\r\n", .{result_count});
     return buf.toOwnedSlice(allocator);
 }
 
@@ -1794,7 +1794,7 @@ test "geohash base32 encoding" {
 test "GEORADIUSBYMEMBER command" {
     const testing = std.testing;
 
-    var storage = Storage.init(testing.allocator);
+    var storage = Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Add San Francisco and Los Angeles
@@ -1821,14 +1821,14 @@ test "GEORADIUSBYMEMBER command" {
     defer testing.allocator.free(result);
 
     // Should return both cities (SF is 0km, LA is ~559km)
-    try testing.expect(std.mem.indexOf(u8, result, "San Francisco") != null);
-    try testing.expect(std.mem.indexOf(u8, result, "Los Angeles") != null);
+    try testing.expect(std.mem.find(u8, result, "San Francisco") != null);
+    try testing.expect(std.mem.find(u8, result, "Los Angeles") != null);
 }
 
 test "GEORADIUSBYMEMBER_RO command" {
     const testing = std.testing;
 
-    var storage = Storage.init(testing.allocator);
+    var storage = Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Add San Francisco
@@ -1851,13 +1851,13 @@ test "GEORADIUSBYMEMBER_RO command" {
     defer testing.allocator.free(result);
 
     // Should return San Francisco
-    try testing.expect(std.mem.indexOf(u8, result, "San Francisco") != null);
+    try testing.expect(std.mem.find(u8, result, "San Francisco") != null);
 }
 
 test "GEORADIUS_RO command" {
     const testing = std.testing;
 
-    var storage = Storage.init(testing.allocator);
+    var storage = Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Add San Francisco
@@ -1881,12 +1881,12 @@ test "GEORADIUS_RO command" {
     defer testing.allocator.free(result);
 
     // Should return San Francisco
-    try testing.expect(std.mem.indexOf(u8, result, "San Francisco") != null);
+    try testing.expect(std.mem.find(u8, result, "San Francisco") != null);
 }
 
 test "GEOADD basic - single member" {
     const testing = std.testing;
-    var storage = Storage.init(testing.allocator);
+    var storage = Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1903,7 +1903,7 @@ test "GEOADD basic - single member" {
 
 test "GEOADD basic - multiple members" {
     const testing = std.testing;
-    var storage = Storage.init(testing.allocator);
+    var storage = Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1923,7 +1923,7 @@ test "GEOADD basic - multiple members" {
 
 test "GEOADD with NX flag - skip existing" {
     const testing = std.testing;
-    var storage = Storage.init(testing.allocator);
+    var storage = Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Add initial member
@@ -1954,7 +1954,7 @@ test "GEOADD with NX flag - skip existing" {
 
 test "GEOADD with XX flag - only update existing" {
     const testing = std.testing;
-    var storage = Storage.init(testing.allocator);
+    var storage = Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Try to add new member with XX - should skip (returns 0)
@@ -1973,7 +1973,7 @@ test "GEOADD with XX flag - only update existing" {
 
 test "GEOADD with CH flag - return changed count" {
     const testing = std.testing;
-    var storage = Storage.init(testing.allocator);
+    var storage = Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Add initial member
@@ -2004,7 +2004,7 @@ test "GEOADD with CH flag - return changed count" {
 
 test "GEOADD wrong arg count" {
     const testing = std.testing;
-    var storage = Storage.init(testing.allocator);
+    var storage = Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Missing member - should return error
@@ -2021,7 +2021,7 @@ test "GEOADD wrong arg count" {
 
 test "GEODIST - accepts uppercase unit KM" {
     const testing = std.testing;
-    var storage = Storage.init(testing.allocator);
+    var storage = Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Add two members
@@ -2054,7 +2054,7 @@ test "GEODIST - accepts uppercase unit KM" {
 
 test "GEODIST - accepts mixed case unit Km" {
     const testing = std.testing;
-    var storage = Storage.init(testing.allocator);
+    var storage = Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const add_args = [_]RespValue{
@@ -2084,7 +2084,7 @@ test "GEODIST - accepts mixed case unit Km" {
 
 test "GEORADIUS - accepts uppercase unit KM" {
     const testing = std.testing;
-    var storage = Storage.init(testing.allocator);
+    var storage = Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const add_args = [_]RespValue{
@@ -2112,7 +2112,7 @@ test "GEORADIUS - accepts uppercase unit KM" {
 
 test "GEOSEARCH - accepts uppercase unit KM" {
     const testing = std.testing;
-    var storage = Storage.init(testing.allocator);
+    var storage = Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const add_args = [_]RespValue{
@@ -2142,7 +2142,7 @@ test "GEOSEARCH - accepts uppercase unit KM" {
 
 test "GEORADIUS STORE - stores results in destination sorted set" {
     const testing = std.testing;
-    var storage = Storage.init(testing.allocator);
+    var storage = Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Add two cities
@@ -2176,7 +2176,7 @@ test "GEORADIUS STORE - stores results in destination sorted set" {
 
 test "GEORADIUS STOREDIST - stores distance as score in destination" {
     const testing = std.testing;
-    var storage = Storage.init(testing.allocator);
+    var storage = Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const palermo_hash = try encodeGeohash(38.115556, 13.361389);
@@ -2207,7 +2207,7 @@ test "GEORADIUS STOREDIST - stores distance as score in destination" {
 
 test "GEORADIUS_RO rejects STORE option with syntax error" {
     const testing = std.testing;
-    var storage = Storage.init(testing.allocator);
+    var storage = Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const hash = try encodeGeohash(38.115556, 13.361389);
@@ -2231,7 +2231,7 @@ test "GEORADIUS_RO rejects STORE option with syntax error" {
 
 test "GEORADIUS COUNT ANY - returns up to count results without full sort" {
     const testing = std.testing;
-    var storage = Storage.init(testing.allocator);
+    var storage = Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const palermo_hash = try encodeGeohash(38.115556, 13.361389);
@@ -2258,7 +2258,7 @@ test "GEORADIUS COUNT ANY - returns up to count results without full sort" {
 
 test "GEORADIUSBYMEMBER STORE - stores results in destination sorted set" {
     const testing = std.testing;
-    var storage = Storage.init(testing.allocator);
+    var storage = Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const sf_hash = try encodeGeohash(37.7749, -122.4194);
@@ -2287,7 +2287,7 @@ test "GEORADIUSBYMEMBER STORE - stores results in destination sorted set" {
 
 test "GEORADIUSBYMEMBER_RO rejects STORE option with syntax error" {
     const testing = std.testing;
-    var storage = Storage.init(testing.allocator);
+    var storage = Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const hash = try encodeGeohash(37.7749, -122.4194);

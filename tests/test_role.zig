@@ -15,10 +15,10 @@ const ReplicationState = repl_mod.ReplicationState;
 test "ROLE - standalone server returns master role with no replicas" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     // Parse ROLE command
@@ -57,10 +57,10 @@ test "ROLE - standalone server returns master role with no replicas" {
 test "ROLE - master with replicas shows replica list" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     // Add some replicas to the replica list
@@ -129,10 +129,10 @@ test "ROLE - master with replicas shows replica list" {
 test "ROLE - replica not connected returns connect state" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     // Convert to replica (not connected, primary_stream = null)
@@ -181,10 +181,10 @@ test "ROLE - replica not connected returns connect state" {
 test "ROLE - replica connecting returns connecting state" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     // Convert to replica (stream exists but link is down)
@@ -233,10 +233,10 @@ test "ROLE - replica connecting returns connecting state" {
 test "ROLE - replica fully connected returns connected state" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     // Convert to replica (stream exists and link is up)
@@ -285,10 +285,10 @@ test "ROLE - replica fully connected returns connected state" {
 test "ROLE - with arguments returns error" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     // Parse ROLE command with extra argument
@@ -325,10 +325,10 @@ test "ROLE - with arguments returns error" {
 test "ROLE - primary master role with multiple replicas complete structure" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     // Add three replicas
@@ -415,10 +415,10 @@ test "ROLE - primary master role with multiple replicas complete structure" {
 test "ROLE - standalone with offset progression" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     // Simulate offset progression on master
@@ -460,10 +460,10 @@ test "ROLE - standalone with offset progression" {
 test "ROLE - replica without primary_host uses fallback" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     // Convert to replica but don't set primary_host

@@ -12,7 +12,7 @@ const RespProtocol = zoltraak.client.RespProtocol;
 
 test "iter346 - XREAD BLOCK timeout returns null array not null bulk string" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create a stream entry directly via storage layer
@@ -37,7 +37,7 @@ test "iter346 - XREAD BLOCK timeout returns null array not null bulk string" {
 
 test "iter346 - XREAD BLOCK timeout on non-existent stream returns null array" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // XREAD BLOCK 100 STREAMS nonexistent $ — stream doesn't exist, timeout
@@ -57,7 +57,7 @@ test "iter346 - XREAD BLOCK timeout on non-existent stream returns null array" {
 
 test "iter346 - XREADGROUP BLOCK timeout returns null array not null bulk string" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create stream entry and consumer group, position group at last entry ($)
@@ -86,7 +86,7 @@ test "iter346 - XREADGROUP BLOCK timeout returns null array not null bulk string
 
 test "iter346 - XREAD without BLOCK returns null array when no data matches" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     _ = try storage.xadd("mystream", "1000-0", &[_][]const u8{ "field", "value" }, null, .{});
@@ -107,7 +107,7 @@ test "iter346 - XREAD without BLOCK returns null array when no data matches" {
 
 test "iter346 - XREAD with data returns valid array not null" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     _ = try storage.xadd("mystream", "1000-0", &[_][]const u8{ "field", "value" }, null, .{});

@@ -15,11 +15,11 @@ const utility_cmds = zoltraak.utility_commands;
 
 test "iter409 - RESET deauthenticates a previously authenticated client" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     var tx_state = TxState.init(allocator);
     defer tx_state.deinit();
@@ -38,11 +38,11 @@ test "iter409 - RESET deauthenticates a previously authenticated client" {
 
 test "iter409 - RESET restores CLIENT REPLY to ON from OFF" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     var tx_state = TxState.init(allocator);
     defer tx_state.deinit();
@@ -60,11 +60,11 @@ test "iter409 - RESET restores CLIENT REPLY to ON from OFF" {
 
 test "iter409 - RESET restores CLIENT REPLY to ON from SKIP" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     var tx_state = TxState.init(allocator);
     defer tx_state.deinit();
@@ -81,11 +81,11 @@ test "iter409 - RESET restores CLIENT REPLY to ON from SKIP" {
 
 test "iter409 - RESET turns off MONITOR mode" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     var tx_state = TxState.init(allocator);
     defer tx_state.deinit();
@@ -103,11 +103,11 @@ test "iter409 - RESET turns off MONITOR mode" {
 
 test "iter409 - RESET on a never-authenticated, default-state client is a no-op for these fields" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     var tx_state = TxState.init(allocator);
     defer tx_state.deinit();

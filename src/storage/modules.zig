@@ -1,6 +1,7 @@
 const std = @import("std");
 const RespValue = @import("../protocol/parser.zig").RespValue;
 const Storage = @import("memory.zig").Storage;
+const clock = @import("../utils/clock.zig");
 
 /// Module initialization context passed to RedisModule_OnLoad
 pub const ModuleCtx = struct {
@@ -245,15 +246,15 @@ pub const ModuleCmdFunc = *const fn (allocator: std.mem.Allocator, storage: *Sto
 
 /// Function signature for RDB save callback
 /// Redis module ABI: void (*rdb_save)(RedisModuleIO *io, void *value)
-pub const RdbSaveFn = *const fn (data: *anyopaque, writer: std.io.AnyWriter) anyerror!void;
+pub const RdbSaveFn = *const fn (data: *anyopaque, writer: *std.Io.Writer) anyerror!void;
 
 /// Function signature for RDB load callback
 /// Redis module ABI: void *(*rdb_load)(RedisModuleIO *io, int encver)
-pub const RdbLoadFn = *const fn (allocator: std.mem.Allocator, reader: std.io.AnyReader, encver: u32) anyerror!*anyopaque;
+pub const RdbLoadFn = *const fn (allocator: std.mem.Allocator, reader: *std.Io.Reader, encver: u32) anyerror!*anyopaque;
 
 /// Function signature for AOF rewrite callback
 /// Redis module ABI: void (*aof_rewrite)(RedisModuleIO *io, RedisModuleString *key, void *value)
-pub const AofRewriteFn = *const fn (key: []const u8, data: *anyopaque, writer: std.io.AnyWriter) anyerror!void;
+pub const AofRewriteFn = *const fn (key: []const u8, data: *anyopaque, writer: *std.Io.Writer) anyerror!void;
 
 /// Function signature for memory usage callback
 /// Redis module ABI: size_t (*mem_usage)(const void *value)
@@ -304,21 +305,23 @@ pub const ModuleMemoryStats = struct {
     total_allocated: usize,
     allocation_count: usize,
     peak_memory: usize,
-    mutex: std.Thread.Mutex,
+    mutex: std.Io.Mutex,
+    io: std.Io,
 
-    pub fn init() ModuleMemoryStats {
+    pub fn init(io: std.Io) ModuleMemoryStats {
         return .{
+            .io = io,
             .total_allocated = 0,
             .allocation_count = 0,
             .peak_memory = 0,
-            .mutex = .{},
+            .mutex = .init,
         };
     }
 
     /// Record an allocation
     pub fn recordAlloc(self: *ModuleMemoryStats, size: usize) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         self.total_allocated += size;
         self.allocation_count += 1;
@@ -330,8 +333,8 @@ pub const ModuleMemoryStats = struct {
 
     /// Record a deallocation
     pub fn recordFree(self: *ModuleMemoryStats, size: usize) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.total_allocated >= size) {
             self.total_allocated -= size;
@@ -352,8 +355,8 @@ pub const ModuleMemoryStats = struct {
     } {
         // We need a non-const self for mutex, but logically this is a read
         const mutable_self = @constCast(self);
-        mutable_self.mutex.lock();
-        defer mutable_self.mutex.unlock();
+        mutable_self.mutex.lockUncancelable(mutable_self.io);
+        defer mutable_self.mutex.unlock(mutable_self.io);
 
         return .{
             .total = self.total_allocated,
@@ -513,6 +516,7 @@ pub const ModuleError = error{
 /// Storage for dynamically loaded modules
 pub const ModuleStore = struct {
     allocator: std.mem.Allocator,
+    io: std.Io,
     modules: std.StringHashMap(ModuleInfo),
     commands: std.StringHashMap(ModuleCommand),
     data_types: std.StringHashMap(ModuleDataType),
@@ -532,16 +536,17 @@ pub const ModuleStore = struct {
     ///   - allocator: Memory allocator for module storage
     ///
     /// Returns a new ModuleStore instance
-    pub fn init(allocator: std.mem.Allocator) !ModuleStore {
+    pub fn init(allocator: std.mem.Allocator, io: std.Io) !ModuleStore {
         return ModuleStore{
             .allocator = allocator,
+            .io = io,
             .modules = std.StringHashMap(ModuleInfo).init(allocator),
             .commands = std.StringHashMap(ModuleCommand).init(allocator),
             .data_types = std.StringHashMap(ModuleDataType).init(allocator),
-            .blocking = ModuleBlockingStore.init(allocator),
+            .blocking = ModuleBlockingStore.init(allocator, io),
             .hooks = std.ArrayList(ModuleHook).empty,
-            .timers = ModuleTimerStore.init(allocator),
-            .global_lock = GlobalLock.init(),
+            .timers = ModuleTimerStore.init(allocator, io),
+            .global_lock = GlobalLock.init(io),
             .storage = null,
         };
     }
@@ -656,7 +661,7 @@ pub const ModuleStore = struct {
         defer self.allocator.free(c_args);
 
         for (args, 0..) |arg, i| {
-            const c_str = try self.allocator.dupeZ(u8, arg);
+            const c_str = try self.allocator.dupeSentinel(u8, arg, 0);
             defer self.allocator.free(c_str);
             c_args[i] = c_str.ptr;
         }
@@ -693,7 +698,7 @@ pub const ModuleStore = struct {
             .path = owned_path,
             .args = owned_args,
             .lib = lib,
-            .memory = ModuleMemoryStats.init(),
+            .memory = ModuleMemoryStats.init(self.io),
         };
 
         try self.modules.put(owned_name, module_info);
@@ -704,15 +709,15 @@ pub const ModuleStore = struct {
     fn extractModuleName(path: []const u8) []const u8 {
         // Find last path separator
         var start: usize = 0;
-        if (std.mem.lastIndexOfScalar(u8, path, '/')) |idx| {
+        if (std.mem.findScalarLast(u8, path, '/')) |idx| {
             start = idx + 1;
-        } else if (std.mem.lastIndexOfScalar(u8, path, '\\')) |idx| {
+        } else if (std.mem.findScalarLast(u8, path, '\\')) |idx| {
             start = idx + 1;
         }
 
         // Find extension
         var end: usize = path.len;
-        if (std.mem.lastIndexOfScalar(u8, path[start..], '.')) |idx| {
+        if (std.mem.findScalarLast(u8, path[start..], '.')) |idx| {
             end = start + idx;
         }
 
@@ -1281,15 +1286,17 @@ pub const TimerInfo = struct {
 /// Storage for module timers
 pub const ModuleTimerStore = struct {
     allocator: std.mem.Allocator,
+    io: std.Io,
     /// Map of timer_id -> TimerInfo
     timers: std.AutoHashMap(u64, TimerInfo),
     /// Next timer ID for registration
     next_timer_id: u64,
 
     /// Initialize a new ModuleTimerStore
-    pub fn init(allocator: std.mem.Allocator) ModuleTimerStore {
+    pub fn init(allocator: std.mem.Allocator, io: std.Io) ModuleTimerStore {
         return .{
             .allocator = allocator,
+            .io = io,
             .timers = std.AutoHashMap(u64, TimerInfo).init(allocator),
             .next_timer_id = 1,
         };
@@ -1328,7 +1335,7 @@ pub const ModuleTimerStore = struct {
         const timer_id = self.next_timer_id;
         self.next_timer_id += 1;
 
-        const now_ms = std.time.milliTimestamp();
+        const now_ms = clock.unix_ms(self.io);
         const owned_name = try self.allocator.dupe(u8, module_name);
         errdefer self.allocator.free(owned_name);
 
@@ -1371,7 +1378,7 @@ pub const ModuleTimerStore = struct {
     /// Returns:
     ///   - Number of timers that fired
     pub fn processTimers(self: *ModuleTimerStore) usize {
-        const now_ms = std.time.milliTimestamp();
+        const now_ms = clock.unix_ms(self.io);
         var fired_count: usize = 0;
         var to_remove = std.ArrayList(u64).empty;
         defer to_remove.deinit(self.allocator);
@@ -1492,15 +1499,17 @@ pub const ModuleBlockedClient = struct {
 /// with a Mutex and use atomic operations for next_client_id.
 pub const ModuleBlockingStore = struct {
     allocator: std.mem.Allocator,
+    io: std.Io,
     /// Map of client_id -> ModuleBlockedClient
     blocked_clients: std.AutoHashMap(u64, ModuleBlockedClient),
     /// Next client ID for blocking operations
     next_client_id: u64,
 
     /// Initialize a new ModuleBlockingStore
-    pub fn init(allocator: std.mem.Allocator) ModuleBlockingStore {
+    pub fn init(allocator: std.mem.Allocator, io: std.Io) ModuleBlockingStore {
         return ModuleBlockingStore{
             .allocator = allocator,
+            .io = io,
             .blocked_clients = std.AutoHashMap(u64, ModuleBlockedClient).init(allocator),
             .next_client_id = 1,
         };
@@ -1552,7 +1561,7 @@ pub const ModuleBlockingStore = struct {
         const owned_module_name = try self.allocator.dupe(u8, module_name);
         errdefer self.allocator.free(owned_module_name);
 
-        const now = std.time.milliTimestamp();
+        const now = clock.unix_ms(self.io);
 
         const blocked_client = ModuleBlockedClient{
             .client_id = client_id,
@@ -1607,7 +1616,7 @@ pub const ModuleBlockingStore = struct {
     /// Returns:
     ///   - Count of clients timed out
     pub fn processTimeouts(self: *ModuleBlockingStore) !usize {
-        const now = std.time.milliTimestamp();
+        const now = clock.unix_ms(self.io);
         var timed_out_count: usize = 0;
 
         // Collect client IDs to timeout (can't modify HashMap while iterating)
@@ -1681,7 +1690,7 @@ const testing = std.testing;
 
 test "ModuleStore: init and deinit lifecycle" {
     const allocator = testing.allocator;
-    var store = ModuleStore.init(allocator);
+    var store = ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Verify empty state
@@ -1692,7 +1701,7 @@ test "ModuleStore: init and deinit lifecycle" {
 
 test "ModuleStore: loadModule with invalid path" {
     const allocator = testing.allocator;
-    var store = ModuleStore.init(allocator);
+    var store = ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Empty path should return InvalidPath
@@ -1702,7 +1711,7 @@ test "ModuleStore: loadModule with invalid path" {
 
 test "ModuleStore: loadModule with nonexistent file" {
     const allocator = testing.allocator;
-    var store = ModuleStore.init(allocator);
+    var store = ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Nonexistent file should return LibraryOpenFailed
@@ -1712,7 +1721,7 @@ test "ModuleStore: loadModule with nonexistent file" {
 
 test "ModuleStore: unloadModule with nonexistent module" {
     const allocator = testing.allocator;
-    var store = ModuleStore.init(allocator);
+    var store = ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Unloading nonexistent module should return NotFound
@@ -1739,7 +1748,7 @@ test "ModuleStore: extractModuleName from various paths" {
 
 test "ModuleStore: listModules returns empty slice" {
     const allocator = testing.allocator;
-    var store = ModuleStore.init(allocator);
+    var store = ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     const list = try store.listModules();
@@ -1760,7 +1769,7 @@ test "ModuleStore: ModuleInfo structure with fields" {
         .path = path,
         .args = args,
         .lib = null, // No dynamic library in this test
-        .memory = ModuleMemoryStats.init(),
+        .memory = ModuleMemoryStats.init(std.testing.io),
     };
     defer info.deinit(allocator);
 
@@ -1773,7 +1782,7 @@ test "ModuleStore: ModuleInfo structure with fields" {
 
 test "ModuleStore: uses StringHashMap for modules" {
     const allocator = testing.allocator;
-    var store = ModuleStore.init(allocator);
+    var store = ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Verify modules field exists and is a struct (StringHashMap is a struct)
@@ -1790,7 +1799,7 @@ fn mockCommandHandler(allocator: std.mem.Allocator, storage: *Storage, args: []c
 
 test "ModuleStore: registerCommand with valid command" {
     const allocator = testing.allocator;
-    var store = ModuleStore.init(allocator);
+    var store = ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Register a command
@@ -1811,7 +1820,7 @@ test "ModuleStore: registerCommand with valid command" {
 
 test "ModuleStore: registerCommand with empty name" {
     const allocator = testing.allocator;
-    var store = ModuleStore.init(allocator);
+    var store = ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Empty command name should fail
@@ -1821,7 +1830,7 @@ test "ModuleStore: registerCommand with empty name" {
 
 test "ModuleStore: registerCommand with duplicate command" {
     const allocator = testing.allocator;
-    var store = ModuleStore.init(allocator);
+    var store = ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Register command
@@ -1834,7 +1843,7 @@ test "ModuleStore: registerCommand with duplicate command" {
 
 test "ModuleStore: getCommand returns null for nonexistent command" {
     const allocator = testing.allocator;
-    var store = ModuleStore.init(allocator);
+    var store = ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Lookup nonexistent command
@@ -1844,7 +1853,7 @@ test "ModuleStore: getCommand returns null for nonexistent command" {
 
 test "ModuleStore: removeModuleCommands removes all module commands" {
     const allocator = testing.allocator;
-    var store = ModuleStore.init(allocator);
+    var store = ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Register multiple commands from same module
@@ -1865,7 +1874,7 @@ test "ModuleStore: removeModuleCommands removes all module commands" {
 
 test "ModuleStore: ModuleCtx createCommand method" {
     const allocator = testing.allocator;
-    var store = ModuleStore.init(allocator);
+    var store = ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Create context
@@ -1892,7 +1901,7 @@ test "ModuleStore: ModuleCtx createCommand method" {
 
 test "ModuleBlockingStore: init and deinit" {
     const allocator = testing.allocator;
-    var blocking = ModuleBlockingStore.init(allocator);
+    var blocking = ModuleBlockingStore.init(allocator, std.testing.io);
     defer blocking.deinit();
 
     try testing.expectEqual(@as(usize, 0), blocking.blockedCount());
@@ -1900,7 +1909,7 @@ test "ModuleBlockingStore: init and deinit" {
 
 test "ModuleBlockingStore: block and unblock client" {
     const allocator = testing.allocator;
-    var blocking = ModuleBlockingStore.init(allocator);
+    var blocking = ModuleBlockingStore.init(allocator, std.testing.io);
     defer blocking.deinit();
 
     // Block a client
@@ -1929,7 +1938,7 @@ test "ModuleBlockingStore: block and unblock client" {
 
 test "ModuleBlockingStore: multiple clients" {
     const allocator = testing.allocator;
-    var blocking = ModuleBlockingStore.init(allocator);
+    var blocking = ModuleBlockingStore.init(allocator, std.testing.io);
     defer blocking.deinit();
 
     // Block 3 clients
@@ -1958,7 +1967,7 @@ fn testTimeoutCallback(allocator: std.mem.Allocator, privdata: ?*anyopaque) !voi
 
 test "ModuleBlockingStore: timeout callback" {
     const allocator = testing.allocator;
-    var blocking = ModuleBlockingStore.init(allocator);
+    var blocking = ModuleBlockingStore.init(allocator, std.testing.io);
     defer blocking.deinit();
 
     var timeout_counter: usize = 0;
@@ -1977,7 +1986,7 @@ test "ModuleBlockingStore: timeout callback" {
     try testing.expectEqual(@as(usize, 1), blocking.blockedCount());
 
     // Wait for timeout
-    std.time.sleep(5 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(5), .awake);
 
     // Process timeouts
     const timed_out = try blocking.processTimeouts();
@@ -1988,7 +1997,7 @@ test "ModuleBlockingStore: timeout callback" {
 
 test "ModuleBlockingStore: infinite timeout not triggered" {
     const allocator = testing.allocator;
-    var blocking = ModuleBlockingStore.init(allocator);
+    var blocking = ModuleBlockingStore.init(allocator, std.testing.io);
     defer blocking.deinit();
 
     var timeout_counter: usize = 0;
@@ -2005,7 +2014,7 @@ test "ModuleBlockingStore: infinite timeout not triggered" {
     );
 
     // Wait a bit
-    std.time.sleep(10 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(10), .awake);
 
     // Process timeouts - should not timeout
     const timed_out = try blocking.processTimeouts();
@@ -2025,7 +2034,7 @@ fn testDisconnectCallback(allocator: std.mem.Allocator, privdata: ?*anyopaque) v
 
 test "ModuleBlockingStore: disconnect callback" {
     const allocator = testing.allocator;
-    var blocking = ModuleBlockingStore.init(allocator);
+    var blocking = ModuleBlockingStore.init(allocator, std.testing.io);
     defer blocking.deinit();
 
     var disconnect_counter: usize = 0;
@@ -2060,7 +2069,7 @@ fn testReplyCallback(allocator: std.mem.Allocator, storage: *Storage, privdata: 
 
 test "ModuleBlockingStore: reply callback" {
     const allocator = testing.allocator;
-    var blocking = ModuleBlockingStore.init(allocator);
+    var blocking = ModuleBlockingStore.init(allocator, std.testing.io);
     defer blocking.deinit();
 
     const reply_msg = "+CUSTOM_REPLY\r\n";
@@ -2094,7 +2103,7 @@ fn testFreePrivdata(allocator: std.mem.Allocator, data: *anyopaque) void {
 
 test "ModuleBlockingStore: privdata cleanup on unblock" {
     const allocator = testing.allocator;
-    var blocking = ModuleBlockingStore.init(allocator);
+    var blocking = ModuleBlockingStore.init(allocator, std.testing.io);
     defer blocking.deinit();
 
     // Allocate privdata on heap
@@ -2120,7 +2129,7 @@ test "ModuleBlockingStore: privdata cleanup on unblock" {
 
 test "ModuleBlockingStore: multiple timeouts" {
     const allocator = testing.allocator;
-    var blocking = ModuleBlockingStore.init(allocator);
+    var blocking = ModuleBlockingStore.init(allocator, std.testing.io);
     defer blocking.deinit();
 
     var timeout_counter: usize = 0;
@@ -2133,7 +2142,7 @@ test "ModuleBlockingStore: multiple timeouts" {
     try testing.expectEqual(@as(usize, 3), blocking.blockedCount());
 
     // Wait for all to timeout
-    std.time.sleep(10 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(10), .awake);
 
     const timed_out = try blocking.processTimeouts();
     try testing.expectEqual(@as(usize, 3), timed_out);
@@ -2144,13 +2153,15 @@ test "ModuleBlockingStore: multiple timeouts" {
 /// Global lock (GIL) for Redis main thread access
 /// Only one thread can hold the lock at a time, ensuring single-threaded semantics
 pub const GlobalLock = struct {
-    mutex: std.Thread.Mutex,
+    mutex: std.Io.Mutex,
     owner_thread: ?std.Thread.Id,
     waiter_count: usize,
+    io: std.Io,
 
-    pub fn init() GlobalLock {
+    pub fn init(io: std.Io) GlobalLock {
         return .{
-            .mutex = .{},
+            .io = io,
+            .mutex = .init,
             .owner_thread = null,
             .waiter_count = 0,
         };
@@ -2164,7 +2175,7 @@ pub const GlobalLock = struct {
         // Track waiter before blocking
         @atomicStore(usize, &self.waiter_count, self.waiter_count + 1, .monotonic);
 
-        self.mutex.lock();
+        self.mutex.lockUncancelable(self.io);
 
         // Decrement waiter after acquiring
         @atomicStore(usize, &self.waiter_count, self.waiter_count - 1, .monotonic);
@@ -2176,7 +2187,7 @@ pub const GlobalLock = struct {
     /// Release the global lock
     pub fn unlock(self: *GlobalLock) void {
         self.owner_thread = null;
-        self.mutex.unlock();
+        self.mutex.unlock(self.io);
     }
 
     /// Try to acquire the lock without blocking
@@ -2334,7 +2345,7 @@ pub const ThreadSafeContext = struct {
 
 test "ModuleCtx: blockClient and unblockClient" {
     const allocator = testing.allocator;
-    var store = ModuleStore.init(allocator);
+    var store = ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     var ctx = ModuleCtx{
@@ -2364,7 +2375,7 @@ test "ModuleCtx: blockClient and unblockClient" {
 }
 
 test "GlobalLock: single-threaded lock/unlock" {
-    var lock = GlobalLock.init();
+    var lock = GlobalLock.init(std.testing.io);
 
     // Initially no owner
     try testing.expect(lock.owner_thread == null);
@@ -2382,7 +2393,7 @@ test "GlobalLock: single-threaded lock/unlock" {
 }
 
 test "GlobalLock: tryLock success and failure" {
-    var lock = GlobalLock.init();
+    var lock = GlobalLock.init(std.testing.io);
 
     // First tryLock succeeds
     const thread_id_1 = lock.tryLock();
@@ -2403,7 +2414,7 @@ test "GlobalLock: tryLock success and failure" {
 
 test "ThreadSafeContext: create and free detached context" {
     const allocator = testing.allocator;
-    var lock = GlobalLock.init();
+    var lock = GlobalLock.init(std.testing.io);
 
     const ctx = try ThreadSafeContext.init(allocator, &lock);
     try testing.expect(ctx.creator_thread == std.Thread.getCurrentId());
@@ -2416,7 +2427,7 @@ test "ThreadSafeContext: create and free detached context" {
 
 test "ThreadSafeContext: create and free bound context" {
     const allocator = testing.allocator;
-    var lock = GlobalLock.init();
+    var lock = GlobalLock.init(std.testing.io);
 
     const client_id: u64 = 12345;
     const ctx = try ThreadSafeContext.initBound(allocator, &lock, client_id);
@@ -2428,7 +2439,7 @@ test "ThreadSafeContext: create and free bound context" {
 
 test "ThreadSafeContext: cannot free while locked" {
     const allocator = testing.allocator;
-    var lock = GlobalLock.init();
+    var lock = GlobalLock.init(std.testing.io);
 
     const ctx = try ThreadSafeContext.init(allocator, &lock);
     ctx.lockContext();
@@ -2443,7 +2454,7 @@ test "ThreadSafeContext: cannot free while locked" {
 
 test "ThreadSafeContext: lock and unlock" {
     const allocator = testing.allocator;
-    var lock = GlobalLock.init();
+    var lock = GlobalLock.init(std.testing.io);
 
     const ctx = try ThreadSafeContext.init(allocator, &lock);
     defer ctx.deinit(allocator) catch unreachable; // never locked, errors only when locked
@@ -2462,7 +2473,7 @@ test "ThreadSafeContext: lock and unlock" {
 
 test "ThreadSafeContext: tryLock" {
     const allocator = testing.allocator;
-    var lock = GlobalLock.init();
+    var lock = GlobalLock.init(std.testing.io);
 
     const ctx = try ThreadSafeContext.init(allocator, &lock);
     defer ctx.deinit(allocator) catch unreachable; // unlocked below, errors only when locked
@@ -2491,7 +2502,7 @@ test "ThreadSafeContext: tryLock" {
 
 test "ModuleCtx: thread-safe context lifecycle" {
     const allocator = testing.allocator;
-    var store = try ModuleStore.init(allocator);
+    var store = try ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     var ctx = ModuleCtx{
@@ -2519,7 +2530,7 @@ test "ModuleCtx: thread-safe context lifecycle" {
 
 test "ModuleCtx: bound thread-safe context with reply accumulation" {
     const allocator = testing.allocator;
-    var store = try ModuleStore.init(allocator);
+    var store = try ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     var ctx = ModuleCtx{
@@ -2572,12 +2583,12 @@ fn threadWorker(context: *ThreadTestContext) void {
         context.lock.unlock();
 
         // Small delay to increase contention
-        std.time.sleep(1 * std.time.ns_per_us);
+        try std.testing.io.sleep(.fromMicroseconds(1), .awake);
     }
 }
 
 test "ModuleMemoryStats: record allocations and frees" {
-    var stats = ModuleMemoryStats.init();
+    var stats = ModuleMemoryStats.init(std.testing.io);
 
     // Record some allocations
     stats.recordAlloc(100);
@@ -2615,7 +2626,7 @@ test "ModuleMemoryStats: record allocations and frees" {
 
 test "ModuleCtx: module memory allocation and free" {
     const allocator = testing.allocator;
-    var store = try ModuleStore.init(allocator);
+    var store = try ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Create a module
@@ -2630,7 +2641,7 @@ test "ModuleCtx: module memory allocation and free" {
         .path = owned_path,
         .args = owned_args,
         .lib = null,
-        .memory = ModuleMemoryStats.init(),
+        .memory = ModuleMemoryStats.init(std.testing.io),
     };
     try store.modules.put(owned_name, module_info);
 
@@ -2671,7 +2682,7 @@ test "ModuleCtx: module memory allocation and free" {
 
 test "ModuleCtx: calloc zeroes memory" {
     const allocator = testing.allocator;
-    var store = try ModuleStore.init(allocator);
+    var store = try ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     const module_name = "testmodule";
@@ -2685,7 +2696,7 @@ test "ModuleCtx: calloc zeroes memory" {
         .path = owned_path,
         .args = owned_args,
         .lib = null,
-        .memory = ModuleMemoryStats.init(),
+        .memory = ModuleMemoryStats.init(std.testing.io),
     };
     try store.modules.put(owned_name, module_info);
 
@@ -2706,7 +2717,7 @@ test "ModuleCtx: calloc zeroes memory" {
 
 test "ModuleCtx: realloc preserves data and updates stats" {
     const allocator = testing.allocator;
-    var store = try ModuleStore.init(allocator);
+    var store = try ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     const module_name = "testmodule";
@@ -2720,7 +2731,7 @@ test "ModuleCtx: realloc preserves data and updates stats" {
         .path = owned_path,
         .args = owned_args,
         .lib = null,
-        .memory = ModuleMemoryStats.init(),
+        .memory = ModuleMemoryStats.init(std.testing.io),
     };
     try store.modules.put(owned_name, module_info);
 
@@ -2753,7 +2764,7 @@ test "ModuleCtx: realloc preserves data and updates stats" {
 
 test "ModuleStore: getTotalModuleMemory" {
     const allocator = testing.allocator;
-    var store = try ModuleStore.init(allocator);
+    var store = try ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Create two modules
@@ -2764,7 +2775,7 @@ test "ModuleStore: getTotalModuleMemory" {
         .path = try allocator.dupe(u8, "/path/1.so"),
         .args = try allocator.alloc([]const u8, 0),
         .lib = null,
-        .memory = ModuleMemoryStats.init(),
+        .memory = ModuleMemoryStats.init(std.testing.io),
     };
     try store.modules.put(mod1_name, mod1_info);
 
@@ -2775,7 +2786,7 @@ test "ModuleStore: getTotalModuleMemory" {
         .path = try allocator.dupe(u8, "/path/2.so"),
         .args = try allocator.alloc([]const u8, 0),
         .lib = null,
-        .memory = ModuleMemoryStats.init(),
+        .memory = ModuleMemoryStats.init(std.testing.io),
     };
     try store.modules.put(mod2_name, mod2_info);
 
@@ -2796,7 +2807,7 @@ test "ModuleStore: getTotalModuleMemory" {
 }
 
 test "GlobalLock: multi-threaded contention" {
-    var lock = GlobalLock.init();
+    var lock = GlobalLock.init(std.testing.io);
 
     var counter: usize = 0;
     const num_threads = 10;

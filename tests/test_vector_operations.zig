@@ -25,7 +25,7 @@ test "VREM: basic remove" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var server = try Server.init(allocator, &config);
+    var server = try Server.init(allocator, std.testing.io, &config);
     defer server.deinit();
 
     // Add vectors
@@ -51,7 +51,7 @@ test "VREM: multiple removes" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var server = try Server.init(allocator, &config);
+    var server = try Server.init(allocator, std.testing.io, &config);
     defer server.deinit();
 
     // Add vectors
@@ -70,7 +70,7 @@ test "VREM: nonexistent vector" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var server = try Server.init(allocator, &config);
+    var server = try Server.init(allocator, std.testing.io, &config);
     defer server.deinit();
 
     // Add vector
@@ -89,7 +89,7 @@ test "VREM: nonexistent key" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var server = try Server.init(allocator, &config);
+    var server = try Server.init(allocator, std.testing.io, &config);
     defer server.deinit();
 
     const cmd = [_][]const u8{ "VREM", "nonexistent", "v1" };
@@ -102,7 +102,7 @@ test "VREM: wrong type" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var server = try Server.init(allocator, &config);
+    var server = try Server.init(allocator, std.testing.io, &config);
     defer server.deinit();
 
     // Create a string key
@@ -120,7 +120,7 @@ test "VISMEMBER: exists" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var server = try Server.init(allocator, &config);
+    var server = try Server.init(allocator, std.testing.io, &config);
     defer server.deinit();
 
     // Add vector
@@ -139,7 +139,7 @@ test "VISMEMBER: not exists" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var server = try Server.init(allocator, &config);
+    var server = try Server.init(allocator, std.testing.io, &config);
     defer server.deinit();
 
     // Add vector
@@ -158,7 +158,7 @@ test "VISMEMBER: nonexistent key" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var server = try Server.init(allocator, &config);
+    var server = try Server.init(allocator, std.testing.io, &config);
     defer server.deinit();
 
     const cmd = [_][]const u8{ "VISMEMBER", "nonexistent", "v1" };
@@ -171,7 +171,7 @@ test "VISMEMBER: wrong type" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var server = try Server.init(allocator, &config);
+    var server = try Server.init(allocator, std.testing.io, &config);
     defer server.deinit();
 
     // Create a string key
@@ -189,7 +189,7 @@ test "VRANDMEMBER: single random" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var server = try Server.init(allocator, &config);
+    var server = try Server.init(allocator, std.testing.io, &config);
     defer server.deinit();
 
     // Add vectors
@@ -209,7 +209,7 @@ test "VRANDMEMBER: with positive count" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var server = try Server.init(allocator, &config);
+    var server = try Server.init(allocator, std.testing.io, &config);
     defer server.deinit();
 
     // Add vectors
@@ -229,7 +229,7 @@ test "VRANDMEMBER: with negative count" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var server = try Server.init(allocator, &config);
+    var server = try Server.init(allocator, std.testing.io, &config);
     defer server.deinit();
 
     // Add vector
@@ -249,7 +249,7 @@ test "VRANDMEMBER: count exceeds size" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var server = try Server.init(allocator, &config);
+    var server = try Server.init(allocator, std.testing.io, &config);
     defer server.deinit();
 
     // Add 2 vectors
@@ -269,7 +269,7 @@ test "VRANDMEMBER: count zero" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var server = try Server.init(allocator, &config);
+    var server = try Server.init(allocator, std.testing.io, &config);
     defer server.deinit();
 
     // Add vector
@@ -289,7 +289,7 @@ test "VRANDMEMBER: nonexistent key without count" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var server = try Server.init(allocator, &config);
+    var server = try Server.init(allocator, std.testing.io, &config);
     defer server.deinit();
 
     const cmd = [_][]const u8{ "VRANDMEMBER", "nonexistent" };
@@ -303,7 +303,7 @@ test "VRANDMEMBER: nonexistent key with count" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var server = try Server.init(allocator, &config);
+    var server = try Server.init(allocator, std.testing.io, &config);
     defer server.deinit();
 
     const cmd = [_][]const u8{ "VRANDMEMBER", "nonexistent", "5" };
@@ -317,7 +317,7 @@ test "VRANDMEMBER: wrong type" {
     const allocator = std.testing.allocator;
 
     var config = Config.default();
-    var server = try Server.init(allocator, &config);
+    var server = try Server.init(allocator, std.testing.io, &config);
     defer server.deinit();
 
     // Create a string key

@@ -678,8 +678,8 @@ pub fn buildMessageFrame(allocator: std.mem.Allocator, channel: []const u8, mess
         try buf.appendSlice(allocator, "*3\r\n");
         try buf.appendSlice(allocator, "$7\r\nmessage\r\n");
     }
-    try std.fmt.format(buf.writer(allocator), "${d}\r\n{s}\r\n", .{ channel.len, channel });
-    try std.fmt.format(buf.writer(allocator), "${d}\r\n{s}\r\n", .{ message.len, message });
+    try buf.print(allocator, "${d}\r\n{s}\r\n", .{ channel.len, channel });
+    try buf.print(allocator, "${d}\r\n{s}\r\n", .{ message.len, message });
 
     return buf.toOwnedSlice(allocator);
 }
@@ -698,7 +698,7 @@ pub fn buildPingFrame(allocator: std.mem.Allocator, message: []const u8, version
         try buf.appendSlice(allocator, "*3\r\n");
     }
     try buf.appendSlice(allocator, "$4\r\npong\r\n");
-    try std.fmt.format(buf.writer(allocator), "${d}\r\n{s}\r\n", .{ message.len, message });
+    try buf.print(allocator, "${d}\r\n{s}\r\n", .{ message.len, message });
 
     return buf.toOwnedSlice(allocator);
 }
@@ -732,8 +732,8 @@ pub fn buildSubscribeFrame(allocator: std.mem.Allocator, channel: []const u8, co
         try buf.appendSlice(allocator, "*3\r\n");
         try buf.appendSlice(allocator, "$9\r\nsubscribe\r\n");
     }
-    try std.fmt.format(buf.writer(allocator), "${d}\r\n{s}\r\n", .{ channel.len, channel });
-    try std.fmt.format(buf.writer(allocator), ":{d}\r\n", .{count});
+    try buf.print(allocator, "${d}\r\n{s}\r\n", .{ channel.len, channel });
+    try buf.print(allocator, ":{d}\r\n", .{count});
 
     return buf.toOwnedSlice(allocator);
 }
@@ -768,7 +768,7 @@ pub fn buildUnsubscribeFrame(allocator: std.mem.Allocator, channel: ?[]const u8,
         try buf.appendSlice(allocator, "$11\r\nunsubscribe\r\n");
     }
     if (channel) |ch| {
-        try std.fmt.format(buf.writer(allocator), "${d}\r\n{s}\r\n", .{ ch.len, ch });
+        try buf.print(allocator, "${d}\r\n{s}\r\n", .{ ch.len, ch });
     } else {
         if (version == 3) {
             try buf.appendSlice(allocator, "_\r\n");
@@ -776,7 +776,7 @@ pub fn buildUnsubscribeFrame(allocator: std.mem.Allocator, channel: ?[]const u8,
             try buf.appendSlice(allocator, "$-1\r\n");
         }
     }
-    try std.fmt.format(buf.writer(allocator), ":{d}\r\n", .{count});
+    try buf.print(allocator, ":{d}\r\n", .{count});
 
     return buf.toOwnedSlice(allocator);
 }
@@ -812,9 +812,9 @@ pub fn buildPmessageFrame(allocator: std.mem.Allocator, pattern: []const u8, cha
         try buf.appendSlice(allocator, "*4\r\n");
         try buf.appendSlice(allocator, "$8\r\npmessage\r\n");
     }
-    try std.fmt.format(buf.writer(allocator), "${d}\r\n{s}\r\n", .{ pattern.len, pattern });
-    try std.fmt.format(buf.writer(allocator), "${d}\r\n{s}\r\n", .{ channel.len, channel });
-    try std.fmt.format(buf.writer(allocator), "${d}\r\n{s}\r\n", .{ message.len, message });
+    try buf.print(allocator, "${d}\r\n{s}\r\n", .{ pattern.len, pattern });
+    try buf.print(allocator, "${d}\r\n{s}\r\n", .{ channel.len, channel });
+    try buf.print(allocator, "${d}\r\n{s}\r\n", .{ message.len, message });
 
     return buf.toOwnedSlice(allocator);
 }
@@ -848,8 +848,8 @@ pub fn buildPsubscribeFrame(allocator: std.mem.Allocator, pattern: []const u8, c
         try buf.appendSlice(allocator, "*3\r\n");
         try buf.appendSlice(allocator, "$10\r\npsubscribe\r\n");
     }
-    try std.fmt.format(buf.writer(allocator), "${d}\r\n{s}\r\n", .{ pattern.len, pattern });
-    try std.fmt.format(buf.writer(allocator), ":{d}\r\n", .{count});
+    try buf.print(allocator, "${d}\r\n{s}\r\n", .{ pattern.len, pattern });
+    try buf.print(allocator, ":{d}\r\n", .{count});
 
     return buf.toOwnedSlice(allocator);
 }
@@ -884,7 +884,7 @@ pub fn buildPunsubscribeFrame(allocator: std.mem.Allocator, pattern: ?[]const u8
         try buf.appendSlice(allocator, "$12\r\npunsubscribe\r\n");
     }
     if (pattern) |pat| {
-        try std.fmt.format(buf.writer(allocator), "${d}\r\n{s}\r\n", .{ pat.len, pat });
+        try buf.print(allocator, "${d}\r\n{s}\r\n", .{ pat.len, pat });
     } else {
         if (version == 3) {
             try buf.appendSlice(allocator, "_\r\n");
@@ -892,7 +892,7 @@ pub fn buildPunsubscribeFrame(allocator: std.mem.Allocator, pattern: ?[]const u8
             try buf.appendSlice(allocator, "$-1\r\n");
         }
     }
-    try std.fmt.format(buf.writer(allocator), ":{d}\r\n", .{count});
+    try buf.print(allocator, ":{d}\r\n", .{count});
 
     return buf.toOwnedSlice(allocator);
 }
@@ -926,8 +926,8 @@ pub fn buildSmessageFrame(allocator: std.mem.Allocator, channel: []const u8, mes
         try buf.appendSlice(allocator, "*3\r\n");
         try buf.appendSlice(allocator, "$8\r\nsmessage\r\n");
     }
-    try std.fmt.format(buf.writer(allocator), "${d}\r\n{s}\r\n", .{ channel.len, channel });
-    try std.fmt.format(buf.writer(allocator), "${d}\r\n{s}\r\n", .{ message.len, message });
+    try buf.print(allocator, "${d}\r\n{s}\r\n", .{ channel.len, channel });
+    try buf.print(allocator, "${d}\r\n{s}\r\n", .{ message.len, message });
 
     return buf.toOwnedSlice(allocator);
 }
@@ -961,8 +961,8 @@ pub fn buildSsubscribeFrame(allocator: std.mem.Allocator, channel: []const u8, c
         try buf.appendSlice(allocator, "*3\r\n");
         try buf.appendSlice(allocator, "$10\r\nssubscribe\r\n");
     }
-    try std.fmt.format(buf.writer(allocator), "${d}\r\n{s}\r\n", .{ channel.len, channel });
-    try std.fmt.format(buf.writer(allocator), ":{d}\r\n", .{count});
+    try buf.print(allocator, "${d}\r\n{s}\r\n", .{ channel.len, channel });
+    try buf.print(allocator, ":{d}\r\n", .{count});
 
     return buf.toOwnedSlice(allocator);
 }
@@ -997,7 +997,7 @@ pub fn buildSunsubscribeFrame(allocator: std.mem.Allocator, channel: ?[]const u8
         try buf.appendSlice(allocator, "$12\r\nsunsubscribe\r\n");
     }
     if (channel) |ch| {
-        try std.fmt.format(buf.writer(allocator), "${d}\r\n{s}\r\n", .{ ch.len, ch });
+        try buf.print(allocator, "${d}\r\n{s}\r\n", .{ ch.len, ch });
     } else {
         if (version == 3) {
             try buf.appendSlice(allocator, "_\r\n");
@@ -1005,7 +1005,7 @@ pub fn buildSunsubscribeFrame(allocator: std.mem.Allocator, channel: ?[]const u8
             try buf.appendSlice(allocator, "$-1\r\n");
         }
     }
-    try std.fmt.format(buf.writer(allocator), ":{d}\r\n", .{count});
+    try buf.print(allocator, ":{d}\r\n", .{count});
 
     return buf.toOwnedSlice(allocator);
 }
@@ -1352,7 +1352,7 @@ test "pubsub - publish delivers to pattern subscribers with pmessage frame" {
     try std.testing.expectEqual(@as(usize, 1), pending.len);
     // Check the pmessage RESP frame begins with *4\r\n
     try std.testing.expect(std.mem.startsWith(u8, pending[0], "*4\r\n"));
-    try std.testing.expect(std.mem.indexOf(u8, pending[0], "pmessage") != null);
+    try std.testing.expect(std.mem.find(u8, pending[0], "pmessage") != null);
 }
 
 test "pubsub - publish delivers to both exact and pattern subscribers" {
@@ -1600,7 +1600,7 @@ test "pubsub - spublish delivers to subscriber" {
     try std.testing.expectEqual(@as(usize, 1), pending.len);
     // Check the smessage RESP frame begins with *3\r\n
     try std.testing.expect(std.mem.startsWith(u8, pending[0], "*3\r\n"));
-    try std.testing.expect(std.mem.indexOf(u8, pending[0], "smessage") != null);
+    try std.testing.expect(std.mem.find(u8, pending[0], "smessage") != null);
 }
 
 test "pubsub - spublish delivers to multiple subscribers" {

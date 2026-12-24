@@ -37,7 +37,7 @@ fn mockFree(allocator: std.mem.Allocator, data: *anyopaque) void {
 
 test "ModuleStore: registerDataType basic registration" {
     const allocator = testing.allocator;
-    var store = ModuleStore.init(allocator);
+    var store = ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Register a data type
@@ -68,7 +68,7 @@ test "ModuleStore: registerDataType basic registration" {
 
 test "ModuleStore: registerDataType with minimal callbacks" {
     const allocator = testing.allocator;
-    var store = ModuleStore.init(allocator);
+    var store = ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Register data type with only required callback (free)
@@ -97,7 +97,7 @@ test "ModuleStore: registerDataType with minimal callbacks" {
 
 test "ModuleStore: registerDataType empty name error" {
     const allocator = testing.allocator;
-    var store = ModuleStore.init(allocator);
+    var store = ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Empty name should return InvalidDataTypeName
@@ -116,7 +116,7 @@ test "ModuleStore: registerDataType empty name error" {
 
 test "ModuleStore: registerDataType duplicate error" {
     const allocator = testing.allocator;
-    var store = ModuleStore.init(allocator);
+    var store = ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Register first time - should succeed
@@ -147,7 +147,7 @@ test "ModuleStore: registerDataType duplicate error" {
 
 test "ModuleStore: getDataType nonexistent returns null" {
     const allocator = testing.allocator;
-    var store = ModuleStore.init(allocator);
+    var store = ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Get nonexistent data type should return null
@@ -157,7 +157,7 @@ test "ModuleStore: getDataType nonexistent returns null" {
 
 test "ModuleStore: removeModuleDataTypes removes all module types" {
     const allocator = testing.allocator;
-    var store = ModuleStore.init(allocator);
+    var store = ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Register multiple data types from different modules
@@ -178,7 +178,7 @@ test "ModuleStore: removeModuleDataTypes removes all module types" {
 
 test "ModuleStore: unloadModule removes data types" {
     const allocator = testing.allocator;
-    var store = ModuleStore.init(allocator);
+    var store = ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Add a module (stub - no actual library)
@@ -207,7 +207,7 @@ test "ModuleStore: unloadModule removes data types" {
 
 test "ModuleCtx: createDataType method" {
     const allocator = testing.allocator;
-    var store = ModuleStore.init(allocator);
+    var store = ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Create context
@@ -239,7 +239,7 @@ test "ModuleCtx: createDataType method" {
 
 test "ModuleDataType: callbacks are callable" {
     const allocator = testing.allocator;
-    var store = ModuleStore.init(allocator);
+    var store = ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Register data type with all callbacks

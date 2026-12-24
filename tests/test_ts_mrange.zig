@@ -4,7 +4,7 @@ const Server = @import("../src/server.zig").Server;
 test "TS.MRANGE basic multi-key range query" {
     const allocator = std.testing.allocator;
 
-    var server = try Server.init(allocator, "127.0.0.1", 0);
+    var server = try Server.init(allocator, std.testing.io, "127.0.0.1", 0);
     defer server.deinit();
 
     const port = try server.start();
@@ -54,7 +54,7 @@ test "TS.MRANGE basic multi-key range query" {
 test "TS.MRANGE with WITHLABELS" {
     const allocator = std.testing.allocator;
 
-    var server = try Server.init(allocator, "127.0.0.1", 0);
+    var server = try Server.init(allocator, std.testing.io, "127.0.0.1", 0);
     defer server.deinit();
 
     const port = try server.start();
@@ -89,7 +89,7 @@ test "TS.MRANGE with WITHLABELS" {
 test "TS.MRANGE with SELECTED_LABELS" {
     const allocator = std.testing.allocator;
 
-    var server = try Server.init(allocator, "127.0.0.1", 0);
+    var server = try Server.init(allocator, std.testing.io, "127.0.0.1", 0);
     defer server.deinit();
 
     const port = try server.start();
@@ -124,7 +124,7 @@ test "TS.MRANGE with SELECTED_LABELS" {
 test "TS.MRANGE with FILTER_BY_TS" {
     const allocator = std.testing.allocator;
 
-    var server = try Server.init(allocator, "127.0.0.1", 0);
+    var server = try Server.init(allocator, std.testing.io, "127.0.0.1", 0);
     defer server.deinit();
 
     const port = try server.start();
@@ -166,7 +166,7 @@ test "TS.MRANGE with FILTER_BY_TS" {
 test "TS.MRANGE with FILTER_BY_VALUE" {
     const allocator = std.testing.allocator;
 
-    var server = try Server.init(allocator, "127.0.0.1", 0);
+    var server = try Server.init(allocator, std.testing.io, "127.0.0.1", 0);
     defer server.deinit();
 
     const port = try server.start();
@@ -208,7 +208,7 @@ test "TS.MRANGE with FILTER_BY_VALUE" {
 test "TS.MRANGE with COUNT limit" {
     const allocator = std.testing.allocator;
 
-    var server = try Server.init(allocator, "127.0.0.1", 0);
+    var server = try Server.init(allocator, std.testing.io, "127.0.0.1", 0);
     defer server.deinit();
 
     const port = try server.start();
@@ -248,7 +248,7 @@ test "TS.MRANGE with COUNT limit" {
 test "TS.MRANGE with wildcard timestamps" {
     const allocator = std.testing.allocator;
 
-    var server = try Server.init(allocator, "127.0.0.1", 0);
+    var server = try Server.init(allocator, std.testing.io, "127.0.0.1", 0);
     defer server.deinit();
 
     const port = try server.start();
@@ -286,7 +286,7 @@ test "TS.MRANGE with wildcard timestamps" {
 test "TS.MREVRANGE basic reverse query" {
     const allocator = std.testing.allocator;
 
-    var server = try Server.init(allocator, "127.0.0.1", 0);
+    var server = try Server.init(allocator, std.testing.io, "127.0.0.1", 0);
     defer server.deinit();
 
     const port = try server.start();
@@ -328,7 +328,7 @@ test "TS.MREVRANGE basic reverse query" {
 test "TS.MRANGE error: missing FILTER" {
     const allocator = std.testing.allocator;
 
-    var server = try Server.init(allocator, "127.0.0.1", 0);
+    var server = try Server.init(allocator, std.testing.io, "127.0.0.1", 0);
     defer server.deinit();
 
     const port = try server.start();
@@ -354,7 +354,7 @@ test "TS.MRANGE error: missing FILTER" {
 test "TS.MRANGE error: no positive filter" {
     const allocator = std.testing.allocator;
 
-    var server = try Server.init(allocator, "127.0.0.1", 0);
+    var server = try Server.init(allocator, std.testing.io, "127.0.0.1", 0);
     defer server.deinit();
 
     const port = try server.start();
@@ -380,7 +380,7 @@ test "TS.MRANGE error: no positive filter" {
 test "TS.MRANGE error: invalid timestamp range" {
     const allocator = std.testing.allocator;
 
-    var server = try Server.init(allocator, "127.0.0.1", 0);
+    var server = try Server.init(allocator, std.testing.io, "127.0.0.1", 0);
     defer server.deinit();
 
     const port = try server.start();
@@ -406,7 +406,7 @@ test "TS.MRANGE error: invalid timestamp range" {
 test "TS.MRANGE with multiple filters (AND logic)" {
     const allocator = std.testing.allocator;
 
-    var server = try Server.init(allocator, "127.0.0.1", 0);
+    var server = try Server.init(allocator, std.testing.io, "127.0.0.1", 0);
     defer server.deinit();
 
     const port = try server.start();

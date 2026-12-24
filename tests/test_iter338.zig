@@ -20,7 +20,7 @@ const RespProtocol = zoltraak.client.RespProtocol;
 
 test "HRANDFIELD nonexistent key with positive count returns empty array" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -37,7 +37,7 @@ test "HRANDFIELD nonexistent key with positive count returns empty array" {
 
 test "HRANDFIELD nonexistent key with negative count returns empty array" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -53,7 +53,7 @@ test "HRANDFIELD nonexistent key with negative count returns empty array" {
 
 test "HRANDFIELD nonexistent key with count 0 returns empty array" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -69,7 +69,7 @@ test "HRANDFIELD nonexistent key with count 0 returns empty array" {
 
 test "HRANDFIELD nonexistent key with WITHVALUES returns empty array" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -86,7 +86,7 @@ test "HRANDFIELD nonexistent key with WITHVALUES returns empty array" {
 
 test "HRANDFIELD nonexistent key without count returns nil" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -102,7 +102,7 @@ test "HRANDFIELD nonexistent key without count returns nil" {
 
 test "HRANDFIELD existing key with count works correctly" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     _ = try storage.hset("myhash", &[_][]const u8{"f1"}, &[_][]const u8{"v1"}, null);
@@ -124,11 +124,11 @@ test "HRANDFIELD existing key with count works correctly" {
 
 test "TTL rounds 1499ms to 1 second (round-to-nearest)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("rkey2", "val", null);
-    const now_ms = std.time.milliTimestamp();
+    const now_ms = std.Io.Clock.real.now(std.testing.io).toMilliseconds();
     _ = storage.setExpiry("rkey2", now_ms + 1499, 0);
 
     const args = [_]RespValue{
@@ -144,11 +144,11 @@ test "TTL rounds 1499ms to 1 second (round-to-nearest)" {
 
 test "TTL rounds 1500ms to 2 seconds (round-to-nearest)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("rkey3", "val", null);
-    const now_ms = std.time.milliTimestamp();
+    const now_ms = std.Io.Clock.real.now(std.testing.io).toMilliseconds();
     // Use 2000ms so that even with a few ms of execution time, the remaining
     // TTL stays in [1500ms, 2000ms] range and rounds to 2 seconds.
     _ = storage.setExpiry("rkey3", now_ms + 2000, 0);

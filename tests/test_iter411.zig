@@ -75,11 +75,11 @@ test "iter411 - sailor v2.83.1 tui.widgets namespace unchanged (BoxPlot/ViolinPl
 
 test "iter411 - regression: SET/GET unaffected by sailor bump" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const client_id = try client_registry.registerClient("127.0.0.1:1", 1, "127.0.0.1:6379");
 
@@ -94,11 +94,11 @@ test "iter411 - regression: SET/GET unaffected by sailor bump" {
 
 test "iter411 - regression: ZADD/ZSCORE unaffected by sailor bump" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const client_id = try client_registry.registerClient("127.0.0.1:1", 1, "127.0.0.1:6379");
 
@@ -113,11 +113,11 @@ test "iter411 - regression: ZADD/ZSCORE unaffected by sailor bump" {
 
 test "iter411 - regression: HSET/HGETALL unaffected by sailor bump" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const client_id = try client_registry.registerClient("127.0.0.1:1", 1, "127.0.0.1:6379");
 
@@ -132,11 +132,11 @@ test "iter411 - regression: HSET/HGETALL unaffected by sailor bump" {
 
 test "iter411 - regression: SADD/SMEMBERS unaffected by sailor bump" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const client_id = try client_registry.registerClient("127.0.0.1:1", 1, "127.0.0.1:6379");
 

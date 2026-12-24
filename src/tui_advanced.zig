@@ -1,11 +1,13 @@
 const std = @import("std");
 const sailor = @import("sailor");
-const net = std.net;
+const net = std.Io.net;
+const stream_io = @import("network/stream_io.zig");
 const tui = sailor.tui;
 
 /// TUI Dashboard with advanced widgets from sailor v0.5.0
 pub const Dashboard = struct {
     allocator: std.mem.Allocator,
+    io: std.Io,
     terminal: *tui.Terminal,
     stream: net.Stream,
 
@@ -21,9 +23,15 @@ pub const Dashboard = struct {
 
     const Self = @This();
 
-    pub fn init(allocator: std.mem.Allocator, terminal: *tui.Terminal, stream: net.Stream) !Self {
+    pub fn init(
+        allocator: std.mem.Allocator,
+        io: std.Io,
+        terminal: *tui.Terminal,
+        stream: net.Stream,
+    ) !Self {
         return Self{
             .allocator = allocator,
+            .io = io,
             .terminal = terminal,
             .stream = stream,
             .selected_index = 0,
@@ -42,11 +50,11 @@ pub const Dashboard = struct {
     /// Refresh keys from Redis server and populate tree
     pub fn refreshKeys(self: *Self) !void {
         // Send KEYS * command
-        try self.stream.writeAll("*2\r\n$4\r\nKEYS\r\n$1\r\n*\r\n");
+        try stream_io.write_all(self.io, self.stream, "*2\r\n$4\r\nKEYS\r\n$1\r\n*\r\n");
 
         // Parse response
         var read_buffer: [8192]u8 = undefined;
-        const n = try self.stream.read(&read_buffer);
+        const n = try stream_io.read_some(self.io, self.stream, &read_buffer);
         const data = read_buffer[0..n];
 
         // Clear existing tree
@@ -64,7 +72,7 @@ pub const Dashboard = struct {
                 if (data[pos] == '$') {
                     // Bulk string
                     pos += 1;
-                    const len_end = std.mem.indexOfPos(u8, data, pos, "\r\n") orelse break;
+                    const len_end = std.mem.findPos(u8, data, pos, "\r\n") orelse break;
                     const len_str = data[pos..len_end];
                     const len = try std.fmt.parseInt(usize, len_str, 10);
                     pos = len_end + 2;
@@ -89,10 +97,10 @@ pub const Dashboard = struct {
     /// Refresh memory stats via INFO MEMORY
     pub fn refreshMemoryStats(self: *Self) !void {
         // Send INFO MEMORY command
-        try self.stream.writeAll("*2\r\n$4\r\nINFO\r\n$6\r\nMEMORY\r\n");
+        try stream_io.write_all(self.io, self.stream, "*2\r\n$4\r\nINFO\r\n$6\r\nMEMORY\r\n");
 
         var read_buffer: [8192]u8 = undefined;
-        const n = try self.stream.read(&read_buffer);
+        const n = try stream_io.read_some(self.io, self.stream, &read_buffer);
         _ = read_buffer[0..n]; // Parse later
 
         // For now, simulate with placeholder values
@@ -123,11 +131,11 @@ pub const Dashboard = struct {
         const del_cmd = try std.fmt.allocPrint(self.allocator, "*2\r\n$3\r\nDEL\r\n${}\r\n{s}\r\n", .{ selected_key.len, selected_key });
         defer self.allocator.free(del_cmd);
 
-        try self.stream.writeAll(del_cmd);
+        try stream_io.write_all(self.io, self.stream, del_cmd);
 
         // Read response
         var read_buffer: [256]u8 = undefined;
-        _ = try self.stream.read(&read_buffer);
+        _ = try stream_io.read_some(self.io, self.stream, &read_buffer);
 
         // Refresh keys
         try self.refreshKeys();

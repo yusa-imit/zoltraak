@@ -8,7 +8,7 @@ const repl_cmds = zoltraak.replication_commands;
 const lists = zoltraak.lists_commands;
 
 test "CLUSTER SLAVES alias for CLUSTER REPLICAS" {
-    var storage = try Storage.init(std.testing.allocator, .{});
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, .{});
     defer storage.deinit();
 
     // Enable cluster mode
@@ -38,7 +38,7 @@ test "CLUSTER SLAVES alias for CLUSTER REPLICAS" {
 }
 
 test "SLAVEOF alias for REPLICAOF - syntax check" {
-    var storage = try Storage.init(std.testing.allocator, .{});
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, .{});
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -70,7 +70,7 @@ test "SLAVEOF alias for REPLICAOF - syntax check" {
 }
 
 test "SLAVEOF NO ONE - stop replication syntax" {
-    var storage = try Storage.init(std.testing.allocator, .{});
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, .{});
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -97,7 +97,7 @@ test "SLAVEOF NO ONE - stop replication syntax" {
 }
 
 test "BRPOPLPUSH alias for BLMOVE RIGHT LEFT" {
-    var storage = try Storage.init(std.testing.allocator, .{});
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, .{});
     defer storage.deinit();
 
     // Create source list
@@ -147,7 +147,7 @@ test "BRPOPLPUSH alias for BLMOVE RIGHT LEFT" {
 }
 
 test "CLUSTER SLAVES - command routing" {
-    var storage = try Storage.init(std.testing.allocator, .{});
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, .{});
     defer storage.deinit();
 
     storage.cluster.enabled = true;

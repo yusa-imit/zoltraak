@@ -1,4 +1,5 @@
 const std = @import("std");
+const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
 /// Time series label filter for TS.MGET
 pub const TimeSeriesFilter = struct {
@@ -411,10 +412,10 @@ pub const TimeSeriesValue = struct {
     pub fn rdbSerialize(self: *const TimeSeriesValue, allocator: std.mem.Allocator) ![]u8 {
         var buf = std.ArrayList(u8).empty;
         errdefer buf.deinit(allocator);
-        const w = buf.writer(allocator);
+        const w = ListWriter.init(&buf, allocator);
 
-        try w.writeByte(@intFromEnum(self.info.duplicate_policy));
-        try w.writeByte(@intFromEnum(self.info.encoding));
+        try w.writeByte(@backingInt(self.info.duplicate_policy));
+        try w.writeByte(@backingInt(self.info.encoding));
         try w.writeInt(i64, self.info.retention_ms, .little);
         try w.writeInt(u32, self.info.chunk_size, .little);
         try w.writeInt(u64, self.info.total_samples, .little);
@@ -446,7 +447,7 @@ pub const TimeSeriesValue = struct {
         for (self.info.rules.items) |rule| {
             try w.writeInt(u32, @intCast(rule.dest_key.len), .little);
             try w.writeAll(rule.dest_key);
-            try w.writeByte(@intFromEnum(rule.aggregation));
+            try w.writeByte(@backingInt(rule.aggregation));
             try w.writeInt(i64, rule.bucket_duration_ms, .little);
         }
 
@@ -466,9 +467,9 @@ pub const TimeSeriesValue = struct {
         const header_size = 1 + 1 + 8 + 4 + 8 + 8 + 1 + 1;
         if (data.len < header_size) return error.InvalidRdbFile;
 
-        const duplicate_policy = std.meta.intToEnum(DuplicatePolicy, data[pos]) catch return error.InvalidRdbFile;
+        const duplicate_policy = std.enums.fromInt(DuplicatePolicy, data[pos]) orelse return error.InvalidRdbFile;
         pos += 1;
-        const encoding = std.meta.intToEnum(Encoding, data[pos]) catch return error.InvalidRdbFile;
+        const encoding = std.enums.fromInt(Encoding, data[pos]) orelse return error.InvalidRdbFile;
         pos += 1;
         const retention_ms = std.mem.readInt(i64, data[pos..][0..8], .little);
         pos += 8;
@@ -550,7 +551,7 @@ pub const TimeSeriesValue = struct {
             pos += dlen;
 
             if (pos + 1 > data.len) return error.InvalidRdbFile;
-            const aggregation = std.meta.intToEnum(AggregationType, data[pos]) catch return error.InvalidRdbFile;
+            const aggregation = std.enums.fromInt(AggregationType, data[pos]) orelse return error.InvalidRdbFile;
             pos += 1;
 
             if (pos + 8 > data.len) return error.InvalidRdbFile;

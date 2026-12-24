@@ -58,10 +58,10 @@ fn execCmd(
 
 test "iter351 - ACL LOG empty when no violations" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9999", 10, "127.0.0.1:6379");
 
@@ -76,10 +76,10 @@ test "iter351 - ACL LOG empty when no violations" {
 
 test "iter351 - ACL LOG records NOPERM command violation" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     // admin_id is used for setup and log queries (default user)
     const admin_id = try registry.registerClient("127.0.0.1:1234", 10, "127.0.0.1:6379");
@@ -118,10 +118,10 @@ test "iter351 - ACL LOG records NOPERM command violation" {
 
 test "iter351 - ACL LOG RESET clears violations" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:5678", 10, "127.0.0.1:6379");
 
@@ -151,10 +151,10 @@ test "iter351 - ACL LOG RESET clears violations" {
 
 test "iter351 - ACL LOG count limits results to newest" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:7777", 10, "127.0.0.1:6379");
 
@@ -179,10 +179,10 @@ test "iter351 - ACL LOG count limits results to newest" {
 
 test "iter351 - ACL LOG deduplicates repeated violations" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:8888", 10, "127.0.0.1:6379");
 
@@ -206,10 +206,10 @@ test "iter351 - ACL LOG deduplicates repeated violations" {
 
 test "iter351 - ACL LOG entry has 20 elements (10 key-value pairs)" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:4444", 10, "127.0.0.1:6379");
 
@@ -241,10 +241,10 @@ test "iter351 - ACL LOG entry has 20 elements (10 key-value pairs)" {
 
 test "iter351 - ACL LOG reason=auth for NOAUTH violations" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:5555", 10, "127.0.0.1:6379");
 
@@ -263,10 +263,10 @@ test "iter351 - ACL LOG reason=auth for NOAUTH violations" {
 
 test "iter351 - ACL LOG reason=key for key permission violations" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:6666", 10, "127.0.0.1:6379");
 
@@ -285,10 +285,10 @@ test "iter351 - ACL LOG reason=key for key permission violations" {
 
 test "iter351 - ACL LOG multiple different violations are separate entries" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:3333", 10, "127.0.0.1:6379");
 

@@ -8,7 +8,7 @@ const Storage = storage_mod.Storage;
 
 test "CF.INFO returns filter metadata" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create a cuckoo filter with CF.RESERVE
@@ -50,7 +50,7 @@ test "CF.INFO returns filter metadata" {
 
 test "CF.INFO with specific field returns single value" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create a cuckoo filter
@@ -79,7 +79,7 @@ test "CF.INFO with specific field returns single value" {
 
 test "CF.INFO on nonexistent key returns error" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const info_args = [_]RespValue{
@@ -95,7 +95,7 @@ test "CF.INFO on nonexistent key returns error" {
 
 test "CF.SCANDUMP returns serialized filter data" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create and populate filter
@@ -139,7 +139,7 @@ test "CF.SCANDUMP returns serialized filter data" {
 
 test "CF.LOADCHUNK restores filter from dump" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create original filter
@@ -210,7 +210,7 @@ test "CF.LOADCHUNK restores filter from dump" {
 
 test "CF.INFO validates arity" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Test with 0 arguments
@@ -236,7 +236,7 @@ test "CF.INFO validates arity" {
 
 test "CF.SCANDUMP validates arity" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Test with 1 argument
@@ -264,7 +264,7 @@ test "CF.SCANDUMP validates arity" {
 
 test "CF.LOADCHUNK validates arity" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Test with 2 arguments
@@ -294,7 +294,7 @@ test "CF.LOADCHUNK validates arity" {
 
 test "CF.INFO handles unknown field" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create a filter
@@ -319,7 +319,7 @@ test "CF.INFO handles unknown field" {
 
 test "CF.SCANDUMP on nonexistent key returns error" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const dump_args = [_]RespValue{

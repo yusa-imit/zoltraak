@@ -15,7 +15,7 @@ const list_cmds = zoltraak.lists_commands;
 
 test "LMPOP all-empty keys returns null array *-1" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var pubsub = PubSub.init(allocator);
@@ -37,7 +37,7 @@ test "LMPOP all-empty keys returns null array *-1" {
 
 test "LMPOP non-existent single key returns null array *-1" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var pubsub = PubSub.init(allocator);
@@ -57,7 +57,7 @@ test "LMPOP non-existent single key returns null array *-1" {
 
 test "LMPOP existing key returns *2 array, not null" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var pubsub = PubSub.init(allocator);
@@ -80,7 +80,7 @@ test "LMPOP existing key returns *2 array, not null" {
 
 test "ZMPOP all-empty keys returns null array *-1" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var pubsub = PubSub.init(allocator);
@@ -102,7 +102,7 @@ test "ZMPOP all-empty keys returns null array *-1" {
 
 test "ZMPOP non-existent single key returns null array *-1" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var pubsub = PubSub.init(allocator);
@@ -122,7 +122,7 @@ test "ZMPOP non-existent single key returns null array *-1" {
 
 test "ZMPOP existing key returns *2 array, not null" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var pubsub = PubSub.init(allocator);
@@ -145,7 +145,7 @@ test "ZMPOP existing key returns *2 array, not null" {
 
 test "BLMPOP timeout 0.001 on empty key returns null array *-1" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var pubsub = PubSub.init(allocator);
@@ -167,7 +167,7 @@ test "BLMPOP timeout 0.001 on empty key returns null array *-1" {
 
 test "BZMPOP timeout 0.001 on empty key returns null array *-1" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var pubsub = PubSub.init(allocator);

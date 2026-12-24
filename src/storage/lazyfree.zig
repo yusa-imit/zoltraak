@@ -42,30 +42,32 @@ pub const LazyFreeTask = struct {
     /// Work queue
     queue: std.ArrayList(LazyFreeWork),
     /// Mutex for queue access
-    mutex: std.Thread.Mutex,
+    mutex: std.Io.Mutex,
     /// Background thread
     thread: ?std.Thread,
     /// Running flag (atomic)
     running: std.atomic.Value(bool),
     /// Allocator
     allocator: std.mem.Allocator,
+    io: std.Io,
     /// Condition variable for signaling work
-    cond: std.Thread.Condition,
+    cond: std.Io.Condition,
     /// Total objects freed by background lazy freeing (for INFO lazyfreed_objects)
     freed_objects: std.atomic.Value(u64),
 
     /// Initialize lazy free task
-    pub fn init(allocator: std.mem.Allocator) !LazyFreeTask {
+    pub fn init(allocator: std.mem.Allocator, io: std.Io) !LazyFreeTask {
         var queue = std.ArrayList(LazyFreeWork).empty;
         errdefer queue.deinit(allocator);
 
         return LazyFreeTask{
             .queue = queue,
-            .mutex = std.Thread.Mutex{},
+            .mutex = .init,
             .thread = null,
             .running = std.atomic.Value(bool).init(false),
             .allocator = allocator,
-            .cond = std.Thread.Condition{},
+            .io = io,
+            .cond = .init,
             .freed_objects = std.atomic.Value(u64).init(0),
         };
     }
@@ -81,7 +83,7 @@ pub const LazyFreeTask = struct {
         self.running.store(false, .release);
 
         // Signal condition to wake up worker
-        self.cond.signal();
+        self.cond.signal(self.io);
 
         if (self.thread) |thread| {
             thread.join();
@@ -93,8 +95,8 @@ pub const LazyFreeTask = struct {
     pub fn deinit(self: *LazyFreeTask) void {
         self.stop();
 
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         // Free remaining work items
         for (self.queue.items) |*item| {
@@ -106,8 +108,8 @@ pub const LazyFreeTask = struct {
     /// Submit work to background queue
     /// Note: On error, caller must clean up the work item
     pub fn submitWork(self: *LazyFreeTask, work: LazyFreeWork) !void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         // If append fails, caller must clean up work item
         self.queue.append(self.allocator, work) catch |err| {
@@ -116,17 +118,17 @@ pub const LazyFreeTask = struct {
         };
 
         // Signal condition variable to wake worker
-        self.cond.signal();
+        self.cond.signal(self.io);
     }
 
     /// Worker loop (runs in background thread)
     fn workerLoop(self: *LazyFreeTask) void {
         while (self.running.load(.acquire)) {
-            self.mutex.lock();
+            self.mutex.lockUncancelable(self.io);
 
             // Wait for work or shutdown signal
             while (self.queue.items.len == 0 and self.running.load(.acquire)) {
-                self.cond.wait(&self.mutex);
+                self.cond.waitUncancelable(self.io, &self.mutex);
             }
 
             // Get work item if available
@@ -135,7 +137,7 @@ pub const LazyFreeTask = struct {
             else
                 null;
 
-            self.mutex.unlock();
+            self.mutex.unlock(self.io);
 
             if (work_opt) |work| {
                 // Process work item
@@ -172,8 +174,8 @@ pub const LazyFreeTask = struct {
     /// Get number of pending objects in the lazy free queue
     /// Used for monitoring via INFO stats
     pub fn getPendingCount(self: *LazyFreeTask) usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
         return self.queue.items.len;
     }
 
@@ -187,7 +189,7 @@ pub const LazyFreeTask = struct {
 test "LazyFreeTask init and deinit" {
     const allocator = std.testing.allocator;
 
-    var task = try LazyFreeTask.init(allocator);
+    var task = try LazyFreeTask.init(allocator, std.testing.io);
     defer task.deinit();
 
     try std.testing.expect(!task.running.load(.acquire));
@@ -196,7 +198,7 @@ test "LazyFreeTask init and deinit" {
 test "LazyFreeTask start and stop" {
     const allocator = std.testing.allocator;
 
-    var task = try LazyFreeTask.init(allocator);
+    var task = try LazyFreeTask.init(allocator, std.testing.io);
     defer task.deinit();
 
     try task.start();
@@ -209,7 +211,7 @@ test "LazyFreeTask start and stop" {
 test "LazyFreeTask submit work" {
     const allocator = std.testing.allocator;
 
-    var task = try LazyFreeTask.init(allocator);
+    var task = try LazyFreeTask.init(allocator, std.testing.io);
     defer task.deinit();
 
     try task.start();
@@ -226,7 +228,7 @@ test "LazyFreeTask submit work" {
     try task.submitWork(work);
 
     // Give worker time to process
-    std.time.sleep(100 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
 
     task.stop();
 }

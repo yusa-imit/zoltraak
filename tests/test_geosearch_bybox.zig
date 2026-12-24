@@ -17,7 +17,7 @@ fn parseResp(allocator: std.mem.Allocator, data: []const u8) ![]RespValue {
 
 test "GEOSEARCH BYBOX" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Add some locations to a sorted set
@@ -51,7 +51,7 @@ test "GEOSEARCH BYBOX" {
 
 test "GEOSEARCHSTORE with BYBOX" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Add some locations
@@ -88,7 +88,7 @@ test "GEOSEARCHSTORE with BYBOX" {
 
 test "GEOSEARCHSTORE with STOREDIST" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Add some locations

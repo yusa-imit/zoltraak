@@ -128,12 +128,12 @@ test "listpack: string length variations" {
     try lp.appendString("short");
 
     // Exactly 63 bytes
-    const s63 = "x" ** 63;
-    try lp.appendString(s63);
+    const s63: [63]u8 = @splat('x');
+    try lp.appendString(&s63);
 
     // 12-bit string (64+ bytes)
-    const s64 = "y" ** 64;
-    try lp.appendString(s64);
+    const s64: [64]u8 = @splat('y');
+    try lp.appendString(&s64);
 
     try std.testing.expectEqual(@as(u16, 3), lp.len());
 

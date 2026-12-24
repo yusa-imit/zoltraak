@@ -103,9 +103,9 @@ test "integration - WAIT with timeout returns 0 when no replicas" {
     defer allocator.free(set_resp);
 
     // WAIT with timeout should return 0 after timeout expires
-    const start = std.time.milliTimestamp();
+    const start = std.Io.Clock.real.now(std.testing.io).toMilliseconds();
     const wait_resp = try client.sendCommand(&[_][]const u8{ "WAIT", "1", "100" });
-    const elapsed = std.time.milliTimestamp() - start;
+    const elapsed = std.Io.Clock.real.now(std.testing.io).toMilliseconds() - start;
     defer allocator.free(wait_resp);
 
     try testing.expectEqualStrings(":0\r\n", wait_resp);

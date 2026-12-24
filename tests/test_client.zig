@@ -500,7 +500,7 @@ test "CLIENT NO-TOUCH - enable/disable via integration" {
     const host = "127.0.0.1";
     const port: u16 = 16381;
 
-    var storage = try Storage.init(allocator, port, host);
+    var storage = try Storage.init(allocator, std.testing.io, port, host);
     defer storage.deinit();
 
     var server_thread = try startServerThread(allocator, &storage);
@@ -551,7 +551,7 @@ test "CLIENT NO-TOUCH - invalid argument" {
     const host = "127.0.0.1";
     const port: u16 = 16382;
 
-    var storage = try Storage.init(allocator, port, host);
+    var storage = try Storage.init(allocator, std.testing.io, port, host);
     defer storage.deinit();
 
     var server_thread = try startServerThread(allocator, &storage);
@@ -574,7 +574,7 @@ test "CLIENT SETINFO - LIB-NAME" {
     const host = "127.0.0.1";
     const port: u16 = 16383;
 
-    var storage = try Storage.init(allocator, port, host);
+    var storage = try Storage.init(allocator, std.testing.io, port, host);
     defer storage.deinit();
 
     var server_thread = try startServerThread(allocator, &storage);
@@ -596,7 +596,7 @@ test "CLIENT SETINFO - LIB-VER" {
     const host = "127.0.0.1";
     const port: u16 = 16384;
 
-    var storage = try Storage.init(allocator, port, host);
+    var storage = try Storage.init(allocator, std.testing.io, port, host);
     defer storage.deinit();
 
     var server_thread = try startServerThread(allocator, &storage);
@@ -618,7 +618,7 @@ test "CLIENT SETINFO - invalid attribute" {
     const host = "127.0.0.1";
     const port: u16 = 16385;
 
-    var storage = try Storage.init(allocator, port, host);
+    var storage = try Storage.init(allocator, std.testing.io, port, host);
     defer storage.deinit();
 
     var server_thread = try startServerThread(allocator, &storage);
@@ -641,7 +641,7 @@ test "CLIENT SETINFO - value with space (rejected)" {
     const host = "127.0.0.1";
     const port: u16 = 16386;
 
-    var storage = try Storage.init(allocator, port, host);
+    var storage = try Storage.init(allocator, std.testing.io, port, host);
     defer storage.deinit();
 
     var server_thread = try startServerThread(allocator, &storage);
@@ -664,7 +664,7 @@ test "CLIENT SETINFO - wrong number of arguments" {
     const host = "127.0.0.1";
     const port: u16 = 16387;
 
-    var storage = try Storage.init(allocator, port, host);
+    var storage = try Storage.init(allocator, std.testing.io, port, host);
     defer storage.deinit();
 
     var server_thread = try startServerThread(allocator, &storage);

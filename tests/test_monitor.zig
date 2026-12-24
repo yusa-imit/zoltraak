@@ -44,9 +44,9 @@ fn executeCommand(
 
 test "MONITOR - enables monitor mode" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const client_id = try client_registry.registerClient("127.0.0.1:54321", 10, "127.0.0.1:6379");
@@ -71,9 +71,9 @@ test "MONITOR - enables monitor mode" {
 
 test "MONITOR - broadcasts commands to monitoring clients" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Register two clients
@@ -126,9 +126,9 @@ test "MONITOR - broadcasts commands to monitoring clients" {
 
 test "MONITOR - does not broadcast MONITOR command itself" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const client1 = try client_registry.registerClient("127.0.0.1:1", 10, "127.0.0.1:6379");
@@ -161,9 +161,9 @@ test "MONITOR - does not broadcast MONITOR command itself" {
 
 test "MONITOR - multiple monitoring clients receive broadcasts" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Register three clients
@@ -207,7 +207,7 @@ test "MONITOR - multiple monitoring clients receive broadcasts" {
 
 test "MONITOR - timestamp format" {
     const allocator = std.testing.allocator;
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const client_id = try client_registry.registerClient("127.0.0.1:54321", 10, "127.0.0.1:6379");

@@ -13,7 +13,7 @@ const Storage = storage_mod.Storage;
 test "CONFIG GET tls-port returns default value" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -33,7 +33,7 @@ test "CONFIG GET tls-port returns default value" {
 test "CONFIG GET tls-cert-file returns empty string by default" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -52,7 +52,7 @@ test "CONFIG GET tls-cert-file returns empty string by default" {
 test "CONFIG GET tls-auth-clients returns yes by default" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -71,7 +71,7 @@ test "CONFIG GET tls-auth-clients returns yes by default" {
 test "CONFIG GET tls-protocols returns default" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -90,7 +90,7 @@ test "CONFIG GET tls-protocols returns default" {
 test "CONFIG GET tls-* (wildcard) returns all TLS parameters" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -113,7 +113,7 @@ test "CONFIG GET tls-* (wildcard) returns all TLS parameters" {
 test "CONFIG SET tls-port updates value" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const set_args = [_]RespValue{
@@ -147,7 +147,7 @@ test "CONFIG SET tls-port updates value" {
 test "CONFIG SET tls-cert-file updates value" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const set_args = [_]RespValue{
@@ -169,7 +169,7 @@ test "CONFIG SET tls-cert-file updates value" {
 test "CONFIG SET tls-auth-clients with valid value" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const set_args = [_]RespValue{
@@ -192,7 +192,7 @@ test "CONFIG SET tls-auth-clients with valid value" {
 test "CONFIG SET tls-auth-clients with invalid value returns error" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const set_args = [_]RespValue{
@@ -212,7 +212,7 @@ test "CONFIG SET tls-auth-clients with invalid value returns error" {
 test "CONFIG SET tls-cluster boolean value" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const set_args = [_]RespValue{
@@ -234,7 +234,7 @@ test "CONFIG SET tls-cluster boolean value" {
 test "CONFIG SET tls-session-cache-size integer value" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const set_args = [_]RespValue{
@@ -256,7 +256,7 @@ test "CONFIG SET tls-session-cache-size integer value" {
 test "CONFIG SET multiple TLS parameters" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const set_args = [_]RespValue{
@@ -281,7 +281,7 @@ test "CONFIG SET multiple TLS parameters" {
 test "CONFIG SET tls-cert-file empty string clears value" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // First set a value
@@ -307,7 +307,7 @@ test "CONFIG SET tls-cert-file empty string clears value" {
 test "CONFIG SET case-insensitive TLS parameter names" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const set_args = [_]RespValue{

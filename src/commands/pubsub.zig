@@ -764,7 +764,7 @@ test "cmdPubsubChannels - with pattern filters" {
     defer allocator.free(resp);
 
     try std.testing.expect(std.mem.startsWith(u8, resp, "*1\r\n"));
-    try std.testing.expect(std.mem.indexOf(u8, resp, "news.world") != null);
+    try std.testing.expect(std.mem.find(u8, resp, "news.world") != null);
 }
 
 test "cmdPubsubNumsub - returns counts" {
@@ -786,8 +786,8 @@ test "cmdPubsubNumsub - returns counts" {
 
     // *4\r\n (2 pairs), news -> 2, sports -> 0
     try std.testing.expect(std.mem.startsWith(u8, resp, "*4\r\n"));
-    try std.testing.expect(std.mem.indexOf(u8, resp, ":2\r\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, resp, ":0\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, resp, ":2\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, resp, ":0\r\n") != null);
 }
 
 test "globMatch - exact match" {
@@ -939,9 +939,9 @@ test "cmdPubsubHelp - returns help array" {
     defer allocator.free(resp);
 
     try std.testing.expect(std.mem.startsWith(u8, resp, "*"));
-    try std.testing.expect(std.mem.indexOf(u8, resp, "CHANNELS") != null);
-    try std.testing.expect(std.mem.indexOf(u8, resp, "NUMPAT") != null);
-    try std.testing.expect(std.mem.indexOf(u8, resp, "NUMSUB") != null);
+    try std.testing.expect(std.mem.find(u8, resp, "CHANNELS") != null);
+    try std.testing.expect(std.mem.find(u8, resp, "NUMPAT") != null);
+    try std.testing.expect(std.mem.find(u8, resp, "NUMSUB") != null);
 }
 
 // --- Sharded Pub/Sub tests (Redis 7.0+) ---
@@ -958,8 +958,8 @@ test "cmdSsubscribe - subscribes to single channel" {
     const resp = try cmdSsubscribe(allocator, &ps, &args, 1);
     defer allocator.free(resp);
 
-    try std.testing.expect(std.mem.indexOf(u8, resp, "ssubscribe") != null);
-    try std.testing.expect(std.mem.indexOf(u8, resp, "news") != null);
+    try std.testing.expect(std.mem.find(u8, resp, "ssubscribe") != null);
+    try std.testing.expect(std.mem.find(u8, resp, "news") != null);
     try std.testing.expectEqual(@as(usize, 1), ps.shardedChannelCount(1));
 }
 
@@ -1009,7 +1009,7 @@ test "cmdSunsubscribe - unsubscribes from specific channel" {
     const resp = try cmdSunsubscribe(allocator, &ps, &args, 1);
     defer allocator.free(resp);
 
-    try std.testing.expect(std.mem.indexOf(u8, resp, "sunsubscribe") != null);
+    try std.testing.expect(std.mem.find(u8, resp, "sunsubscribe") != null);
     try std.testing.expectEqual(@as(usize, 1), ps.shardedChannelCount(1));
 }
 
@@ -1097,7 +1097,7 @@ test "cmdPubsubShardchannels - filters by pattern" {
     defer allocator.free(resp);
 
     try std.testing.expect(std.mem.startsWith(u8, resp, "*1\r\n"));
-    try std.testing.expect(std.mem.indexOf(u8, resp, "news.world") != null);
+    try std.testing.expect(std.mem.find(u8, resp, "news.world") != null);
 }
 
 test "cmdPubsubShardnumsub - returns subscriber counts" {
@@ -1120,8 +1120,8 @@ test "cmdPubsubShardnumsub - returns subscriber counts" {
 
     // Should return array of [channel, count, channel, count]
     try std.testing.expect(std.mem.startsWith(u8, resp, "*4\r\n"));
-    try std.testing.expect(std.mem.indexOf(u8, resp, "news") != null);
-    try std.testing.expect(std.mem.indexOf(u8, resp, ":2\r\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, resp, "sports") != null);
-    try std.testing.expect(std.mem.indexOf(u8, resp, ":1\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, resp, "news") != null);
+    try std.testing.expect(std.mem.find(u8, resp, ":2\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, resp, "sports") != null);
+    try std.testing.expect(std.mem.find(u8, resp, ":1\r\n") != null);
 }

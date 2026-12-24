@@ -90,9 +90,9 @@ test "sailor v1.11.0 - sixel image encoding" {
     };
 
     // Test encoding to buffer
-    var output = std.ArrayList(u8){};
+    var output = std.ArrayList(u8).empty;
     defer output.deinit(allocator);
-    const writer = output.writer(allocator);
+    const writer = ListWriter.init(&output, allocator);
 
     const encoder = tui.sixel.SixelEncoder{};
     try encoder.encode(allocator, image, writer);
@@ -114,9 +114,9 @@ test "sailor v1.11.0 - kitty graphics protocol" {
     const pixels = [_]u8{ 255, 0, 0, 255 }; // 1x1 red pixel (RGBA)
 
     // Test Kitty protocol encoding
-    var output = std.ArrayList(u8){};
+    var output = std.ArrayList(u8).empty;
     defer output.deinit(allocator);
-    const writer = output.writer(allocator);
+    const writer = ListWriter.init(&output, allocator);
 
     try tui.kitty.transmitImage(allocator, .{
         .width = 1,

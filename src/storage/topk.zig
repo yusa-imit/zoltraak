@@ -1,4 +1,5 @@
 const std = @import("std");
+const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
 /// Error set for Top-K operations
 pub const TopKError = error{
@@ -257,7 +258,7 @@ pub const TopKValue = struct {
     pub fn rdbSerialize(self: *const TopKValue, allocator: std.mem.Allocator) ![]u8 {
         var buf = std.ArrayList(u8).empty;
         errdefer buf.deinit(allocator);
-        const w = buf.writer(allocator);
+        const w = ListWriter.init(&buf, allocator);
 
         try w.writeInt(u32, self.k, .little);
         try w.writeInt(u32, self.width, .little);

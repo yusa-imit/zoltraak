@@ -395,14 +395,14 @@ test "DEBUG SLEEP - sleeps for specified duration" {
     const stream = try net.tcpConnectToAddress(address);
     defer stream.close();
 
-    const start = std.time.milliTimestamp();
+    const start = std.Io.Clock.real.now(std.testing.io).toMilliseconds();
 
     // Sleep for 0.1 seconds (100ms)
     try stream.writeAll("*3\r\n$5\r\nDEBUG\r\n$5\r\nSLEEP\r\n$3\r\n0.1\r\n");
 
     var buf: [1024]u8 = undefined;
     const n = try stream.read(&buf);
-    const elapsed = std.time.milliTimestamp() - start;
+    const elapsed = std.Io.Clock.real.now(std.testing.io).toMilliseconds() - start;
 
     try testing.expectEqualStrings("+OK\r\n", buf[0..n]);
     try testing.expect(elapsed >= 100); // At least 100ms

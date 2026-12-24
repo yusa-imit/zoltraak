@@ -6,7 +6,7 @@ const HookCallback = @import("../src/storage/modules.zig").HookCallback;
 const KeyInfo = @import("../src/storage/modules.zig").KeyInfo;
 
 test "ModuleStore: register key space notification hook" {
-    var store = try ModuleStore.init(testing.allocator);
+    var store = try ModuleStore.init(testing.allocator, std.testing.io);
     defer store.deinit();
 
     var call_count: usize = 0;
@@ -29,7 +29,7 @@ test "ModuleStore: register key space notification hook" {
 }
 
 test "ModuleStore: trigger key space notification" {
-    var store = try ModuleStore.init(testing.allocator);
+    var store = try ModuleStore.init(testing.allocator, std.testing.io);
     defer store.deinit();
 
     var call_count: usize = 0;
@@ -57,7 +57,7 @@ test "ModuleStore: trigger key space notification" {
 }
 
 test "ModuleStore: multiple hooks for same event" {
-    var store = try ModuleStore.init(testing.allocator);
+    var store = try ModuleStore.init(testing.allocator, std.testing.io);
     defer store.deinit();
 
     var call_count1: usize = 0;
@@ -98,7 +98,7 @@ test "ModuleStore: multiple hooks for same event" {
 }
 
 test "ModuleStore: remove module hooks on unload" {
-    var store = try ModuleStore.init(testing.allocator);
+    var store = try ModuleStore.init(testing.allocator, std.testing.io);
     defer store.deinit();
 
     var call_count: usize = 0;
@@ -123,7 +123,7 @@ test "ModuleStore: remove module hooks on unload" {
 }
 
 test "ModuleStore: register command filter hook" {
-    var store = try ModuleStore.init(testing.allocator);
+    var store = try ModuleStore.init(testing.allocator, std.testing.io);
     defer store.deinit();
 
     var filter_count: usize = 0;
@@ -144,7 +144,7 @@ test "ModuleStore: register command filter hook" {
 }
 
 test "ModuleStore: trigger command filter" {
-    var store = try ModuleStore.init(testing.allocator);
+    var store = try ModuleStore.init(testing.allocator, std.testing.io);
     defer store.deinit();
 
     var filter_count: usize = 0;
@@ -170,7 +170,7 @@ test "ModuleStore: trigger command filter" {
 }
 
 test "ModuleStore: register client state change hook" {
-    var store = try ModuleStore.init(testing.allocator);
+    var store = try ModuleStore.init(testing.allocator, std.testing.io);
     defer store.deinit();
 
     var state_count: usize = 0;
@@ -191,7 +191,7 @@ test "ModuleStore: register client state change hook" {
 }
 
 test "ModuleStore: hook registration with null context" {
-    var store = try ModuleStore.init(testing.allocator);
+    var store = try ModuleStore.init(testing.allocator, std.testing.io);
     defer store.deinit();
 
     const null_ctx_hook = struct {
@@ -214,7 +214,7 @@ test "ModuleStore: hook registration with null context" {
 }
 
 test "ModuleStore: get hooks for specific type" {
-    var store = try ModuleStore.init(testing.allocator);
+    var store = try ModuleStore.init(testing.allocator, std.testing.io);
     defer store.deinit();
 
     var count1: usize = 0;

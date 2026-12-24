@@ -6,7 +6,7 @@ const RespValue = @import("../src/protocol/writer.zig").RespValue;
 test "FT.ALTER: add TEXT field to existing index" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, .{});
+    var storage = try Storage.init(allocator, std.testing.io, .{});
     defer storage.deinit();
 
     // Create index first
@@ -46,7 +46,7 @@ test "FT.ALTER: add TEXT field to existing index" {
 test "FT.ALTER: add field with SORTABLE option" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, .{});
+    var storage = try Storage.init(allocator, std.testing.io, .{});
     defer storage.deinit();
 
     // Create index
@@ -63,7 +63,7 @@ test "FT.ALTER: add field with SORTABLE option" {
 test "FT.ALTER: add field with AS alias" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, .{});
+    var storage = try Storage.init(allocator, std.testing.io, .{});
     defer storage.deinit();
 
     const create_args = [_][]const u8{ "idx", "ON", "HASH", "SCHEMA", "f1", "TAG" };
@@ -79,7 +79,7 @@ test "FT.ALTER: add field with AS alias" {
 test "FT.ALTER: error on nonexistent index" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, .{});
+    var storage = try Storage.init(allocator, std.testing.io, .{});
     defer storage.deinit();
 
     const args = [_][]const u8{ "nonexistent", "SCHEMA", "ADD", "field", "TEXT" };
@@ -91,7 +91,7 @@ test "FT.ALTER: error on nonexistent index" {
 test "FT.ALTER: error on wrong arity" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, .{});
+    var storage = try Storage.init(allocator, std.testing.io, .{});
     defer storage.deinit();
 
     // Too few arguments
@@ -104,7 +104,7 @@ test "FT.ALTER: error on wrong arity" {
 test "FT.ALTER: error on missing SCHEMA keyword" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, .{});
+    var storage = try Storage.init(allocator, std.testing.io, .{});
     defer storage.deinit();
 
     const create_args = [_][]const u8{ "idx", "ON", "HASH", "SCHEMA", "f1", "TEXT" };
@@ -119,7 +119,7 @@ test "FT.ALTER: error on missing SCHEMA keyword" {
 test "FT.ALTER: error on missing ADD keyword" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, .{});
+    var storage = try Storage.init(allocator, std.testing.io, .{});
     defer storage.deinit();
 
     const create_args = [_][]const u8{ "idx", "ON", "HASH", "SCHEMA", "f1", "TEXT" };
@@ -134,7 +134,7 @@ test "FT.ALTER: error on missing ADD keyword" {
 test "FT.ALTER: error on invalid field type" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, .{});
+    var storage = try Storage.init(allocator, std.testing.io, .{});
     defer storage.deinit();
 
     const create_args = [_][]const u8{ "idx", "ON", "HASH", "SCHEMA", "f1", "TEXT" };
@@ -149,7 +149,7 @@ test "FT.ALTER: error on invalid field type" {
 test "FT.ALTER: add multiple fields" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, .{});
+    var storage = try Storage.init(allocator, std.testing.io, .{});
     defer storage.deinit();
 
     const create_args = [_][]const u8{ "idx", "ON", "HASH", "SCHEMA", "f1", "TEXT" };
@@ -185,7 +185,7 @@ test "FT.ALTER: add multiple fields" {
 test "FT.ALTER: add field with multiple options" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, .{});
+    var storage = try Storage.init(allocator, std.testing.io, .{});
     defer storage.deinit();
 
     const create_args = [_][]const u8{ "idx", "ON", "JSON", "SCHEMA", "f1", "TEXT" };

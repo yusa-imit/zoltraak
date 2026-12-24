@@ -1,5 +1,6 @@
 const std = @import("std");
 const memory = @import("memory.zig");
+const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 const Storage = memory.Storage;
 const assert = std.debug.assert;
 
@@ -13,38 +14,44 @@ const assert = std.debug.assert;
 ///   *2\r\n$6\r\nSELECT\r\n$1\r\n1\r\n     (SELECT 1 to switch to DB 1)
 ///   *3\r\n$3\r\nSET\r\n$5\r\nhello\r\n$5\r\nworld\r\n
 pub const Aof = struct {
-    file: std.fs.File,
-    mutex: std.Thread.Mutex,
+    io: std.Io,
+    file: std.Io.File,
+    /// End of the data in `file`, where the next command goes. `std.Io.File` has no seek, so
+    /// appends are positional; a failed append leaves the offset alone.
+    append_offset: u64,
+    mutex: std.Io.Mutex,
     last_db: u16, // Track last written database (starts at 0)
 
     /// Open (or create) the AOF file for appending.
     /// Returned pointer is heap-allocated via page_allocator; call close() to free.
-    pub fn open(path: []const u8) !*Aof {
+    pub fn open(io: std.Io, path: []const u8) !*Aof {
         const aof = try std.heap.page_allocator.create(Aof);
         errdefer std.heap.page_allocator.destroy(aof);
 
-        const file = std.fs.cwd().openFile(path, .{ .mode = .read_write }) catch |err| blk: {
+        const file = std.Io.Dir.cwd().openFile(io, path, .{ .mode = .read_write }) catch |err| blk: {
             switch (err) {
                 error.FileNotFound => {
-                    break :blk try std.fs.cwd().createFile(path, .{ .read = true });
+                    break :blk try std.Io.Dir.cwd().createFile(io, path, .{ .read = true });
                 },
                 else => return err,
             }
         };
 
-        // Seek to end for appending
-        try file.seekFromEnd(0);
+        errdefer file.close(io);
 
         aof.* = .{
+            .io = io,
             .file = file,
-            .mutex = .{},
+            // Append after whatever the file already holds
+            .append_offset = try file.length(io),
+            .mutex = .init,
             .last_db = 0, // Start at database 0
         };
         return aof;
     }
 
     pub fn close(self: *Aof) void {
-        self.file.close();
+        self.file.close(self.io);
         std.heap.page_allocator.destroy(self);
     }
 
@@ -58,13 +65,13 @@ pub const Aof = struct {
     /// `args` is a slice of string arguments (command name first).
     /// `db` is the target database (0-15).
     pub fn appendCommand(self: *Aof, args: []const []const u8, db: u16) !void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         var buf = std.ArrayList(u8).empty;
         defer buf.deinit(std.heap.page_allocator);
 
-        const w = buf.writer(std.heap.page_allocator);
+        const w = ListWriter.init(&buf, std.heap.page_allocator);
 
         // Inject SELECT command if database changed
         if (db != self.last_db) {
@@ -80,21 +87,27 @@ pub const Aof = struct {
             try w.print("${d}\r\n{s}\r\n", .{ arg.len, arg });
         }
 
-        try self.file.writeAll(buf.items);
+        try self.file.writePositionalAll(self.io, buf.items, self.append_offset);
+        self.append_offset += buf.items.len;
     }
 
     /// Replay an AOF file into storage.
     /// Returns the number of commands replayed.
     pub fn replay(storage: *Storage, path: []const u8, allocator: std.mem.Allocator) !usize {
-        const file = std.fs.cwd().openFile(path, .{}) catch |err| {
+        const file = std.Io.Dir.cwd().openFile(storage.io, path, .{}) catch |err| {
             switch (err) {
                 error.FileNotFound => return 0,
                 else => return err,
             }
         };
-        defer file.close();
+        defer file.close(storage.io);
 
-        const data = try file.readToEndAlloc(allocator, 512 * 1024 * 1024);
+        var file_reader = file.reader(storage.io, &.{});
+        const size_max = std.Io.Limit.limited(512 * 1024 * 1024);
+        const data = file_reader.interface.allocRemaining(allocator, size_max) catch |err| switch (err) {
+            error.ReadFailed => return file_reader.err.?,
+            error.OutOfMemory, error.StreamTooLong => |e| return e,
+        };
         defer allocator.free(data);
 
         if (data.len == 0) return 0;
@@ -160,13 +173,13 @@ pub const Aof = struct {
         var buf = std.ArrayList(u8).empty;
         defer buf.deinit(allocator);
 
-        const w = buf.writer(allocator);
+        const w = ListWriter.init(&buf, allocator);
 
-        storage.mutex.lock();
-        defer storage.mutex.unlock();
+        storage.mutex.lockUncancelable(storage.io);
+        defer storage.mutex.unlock(storage.io);
 
         var it = storage.data.iterator();
-        const now = Storage.getCurrentTimestamp();
+        const now = Storage.getCurrentTimestamp(storage.io);
 
         while (it.next()) |entry| {
             if (entry.value_ptr.isExpired(now)) continue;
@@ -310,8 +323,9 @@ pub const Aof = struct {
         // Atomic write: tmp file → rename
         var tmp_buf: [512]u8 = undefined;
         const tmp_path = try std.fmt.bufPrint(&tmp_buf, "{s}.tmp", .{path});
-        try std.fs.cwd().writeFile(.{ .sub_path = tmp_path, .data = buf.items });
-        try std.fs.cwd().rename(tmp_path, path);
+        const cwd = std.Io.Dir.cwd();
+        try cwd.writeFile(storage.io, .{ .sub_path = tmp_path, .data = buf.items });
+        try cwd.rename(tmp_path, cwd, path, storage.io);
     }
 };
 
@@ -359,11 +373,11 @@ fn executeStorageCommand(storage: *Storage, args: [][]u8, allocator: std.mem.All
             if (std.mem.eql(u8, opt, "EX") and i + 1 < args.len) {
                 i += 1;
                 const secs = try std.fmt.parseInt(i64, args[i], 10);
-                expires_at = Storage.getCurrentTimestamp() + (secs * 1000);
+                expires_at = Storage.getCurrentTimestamp(storage.io) + (secs * 1000);
             } else if (std.mem.eql(u8, opt, "PX") and i + 1 < args.len) {
                 i += 1;
                 const ms = try std.fmt.parseInt(i64, args[i], 10);
-                expires_at = Storage.getCurrentTimestamp() + ms;
+                expires_at = Storage.getCurrentTimestamp(storage.io) + ms;
             }
         }
         try storage.set(key, value, expires_at);
@@ -470,10 +484,10 @@ test "aof - appendCommand and replay strings" {
     const allocator = std.testing.allocator;
 
     const path = "/tmp/zoltraak_test_aof.aof";
-    defer std.fs.cwd().deleteFile(path) catch {};
+    defer std.Io.Dir.cwd().deleteFile(std.testing.io, path) catch {};
 
     {
-        const aof = try Aof.open(path);
+        const aof = try Aof.open(std.testing.io, path);
         defer aof.close();
 
         try aof.appendCommandDb0(&[_][]const u8{ "SET", "hello", "world" });
@@ -481,7 +495,7 @@ test "aof - appendCommand and replay strings" {
         try aof.appendCommandDb0(&[_][]const u8{ "DEL", "foo" });
     }
 
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const count = try Aof.replay(storage, path, allocator);
@@ -493,12 +507,12 @@ test "aof - appendCommand and replay strings" {
 test "aof - replay empty file" {
     const allocator = std.testing.allocator;
     const path = "/tmp/zoltraak_test_aof_empty.aof";
-    defer std.fs.cwd().deleteFile(path) catch {};
+    defer std.Io.Dir.cwd().deleteFile(std.testing.io, path) catch {};
 
-    const f = try std.fs.cwd().createFile(path, .{});
-    f.close();
+    const f = try std.Io.Dir.cwd().createFile(std.testing.io, path, .{});
+    f.close(std.testing.io);
 
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const count = try Aof.replay(storage, path, allocator);
@@ -507,7 +521,7 @@ test "aof - replay empty file" {
 
 test "aof - replay nonexistent file returns 0" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const count = try Aof.replay(storage, "/tmp/zoltraak_no_such.aof", allocator);
@@ -517,9 +531,9 @@ test "aof - replay nonexistent file returns 0" {
 test "aof - rewrite produces correct RESP" {
     const allocator = std.testing.allocator;
     const path = "/tmp/zoltraak_test_aof_rewrite.aof";
-    defer std.fs.cwd().deleteFile(path) catch {};
+    defer std.Io.Dir.cwd().deleteFile(std.testing.io, path) catch {};
 
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("key1", "val1", null);
@@ -528,7 +542,7 @@ test "aof - rewrite produces correct RESP" {
 
     try Aof.rewrite(storage, path, allocator);
 
-    const storage2 = try Storage.init(allocator);
+    const storage2 = try Storage.init(allocator, std.testing.io);
     defer storage2.deinit();
 
     const count = try Aof.replay(storage2, path, allocator);
@@ -540,16 +554,16 @@ test "aof - rewrite produces correct RESP" {
 test "aof - replay list commands" {
     const allocator = std.testing.allocator;
     const path = "/tmp/zoltraak_test_aof_list.aof";
-    defer std.fs.cwd().deleteFile(path) catch {};
+    defer std.Io.Dir.cwd().deleteFile(std.testing.io, path) catch {};
 
     {
-        const aof = try Aof.open(path);
+        const aof = try Aof.open(std.testing.io, path);
         defer aof.close();
         try aof.appendCommandDb0(&[_][]const u8{ "RPUSH", "mylist", "a", "b", "c" });
         try aof.appendCommandDb0(&[_][]const u8{ "LPOP", "mylist" });
     }
 
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const count = try Aof.replay(storage, path, allocator);

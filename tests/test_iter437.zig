@@ -81,8 +81,8 @@ fn setup(allocator: std.mem.Allocator, port_str: []const u8) !struct {
     ps: PubSub,
     client_id: u64,
 } {
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
-    var registry = ClientRegistry.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     const client_id = try registry.registerClient(port_str, 10, "127.0.0.1:6379");
     const ps = PubSub.init(allocator);
     return .{ .storage = storage, .registry = registry, .ps = ps, .client_id = client_id };
@@ -107,22 +107,22 @@ test "iter437 - time series samples + labels survive a file-backed save/load rou
 
     var tmp_dir = testing.tmpDir(.{});
     defer tmp_dir.cleanup();
-    const dir_path = try tmp_dir.dir.realpathAlloc(allocator, ".");
+    const dir_path = try tmp_dir.dir.realPathFileAlloc(std.testing.io, ".", allocator);
     defer allocator.free(dir_path);
     const rdb_path = try std.fs.path.join(allocator, &.{ dir_path, "ts.rdb" });
     defer allocator.free(rdb_path);
 
     var databases = [_]Storage{ctx.storage.*};
-    try Persistence.save(&databases, rdb_path, allocator);
+    try Persistence.save(std.testing.io, &databases, rdb_path, allocator);
 
-    const fresh = try Storage.init(allocator, 6379, "127.0.0.1");
+    const fresh = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer fresh.deinit();
     var fresh_databases = [_]Storage{fresh.*};
-    const loaded = try Persistence.load(&fresh_databases, rdb_path, allocator);
+    const loaded = try Persistence.load(std.testing.io, &fresh_databases, rdb_path, allocator);
     fresh.* = fresh_databases[0];
     try testing.expectEqual(@as(usize, 1), loaded);
 
-    var fresh_registry = ClientRegistry.init(allocator);
+    var fresh_registry = ClientRegistry.init(allocator, std.testing.io);
     defer fresh_registry.deinit();
     const fresh_client_id = try fresh_registry.registerClient("10451", 10, "127.0.0.1:6379");
     var fresh_ps = PubSub.init(allocator);
@@ -154,22 +154,22 @@ test "iter437 - a time series key no longer corrupts the whole RDB load (regress
 
     var tmp_dir = testing.tmpDir(.{});
     defer tmp_dir.cleanup();
-    const dir_path = try tmp_dir.dir.realpathAlloc(allocator, ".");
+    const dir_path = try tmp_dir.dir.realPathFileAlloc(std.testing.io, ".", allocator);
     defer allocator.free(dir_path);
     const rdb_path = try std.fs.path.join(allocator, &.{ dir_path, "ts_trunc.rdb" });
     defer allocator.free(rdb_path);
 
     var databases = [_]Storage{ctx.storage.*};
-    try Persistence.save(&databases, rdb_path, allocator);
+    try Persistence.save(std.testing.io, &databases, rdb_path, allocator);
 
-    const fresh = try Storage.init(allocator, 6379, "127.0.0.1");
+    const fresh = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer fresh.deinit();
     var fresh_databases = [_]Storage{fresh.*};
-    const loaded = try Persistence.load(&fresh_databases, rdb_path, allocator);
+    const loaded = try Persistence.load(std.testing.io, &fresh_databases, rdb_path, allocator);
     fresh.* = fresh_databases[0];
     try testing.expectEqual(@as(usize, 2), loaded);
 
-    var fresh_registry = ClientRegistry.init(allocator);
+    var fresh_registry = ClientRegistry.init(allocator, std.testing.io);
     defer fresh_registry.deinit();
     const fresh_client_id = try fresh_registry.registerClient("10453", 10, "127.0.0.1:6379");
     var fresh_ps = PubSub.init(allocator);
@@ -200,20 +200,20 @@ test "iter437 - vector set entries + attributes round-trip through the in-memory
     }));
 
     var databases = [_]Storage{ctx.storage.*};
-    const bytes = try Persistence.saveToBytes(&databases, allocator);
+    const bytes = try Persistence.saveToBytes(std.testing.io, &databases, allocator);
     defer allocator.free(bytes);
 
-    const fresh = try Storage.init(allocator, 6379, "127.0.0.1");
+    const fresh = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer fresh.deinit();
     var fresh_databases = [_]Storage{fresh.*};
-    const loaded = try Persistence.loadFromBytes(&fresh_databases, bytes, allocator);
+    const loaded = try Persistence.loadFromBytes(std.testing.io, &fresh_databases, bytes, allocator);
     fresh.* = fresh_databases[0];
     // Two top-level keys: "myvec" (a vector set holding both v1 and v2 —
     // the two VADDs above add entries to the same key, not separate keys)
     // and "trailing".
     try testing.expectEqual(@as(usize, 2), loaded);
 
-    var fresh_registry = ClientRegistry.init(allocator);
+    var fresh_registry = ClientRegistry.init(allocator, std.testing.io);
     defer fresh_registry.deinit();
     const fresh_client_id = try fresh_registry.registerClient("10455", 10, "127.0.0.1:6379");
     var fresh_ps = PubSub.init(allocator);

@@ -26,7 +26,7 @@ const keys_cmds = zoltraak.keys_commands;
 
 test "RENAME key key - returns OK without corrupting value" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("mykey", "hello", null);
@@ -53,7 +53,7 @@ test "RENAME key key - returns OK without corrupting value" {
 
 test "RENAME nonexistent key key - returns ERR" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var ps = zoltraak.pubsub.PubSub.init(allocator);
@@ -73,10 +73,10 @@ test "RENAME nonexistent key key - returns ERR" {
 
 test "RENAME key key - preserves TTL" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    const expire_at = Storage.getCurrentTimestamp() + 10_000;
+    const expire_at = Storage.getCurrentTimestamp(std.testing.io) + 10_000;
     try storage.set("mykey", "world", expire_at);
 
     var ps = zoltraak.pubsub.PubSub.init(allocator);
@@ -99,7 +99,7 @@ test "RENAME key key - preserves TTL" {
 
 test "RENAME key key - storage rename is a no-op" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("k", "v", null);
@@ -115,7 +115,7 @@ test "RENAME key key - storage rename is a no-op" {
 
 test "RENAME key key - storage rename on nonexistent key returns NoSuchKey" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const result = storage.rename("ghost", "ghost");
@@ -124,7 +124,7 @@ test "RENAME key key - storage rename on nonexistent key returns NoSuchKey" {
 
 test "RENAME normal case still works after fix" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("src", "data", null);
@@ -150,7 +150,7 @@ test "RENAME normal case still works after fix" {
 
 test "RENAMENX key key - returns 0 (destination exists)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("k", "v", null);

@@ -10,10 +10,10 @@ const ClientRegistry = client_mod.ClientRegistry;
 test "Integration: CLIENT NO-EVICT - set ON and OFF" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_id = try registry.registerClient("127.0.0.1:12345", 42, "127.0.0.1:6379");
@@ -24,7 +24,7 @@ test "Integration: CLIENT NO-EVICT - set ON and OFF" {
 
     // Test: CLIENT NO-EVICT ON
     {
-        var args = std.ArrayList(RespValue){};
+        var args = std.ArrayList(RespValue).empty;
         try args.append(arena_allocator, RespValue{ .bulk_string = "CLIENT" });
         try args.append(arena_allocator, RespValue{ .bulk_string = "NO-EVICT" });
         try args.append(arena_allocator, RespValue{ .bulk_string = "ON" });
@@ -45,7 +45,7 @@ test "Integration: CLIENT NO-EVICT - set ON and OFF" {
 
     // Test: CLIENT NO-EVICT OFF
     {
-        var args2 = std.ArrayList(RespValue){};
+        var args2 = std.ArrayList(RespValue).empty;
         try args2.append(arena_allocator, RespValue{ .bulk_string = "CLIENT" });
         try args2.append(arena_allocator, RespValue{ .bulk_string = "NO-EVICT" });
         try args2.append(arena_allocator, RespValue{ .bulk_string = "OFF" });
@@ -68,10 +68,10 @@ test "Integration: CLIENT NO-EVICT - set ON and OFF" {
 test "Integration: CLIENT NO-EVICT - get status without argument" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_id = try registry.registerClient("127.0.0.1:12345", 42, "127.0.0.1:6379");
@@ -81,7 +81,7 @@ test "Integration: CLIENT NO-EVICT - get status without argument" {
     defer arena.deinit();
     const arena_allocator = arena.allocator();
 
-    var args = std.ArrayList(RespValue){};
+    var args = std.ArrayList(RespValue).empty;
     try args.append(arena_allocator, RespValue{ .bulk_string = "CLIENT" });
     try args.append(arena_allocator, RespValue{ .bulk_string = "NO-EVICT" });
     const args_slice = try args.toOwnedSlice(arena_allocator);
@@ -101,10 +101,10 @@ test "Integration: CLIENT NO-EVICT - get status without argument" {
 test "Integration: CLIENT REPLY - ON mode" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_id = try registry.registerClient("127.0.0.1:12345", 42, "127.0.0.1:6379");
@@ -113,7 +113,7 @@ test "Integration: CLIENT REPLY - ON mode" {
     defer arena.deinit();
     const arena_allocator = arena.allocator();
 
-    var args = std.ArrayList(RespValue){};
+    var args = std.ArrayList(RespValue).empty;
     try args.append(arena_allocator, RespValue{ .bulk_string = "CLIENT" });
     try args.append(arena_allocator, RespValue{ .bulk_string = "REPLY" });
     try args.append(arena_allocator, RespValue{ .bulk_string = "ON" });
@@ -135,10 +135,10 @@ test "Integration: CLIENT REPLY - ON mode" {
 test "Integration: CLIENT REPLY - OFF mode" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_id = try registry.registerClient("127.0.0.1:12345", 42, "127.0.0.1:6379");
@@ -147,7 +147,7 @@ test "Integration: CLIENT REPLY - OFF mode" {
     defer arena.deinit();
     const arena_allocator = arena.allocator();
 
-    var args = std.ArrayList(RespValue){};
+    var args = std.ArrayList(RespValue).empty;
     try args.append(arena_allocator, RespValue{ .bulk_string = "CLIENT" });
     try args.append(arena_allocator, RespValue{ .bulk_string = "REPLY" });
     try args.append(arena_allocator, RespValue{ .bulk_string = "OFF" });
@@ -169,10 +169,10 @@ test "Integration: CLIENT REPLY - OFF mode" {
 test "Integration: CLIENT REPLY - SKIP mode and revert" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_id = try registry.registerClient("127.0.0.1:12345", 42, "127.0.0.1:6379");
@@ -181,7 +181,7 @@ test "Integration: CLIENT REPLY - SKIP mode and revert" {
     defer arena.deinit();
     const arena_allocator = arena.allocator();
 
-    var args = std.ArrayList(RespValue){};
+    var args = std.ArrayList(RespValue).empty;
     try args.append(arena_allocator, RespValue{ .bulk_string = "CLIENT" });
     try args.append(arena_allocator, RespValue{ .bulk_string = "REPLY" });
     try args.append(arena_allocator, RespValue{ .bulk_string = "SKIP" });
@@ -207,10 +207,10 @@ test "Integration: CLIENT REPLY - SKIP mode and revert" {
 test "Integration: CLIENT REPLY - invalid mode returns error" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_id = try registry.registerClient("127.0.0.1:12345", 42, "127.0.0.1:6379");
@@ -219,7 +219,7 @@ test "Integration: CLIENT REPLY - invalid mode returns error" {
     defer arena.deinit();
     const arena_allocator = arena.allocator();
 
-    var args = std.ArrayList(RespValue){};
+    var args = std.ArrayList(RespValue).empty;
     try args.append(arena_allocator, RespValue{ .bulk_string = "CLIENT" });
     try args.append(arena_allocator, RespValue{ .bulk_string = "REPLY" });
     try args.append(arena_allocator, RespValue{ .bulk_string = "INVALID" });
@@ -240,10 +240,10 @@ test "Integration: CLIENT REPLY - invalid mode returns error" {
 test "Integration: CLIENT NO-EVICT - invalid argument returns error" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_id = try registry.registerClient("127.0.0.1:12345", 42, "127.0.0.1:6379");
@@ -252,7 +252,7 @@ test "Integration: CLIENT NO-EVICT - invalid argument returns error" {
     defer arena.deinit();
     const arena_allocator = arena.allocator();
 
-    var args = std.ArrayList(RespValue){};
+    var args = std.ArrayList(RespValue).empty;
     try args.append(arena_allocator, RespValue{ .bulk_string = "CLIENT" });
     try args.append(arena_allocator, RespValue{ .bulk_string = "NO-EVICT" });
     try args.append(arena_allocator, RespValue{ .bulk_string = "MAYBE" });
