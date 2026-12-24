@@ -3,6 +3,7 @@ const Allocator = std.mem.Allocator;
 const Storage = @import("../storage/memory.zig").Storage;
 const ScriptStore = @import("../storage/scripting.zig").ScriptStore;
 const writer_mod = @import("../protocol/writer.zig");
+const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 const Writer = writer_mod.Writer;
 const LuaEngine = @import("../scripting/lua_engine.zig").LuaEngine;
 const RedisContext = @import("../scripting/redis_api.zig").RedisContext;
@@ -26,7 +27,7 @@ pub fn cmdEval(
     tx: *TxState,
     repl: ?*ReplicationState,
     my_port: u16,
-    replica_stream: ?std.net.Stream,
+    replica_stream: ?std.Io.net.Stream,
     replica_idx: ?usize,
     client_registry: *ClientRegistry,
     client_id: u64,
@@ -90,14 +91,14 @@ pub fn cmdEval(
 
     // Get lua-time-limit from config
     const timeout_ms = blk: {
-        storage.config.mutex.lock();
-        defer storage.config.mutex.unlock();
+        storage.config.mutex.lockUncancelable(storage.config.io);
+        defer storage.config.mutex.unlock(storage.config.io);
         const timeout_val = storage.config.params.get("lua-time-limit") orelse break :blk 5000; // default 5000ms
         break :blk timeout_val.int;
     };
 
     // Create Lua engine with redis.call/pcall enabled
-    var lua_engine = try LuaEngine.init(allocator, &redis_ctx, timeout_ms);
+    var lua_engine = try LuaEngine.init(allocator, storage.io, &redis_ctx, timeout_ms);
     defer lua_engine.deinit();
 
     // eval() now returns RESP2-formatted bytes directly
@@ -118,7 +119,7 @@ pub fn cmdEvalSHA(
     tx: *TxState,
     repl: ?*ReplicationState,
     my_port: u16,
-    replica_stream: ?std.net.Stream,
+    replica_stream: ?std.Io.net.Stream,
     replica_idx: ?usize,
     client_registry: *ClientRegistry,
     client_id: u64,
@@ -193,14 +194,14 @@ pub fn cmdEvalSHA(
 
     // Get lua-time-limit from config
     const timeout_ms = blk: {
-        storage.config.mutex.lock();
-        defer storage.config.mutex.unlock();
+        storage.config.mutex.lockUncancelable(storage.config.io);
+        defer storage.config.mutex.unlock(storage.config.io);
         const timeout_val = storage.config.params.get("lua-time-limit") orelse break :blk 5000; // default 5000ms
         break :blk timeout_val.int;
     };
 
     // Create Lua engine with redis.call/pcall enabled
-    var lua_engine = try LuaEngine.init(allocator, &redis_ctx, timeout_ms);
+    var lua_engine = try LuaEngine.init(allocator, storage.io, &redis_ctx, timeout_ms);
     defer lua_engine.deinit();
 
     return try lua_engine.eval(script, numkeys, keys, argv);
@@ -221,7 +222,7 @@ pub fn cmdEvalRo(
     tx: *TxState,
     repl: ?*ReplicationState,
     my_port: u16,
-    replica_stream: ?std.net.Stream,
+    replica_stream: ?std.Io.net.Stream,
     replica_idx: ?usize,
     client_registry: *ClientRegistry,
     client_id: u64,
@@ -276,13 +277,13 @@ pub fn cmdEvalRo(
     };
 
     const timeout_ms = blk: {
-        storage.config.mutex.lock();
-        defer storage.config.mutex.unlock();
+        storage.config.mutex.lockUncancelable(storage.config.io);
+        defer storage.config.mutex.unlock(storage.config.io);
         const timeout_val = storage.config.params.get("lua-time-limit") orelse break :blk 5000;
         break :blk timeout_val.int;
     };
 
-    var lua_engine = try LuaEngine.init(allocator, &redis_ctx, timeout_ms);
+    var lua_engine = try LuaEngine.init(allocator, storage.io, &redis_ctx, timeout_ms);
     defer lua_engine.deinit();
 
     return try lua_engine.eval(script, numkeys, keys, argv);
@@ -303,7 +304,7 @@ pub fn cmdEvalShaRo(
     tx: *TxState,
     repl: ?*ReplicationState,
     my_port: u16,
-    replica_stream: ?std.net.Stream,
+    replica_stream: ?std.Io.net.Stream,
     replica_idx: ?usize,
     client_registry: *ClientRegistry,
     client_id: u64,
@@ -368,13 +369,13 @@ pub fn cmdEvalShaRo(
     };
 
     const timeout_ms = blk: {
-        storage.config.mutex.lock();
-        defer storage.config.mutex.unlock();
+        storage.config.mutex.lockUncancelable(storage.config.io);
+        defer storage.config.mutex.unlock(storage.config.io);
         const timeout_val = storage.config.params.get("lua-time-limit") orelse break :blk 5000;
         break :blk timeout_val.int;
     };
 
-    var lua_engine = try LuaEngine.init(allocator, &redis_ctx, timeout_ms);
+    var lua_engine = try LuaEngine.init(allocator, storage.io, &redis_ctx, timeout_ms);
     defer lua_engine.deinit();
 
     return try lua_engine.eval(script, numkeys, keys, argv);
@@ -416,7 +417,7 @@ pub fn cmdScriptExists(
     }
 
     var result = std.ArrayList(u8).empty;
-    const array_writer = result.writer(allocator);
+    const array_writer = ListWriter.init(&result, allocator);
 
     // Write array header
     try array_writer.print("*{d}\r\n", .{args.len});
@@ -498,7 +499,7 @@ pub fn cmdScriptHelp(allocator: Allocator) ![]const u8 {
     };
 
     var result = std.ArrayList(u8).empty;
-    const array_writer = result.writer(allocator);
+    const array_writer = ListWriter.init(&result, allocator);
 
     try array_writer.print("*{d}\r\n", .{help_lines.len});
     for (help_lines) |line| {
@@ -561,7 +562,7 @@ test "cmdScriptFlush" {
 
 test "cmdEval basic" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var script_store = ScriptStore.init(allocator);
     defer script_store.deinit();
@@ -570,7 +571,7 @@ test "cmdEval basic" {
     var ps = try PubSub.init(allocator);
     defer ps.deinit();
     var tx = TxState.init();
-    var client_registry = try ClientRegistry.init(allocator);
+    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const script = "return 42";
@@ -585,7 +586,7 @@ test "cmdEval basic" {
 
 test "cmdEval with KEYS" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var script_store = ScriptStore.init(allocator);
     defer script_store.deinit();
@@ -594,7 +595,7 @@ test "cmdEval with KEYS" {
     var ps = try PubSub.init(allocator);
     defer ps.deinit();
     var tx = TxState.init();
-    var client_registry = try ClientRegistry.init(allocator);
+    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const script = "return KEYS[1]";
@@ -608,7 +609,7 @@ test "cmdEval with KEYS" {
 
 test "cmdEval with ARGV" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var script_store = ScriptStore.init(allocator);
     defer script_store.deinit();
@@ -617,7 +618,7 @@ test "cmdEval with ARGV" {
     var ps = try PubSub.init(allocator);
     defer ps.deinit();
     var tx = TxState.init();
-    var client_registry = try ClientRegistry.init(allocator);
+    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const script = "return ARGV[1] .. ' ' .. ARGV[2]";
@@ -631,7 +632,7 @@ test "cmdEval with ARGV" {
 
 test "cmdEvalSHA nonexistent script" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var script_store = ScriptStore.init(allocator);
     defer script_store.deinit();
@@ -640,7 +641,7 @@ test "cmdEvalSHA nonexistent script" {
     var ps = try PubSub.init(allocator);
     defer ps.deinit();
     var tx = TxState.init();
-    var client_registry = try ClientRegistry.init(allocator);
+    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const fake_sha1 = "0123456789abcdef0123456789abcdef01234567";
@@ -654,7 +655,7 @@ test "cmdEvalSHA nonexistent script" {
 
 test "redis.call executes real Redis commands" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var script_store = ScriptStore.init(allocator);
     defer script_store.deinit();
@@ -663,7 +664,7 @@ test "redis.call executes real Redis commands" {
     var ps = try PubSub.init(allocator);
     defer ps.deinit();
     var tx = TxState.init();
-    var client_registry = try ClientRegistry.init(allocator);
+    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Script that uses redis.call to SET and GET a key
@@ -682,7 +683,7 @@ test "redis.call executes real Redis commands" {
 
 test "redis.call with multiple arguments" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var script_store = ScriptStore.init(allocator);
     defer script_store.deinit();
@@ -691,7 +692,7 @@ test "redis.call with multiple arguments" {
     var ps = try PubSub.init(allocator);
     defer ps.deinit();
     var tx = TxState.init();
-    var client_registry = try ClientRegistry.init(allocator);
+    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Script that uses redis.call to RPUSH multiple values
@@ -705,14 +706,14 @@ test "redis.call with multiple arguments" {
     defer allocator.free(response);
 
     // Should return array ['a', 'b', 'c']
-    try std.testing.expect(std.mem.indexOf(u8, response, "a") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "b") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "c") != null);
+    try std.testing.expect(std.mem.find(u8, response, "a") != null);
+    try std.testing.expect(std.mem.find(u8, response, "b") != null);
+    try std.testing.expect(std.mem.find(u8, response, "c") != null);
 }
 
 test "redis.pcall catches errors" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var script_store = ScriptStore.init(allocator);
     defer script_store.deinit();
@@ -721,7 +722,7 @@ test "redis.pcall catches errors" {
     var ps = try PubSub.init(allocator);
     defer ps.deinit();
     var tx = TxState.init();
-    var client_registry = try ClientRegistry.init(allocator);
+    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Script that uses redis.pcall with invalid command
@@ -739,12 +740,12 @@ test "redis.pcall catches errors" {
     defer allocator.free(response);
 
     // Should return "error caught"
-    try std.testing.expect(std.mem.indexOf(u8, response, "error caught") != null);
+    try std.testing.expect(std.mem.find(u8, response, "error caught") != null);
 }
 
 test "redis.call with numeric return values" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var script_store = ScriptStore.init(allocator);
     defer script_store.deinit();
@@ -753,7 +754,7 @@ test "redis.call with numeric return values" {
     var ps = try PubSub.init(allocator);
     defer ps.deinit();
     var tx = TxState.init();
-    var client_registry = try ClientRegistry.init(allocator);
+    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Script that uses redis.call to INCR and returns the integer
@@ -768,7 +769,7 @@ test "redis.call with numeric return values" {
     defer allocator.free(response);
 
     // Should return integer 1
-    try std.testing.expect(std.mem.indexOf(u8, response, "1") != null);
+    try std.testing.expect(std.mem.find(u8, response, "1") != null);
 }
 
 test "cmdScriptKill sets kill flag" {
@@ -796,14 +797,14 @@ test "cmdScriptKill sets kill flag" {
 
 test "cmdEvalRo executes read-only script" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var script_store = ScriptStore.init(allocator);
     defer script_store.deinit();
     var ps = try PubSub.init(allocator);
     defer ps.deinit();
     var tx = TxState.init();
-    var client_registry = try ClientRegistry.init(allocator);
+    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const databases = [_]Storage{};
@@ -813,19 +814,19 @@ test "cmdEvalRo executes read-only script" {
     const response = try cmdEvalRo(allocator, &storage, &script_store, &args, 2, null, &ps, 0, &tx, null, 6379, null, null, &client_registry, 0, null, &databases, 0);
     defer allocator.free(response);
 
-    try std.testing.expect(std.mem.indexOf(u8, response, "hello") != null);
+    try std.testing.expect(std.mem.find(u8, response, "hello") != null);
 }
 
 test "cmdEvalRo blocks write commands" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var script_store = ScriptStore.init(allocator);
     defer script_store.deinit();
     var ps = try PubSub.init(allocator);
     defer ps.deinit();
     var tx = TxState.init();
-    var client_registry = try ClientRegistry.init(allocator);
+    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const databases = [_]Storage{};
@@ -837,20 +838,20 @@ test "cmdEvalRo blocks write commands" {
     defer allocator.free(response);
 
     // Write command blocked — response should contain an error
-    try std.testing.expect(std.mem.indexOf(u8, response, "ERR") != null or
-        std.mem.indexOf(u8, response, "Write") != null);
+    try std.testing.expect(std.mem.find(u8, response, "ERR") != null or
+        std.mem.find(u8, response, "Write") != null);
 }
 
 test "cmdEvalShaRo executes cached script in read-only mode" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var script_store = ScriptStore.init(allocator);
     defer script_store.deinit();
     var ps = try PubSub.init(allocator);
     defer ps.deinit();
     var tx = TxState.init();
-    var client_registry = try ClientRegistry.init(allocator);
+    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const databases = [_]Storage{};
@@ -865,19 +866,19 @@ test "cmdEvalShaRo executes cached script in read-only mode" {
     const response = try cmdEvalShaRo(allocator, &storage, &script_store, &args, 2, null, &ps, 0, &tx, null, 6379, null, null, &client_registry, 0, null, &databases, 0);
     defer allocator.free(response);
 
-    try std.testing.expect(std.mem.indexOf(u8, response, "42") != null);
+    try std.testing.expect(std.mem.find(u8, response, "42") != null);
 }
 
 test "cmdEvalShaRo returns NOSCRIPT for unknown sha" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var script_store = ScriptStore.init(allocator);
     defer script_store.deinit();
     var ps = try PubSub.init(allocator);
     defer ps.deinit();
     var tx = TxState.init();
-    var client_registry = try ClientRegistry.init(allocator);
+    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const databases = [_]Storage{};
@@ -887,19 +888,19 @@ test "cmdEvalShaRo returns NOSCRIPT for unknown sha" {
     const response = try cmdEvalShaRo(allocator, &storage, &script_store, &args, 2, null, &ps, 0, &tx, null, 6379, null, null, &client_registry, 0, null, &databases, 0);
     defer allocator.free(response);
 
-    try std.testing.expect(std.mem.indexOf(u8, response, "NOSCRIPT") != null);
+    try std.testing.expect(std.mem.find(u8, response, "NOSCRIPT") != null);
 }
 
 test "cmdEvalRo allows read-only commands" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var script_store = ScriptStore.init(allocator);
     defer script_store.deinit();
     var ps = try PubSub.init(allocator);
     defer ps.deinit();
     var tx = TxState.init();
-    var client_registry = try ClientRegistry.init(allocator);
+    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Pre-populate a key for reading
@@ -912,5 +913,5 @@ test "cmdEvalRo allows read-only commands" {
     const response = try cmdEvalRo(allocator, &storage, &script_store, &args, 2, null, &ps, 0, &tx, null, 6379, null, null, &client_registry, 0, null, &databases, 0);
     defer allocator.free(response);
 
-    try std.testing.expect(std.mem.indexOf(u8, response, "rovalue") != null);
+    try std.testing.expect(std.mem.find(u8, response, "rovalue") != null);
 }

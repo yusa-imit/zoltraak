@@ -29,8 +29,8 @@ pub fn cmdFtAggregate(storage: *Storage, arena: std.mem.Allocator, args: []const
     const index_name = args[0];
     const query = args[1];
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     const index = storage.search.getIndex(index_name) orelse {
         return RespValue{ .error_string = "ERR Unknown index name" };

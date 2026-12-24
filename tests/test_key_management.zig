@@ -13,7 +13,7 @@ const RespValue = protocol.RespValue;
 
 test "TTL - returns -2 for missing key" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
     const args = [_]RespValue{
@@ -27,7 +27,7 @@ test "TTL - returns -2 for missing key" {
 
 test "TTL - returns -1 for key with no expiry" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
     try store.set("mykey", "value", null);
@@ -43,10 +43,10 @@ test "TTL - returns -1 for key with no expiry" {
 
 test "TTL - returns seconds for key with expiry" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
-    const in_10s = Storage.getCurrentTimestamp() + 10000;
+    const in_10s = Storage.getCurrentTimestamp(std.testing.io) + 10000;
     try store.set("mykey", "value", in_10s);
 
     const args = [_]RespValue{
@@ -63,10 +63,10 @@ test "TTL - returns seconds for key with expiry" {
 
 test "PTTL - returns milliseconds for key with expiry" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
-    const in_5s = Storage.getCurrentTimestamp() + 5000;
+    const in_5s = Storage.getCurrentTimestamp(std.testing.io) + 5000;
     try store.set("mykey", "value", in_5s);
 
     const args = [_]RespValue{
@@ -82,7 +82,7 @@ test "PTTL - returns milliseconds for key with expiry" {
 
 test "EXPIRE - sets expiry in seconds" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
     try store.set("mykey", "value", null);
@@ -104,7 +104,7 @@ test "EXPIRE - sets expiry in seconds" {
 
 test "PEXPIRE - sets expiry in milliseconds" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
     try store.set("mykey", "value", null);
@@ -126,10 +126,10 @@ test "PEXPIRE - sets expiry in milliseconds" {
 
 test "EXPIRE - NX flag only sets if no expiry" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
-    const in_10s = Storage.getCurrentTimestamp() + 10000;
+    const in_10s = Storage.getCurrentTimestamp(std.testing.io) + 10000;
     try store.set("mykey", "value", in_10s);
 
     const args = [_]RespValue{
@@ -145,7 +145,7 @@ test "EXPIRE - NX flag only sets if no expiry" {
 
 test "EXPIRE - XX flag only sets if has expiry" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
     try store.set("mykey", "value", null);
@@ -163,12 +163,12 @@ test "EXPIRE - XX flag only sets if has expiry" {
 
 test "EXPIREAT - sets absolute timestamp in seconds" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
     try store.set("mykey", "value", null);
 
-    const now_sec = @divTrunc(Storage.getCurrentTimestamp(), 1000);
+    const now_sec = @divTrunc(Storage.getCurrentTimestamp(std.testing.io), 1000);
     const timestamp = now_sec + 10;
 
     var buf: [32]u8 = undefined;
@@ -186,12 +186,12 @@ test "EXPIREAT - sets absolute timestamp in seconds" {
 
 test "PEXPIREAT - sets absolute timestamp in milliseconds" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
     try store.set("mykey", "value", null);
 
-    const timestamp_ms = Storage.getCurrentTimestamp() + 10000;
+    const timestamp_ms = Storage.getCurrentTimestamp(std.testing.io) + 10000;
 
     var buf: [32]u8 = undefined;
     const ts_str = try std.fmt.bufPrint(&buf, "{d}", .{timestamp_ms});
@@ -208,10 +208,10 @@ test "PEXPIREAT - sets absolute timestamp in milliseconds" {
 
 test "PERSIST - removes expiry from key" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
-    const in_10s = Storage.getCurrentTimestamp() + 10000;
+    const in_10s = Storage.getCurrentTimestamp(std.testing.io) + 10000;
     try store.set("mykey", "value", in_10s);
 
     const args = [_]RespValue{
@@ -229,7 +229,7 @@ test "PERSIST - removes expiry from key" {
 
 test "PERSIST - returns 0 for key without expiry" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
     try store.set("mykey", "value", null);
@@ -245,10 +245,10 @@ test "PERSIST - returns 0 for key without expiry" {
 
 test "EXPIRETIME - returns absolute timestamp in seconds" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
-    const in_10s = Storage.getCurrentTimestamp() + 10000;
+    const in_10s = Storage.getCurrentTimestamp(std.testing.io) + 10000;
     try store.set("mykey", "value", in_10s);
 
     const args = [_]RespValue{
@@ -263,10 +263,10 @@ test "EXPIRETIME - returns absolute timestamp in seconds" {
 
 test "PEXPIRETIME - returns absolute timestamp in milliseconds" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
-    const in_10s = Storage.getCurrentTimestamp() + 10000;
+    const in_10s = Storage.getCurrentTimestamp(std.testing.io) + 10000;
     try store.set("mykey", "value", in_10s);
 
     const args = [_]RespValue{
@@ -281,7 +281,7 @@ test "PEXPIRETIME - returns absolute timestamp in milliseconds" {
 
 test "TYPE - returns correct type for string" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
     try store.set("mykey", "value", null);
@@ -297,7 +297,7 @@ test "TYPE - returns correct type for string" {
 
 test "TYPE - returns correct type for list" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
     const elements = [_][]const u8{"val1"};
@@ -314,7 +314,7 @@ test "TYPE - returns correct type for list" {
 
 test "TYPE - returns correct type for set" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
     const members = [_][]const u8{"member1"};
@@ -331,7 +331,7 @@ test "TYPE - returns correct type for set" {
 
 test "TYPE - returns correct type for hash" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
     const fields = [_][]const u8{"field1"};
@@ -349,7 +349,7 @@ test "TYPE - returns correct type for hash" {
 
 test "TYPE - returns correct type for sorted set" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
     const scores = [_]f64{1.0};
@@ -367,7 +367,7 @@ test "TYPE - returns correct type for sorted set" {
 
 test "TYPE - returns none for missing key" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
     const args = [_]RespValue{
@@ -381,7 +381,7 @@ test "TYPE - returns none for missing key" {
 
 test "KEYS - returns all keys with * pattern" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
     try store.set("key1", "val1", null);
@@ -401,7 +401,7 @@ test "KEYS - returns all keys with * pattern" {
 
 test "KEYS - filters with glob pattern" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
     try store.set("user:1", "alice", null);
@@ -421,7 +421,7 @@ test "KEYS - filters with glob pattern" {
 
 test "RENAME - renames key successfully" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
     try store.set("oldkey", "value", null);
@@ -443,10 +443,10 @@ test "RENAME - renames key successfully" {
 
 test "RENAME - preserves expiry" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
-    const in_10s = Storage.getCurrentTimestamp() + 10000;
+    const in_10s = Storage.getCurrentTimestamp(std.testing.io) + 10000;
     try store.set("oldkey", "value", in_10s);
 
     const args = [_]RespValue{
@@ -465,7 +465,7 @@ test "RENAME - preserves expiry" {
 
 test "RENAMENX - succeeds when newkey doesn't exist" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
     try store.set("oldkey", "value", null);
@@ -482,7 +482,7 @@ test "RENAMENX - succeeds when newkey doesn't exist" {
 
 test "RENAMENX - fails when newkey exists" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
     try store.set("oldkey", "value1", null);
@@ -504,7 +504,7 @@ test "RENAMENX - fails when newkey exists" {
 
 test "RANDOMKEY - returns null for empty database" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
     const args = [_]RespValue{
@@ -517,7 +517,7 @@ test "RANDOMKEY - returns null for empty database" {
 
 test "RANDOMKEY - returns a key from database" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
     try store.set("key1", "val1", null);
@@ -535,7 +535,7 @@ test "RANDOMKEY - returns a key from database" {
 
 test "UNLINK - deletes keys" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
     try store.set("key1", "val1", null);
@@ -559,7 +559,7 @@ test "UNLINK - deletes keys" {
 
 test "DUMP - serializes string value" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
     try store.set("mykey", "hello world", null);
@@ -578,7 +578,7 @@ test "DUMP - serializes string value" {
 
 test "DUMP - returns null for non-existent key" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
     const args = [_]RespValue{
@@ -592,7 +592,7 @@ test "DUMP - returns null for non-existent key" {
 
 test "RESTORE - deserializes value" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
     // First dump a value
@@ -618,7 +618,7 @@ test "RESTORE - deserializes value" {
 
 test "RESTORE - with REPLACE option" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
     try store.set("source", "new value", null);
@@ -644,7 +644,7 @@ test "RESTORE - with REPLACE option" {
 
 test "RESTORE - fails without REPLACE" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
     try store.set("source", "value", null);
@@ -666,7 +666,7 @@ test "RESTORE - fails without REPLACE" {
 
 test "COPY - copies key" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
     try store.set("source", "value", null);
@@ -687,7 +687,7 @@ test "COPY - copies key" {
 
 test "COPY - returns 0 if destination exists" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
     try store.set("source", "src_val", null);
@@ -708,7 +708,7 @@ test "COPY - returns 0 if destination exists" {
 
 test "COPY - with REPLACE overwrites" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
     try store.set("source", "new", null);
@@ -729,7 +729,7 @@ test "COPY - with REPLACE overwrites" {
 
 test "TOUCH - counts existing keys" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
     try store.set("key1", "a", null);
@@ -748,7 +748,7 @@ test "TOUCH - counts existing keys" {
 
 test "MOVE - always returns 0 (single DB)" {
     const allocator = testing.allocator;
-    const store = try Storage.init(allocator);
+    const store = try Storage.init(allocator, std.testing.io);
     defer store.deinit();
 
     try store.set("mykey", "value", null);

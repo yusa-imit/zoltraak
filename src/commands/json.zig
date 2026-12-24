@@ -245,7 +245,7 @@ pub fn cmdJsonGet(
     }
 
     // Multiple results - return as array
-    var buf: std.ArrayList(u8) = .{};
+    var buf: std.ArrayList(u8) = .empty;
     errdefer buf.deinit(allocator);
 
     try buf.append(allocator, '[');
@@ -381,7 +381,7 @@ pub fn cmdJsonType(
     }
 
     // Multiple results - return array of type names
-    var arr: std.ArrayList(RespValue) = .{};
+    var arr: std.ArrayList(RespValue) = .empty;
     errdefer {
         for (arr.items) |item| {
             switch (item) {
@@ -409,7 +409,7 @@ pub fn cmdJsonType(
 test "JSON.SET creates key with root path" {
     const allocator = std.testing.allocator;
 
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -433,7 +433,7 @@ test "JSON.SET creates key with root path" {
 test "JSON.SET with NX flag" {
     const allocator = std.testing.allocator;
 
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -467,7 +467,7 @@ test "JSON.SET with NX flag" {
 test "JSON.SET with XX flag" {
     const allocator = std.testing.allocator;
 
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -512,7 +512,7 @@ test "JSON.SET with XX flag" {
 test "JSON.GET returns entire document" {
     const allocator = std.testing.allocator;
 
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -550,7 +550,7 @@ test "JSON.GET returns entire document" {
 test "JSON.GET with path $.a" {
     const allocator = std.testing.allocator;
 
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -582,7 +582,7 @@ test "JSON.GET with path $.a" {
 test "JSON.GET on non-existent key returns nil" {
     const allocator = std.testing.allocator;
 
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -597,7 +597,7 @@ test "JSON.GET on non-existent key returns nil" {
 test "JSON.DEL deletes entire key" {
     const allocator = std.testing.allocator;
 
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -629,7 +629,7 @@ test "JSON.DEL deletes entire key" {
 test "JSON.DEL on non-existent key returns 0" {
     const allocator = std.testing.allocator;
 
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -647,7 +647,7 @@ test "JSON.DEL on non-existent key returns 0" {
 test "JSON.TYPE returns correct type" {
     const allocator = std.testing.allocator;
 
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -699,7 +699,7 @@ test "JSON.TYPE returns correct type" {
 test "JSON.TYPE on non-existent key returns nil" {
     const allocator = std.testing.allocator;
 
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -735,7 +735,7 @@ pub fn cmdJsonMget(
     defer path.deinit();
 
     // Build result array
-    var results: std.ArrayList(RespValue) = .{};
+    var results: std.ArrayList(RespValue) = .empty;
     errdefer {
         for (results.items) |item| {
             switch (item) {
@@ -784,7 +784,7 @@ pub fn cmdJsonMget(
             try results.append(allocator, RespValue{ .bulk_string = json_str });
         } else {
             // Multiple results - return as array string
-            var buf: std.ArrayList(u8) = .{};
+            var buf: std.ArrayList(u8) = .empty;
             errdefer buf.deinit(allocator);
 
             try buf.append(allocator, '[');
@@ -1086,7 +1086,7 @@ pub fn cmdJsonForget(
 test "JSON.MGET with multiple keys" {
     const allocator = std.testing.allocator;
 
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -1136,7 +1136,7 @@ test "JSON.MGET with multiple keys" {
 test "JSON.MGET with non-existent key returns nil" {
     const allocator = std.testing.allocator;
 
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -1178,7 +1178,7 @@ test "JSON.MGET with non-existent key returns nil" {
 test "JSON.NUMINCRBY increments numeric value" {
     const allocator = std.testing.allocator;
 
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -1225,7 +1225,7 @@ test "JSON.NUMINCRBY increments numeric value" {
 test "JSON.NUMINCRBY with negative increment" {
     const allocator = std.testing.allocator;
 
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -1258,7 +1258,7 @@ test "JSON.NUMINCRBY with negative increment" {
 test "JSON.NUMINCRBY on non-numeric value returns error" {
     const allocator = std.testing.allocator;
 
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -1283,13 +1283,13 @@ test "JSON.NUMINCRBY on non-numeric value returns error" {
 
     const result = try cmdJsonNumincrby(&storage, &incr_args, allocator, &ps, 0);
     try std.testing.expect(result == .error_string);
-    try std.testing.expect(std.mem.indexOf(u8, result.error_string, "not a number") != null);
+    try std.testing.expect(std.mem.find(u8, result.error_string, "not a number") != null);
 }
 
 test "JSON.NUMMULTBY multiplies numeric value" {
     const allocator = std.testing.allocator;
 
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -1321,7 +1321,7 @@ test "JSON.NUMMULTBY multiplies numeric value" {
 test "JSON.NUMMULTBY with negative multiplier" {
     const allocator = std.testing.allocator;
 
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -1353,7 +1353,7 @@ test "JSON.NUMMULTBY with negative multiplier" {
 test "JSON.NUMMULTBY on non-numeric value returns error" {
     const allocator = std.testing.allocator;
 
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -1383,7 +1383,7 @@ test "JSON.NUMMULTBY on non-numeric value returns error" {
 test "JSON.MSET sets multiple keys atomically" {
     const allocator = std.testing.allocator;
 
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -1416,7 +1416,7 @@ test "JSON.MSET sets multiple keys atomically" {
 test "JSON.MSET with wrong arity returns error" {
     const allocator = std.testing.allocator;
 
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -1436,7 +1436,7 @@ test "JSON.MSET with wrong arity returns error" {
 test "JSON.FORGET deletes key like JSON.DEL" {
     const allocator = std.testing.allocator;
 
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -1586,7 +1586,7 @@ pub fn cmdJsonStrlen(
 
     // Return array if multiple results, otherwise single integer
     if (results.items.len > 1) {
-        var arr: std.ArrayList(RespValue) = .{};
+        var arr: std.ArrayList(RespValue) = .empty;
         errdefer arr.deinit(allocator);
 
         for (results.items) |node| {
@@ -1664,7 +1664,7 @@ pub fn cmdJsonToggle(
     }
 
     // Toggle all boolean values and collect results
-    var arr: std.ArrayList(RespValue) = .{};
+    var arr: std.ArrayList(RespValue) = .empty;
     errdefer arr.deinit(allocator);
 
     for (results.items) |node| {
@@ -2083,7 +2083,7 @@ fn jsonNodeEquals(a: *const JsonNode, b: *const JsonNode) bool {
 test "JSON.STRAPPEND appends to string" {
     const allocator = std.testing.allocator;
 
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -2123,7 +2123,7 @@ test "JSON.STRAPPEND appends to string" {
 test "JSON.STRAPPEND on non-string returns error" {
     const allocator = std.testing.allocator;
 
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -2153,7 +2153,7 @@ test "JSON.STRAPPEND on non-string returns error" {
 test "JSON.STRLEN returns string length" {
     const allocator = std.testing.allocator;
 
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -2182,7 +2182,7 @@ test "JSON.STRLEN returns string length" {
 test "JSON.STRLEN on non-string returns null" {
     const allocator = std.testing.allocator;
 
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -2211,7 +2211,7 @@ test "JSON.STRLEN on non-string returns null" {
 test "JSON.STRLEN on non-existent key returns null" {
     const allocator = std.testing.allocator;
 
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const strlen_args = [_]RespValue{
@@ -2226,7 +2226,7 @@ test "JSON.STRLEN on non-existent key returns null" {
 test "JSON.TOGGLE toggles single boolean" {
     const allocator = std.testing.allocator;
 
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -2269,7 +2269,7 @@ test "JSON.TOGGLE toggles single boolean" {
 test "JSON.TOGGLE toggles multiple booleans" {
     const allocator = std.testing.allocator;
 
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -2306,7 +2306,7 @@ test "JSON.TOGGLE toggles multiple booleans" {
 test "JSON.TOGGLE on non-boolean returns null" {
     const allocator = std.testing.allocator;
 
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -2347,7 +2347,7 @@ test "JSON.TOGGLE on non-boolean returns null" {
 test "JSON.TOGGLE on non-existent key returns null" {
     const allocator = std.testing.allocator;
 
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -2366,7 +2366,7 @@ test "JSON.TOGGLE on non-existent key returns null" {
 test "JSON.TOGGLE with no matches returns empty array" {
     const allocator = std.testing.allocator;
 
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -2396,7 +2396,7 @@ test "JSON.TOGGLE with no matches returns empty array" {
 test "JSON.TOGGLE on root boolean" {
     const allocator = std.testing.allocator;
 
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -2437,7 +2437,7 @@ test "JSON.TOGGLE on root boolean" {
 test "JSON.TOGGLE validates arity" {
     const allocator = std.testing.allocator;
 
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -2450,7 +2450,7 @@ test "JSON.TOGGLE validates arity" {
 
     const result1 = try cmdJsonToggle(&storage, &too_few, allocator, &ps, 0);
     try std.testing.expect(result1 == .error_string);
-    try std.testing.expect(std.mem.indexOf(u8, result1.error_string, "wrong number of arguments") != null);
+    try std.testing.expect(std.mem.find(u8, result1.error_string, "wrong number of arguments") != null);
 
     // Too many args
     const too_many = [_]RespValue{
@@ -2462,7 +2462,7 @@ test "JSON.TOGGLE validates arity" {
 
     const result2 = try cmdJsonToggle(&storage, &too_many, allocator, &ps, 0);
     try std.testing.expect(result2 == .error_string);
-    try std.testing.expect(std.mem.indexOf(u8, result2.error_string, "wrong number of arguments") != null);
+    try std.testing.expect(std.mem.find(u8, result2.error_string, "wrong number of arguments") != null);
 }
 
 /// JSON.ARRAPPEND key [path] value [value ...]
@@ -3245,7 +3245,7 @@ pub fn cmdJsonArrtrim(
 
 test "JSON.ARRAPPEND - append single value to array" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -3292,7 +3292,7 @@ test "JSON.ARRAPPEND - append single value to array" {
 
 test "JSON.ARRAPPEND - append multiple values" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -3326,7 +3326,7 @@ test "JSON.ARRAPPEND - append multiple values" {
 
 test "JSON.ARRAPPEND - non-array returns null" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -3358,7 +3358,7 @@ test "JSON.ARRAPPEND - non-array returns null" {
 
 test "JSON.ARRAPPEND - multiple arrays" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -3391,7 +3391,7 @@ test "JSON.ARRAPPEND - multiple arrays" {
 
 test "JSON.ARRAPPEND - key does not exist" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -3406,12 +3406,12 @@ test "JSON.ARRAPPEND - key does not exist" {
     const result = try cmdJsonArrappend(&storage, &args_append, allocator, &ps, 0);
 
     try std.testing.expect(result == .error_string);
-    try std.testing.expect(std.mem.indexOf(u8, result.error_string, "key does not exist") != null);
+    try std.testing.expect(std.mem.find(u8, result.error_string, "key does not exist") != null);
 }
 
 test "JSON.ARRAPPEND - wrong type" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -3430,12 +3430,12 @@ test "JSON.ARRAPPEND - wrong type" {
     const result = try cmdJsonArrappend(&storage, &args_append, allocator, &ps, 0);
 
     try std.testing.expect(result == .error_string);
-    try std.testing.expect(std.mem.indexOf(u8, result.error_string, "WRONGTYPE") != null);
+    try std.testing.expect(std.mem.find(u8, result.error_string, "WRONGTYPE") != null);
 }
 
 test "JSON.ARRAPPEND - arity error" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -3449,12 +3449,12 @@ test "JSON.ARRAPPEND - arity error" {
 
     const result = try cmdJsonArrappend(&storage, &too_few, allocator, &ps, 0);
     try std.testing.expect(result == .error_string);
-    try std.testing.expect(std.mem.indexOf(u8, result.error_string, "wrong number of arguments") != null);
+    try std.testing.expect(std.mem.find(u8, result.error_string, "wrong number of arguments") != null);
 }
 
 test "JSON.ARRAPPEND - append complex objects" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -4180,7 +4180,7 @@ fn mergePatch(target: *JsonNode, patch: *const JsonNode, allocator: std.mem.Allo
 
 test "JSON.OBJKEYS - basic object at root" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -4212,7 +4212,7 @@ test "JSON.OBJKEYS - basic object at root" {
 
 test "JSON.OBJKEYS - empty object" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -4241,7 +4241,7 @@ test "JSON.OBJKEYS - empty object" {
 
 test "JSON.OBJKEYS - non-existent key returns nil" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -4256,7 +4256,7 @@ test "JSON.OBJKEYS - non-existent key returns nil" {
 
 test "JSON.OBJKEYS - WRONGTYPE error" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set non-JSON value
@@ -4270,12 +4270,12 @@ test "JSON.OBJKEYS - WRONGTYPE error" {
     const result = try cmdJsonObjkeys(&storage, &args, allocator);
 
     try std.testing.expect(result == .error_string);
-    try std.testing.expect(std.mem.indexOf(u8, result.error_string, "WRONGTYPE") != null);
+    try std.testing.expect(std.mem.find(u8, result.error_string, "WRONGTYPE") != null);
 }
 
 test "JSON.OBJKEYS - nested object path" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -4304,7 +4304,7 @@ test "JSON.OBJKEYS - nested object path" {
 
 test "JSON.OBJKEYS - wildcard path with multiple objects" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -4337,7 +4337,7 @@ test "JSON.OBJKEYS - wildcard path with multiple objects" {
 
 test "JSON.OBJKEYS - non-object returns nil in array" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -4365,7 +4365,7 @@ test "JSON.OBJKEYS - non-object returns nil in array" {
 
 test "JSON.OBJKEYS - arity error" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const too_few = [_]RespValue{
@@ -4374,12 +4374,12 @@ test "JSON.OBJKEYS - arity error" {
     const result = try cmdJsonObjkeys(&storage, &too_few, allocator);
 
     try std.testing.expect(result == .error_string);
-    try std.testing.expect(std.mem.indexOf(u8, result.error_string, "wrong number of arguments") != null);
+    try std.testing.expect(std.mem.find(u8, result.error_string, "wrong number of arguments") != null);
 }
 
 test "JSON.OBJKEYS - default path is root" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -4412,7 +4412,7 @@ test "JSON.OBJKEYS - default path is root" {
 
 test "JSON.OBJLEN - basic object" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -4441,7 +4441,7 @@ test "JSON.OBJLEN - basic object" {
 
 test "JSON.OBJLEN - empty object" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -4470,7 +4470,7 @@ test "JSON.OBJLEN - empty object" {
 
 test "JSON.OBJLEN - non-existent key returns nil" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -4485,7 +4485,7 @@ test "JSON.OBJLEN - non-existent key returns nil" {
 
 test "JSON.OBJLEN - WRONGTYPE error" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("mykey", Value{ .string = "not json" });
@@ -4498,12 +4498,12 @@ test "JSON.OBJLEN - WRONGTYPE error" {
     const result = try cmdJsonObjlen(&storage, &args, allocator);
 
     try std.testing.expect(result == .error_string);
-    try std.testing.expect(std.mem.indexOf(u8, result.error_string, "WRONGTYPE") != null);
+    try std.testing.expect(std.mem.find(u8, result.error_string, "WRONGTYPE") != null);
 }
 
 test "JSON.OBJLEN - nested object path" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -4532,7 +4532,7 @@ test "JSON.OBJLEN - nested object path" {
 
 test "JSON.OBJLEN - wildcard path with multiple objects" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -4565,7 +4565,7 @@ test "JSON.OBJLEN - wildcard path with multiple objects" {
 
 test "JSON.OBJLEN - non-object returns nil" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -4593,7 +4593,7 @@ test "JSON.OBJLEN - non-object returns nil" {
 
 test "JSON.OBJLEN - arity error" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const too_few = [_]RespValue{
@@ -4602,12 +4602,12 @@ test "JSON.OBJLEN - arity error" {
     const result = try cmdJsonObjlen(&storage, &too_few, allocator);
 
     try std.testing.expect(result == .error_string);
-    try std.testing.expect(std.mem.indexOf(u8, result.error_string, "wrong number of arguments") != null);
+    try std.testing.expect(std.mem.find(u8, result.error_string, "wrong number of arguments") != null);
 }
 
 test "JSON.OBJLEN - default path is root" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -4635,7 +4635,7 @@ test "JSON.OBJLEN - default path is root" {
 
 test "JSON.OBJLEN - wildcard with mixed types returns array with nulls" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -4668,7 +4668,7 @@ test "JSON.OBJLEN - wildcard with mixed types returns array with nulls" {
 
 test "JSON.MERGE - basic object property merge" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -4705,14 +4705,14 @@ test "JSON.MERGE - basic object property merge" {
     defer deinitRespValue(get_result, allocator);
     try std.testing.expect(get_result == .bulk_string);
     // Should be {"a":1,"b":3,"c":4}
-    try std.testing.expect(std.mem.indexOf(u8, get_result.bulk_string, "\"a\":1") != null);
-    try std.testing.expect(std.mem.indexOf(u8, get_result.bulk_string, "\"b\":3") != null);
-    try std.testing.expect(std.mem.indexOf(u8, get_result.bulk_string, "\"c\":4") != null);
+    try std.testing.expect(std.mem.find(u8, get_result.bulk_string, "\"a\":1") != null);
+    try std.testing.expect(std.mem.find(u8, get_result.bulk_string, "\"b\":3") != null);
+    try std.testing.expect(std.mem.find(u8, get_result.bulk_string, "\"c\":4") != null);
 }
 
 test "JSON.MERGE - delete property with null value" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -4746,14 +4746,14 @@ test "JSON.MERGE - delete property with null value" {
     };
     const get_result = try cmdJsonGet(&storage, &args_get, allocator);
     defer deinitRespValue(get_result, allocator);
-    try std.testing.expect(std.mem.indexOf(u8, get_result.bulk_string, "\"b\"") == null);
-    try std.testing.expect(std.mem.indexOf(u8, get_result.bulk_string, "\"a\":1") != null);
-    try std.testing.expect(std.mem.indexOf(u8, get_result.bulk_string, "\"c\":3") != null);
+    try std.testing.expect(std.mem.find(u8, get_result.bulk_string, "\"b\"") == null);
+    try std.testing.expect(std.mem.find(u8, get_result.bulk_string, "\"a\":1") != null);
+    try std.testing.expect(std.mem.find(u8, get_result.bulk_string, "\"c\":3") != null);
 }
 
 test "JSON.MERGE - nested object merge" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -4788,14 +4788,14 @@ test "JSON.MERGE - nested object merge" {
     const get_result = try cmdJsonGet(&storage, &args_get, allocator);
     defer deinitRespValue(get_result, allocator);
     // Should preserve name, update age, add city
-    try std.testing.expect(std.mem.indexOf(u8, get_result.bulk_string, "Alice") != null);
-    try std.testing.expect(std.mem.indexOf(u8, get_result.bulk_string, "31") != null);
-    try std.testing.expect(std.mem.indexOf(u8, get_result.bulk_string, "NYC") != null);
+    try std.testing.expect(std.mem.find(u8, get_result.bulk_string, "Alice") != null);
+    try std.testing.expect(std.mem.find(u8, get_result.bulk_string, "31") != null);
+    try std.testing.expect(std.mem.find(u8, get_result.bulk_string, "NYC") != null);
 }
 
 test "JSON.MERGE - array replacement (not merge)" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -4829,15 +4829,15 @@ test "JSON.MERGE - array replacement (not merge)" {
     };
     const get_result = try cmdJsonGet(&storage, &args_get, allocator);
     defer deinitRespValue(get_result, allocator);
-    try std.testing.expect(std.mem.indexOf(u8, get_result.bulk_string, "4") != null);
-    try std.testing.expect(std.mem.indexOf(u8, get_result.bulk_string, "5") != null);
+    try std.testing.expect(std.mem.find(u8, get_result.bulk_string, "4") != null);
+    try std.testing.expect(std.mem.find(u8, get_result.bulk_string, "5") != null);
     // Original elements should not be there
-    try std.testing.expect(std.mem.indexOf(u8, get_result.bulk_string, "3") == null);
+    try std.testing.expect(std.mem.find(u8, get_result.bulk_string, "3") == null);
 }
 
 test "JSON.MERGE - non-existent key error" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -4855,7 +4855,7 @@ test "JSON.MERGE - non-existent key error" {
 
 test "JSON.MERGE - WRONGTYPE error" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -4874,12 +4874,12 @@ test "JSON.MERGE - WRONGTYPE error" {
     };
     const result = try cmdJsonMerge(&storage, &args_merge, allocator, &ps, 0);
     try std.testing.expect(result == .error_string);
-    try std.testing.expect(std.mem.indexOf(u8, result.error_string, "WRONGTYPE") != null);
+    try std.testing.expect(std.mem.find(u8, result.error_string, "WRONGTYPE") != null);
 }
 
 test "JSON.MERGE - arity error (too few args)" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -4891,12 +4891,12 @@ test "JSON.MERGE - arity error (too few args)" {
     };
     const result = try cmdJsonMerge(&storage, &args, allocator, &ps, 0);
     try std.testing.expect(result == .error_string);
-    try std.testing.expect(std.mem.indexOf(u8, result.error_string, "wrong number of arguments") != null);
+    try std.testing.expect(std.mem.find(u8, result.error_string, "wrong number of arguments") != null);
 }
 
 test "JSON.MERGE - arity error (too many args)" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -4911,12 +4911,12 @@ test "JSON.MERGE - arity error (too many args)" {
     };
     const result = try cmdJsonMerge(&storage, &args, allocator, &ps, 0);
     try std.testing.expect(result == .error_string);
-    try std.testing.expect(std.mem.indexOf(u8, result.error_string, "wrong number of arguments") != null);
+    try std.testing.expect(std.mem.find(u8, result.error_string, "wrong number of arguments") != null);
 }
 
 test "JSON.MERGE - invalid JSON patch" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -4944,7 +4944,7 @@ test "JSON.MERGE - invalid JSON patch" {
 
 test "JSON.MERGE - primitive to object conversion" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -4977,12 +4977,12 @@ test "JSON.MERGE - primitive to object conversion" {
     };
     const get_result = try cmdJsonGet(&storage, &args_get, allocator);
     defer deinitRespValue(get_result, allocator);
-    try std.testing.expect(std.mem.indexOf(u8, get_result.bulk_string, "\"x\":1") != null);
+    try std.testing.expect(std.mem.find(u8, get_result.bulk_string, "\"x\":1") != null);
 }
 
 test "JSON.MERGE - empty object merge" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -5014,12 +5014,12 @@ test "JSON.MERGE - empty object merge" {
     };
     const get_result = try cmdJsonGet(&storage, &args_get, allocator);
     defer deinitRespValue(get_result, allocator);
-    try std.testing.expect(std.mem.indexOf(u8, get_result.bulk_string, "\"a\":1") != null);
+    try std.testing.expect(std.mem.find(u8, get_result.bulk_string, "\"a\":1") != null);
 }
 
 test "JSON.MERGE - deeply nested merge" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -5052,8 +5052,8 @@ test "JSON.MERGE - deeply nested merge" {
     };
     const get_result = try cmdJsonGet(&storage, &args_get, allocator);
     defer deinitRespValue(get_result, allocator);
-    try std.testing.expect(std.mem.indexOf(u8, get_result.bulk_string, "\"c\":1") != null);
-    try std.testing.expect(std.mem.indexOf(u8, get_result.bulk_string, "\"d\":2") != null);
+    try std.testing.expect(std.mem.find(u8, get_result.bulk_string, "\"c\":1") != null);
+    try std.testing.expect(std.mem.find(u8, get_result.bulk_string, "\"d\":2") != null);
 }
 
 /// JSON.DEBUG MEMORY key [path]
@@ -5206,7 +5206,7 @@ pub fn cmdJsonDebugHelp(
 
 test "JSON.DEBUG MEMORY - basic types" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -5236,7 +5236,7 @@ test "JSON.DEBUG MEMORY - basic types" {
 
 test "JSON.DEBUG MEMORY - object" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -5265,7 +5265,7 @@ test "JSON.DEBUG MEMORY - object" {
 
 test "JSON.DEBUG MEMORY - array" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -5295,7 +5295,7 @@ test "JSON.DEBUG MEMORY - array" {
 
 test "JSON.DEBUG MEMORY - nested path" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -5325,7 +5325,7 @@ test "JSON.DEBUG MEMORY - nested path" {
 
 test "JSON.DEBUG MEMORY - wildcard path" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -5355,7 +5355,7 @@ test "JSON.DEBUG MEMORY - wildcard path" {
 
 test "JSON.DEBUG MEMORY - non-existent key" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args_debug = [_]RespValue{
@@ -5370,7 +5370,7 @@ test "JSON.DEBUG MEMORY - non-existent key" {
 
 test "JSON.DEBUG MEMORY - wrong type" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set a non-JSON value
@@ -5388,7 +5388,7 @@ test "JSON.DEBUG MEMORY - wrong type" {
 
 test "JSON.DEBUG HELP - returns help messages" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args_help = [_]RespValue{
@@ -5403,7 +5403,7 @@ test "JSON.DEBUG HELP - returns help messages" {
 
 test "JSON.DEBUG HELP - wrong arity" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args_help = [_]RespValue{

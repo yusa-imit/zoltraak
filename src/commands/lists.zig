@@ -5,6 +5,7 @@ const storage_mod = @import("../storage/memory.zig");
 const client_mod = @import("client.zig");
 const notifications_mod = @import("../storage/notifications.zig");
 const pubsub_mod = @import("../storage/pubsub.zig");
+const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
 const RespValue = protocol.RespValue;
 const Writer = writer_mod.Writer;
@@ -391,7 +392,7 @@ pub fn cmdLlen(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
 
 test "lists - LPUSH single element" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -408,7 +409,7 @@ test "lists - LPUSH single element" {
 
 test "lists - LPUSH multiple elements" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -427,7 +428,7 @@ test "lists - LPUSH multiple elements" {
 
 test "lists - LPUSH on existing string returns WRONGTYPE" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("mykey", "string", null);
@@ -441,12 +442,12 @@ test "lists - LPUSH on existing string returns WRONGTYPE" {
     const result = try cmdLpush(allocator, storage, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "WRONGTYPE") != null);
+    try std.testing.expect(std.mem.find(u8, result, "WRONGTYPE") != null);
 }
 
 test "lists - RPUSH single element" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -463,7 +464,7 @@ test "lists - RPUSH single element" {
 
 test "lists - RPUSH multiple elements" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -482,7 +483,7 @@ test "lists - RPUSH multiple elements" {
 
 test "lists - RPUSH on existing string returns WRONGTYPE" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("mykey", "string", null);
@@ -496,12 +497,12 @@ test "lists - RPUSH on existing string returns WRONGTYPE" {
     const result = try cmdRpush(allocator, storage, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "WRONGTYPE") != null);
+    try std.testing.expect(std.mem.find(u8, result, "WRONGTYPE") != null);
 }
 
 test "lists - LPOP without count parameter" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Setup
@@ -529,7 +530,7 @@ test "lists - LPOP without count parameter" {
 
 test "lists - LPOP with count parameter" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Setup
@@ -553,12 +554,12 @@ test "lists - LPOP with count parameter" {
     const result = try cmdLpop(allocator, storage, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "*2\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "*2\r\n") != null);
 }
 
 test "lists - LPOP on non-existent key returns null" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -574,7 +575,7 @@ test "lists - LPOP on non-existent key returns null" {
 
 test "lists - LPOP count greater than length" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Setup
@@ -597,12 +598,12 @@ test "lists - LPOP count greater than length" {
     const result = try cmdLpop(allocator, storage, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "*2\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "*2\r\n") != null);
 }
 
 test "lists - RPOP without count parameter" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Setup
@@ -630,7 +631,7 @@ test "lists - RPOP without count parameter" {
 
 test "lists - RPOP with count parameter" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Setup
@@ -654,12 +655,12 @@ test "lists - RPOP with count parameter" {
     const result = try cmdRpop(allocator, storage, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "*2\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "*2\r\n") != null);
 }
 
 test "lists - LRANGE all elements" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Setup
@@ -684,12 +685,12 @@ test "lists - LRANGE all elements" {
     const result = try cmdLrange(allocator, storage, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "*3\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "*3\r\n") != null);
 }
 
 test "lists - LRANGE with negative indices" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Setup
@@ -716,12 +717,12 @@ test "lists - LRANGE with negative indices" {
     const result = try cmdLrange(allocator, storage, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "*3\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "*3\r\n") != null);
 }
 
 test "lists - LRANGE on non-existent key returns empty array" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -739,7 +740,7 @@ test "lists - LRANGE on non-existent key returns empty array" {
 
 test "lists - LLEN returns length" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Setup
@@ -767,7 +768,7 @@ test "lists - LLEN returns length" {
 
 test "lists - LLEN on non-existent key returns 0" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -783,7 +784,7 @@ test "lists - LLEN on non-existent key returns 0" {
 
 test "lists - LLEN on string key returns WRONGTYPE" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("mykey", "string", null);
@@ -796,12 +797,12 @@ test "lists - LLEN on string key returns WRONGTYPE" {
     const result = try cmdLlen(allocator, storage, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "WRONGTYPE") != null);
+    try std.testing.expect(std.mem.find(u8, result, "WRONGTYPE") != null);
 }
 
 test "lists - integration LPUSH RPUSH LPOP RPOP" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // RPUSH a b
@@ -834,7 +835,7 @@ test "lists - integration LPUSH RPUSH LPOP RPOP" {
     };
     const r3 = try cmdLrange(allocator, storage, &lrange_args);
     defer allocator.free(r3);
-    try std.testing.expect(std.mem.indexOf(u8, r3, "*4\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, r3, "*4\r\n") != null);
 }
 
 // ── New list commands ─────────────────────────────────────────────────────────
@@ -867,7 +868,6 @@ pub fn cmdLindex(allocator: std.mem.Allocator, storage: *Storage, args: []const 
     const result = storage.lindex(key, index) catch |err| {
         switch (err) {
             error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
         }
     };
 
@@ -957,7 +957,6 @@ pub fn cmdLtrim(allocator: std.mem.Allocator, storage: *Storage, args: []const R
     storage.ltrim(key, start, stop) catch |err| {
         switch (err) {
             error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
         }
     };
 
@@ -1004,7 +1003,6 @@ pub fn cmdLrem(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
     const removed = storage.lrem(key, count, element) catch |err| {
         switch (err) {
             error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
         }
     };
 
@@ -1458,7 +1456,7 @@ pub fn cmdBrpoplpush(allocator: std.mem.Allocator, storage: *Storage, args: []co
         // Source list is empty - sleep and retry
         if (elapsed_ms + poll_interval_ms >= timeout_ms) break;
 
-        std.Thread.sleep(poll_interval_ms * std.time.ns_per_ms);
+        try storage.io.sleep(.fromMilliseconds(poll_interval_ms), .awake);
         elapsed_ms += poll_interval_ms;
     }
 
@@ -1470,7 +1468,7 @@ pub fn cmdBrpoplpush(allocator: std.mem.Allocator, storage: *Storage, args: []co
 
 test "lists - LINDEX returns element at index" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const setup = [_]RespValue{
@@ -1496,7 +1494,7 @@ test "lists - LINDEX returns element at index" {
 
 test "lists - LINDEX negative index" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const setup = [_]RespValue{
@@ -1522,7 +1520,7 @@ test "lists - LINDEX negative index" {
 
 test "lists - LINDEX out of range returns null bulk" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const setup = [_]RespValue{
@@ -1546,7 +1544,7 @@ test "lists - LINDEX out of range returns null bulk" {
 
 test "lists - LSET updates element" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const setup = [_]RespValue{
@@ -1573,7 +1571,7 @@ test "lists - LSET updates element" {
 
 test "lists - LSET out of range returns error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const setup = [_]RespValue{
@@ -1593,12 +1591,12 @@ test "lists - LSET out of range returns error" {
     const result = try cmdLset(allocator, storage, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "index out of range") != null);
+    try std.testing.expect(std.mem.find(u8, result, "index out of range") != null);
 }
 
 test "lists - LTRIM trims list to range" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const setup = [_]RespValue{
@@ -1633,12 +1631,12 @@ test "lists - LTRIM trims list to range" {
     };
     const range_result = try cmdLrange(allocator, storage, &lrange_args);
     defer allocator.free(range_result);
-    try std.testing.expect(std.mem.indexOf(u8, range_result, "*3\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, range_result, "*3\r\n") != null);
 }
 
 test "lists - LREM removes occurrences from head" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const setup = [_]RespValue{
@@ -1667,7 +1665,7 @@ test "lists - LREM removes occurrences from head" {
 
 test "lists - LREM on non-existent key returns 0" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1684,7 +1682,7 @@ test "lists - LREM on non-existent key returns 0" {
 
 test "lists - LPUSHX on existing list" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const setup = [_]RespValue{
@@ -1708,7 +1706,7 @@ test "lists - LPUSHX on existing list" {
 
 test "lists - LPUSHX on non-existent key returns 0" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1725,7 +1723,7 @@ test "lists - LPUSHX on non-existent key returns 0" {
 
 test "lists - RPUSHX on existing list" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const setup = [_]RespValue{
@@ -1749,7 +1747,7 @@ test "lists - RPUSHX on existing list" {
 
 test "lists - RPUSHX on non-existent key returns 0" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1765,7 +1763,7 @@ test "lists - RPUSHX on non-existent key returns 0" {
 
 test "lists - LINSERT before pivot" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const setup = [_]RespValue{
@@ -1793,7 +1791,7 @@ test "lists - LINSERT before pivot" {
 
 test "lists - LINSERT pivot not found returns -1" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const setup = [_]RespValue{
@@ -1820,7 +1818,7 @@ test "lists - LINSERT pivot not found returns -1" {
 
 test "lists - LPOS returns position" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const setup = [_]RespValue{
@@ -1847,7 +1845,7 @@ test "lists - LPOS returns position" {
 
 test "lists - LPOS with COUNT returns array" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const setup = [_]RespValue{
@@ -1870,12 +1868,12 @@ test "lists - LPOS with COUNT returns array" {
     const result = try cmdLpos(allocator, storage, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "*2\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "*2\r\n") != null);
 }
 
 test "lists - LMOVE moves element between lists" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const setup = [_]RespValue{
@@ -1903,7 +1901,7 @@ test "lists - LMOVE moves element between lists" {
 
 test "lists - LMOVE on empty source returns null" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1921,7 +1919,7 @@ test "lists - LMOVE on empty source returns null" {
 
 test "lists - RPOPLPUSH moves from tail to head" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const setup = [_]RespValue{
@@ -1947,7 +1945,7 @@ test "lists - RPOPLPUSH moves from tail to head" {
 
 test "lists - RPOPLPUSH on missing source returns null" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -2036,7 +2034,7 @@ pub fn cmdBlpop(allocator: std.mem.Allocator, storage: *Storage, args: []const R
 
         // All lists empty - sleep and retry
         if (elapsed_ms + poll_interval_ms >= timeout_ms) break;
-        std.Thread.sleep(poll_interval_ms * std.time.ns_per_ms);
+        try storage.io.sleep(.fromMilliseconds(poll_interval_ms), .awake);
         elapsed_ms += poll_interval_ms;
     }
 
@@ -2117,7 +2115,7 @@ pub fn cmdBrpop(allocator: std.mem.Allocator, storage: *Storage, args: []const R
 
         // All lists empty - sleep and retry
         if (elapsed_ms + poll_interval_ms >= timeout_ms) break;
-        std.Thread.sleep(poll_interval_ms * std.time.ns_per_ms);
+        try storage.io.sleep(.fromMilliseconds(poll_interval_ms), .awake);
         elapsed_ms += poll_interval_ms;
     }
 
@@ -2221,7 +2219,7 @@ pub fn cmdBlmove(allocator: std.mem.Allocator, storage: *Storage, args: []const 
 
         // Source list is empty - sleep and retry
         if (elapsed_ms + poll_interval_ms >= timeout_ms) break;
-        std.Thread.sleep(poll_interval_ms * std.time.ns_per_ms);
+        try storage.io.sleep(.fromMilliseconds(poll_interval_ms), .awake);
         elapsed_ms += poll_interval_ms;
     }
 
@@ -2340,7 +2338,7 @@ pub fn cmdLmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const R
             // Build array response for elements
             var inner_buf = std.ArrayList(u8).empty;
             defer inner_buf.deinit(allocator);
-            const inner_writer = inner_buf.writer(allocator);
+            const inner_writer = ListWriter.init(&inner_buf, allocator);
             try inner_writer.print("*{d}\r\n", .{elements.items.len});
             for (elements.items) |elem| {
                 const bs = switch (elem) {
@@ -2356,7 +2354,7 @@ pub fn cmdLmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const R
             // Manually build response: *2\r\n$<keylen>\r\n<key>\r\n<inner>
             var final_buf = std.ArrayList(u8).empty;
             defer final_buf.deinit(allocator);
-            const final_writer = final_buf.writer(allocator);
+            const final_writer = ListWriter.init(&final_buf, allocator);
             try final_writer.print("*2\r\n${d}\r\n{s}\r\n{s}", .{ key.len, key, inner_str });
 
             return try final_buf.toOwnedSlice(allocator);
@@ -2506,7 +2504,7 @@ pub fn cmdBlmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const 
                 // Build array response for elements
                 var inner_buf = std.ArrayList(u8).empty;
                 defer inner_buf.deinit(allocator);
-                const inner_writer = inner_buf.writer(allocator);
+                const inner_writer = ListWriter.init(&inner_buf, allocator);
                 try inner_writer.print("*{d}\r\n", .{elements.items.len});
                 for (elements.items) |elem| {
                     const bs = switch (elem) {
@@ -2522,7 +2520,7 @@ pub fn cmdBlmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const 
                 // Manually build response: *2\r\n$<keylen>\r\n<key>\r\n<inner>
                 var resp_buf = std.ArrayList(u8).empty;
                 defer resp_buf.deinit(allocator);
-                const resp_writer = resp_buf.writer(allocator);
+                const resp_writer = ListWriter.init(&resp_buf, allocator);
                 try resp_writer.print("*2\r\n${d}\r\n{s}\r\n{s}", .{ key.len, key, inner_str });
                 return resp_buf.toOwnedSlice(allocator);
             }
@@ -2530,7 +2528,7 @@ pub fn cmdBlmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const 
 
         // All lists empty - sleep and retry
         if (elapsed_ms + poll_interval_ms >= timeout_ms) break;
-        std.Thread.sleep(poll_interval_ms * std.time.ns_per_ms);
+        try storage.io.sleep(.fromMilliseconds(poll_interval_ms), .awake);
         elapsed_ms += poll_interval_ms;
     }
 
@@ -2542,7 +2540,7 @@ pub fn cmdBlmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const 
 
 test "lists - BLPOP returns from first non-empty list" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Setup: list2 has data, list1 is empty
@@ -2565,14 +2563,14 @@ test "lists - BLPOP returns from first non-empty list" {
     defer allocator.free(result);
 
     // Should return [list2, a]
-    try std.testing.expect(std.mem.indexOf(u8, result, "*2\r\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "list2") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$1\r\na") != null);
+    try std.testing.expect(std.mem.find(u8, result, "*2\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "list2") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$1\r\na") != null);
 }
 
 test "lists - BLPOP on all empty lists returns null" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -2589,7 +2587,7 @@ test "lists - BLPOP on all empty lists returns null" {
 
 test "lists - BRPOP returns from first non-empty list" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Setup: list2 has data
@@ -2612,14 +2610,14 @@ test "lists - BRPOP returns from first non-empty list" {
     defer allocator.free(result);
 
     // Should return [list2, b]
-    try std.testing.expect(std.mem.indexOf(u8, result, "*2\r\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "list2") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$1\r\nb") != null);
+    try std.testing.expect(std.mem.find(u8, result, "*2\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "list2") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$1\r\nb") != null);
 }
 
 test "lists - BRPOP on all empty lists returns null" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -2636,7 +2634,7 @@ test "lists - BRPOP on all empty lists returns null" {
 
 test "lists - BLMOVE moves element with timeout" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const setup = [_]RespValue{
@@ -2664,7 +2662,7 @@ test "lists - BLMOVE moves element with timeout" {
 
 test "lists - BLMOVE on empty source returns null" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -2683,7 +2681,7 @@ test "lists - BLMOVE on empty source returns null" {
 
 test "lists - BLPOP with negative timeout returns error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -2694,12 +2692,12 @@ test "lists - BLPOP with negative timeout returns error" {
     const result = try cmdBlpop(allocator, storage, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR timeout is negative") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR timeout is negative") != null);
 }
 
 test "lists - BRPOP with negative timeout returns error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -2710,12 +2708,12 @@ test "lists - BRPOP with negative timeout returns error" {
     const result = try cmdBrpop(allocator, storage, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR timeout is negative") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR timeout is negative") != null);
 }
 
 test "lists - BLMOVE with negative timeout returns error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -2729,12 +2727,12 @@ test "lists - BLMOVE with negative timeout returns error" {
     const result = try cmdBlmove(allocator, storage, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR timeout is negative") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR timeout is negative") != null);
 }
 
 test "lists - LMPOP pops from first non-empty list with LEFT" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Setup: create two lists, second one has data
@@ -2761,13 +2759,13 @@ test "lists - LMPOP pops from first non-empty list with LEFT" {
     defer allocator.free(result);
 
     // Should return [list2, [a]]
-    try std.testing.expect(std.mem.indexOf(u8, result, "list2") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$1\r\na\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "list2") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$1\r\na\r\n") != null);
 }
 
 test "lists - LMPOP pops from first non-empty list with RIGHT and COUNT" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Setup
@@ -2796,14 +2794,14 @@ test "lists - LMPOP pops from first non-empty list with RIGHT and COUNT" {
     defer allocator.free(result);
 
     // Should return [mylist, [d, c]]
-    try std.testing.expect(std.mem.indexOf(u8, result, "mylist") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$1\r\nd\r\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$1\r\nc\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "mylist") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$1\r\nd\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$1\r\nc\r\n") != null);
 }
 
 test "lists - LMPOP on all empty lists returns null" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -2822,7 +2820,7 @@ test "lists - LMPOP on all empty lists returns null" {
 
 test "lists - BLMPOP pops from first non-empty list with LEFT" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Setup: list2 has data
@@ -2850,15 +2848,15 @@ test "lists - BLMPOP pops from first non-empty list with LEFT" {
     defer allocator.free(result);
 
     // Should return [list2, [a, b]]
-    try std.testing.expect(std.mem.indexOf(u8, result, "*2\r\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "list2") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$1\r\na") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$1\r\nb") != null);
+    try std.testing.expect(std.mem.find(u8, result, "*2\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "list2") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$1\r\na") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$1\r\nb") != null);
 }
 
 test "lists - BLMPOP pops from first non-empty list with RIGHT" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Setup: list2 has data
@@ -2886,15 +2884,15 @@ test "lists - BLMPOP pops from first non-empty list with RIGHT" {
     defer allocator.free(result);
 
     // Should return [list2, [c, b]] (from the right)
-    try std.testing.expect(std.mem.indexOf(u8, result, "*2\r\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "list2") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$1\r\nc") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$1\r\nb") != null);
+    try std.testing.expect(std.mem.find(u8, result, "*2\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "list2") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$1\r\nc") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$1\r\nb") != null);
 }
 
 test "lists - BLMPOP on all empty lists returns null" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -2913,7 +2911,7 @@ test "lists - BLMPOP on all empty lists returns null" {
 
 test "lists - LMPOP accepts lowercase direction" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const setup_args = [_]RespValue{
@@ -2934,13 +2932,13 @@ test "lists - LMPOP accepts lowercase direction" {
     const result = try cmdLmpop(allocator, storage, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "mylist") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$1\r\nx\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "mylist") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$1\r\nx\r\n") != null);
 }
 
 test "lists - LMPOP accepts lowercase COUNT keyword" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const setup_args = [_]RespValue{
@@ -2964,6 +2962,6 @@ test "lists - LMPOP accepts lowercase COUNT keyword" {
     const result = try cmdLmpop(allocator, storage, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "mylist") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$1\r\nc\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "mylist") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$1\r\nc\r\n") != null);
 }

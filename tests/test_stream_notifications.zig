@@ -70,10 +70,10 @@ fn checkNotification(
 
 test "XADD fires keyspace notification when Kt enabled" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "Kt"); // Enable keyspace + stream
     storage.config = &config;
@@ -103,10 +103,10 @@ test "XADD fires keyspace notification when Kt enabled" {
 
 test "XADD does not fire notification when Kt disabled" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", ""); // Disabled
     storage.config = &config;
@@ -146,10 +146,10 @@ test "XADD does not fire notification when Kt disabled" {
 
 test "XADD fires notification with KEt (both keyspace and keyevent)" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "KEt"); // Enable keyspace + keyevent + stream
     storage.config = &config;
@@ -179,10 +179,10 @@ test "XADD fires notification with KEt (both keyspace and keyevent)" {
 
 test "XDEL fires keyspace notification when Kt enabled" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "Kt");
     storage.config = &config;
@@ -221,10 +221,10 @@ test "XDEL fires keyspace notification when Kt enabled" {
 
 test "XDEL does not fire notification when no entries deleted" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "Kt");
     storage.config = &config;
@@ -272,10 +272,10 @@ test "XDEL does not fire notification when no entries deleted" {
 
 test "XTRIM fires keyspace notification when Kt enabled" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "Kt");
     storage.config = &config;
@@ -325,10 +325,10 @@ test "XTRIM fires keyspace notification when Kt enabled" {
 
 test "XTRIM does not fire notification when no entries trimmed" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "Kt");
     storage.config = &config;
@@ -377,10 +377,10 @@ test "XTRIM does not fire notification when no entries trimmed" {
 
 test "XSETID fires keyspace notification when Kt enabled" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "Kt");
     storage.config = &config;
@@ -419,10 +419,10 @@ test "XSETID fires keyspace notification when Kt enabled" {
 
 test "Multiple stream commands fire distinct notifications" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "KEt"); // Enable all
     storage.config = &config;
@@ -473,10 +473,10 @@ test "Multiple stream commands fire distinct notifications" {
 
 test "Stream notifications respect database index" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "Kt");
     storage.config = &config;

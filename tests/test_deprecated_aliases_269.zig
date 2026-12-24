@@ -22,7 +22,7 @@ const ClusterState = cluster_mod.ClusterState;
 /// Integration test for HMSET (deprecated alias for HSET)
 test "deprecated aliases - HMSET redirects to HSET" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = try PubSub.init(allocator);
@@ -33,7 +33,7 @@ test "deprecated aliases - HMSET redirects to HSET" {
     var parser = Parser.init(allocator);
     const cmd = try parser.parse(cmd_str);
 
-    var client_registry = try ClientRegistry.init(allocator);
+    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const client_id = try client_registry.registerClient("127.0.0.1:12345", -1, "127.0.0.1:6379");
 
@@ -44,7 +44,7 @@ test "deprecated aliases - HMSET redirects to HSET" {
     defer script_store.deinit();
 
     var databases: [1]Storage = undefined;
-    databases[0] = try Storage.init(allocator);
+    databases[0] = try Storage.init(allocator, std.testing.io);
     defer databases[0].deinit();
 
     const response = try commands.executeCommand(
@@ -82,7 +82,7 @@ test "deprecated aliases - HMSET redirects to HSET" {
 /// Integration test for RPOPLPUSH (deprecated alias for LMOVE RIGHT LEFT)
 test "deprecated aliases - RPOPLPUSH redirects to LMOVE" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = try PubSub.init(allocator);
@@ -96,7 +96,7 @@ test "deprecated aliases - RPOPLPUSH redirects to LMOVE" {
     var parser = Parser.init(allocator);
     const cmd = try parser.parse(cmd_str);
 
-    var client_registry = try ClientRegistry.init(allocator);
+    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const client_id = try client_registry.registerClient("127.0.0.1:12345", -1, "127.0.0.1:6379");
 
@@ -107,7 +107,7 @@ test "deprecated aliases - RPOPLPUSH redirects to LMOVE" {
     defer script_store.deinit();
 
     var databases: [1]Storage = undefined;
-    databases[0] = try Storage.init(allocator);
+    databases[0] = try Storage.init(allocator, std.testing.io);
     defer databases[0].deinit();
 
     // Copy source list
@@ -148,10 +148,10 @@ test "deprecated aliases - RPOPLPUSH redirects to LMOVE" {
 /// Integration test for SLAVEOF (deprecated alias for REPLICAOF)
 test "deprecated aliases - SLAVEOF NO ONE redirects to REPLICAOF" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var repl = try ReplicationState.init(allocator, 6379);
+    var repl = try ReplicationState.init(allocator, std.testing.io, 6379);
     defer repl.deinit();
 
     var ps = try PubSub.init(allocator);
@@ -162,7 +162,7 @@ test "deprecated aliases - SLAVEOF NO ONE redirects to REPLICAOF" {
     var parser = Parser.init(allocator);
     const cmd = try parser.parse(cmd_str);
 
-    var client_registry = try ClientRegistry.init(allocator);
+    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const client_id = try client_registry.registerClient("127.0.0.1:12345", -1, "127.0.0.1:6379");
 
@@ -173,7 +173,7 @@ test "deprecated aliases - SLAVEOF NO ONE redirects to REPLICAOF" {
     defer script_store.deinit();
 
     var databases: [1]Storage = undefined;
-    databases[0] = try Storage.init(allocator);
+    databases[0] = try Storage.init(allocator, std.testing.io);
     defer databases[0].deinit();
 
     const response = try commands.executeCommand(

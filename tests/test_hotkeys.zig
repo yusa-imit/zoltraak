@@ -11,7 +11,7 @@ const Writer = writer_mod.Writer;
 test "HOTKEYS HELP" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const result = try hotkeys_cmds.cmdHotkeys(allocator, &storage, &[_]RespValue{});
@@ -28,7 +28,7 @@ test "HOTKEYS HELP" {
 test "HOTKEYS HELP via explicit subcommand" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -44,7 +44,7 @@ test "HOTKEYS HELP via explicit subcommand" {
 test "HOTKEYS START with CPU metric" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -63,7 +63,7 @@ test "HOTKEYS START with CPU metric" {
 test "HOTKEYS START with NET metric" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -82,7 +82,7 @@ test "HOTKEYS START with NET metric" {
 test "HOTKEYS START with both CPU and NET metrics" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -102,7 +102,7 @@ test "HOTKEYS START with both CPU and NET metrics" {
 test "HOTKEYS START with COUNT parameter" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -123,7 +123,7 @@ test "HOTKEYS START with COUNT parameter" {
 test "HOTKEYS START with DURATION parameter" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -144,7 +144,7 @@ test "HOTKEYS START with DURATION parameter" {
 test "HOTKEYS START with SAMPLE parameter" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -165,7 +165,7 @@ test "HOTKEYS START with SAMPLE parameter" {
 test "HOTKEYS START with all parameters" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -191,7 +191,7 @@ test "HOTKEYS START with all parameters" {
 test "HOTKEYS START error: missing METRICS keyword" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -209,7 +209,7 @@ test "HOTKEYS START error: missing METRICS keyword" {
 test "HOTKEYS START error: no CPU or NET specified" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -227,7 +227,7 @@ test "HOTKEYS START error: no CPU or NET specified" {
 test "HOTKEYS START error: zero count" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -246,7 +246,7 @@ test "HOTKEYS START error: zero count" {
 test "HOTKEYS START error: invalid count" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -265,7 +265,7 @@ test "HOTKEYS START error: invalid count" {
 test "HOTKEYS START error: SLOTS in non-cluster mode" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -287,7 +287,7 @@ test "HOTKEYS START error: SLOTS in non-cluster mode" {
 test "HOTKEYS START case insensitive" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -306,7 +306,7 @@ test "HOTKEYS START case insensitive" {
 test "HOTKEYS STOP" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -322,7 +322,7 @@ test "HOTKEYS STOP" {
 test "HOTKEYS STOP with wrong arity" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -339,7 +339,7 @@ test "HOTKEYS STOP with wrong arity" {
 test "HOTKEYS GET returns null when no tracking" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -356,7 +356,7 @@ test "HOTKEYS GET returns null when no tracking" {
 test "HOTKEYS GET with wrong arity" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -373,7 +373,7 @@ test "HOTKEYS GET with wrong arity" {
 test "HOTKEYS RESET" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -389,7 +389,7 @@ test "HOTKEYS RESET" {
 test "HOTKEYS RESET with wrong arity" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -406,7 +406,7 @@ test "HOTKEYS RESET with wrong arity" {
 test "HOTKEYS unknown subcommand" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -422,7 +422,7 @@ test "HOTKEYS unknown subcommand" {
 test "HOTKEYS workflow: START -> STOP -> GET -> RESET" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // START

@@ -1,11 +1,12 @@
 const std = @import("std");
-const net = std.net;
+const streams = @import("stream_helpers.zig");
+const net = std.Io.net;
 
 /// Helper to send a RESP command and receive response
 fn sendCommand(allocator: std.mem.Allocator, stream: net.Stream, cmd: []const u8) ![]u8 {
-    _ = try stream.write(cmd);
+    try streams.write_all(stream, cmd);
     var buf: [4096]u8 = undefined;
-    const n = try stream.read(&buf);
+    const n = try streams.read_some(stream, &buf);
     return try allocator.dupe(u8, buf[0..n]);
 }
 
@@ -13,9 +14,9 @@ test "CLIENT ID returns unique connection ID" {
     const allocator = std.testing.allocator;
 
     // Connect to server
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CLIENT ID
     const resp = try sendCommand(allocator, stream, "*2\r\n$6\r\nCLIENT\r\n$2\r\nID\r\n");
@@ -29,9 +30,9 @@ test "CLIENT ID returns unique connection ID" {
 test "CLIENT GETNAME/SETNAME workflow" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CLIENT GETNAME (initially null)
     {
@@ -58,9 +59,9 @@ test "CLIENT GETNAME/SETNAME workflow" {
 test "CLIENT SETNAME rejects spaces" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CLIENT SETNAME with spaces should fail
     const resp = try sendCommand(allocator, stream, "*3\r\n$6\r\nCLIENT\r\n$7\r\nSETNAME\r\n$11\r\ntest client\r\n");
@@ -73,9 +74,9 @@ test "CLIENT SETNAME rejects spaces" {
 test "CLIENT LIST shows active connections" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // Set client name
     {
@@ -102,12 +103,12 @@ test "CLIENT KILL by ID kills specific client" {
     const allocator = std.testing.allocator;
 
     // Open two connections
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream1 = try net.tcpConnectToAddress(address);
-    defer stream1.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream1 = try streams.connect(address);
+    defer stream1.close(std.testing.io);
 
-    const stream2 = try net.tcpConnectToAddress(address);
-    defer stream2.close();
+    const stream2 = try streams.connect(address);
+    defer stream2.close(std.testing.io);
 
     // Get client2's ID
     var client2_id: []const u8 = undefined;
@@ -134,12 +135,12 @@ test "CLIENT KILL by ID kills specific client" {
 test "CLIENT KILL by ADDR kills matching client" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream1 = try net.tcpConnectToAddress(address);
-    defer stream1.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream1 = try streams.connect(address);
+    defer stream1.close(std.testing.io);
 
-    const stream2 = try net.tcpConnectToAddress(address);
-    defer stream2.close();
+    const stream2 = try streams.connect(address);
+    defer stream2.close(std.testing.io);
 
     // Get stream2's address from CLIENT LIST
     const list_resp = try sendCommand(allocator, stream2, "*2\r\n$6\r\nCLIENT\r\n$4\r\nLIST\r\n");
@@ -157,9 +158,9 @@ test "CLIENT KILL by ADDR kills matching client" {
 test "CLIENT KILL SKIPME YES skips caller" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // Get own ID
     var own_id: []const u8 = undefined;
@@ -185,9 +186,9 @@ test "CLIENT KILL SKIPME YES skips caller" {
 test "CLIENT KILL SKIPME NO includes caller" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // Get own ID
     var own_id: []const u8 = undefined;
@@ -213,12 +214,12 @@ test "CLIENT KILL SKIPME NO includes caller" {
 test "CLIENT KILL old format kills by addr:port" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream1 = try net.tcpConnectToAddress(address);
-    defer stream1.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream1 = try streams.connect(address);
+    defer stream1.close(std.testing.io);
 
-    const stream2 = try net.tcpConnectToAddress(address);
-    defer stream2.close();
+    const stream2 = try streams.connect(address);
+    defer stream2.close(std.testing.io);
 
     // Get stream2's address from CLIENT LIST
     const list_resp = try sendCommand(allocator, stream2, "*2\r\n$6\r\nCLIENT\r\n$4\r\nLIST\r\n");
@@ -243,9 +244,9 @@ test "CLIENT KILL old format kills by addr:port" {
 test "CLIENT LIST with TYPE normal filter" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CLIENT LIST TYPE normal
     const resp = try sendCommand(allocator, stream, "*4\r\n$6\r\nCLIENT\r\n$4\r\nLIST\r\n$4\r\nTYPE\r\n$6\r\nnormal\r\n");
@@ -259,9 +260,9 @@ test "CLIENT LIST with TYPE normal filter" {
 test "CLIENT command updates last_cmd timestamp" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // Execute PING
     {
@@ -279,9 +280,9 @@ test "CLIENT command updates last_cmd timestamp" {
 test "CLIENT PAUSE command - WRITE mode" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CLIENT PAUSE 1000 WRITE (pause write commands for 1 second)
     const resp = try sendCommand(allocator, stream, "*4\r\n$6\r\nCLIENT\r\n$5\r\nPAUSE\r\n$4\r\n1000\r\n$5\r\nWRITE\r\n");
@@ -303,9 +304,9 @@ test "CLIENT PAUSE command - WRITE mode" {
 test "CLIENT PAUSE command - ALL mode" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CLIENT PAUSE 1000 ALL (pause all commands for 1 second)
     const resp = try sendCommand(allocator, stream, "*4\r\n$6\r\nCLIENT\r\n$5\r\nPAUSE\r\n$4\r\n1000\r\n$3\r\nALL\r\n");
@@ -322,9 +323,9 @@ test "CLIENT PAUSE command - ALL mode" {
 test "CLIENT PAUSE command - default WRITE mode" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CLIENT PAUSE 1000 (should default to WRITE mode)
     const resp = try sendCommand(allocator, stream, "*3\r\n$6\r\nCLIENT\r\n$5\r\nPAUSE\r\n$4\r\n1000\r\n");
@@ -341,9 +342,9 @@ test "CLIENT PAUSE command - default WRITE mode" {
 test "CLIENT UNPAUSE command" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // Pause clients
     {
@@ -368,9 +369,9 @@ test "CLIENT UNPAUSE command" {
 test "CLIENT PAUSE command - zero timeout" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CLIENT PAUSE 0 (pause expires immediately)
     const resp = try sendCommand(allocator, stream, "*3\r\n$6\r\nCLIENT\r\n$5\r\nPAUSE\r\n$1\r\n0\r\n");
@@ -387,9 +388,9 @@ test "CLIENT PAUSE command - zero timeout" {
 test "CLIENT PAUSE command - negative timeout rejected" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CLIENT PAUSE -1 (should be rejected)
     const resp = try sendCommand(allocator, stream, "*3\r\n$6\r\nCLIENT\r\n$5\r\nPAUSE\r\n$2\r\n-1\r\n");
@@ -402,9 +403,9 @@ test "CLIENT PAUSE command - negative timeout rejected" {
 test "CLIENT PAUSE command - invalid mode" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CLIENT PAUSE 1000 INVALID
     const resp = try sendCommand(allocator, stream, "*4\r\n$6\r\nCLIENT\r\n$5\r\nPAUSE\r\n$4\r\n1000\r\n$7\r\nINVALID\r\n");
@@ -417,9 +418,9 @@ test "CLIENT PAUSE command - invalid mode" {
 test "CLIENT UNBLOCK command - client not blocked" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CLIENT UNBLOCK 9999 (non-existent or non-blocked client)
     const resp = try sendCommand(allocator, stream, "*3\r\n$6\r\nCLIENT\r\n$7\r\nUNBLOCK\r\n$4\r\n9999\r\n");
@@ -432,9 +433,9 @@ test "CLIENT UNBLOCK command - client not blocked" {
 test "CLIENT UNBLOCK command - invalid client ID" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CLIENT UNBLOCK not-a-number
     const resp = try sendCommand(allocator, stream, "*3\r\n$6\r\nCLIENT\r\n$7\r\nUNBLOCK\r\n$12\r\nnot-a-number\r\n");
@@ -448,9 +449,9 @@ test "CLIENT UNBLOCK command - invalid client ID" {
 test "CLIENT UNBLOCK command - invalid mode" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CLIENT UNBLOCK 1 INVALID
     const resp = try sendCommand(allocator, stream, "*4\r\n$6\r\nCLIENT\r\n$7\r\nUNBLOCK\r\n$1\r\n1\r\n$7\r\nINVALID\r\n");
@@ -464,9 +465,9 @@ test "CLIENT UNBLOCK command - invalid mode" {
 test "CLIENT UNBLOCK command - TIMEOUT mode" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CLIENT UNBLOCK 1 TIMEOUT
     const resp = try sendCommand(allocator, stream, "*4\r\n$6\r\nCLIENT\r\n$7\r\nUNBLOCK\r\n$1\r\n1\r\n$7\r\nTIMEOUT\r\n");
@@ -479,9 +480,9 @@ test "CLIENT UNBLOCK command - TIMEOUT mode" {
 test "CLIENT UNBLOCK command - ERROR mode" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CLIENT UNBLOCK 1 ERROR
     const resp = try sendCommand(allocator, stream, "*4\r\n$6\r\nCLIENT\r\n$7\r\nUNBLOCK\r\n$1\r\n1\r\n$5\r\nERROR\r\n");
@@ -500,19 +501,19 @@ test "CLIENT NO-TOUCH - enable/disable via integration" {
     const host = "127.0.0.1";
     const port: u16 = 16381;
 
-    var storage = try Storage.init(allocator, port, host);
+    var storage = try Storage.init(allocator, std.testing.io, port, host);
     defer storage.deinit();
 
     var server_thread = try startServerThread(allocator, &storage);
     defer stopServerThread(&server_thread, &storage);
 
     var conn = try connectToServer(allocator, host, port);
-    defer conn.close();
+    defer conn.close(std.testing.io);
 
     // Enable NO-TOUCH
     {
         const cmd = "CLIENT NO-TOUCH ON\r\n";
-        _ = try conn.write(cmd);
+        try streams.write_all(conn, cmd);
         const response = try readResponse(allocator, &conn);
         defer allocator.free(response);
         try std.testing.expectEqualStrings("+OK\r\n", response);
@@ -521,7 +522,7 @@ test "CLIENT NO-TOUCH - enable/disable via integration" {
     // Check status (should be on)
     {
         const cmd = "CLIENT NO-TOUCH\r\n";
-        _ = try conn.write(cmd);
+        try streams.write_all(conn, cmd);
         const response = try readResponse(allocator, &conn);
         defer allocator.free(response);
         try std.testing.expectEqualStrings("+on\r\n", response);
@@ -530,7 +531,7 @@ test "CLIENT NO-TOUCH - enable/disable via integration" {
     // Disable NO-TOUCH
     {
         const cmd = "CLIENT NO-TOUCH OFF\r\n";
-        _ = try conn.write(cmd);
+        try streams.write_all(conn, cmd);
         const response = try readResponse(allocator, &conn);
         defer allocator.free(response);
         try std.testing.expectEqualStrings("+OK\r\n", response);
@@ -539,7 +540,7 @@ test "CLIENT NO-TOUCH - enable/disable via integration" {
     // Check status (should be off)
     {
         const cmd = "CLIENT NO-TOUCH\r\n";
-        _ = try conn.write(cmd);
+        try streams.write_all(conn, cmd);
         const response = try readResponse(allocator, &conn);
         defer allocator.free(response);
         try std.testing.expectEqualStrings("+off\r\n", response);
@@ -551,17 +552,17 @@ test "CLIENT NO-TOUCH - invalid argument" {
     const host = "127.0.0.1";
     const port: u16 = 16382;
 
-    var storage = try Storage.init(allocator, port, host);
+    var storage = try Storage.init(allocator, std.testing.io, port, host);
     defer storage.deinit();
 
     var server_thread = try startServerThread(allocator, &storage);
     defer stopServerThread(&server_thread, &storage);
 
     var conn = try connectToServer(allocator, host, port);
-    defer conn.close();
+    defer conn.close(std.testing.io);
 
     const cmd = "CLIENT NO-TOUCH INVALID\r\n";
-    _ = try conn.write(cmd);
+    try streams.write_all(conn, cmd);
     const response = try readResponse(allocator, &conn);
     defer allocator.free(response);
 
@@ -574,17 +575,17 @@ test "CLIENT SETINFO - LIB-NAME" {
     const host = "127.0.0.1";
     const port: u16 = 16383;
 
-    var storage = try Storage.init(allocator, port, host);
+    var storage = try Storage.init(allocator, std.testing.io, port, host);
     defer storage.deinit();
 
     var server_thread = try startServerThread(allocator, &storage);
     defer stopServerThread(&server_thread, &storage);
 
     var conn = try connectToServer(allocator, host, port);
-    defer conn.close();
+    defer conn.close(std.testing.io);
 
     const cmd = "CLIENT SETINFO LIB-NAME redis-py\r\n";
-    _ = try conn.write(cmd);
+    try streams.write_all(conn, cmd);
     const response = try readResponse(allocator, &conn);
     defer allocator.free(response);
 
@@ -596,17 +597,17 @@ test "CLIENT SETINFO - LIB-VER" {
     const host = "127.0.0.1";
     const port: u16 = 16384;
 
-    var storage = try Storage.init(allocator, port, host);
+    var storage = try Storage.init(allocator, std.testing.io, port, host);
     defer storage.deinit();
 
     var server_thread = try startServerThread(allocator, &storage);
     defer stopServerThread(&server_thread, &storage);
 
     var conn = try connectToServer(allocator, host, port);
-    defer conn.close();
+    defer conn.close(std.testing.io);
 
     const cmd = "CLIENT SETINFO LIB-VER 4.5.1\r\n";
-    _ = try conn.write(cmd);
+    try streams.write_all(conn, cmd);
     const response = try readResponse(allocator, &conn);
     defer allocator.free(response);
 
@@ -618,17 +619,17 @@ test "CLIENT SETINFO - invalid attribute" {
     const host = "127.0.0.1";
     const port: u16 = 16385;
 
-    var storage = try Storage.init(allocator, port, host);
+    var storage = try Storage.init(allocator, std.testing.io, port, host);
     defer storage.deinit();
 
     var server_thread = try startServerThread(allocator, &storage);
     defer stopServerThread(&server_thread, &storage);
 
     var conn = try connectToServer(allocator, host, port);
-    defer conn.close();
+    defer conn.close(std.testing.io);
 
     const cmd = "CLIENT SETINFO INVALID value\r\n";
-    _ = try conn.write(cmd);
+    try streams.write_all(conn, cmd);
     const response = try readResponse(allocator, &conn);
     defer allocator.free(response);
 
@@ -641,17 +642,17 @@ test "CLIENT SETINFO - value with space (rejected)" {
     const host = "127.0.0.1";
     const port: u16 = 16386;
 
-    var storage = try Storage.init(allocator, port, host);
+    var storage = try Storage.init(allocator, std.testing.io, port, host);
     defer storage.deinit();
 
     var server_thread = try startServerThread(allocator, &storage);
     defer stopServerThread(&server_thread, &storage);
 
     var conn = try connectToServer(allocator, host, port);
-    defer conn.close();
+    defer conn.close(std.testing.io);
 
     const cmd = "CLIENT SETINFO LIB-NAME redis py\r\n";
-    _ = try conn.write(cmd);
+    try streams.write_all(conn, cmd);
     const response = try readResponse(allocator, &conn);
     defer allocator.free(response);
 
@@ -664,17 +665,17 @@ test "CLIENT SETINFO - wrong number of arguments" {
     const host = "127.0.0.1";
     const port: u16 = 16387;
 
-    var storage = try Storage.init(allocator, port, host);
+    var storage = try Storage.init(allocator, std.testing.io, port, host);
     defer storage.deinit();
 
     var server_thread = try startServerThread(allocator, &storage);
     defer stopServerThread(&server_thread, &storage);
 
     var conn = try connectToServer(allocator, host, port);
-    defer conn.close();
+    defer conn.close(std.testing.io);
 
     const cmd = "CLIENT SETINFO LIB-NAME\r\n";
-    _ = try conn.write(cmd);
+    try streams.write_all(conn, cmd);
     const response = try readResponse(allocator, &conn);
     defer allocator.free(response);
 
@@ -685,9 +686,9 @@ test "CLIENT SETINFO - wrong number of arguments" {
 test "CLIENT GETREDIR returns -1 when tracking disabled" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CLIENT GETREDIR (tracking disabled by default)
     const resp = try sendCommand(allocator, stream, "*2\r\n$6\r\nCLIENT\r\n$8\r\nGETREDIR\r\n");
@@ -701,11 +702,11 @@ test "CLIENT GETREDIR returns redirect ID when enabled" {
     const allocator = std.testing.allocator;
 
     // Create two connections
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream1 = try net.tcpConnectToAddress(address);
-    defer stream1.close();
-    const stream2 = try net.tcpConnectToAddress(address);
-    defer stream2.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream1 = try streams.connect(address);
+    defer stream1.close(std.testing.io);
+    const stream2 = try streams.connect(address);
+    defer stream2.close(std.testing.io);
 
     // Get client ID of stream2 (redirect target)
     const id_resp = try sendCommand(allocator, stream2, "*2\r\n$6\r\nCLIENT\r\n$2\r\nID\r\n");
@@ -739,9 +740,9 @@ test "CLIENT GETREDIR returns redirect ID when enabled" {
 test "CLIENT GETREDIR returns -1 when tracking enabled without REDIRECT" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // Enable tracking without REDIRECT
     {

@@ -17,7 +17,7 @@ const sorted_sets = zoltraak.sorted_sets;
 
 test "ZADD - rejects NaN score lowercase" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var pubsub = PubSub.init(allocator);
@@ -38,7 +38,7 @@ test "ZADD - rejects NaN score lowercase" {
 
 test "ZADD - rejects NaN score uppercase NaN" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var pubsub = PubSub.init(allocator);
@@ -57,7 +57,7 @@ test "ZADD - rejects NaN score uppercase NaN" {
 
 test "ZADD - accepts +inf score" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var pubsub = PubSub.init(allocator);
@@ -79,7 +79,7 @@ test "ZADD - accepts +inf score" {
 
 test "ZADD - accepts -inf score" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var pubsub = PubSub.init(allocator);
@@ -100,7 +100,7 @@ test "ZADD - accepts -inf score" {
 
 test "ZADD INCR - rejects NaN result from pos-inf incremented by neg-inf" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var pubsub = PubSub.init(allocator);
@@ -136,7 +136,7 @@ test "ZADD INCR - rejects NaN result from pos-inf incremented by neg-inf" {
 
 test "ZINCRBY - rejects NaN increment" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var pubsub = PubSub.init(allocator);
@@ -155,7 +155,7 @@ test "ZINCRBY - rejects NaN increment" {
 
 test "ZINCRBY - rejects NaN result from pos-inf incremented by neg-inf" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var pubsub = PubSub.init(allocator);
@@ -189,7 +189,7 @@ test "ZINCRBY - rejects NaN result from pos-inf incremented by neg-inf" {
 
 test "ZINCRBY - valid +inf increment on finite score gives +inf" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var pubsub = PubSub.init(allocator);
@@ -219,7 +219,7 @@ test "ZINCRBY - valid +inf increment on finite score gives +inf" {
 
 test "ZINCRBY - neg-inf incremented by pos-inf gives NaN error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var pubsub = PubSub.init(allocator);

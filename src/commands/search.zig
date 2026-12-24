@@ -2,6 +2,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Storage = @import("../storage/memory.zig").Storage;
 const parser = @import("../protocol/parser.zig");
+const clock = @import("../utils/clock.zig");
 const RespValue = parser.RespValue;
 const search_mod = @import("../storage/search.zig");
 const search_agg = @import("search_aggregate.zig");
@@ -36,8 +37,8 @@ pub fn cmdFtCreate(storage: *Storage, _: std.mem.Allocator, args: []const []cons
         return RespValue{ .error_string = "ERR syntax error, expected HASH or JSON after ON" };
     };
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Create index in search store
     storage.search.createIndex(index_name, index_on) catch |err| switch (err) {
@@ -156,8 +157,8 @@ pub fn cmdFtList(storage: *Storage, arena: std.mem.Allocator, args: []const []co
         return RespValue{ .error_string = "ERR wrong number of arguments for 'FT._LIST' command" };
     }
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     const names = try storage.search.listIndices(arena);
     defer {
@@ -205,7 +206,7 @@ pub fn cmdFtDropindex(storage: *Storage, arena: std.mem.Allocator, args: []const
         delete_docs = true;
     }
 
-    storage.mutex.lock();
+    storage.mutex.lockUncancelable(storage.io);
 
     // Capture the index's prefix/type filter before dropping it — dropIndex()
     // frees the SearchIndex (and its prefix string), so this must happen first.
@@ -220,10 +221,9 @@ pub fn cmdFtDropindex(storage: *Storage, arena: std.mem.Allocator, args: []const
 
     // Drop index
     storage.search.dropIndex(index_name) catch |err| {
-        storage.mutex.unlock();
+        storage.mutex.unlock(storage.io);
         switch (err) {
             error.IndexNotFound => return RespValue{ .error_string = "ERR Unknown index name" },
-            else => return err,
         }
     };
 
@@ -231,7 +231,7 @@ pub fn cmdFtDropindex(storage: *Storage, arena: std.mem.Allocator, args: []const
     // rule the index used while live, see SearchIndex.collectMatches) while
     // still holding the lock, then release before calling storage.del() —
     // storage.mutex is non-reentrant.
-    var keys_to_delete: std.ArrayList([]const u8) = .{};
+    var keys_to_delete: std.ArrayList([]const u8) = .empty;
     defer keys_to_delete.deinit(arena);
 
     if (delete_docs) {
@@ -247,13 +247,13 @@ pub fn cmdFtDropindex(storage: *Storage, arena: std.mem.Allocator, args: []const
             };
             if (!type_ok) continue;
             keys_to_delete.append(arena, try arena.dupe(u8, key)) catch |err| {
-                storage.mutex.unlock();
+                storage.mutex.unlock(storage.io);
                 return err;
             };
         }
     }
 
-    storage.mutex.unlock();
+    storage.mutex.unlock(storage.io);
 
     if (keys_to_delete.items.len > 0) {
         _ = storage.del(keys_to_delete.items);
@@ -279,8 +279,8 @@ pub fn cmdFtInfo(storage: *Storage, arena: std.mem.Allocator, args: []const []co
 
     const index_name = args[0];
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     const index = storage.search.getIndex(index_name) orelse {
         return RespValue{ .error_string = "ERR Unknown index name" };
@@ -428,8 +428,8 @@ pub fn cmdFtAlter(storage: *Storage, arena: std.mem.Allocator, args: []const []c
     const field_name = args[3];
     const field_type_str = args[4];
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Get mutable index
     var index = storage.search.getIndex(index_name) orelse {
@@ -533,8 +533,8 @@ pub fn cmdFtExplain(storage: *Storage, arena: std.mem.Allocator, args: []const [
         }
     }
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Verify index exists
     if (storage.search.getIndex(index_name) == null) {
@@ -612,8 +612,8 @@ pub fn cmdFtExplaincli(storage: *Storage, arena: std.mem.Allocator, args: []cons
         }
     }
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Verify index exists
     if (storage.search.getIndex(index_name) == null) {
@@ -750,8 +750,8 @@ pub fn cmdFtSearch(storage: *Storage, arena: std.mem.Allocator, args: []const []
         }
     }
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     const index = storage.search.getIndex(index_name) orelse {
         return RespValue{ .error_string = "ERR Unknown index name" };
@@ -868,8 +868,8 @@ pub fn cmdFtProfile(storage: *Storage, allocator: std.mem.Allocator, args: []con
     }
 
     // Verify index exists
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     if (storage.search.getIndex(index_name) == null) {
         return RespValue{ .error_string = "ERR Unknown index name" };
@@ -879,7 +879,7 @@ pub fn cmdFtProfile(storage: *Storage, allocator: std.mem.Allocator, args: []con
     const query_args = args[query_start_idx + 1 ..];
 
     // Time the query execution
-    const start_time_ns = std.time.nanoTimestamp();
+    const start_time_ns = clock.awake_ns(storage.io);
 
     // Execute query (delegates to FT.SEARCH or FT.AGGREGATE based on query type)
     const query_result = if (is_search)
@@ -887,7 +887,7 @@ pub fn cmdFtProfile(storage: *Storage, allocator: std.mem.Allocator, args: []con
     else
         try search_agg.cmdFtAggregate(storage, allocator, query_args);
 
-    const end_time_ns = std.time.nanoTimestamp();
+    const end_time_ns = clock.awake_ns(storage.io);
     const total_time_ms = @as(f64, @floatFromInt(end_time_ns - start_time_ns)) / 1_000_000.0;
 
     // Build profile data structure
@@ -1123,8 +1123,8 @@ pub fn cmdFtSpellcheck(storage: *Storage, arena: std.mem.Allocator, args: []cons
         }
     }
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Verify index exists
     const index = storage.search.getIndex(index_name) orelse {
@@ -1227,8 +1227,8 @@ pub fn cmdFtCursorRead(storage: *Storage, arena: std.mem.Allocator, args: []cons
         };
     }
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Verify index exists
     const index = storage.search.getIndex(index_name) orelse {
@@ -1335,8 +1335,8 @@ pub fn cmdFtCursorDel(storage: *Storage, _: std.mem.Allocator, args: []const []c
         return RespValue{ .error_string = "ERR invalid cursor ID" };
     };
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Verify index exists
     if (storage.search.getIndex(index_name) == null) {
@@ -1368,8 +1368,8 @@ pub fn cmdFtAliasadd(storage: *Storage, _: std.mem.Allocator, args: []const []co
     const alias = args[0];
     const index_name = args[1];
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     storage.search.addAlias(alias, index_name) catch |err| {
         return switch (err) {
@@ -1398,13 +1398,12 @@ pub fn cmdFtAliasdel(storage: *Storage, _: std.mem.Allocator, args: []const []co
 
     const alias = args[0];
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     storage.search.deleteAlias(alias) catch |err| {
         return switch (err) {
             error.AliasNotFound => RespValue{ .error_string = "ERR Alias does not exist" },
-            else => return err,
         };
     };
 
@@ -1428,8 +1427,8 @@ pub fn cmdFtAliasupdate(storage: *Storage, _: std.mem.Allocator, args: []const [
     const alias = args[0];
     const new_index_name = args[1];
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     storage.search.updateAlias(alias, new_index_name) catch |err| {
         return switch (err) {
@@ -1455,8 +1454,8 @@ pub fn cmdFtDictadd(storage: *Storage, _: std.mem.Allocator, args: []const []con
     const dict_name = args[0];
     const terms = args[1..];
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     const count = try storage.search.addTermsToDictionary(dict_name, terms);
 
@@ -1477,8 +1476,8 @@ pub fn cmdFtDictdel(storage: *Storage, _: std.mem.Allocator, args: []const []con
     const dict_name = args[0];
     const terms = args[1..];
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     const count = try storage.search.removeTermsFromDictionary(dict_name, terms);
 
@@ -1497,8 +1496,8 @@ pub fn cmdFtDictdump(storage: *Storage, allocator: std.mem.Allocator, args: []co
 
     const dict_name = args[0];
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     const terms = try storage.search.dumpDictionary(allocator, dict_name);
     defer {
@@ -1532,8 +1531,8 @@ pub fn cmdFtSyndump(storage: *Storage, allocator: std.mem.Allocator, args: []con
 
     const index_name = args[0];
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Resolve alias to index name
     const actual_name = storage.search.getIndexByAlias(index_name) catch {
@@ -1610,8 +1609,8 @@ pub fn cmdFtSynupdate(storage: *Storage, _: std.mem.Allocator, args: []const []c
 
     const terms = args[terms_start..];
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Resolve alias to index name
     const actual_name = storage.search.getIndexByAlias(index_name) catch {
@@ -1668,8 +1667,8 @@ pub fn cmdFtSugadd(storage: *Storage, _: std.mem.Allocator, args: []const []cons
         }
     }
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Get or create suggestion dictionary
     const gop = try storage.search.suggestion_dictionaries.getOrPut(key);
@@ -1735,8 +1734,8 @@ pub fn cmdFtSugget(storage: *Storage, arena: std.mem.Allocator, args: []const []
         }
     }
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Get suggestion dictionary
     const dict = storage.search.suggestion_dictionaries.getPtr(key) orelse {
@@ -1801,8 +1800,8 @@ pub fn cmdFtSuglen(storage: *Storage, _: std.mem.Allocator, args: []const []cons
 
     const key = args[0];
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Get suggestion dictionary
     const dict = storage.search.suggestion_dictionaries.getPtr(key) orelse {
@@ -1823,8 +1822,8 @@ pub fn cmdFtSugdel(storage: *Storage, _: std.mem.Allocator, args: []const []cons
     const key = args[0];
     const string = args[1];
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Get suggestion dictionary
     const dict = storage.search.suggestion_dictionaries.getPtr(key) orelse {
@@ -1847,8 +1846,8 @@ pub fn cmdFtTagvals(storage: *Storage, allocator: std.mem.Allocator, args: []con
     const index_name = args[0];
     const field_name = args[1];
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Get index by name (resolve alias if needed)
     const actual_index_name = storage.search.aliases.get(index_name) orelse index_name;
@@ -1899,7 +1898,7 @@ test "FT.TAGVALS: basic command returns distinct tag values" {
     const allocator = std.testing.allocator;
 
     // Create a storage with search module
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create an index
@@ -1930,7 +1929,7 @@ test "FT.TAGVALS: basic command returns distinct tag values" {
 
 test "FT.TAGVALS: error on nonexistent index" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_][]const u8{ "nosuchindex", "field" };
@@ -1942,7 +1941,7 @@ test "FT.TAGVALS: error on nonexistent index" {
 
 test "FT.TAGVALS: error on nonexistent field" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.search.createIndex("idx", .hash);
@@ -1960,7 +1959,7 @@ test "FT.TAGVALS: error on nonexistent field" {
 
 test "FT.TAGVALS: error on wrong field type" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.search.createIndex("idx", .hash);
@@ -1978,7 +1977,7 @@ test "FT.TAGVALS: error on wrong field type" {
 
 test "FT.TAGVALS: error on arity mismatch" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Too few args
@@ -2141,8 +2140,8 @@ pub fn cmdFtHybrid(storage: *Storage, allocator: Allocator, args: []const []cons
     const index_name = args[0];
 
     // Validate index exists (check index name or alias)
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     const actual_index_name = storage.search.getIndexByAlias(index_name) catch index_name;
     const maybe_index = storage.search.getIndex(actual_index_name);

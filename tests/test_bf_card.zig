@@ -9,7 +9,7 @@ const Storage = storage_mod.Storage;
 // ── Integration Tests ────────────────────────────────────────────────────────
 
 test "BF.CARD: basic cardinality tracking" {
-    var storage = try Storage.init(std.testing.allocator, 16);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 16);
     defer storage.deinit();
 
     // Create a Bloom filter
@@ -56,7 +56,7 @@ test "BF.CARD: basic cardinality tracking" {
 }
 
 test "BF.CARD: nonexistent key returns 0" {
-    var storage = try Storage.init(std.testing.allocator, 16);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 16);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -67,7 +67,7 @@ test "BF.CARD: nonexistent key returns 0" {
 }
 
 test "BF.CARD: wrong type error" {
-    var storage = try Storage.init(std.testing.allocator, 16);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 16);
     defer storage.deinit();
 
     // Create a string key
@@ -88,7 +88,7 @@ test "BF.CARD: wrong type error" {
 }
 
 test "BF.CARD: arity error with no arguments" {
-    var storage = try Storage.init(std.testing.allocator, 16);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 16);
     defer storage.deinit();
 
     const args = [_]RespValue{};
@@ -98,7 +98,7 @@ test "BF.CARD: arity error with no arguments" {
 }
 
 test "BF.CARD: arity error with too many arguments" {
-    var storage = try Storage.init(std.testing.allocator, 16);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 16);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -111,7 +111,7 @@ test "BF.CARD: arity error with too many arguments" {
 }
 
 test "BF.CARD: duplicate items tracked correctly" {
-    var storage = try Storage.init(std.testing.allocator, 16);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 16);
     defer storage.deinit();
 
     // Create a Bloom filter
@@ -139,7 +139,7 @@ test "BF.CARD: duplicate items tracked correctly" {
 }
 
 test "BF.CARD: matches BF.INFO items field" {
-    var storage = try Storage.init(std.testing.allocator, 16);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 16);
     defer storage.deinit();
 
     // Create a Bloom filter
@@ -181,7 +181,7 @@ test "BF.CARD: matches BF.INFO items field" {
 }
 
 test "BF.CARD: cardinality with NONSCALING filter" {
-    var storage = try Storage.init(std.testing.allocator, 16);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 16);
     defer storage.deinit();
 
     // Create NONSCALING filter
@@ -213,7 +213,7 @@ test "BF.CARD: cardinality with NONSCALING filter" {
 }
 
 test "BF.CARD: cardinality with auto-scaling filter" {
-    var storage = try Storage.init(std.testing.allocator, 16);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 16);
     defer storage.deinit();
 
     // Create auto-scaling filter with small capacity

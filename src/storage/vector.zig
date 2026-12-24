@@ -1,5 +1,6 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
 /// Distance metric for vector similarity search
 pub const DistanceMetric = enum {
@@ -185,11 +186,11 @@ pub const VectorSetValue = struct {
     pub fn rdbSerialize(self: *const VectorSetValue, allocator: Allocator) ![]u8 {
         var buf = std.ArrayList(u8).empty;
         errdefer buf.deinit(allocator);
-        const w = buf.writer(allocator);
+        const w = ListWriter.init(&buf, allocator);
 
         try w.writeInt(u64, @intCast(self.dimensionality), .little);
-        try w.writeByte(@intFromEnum(self.metric));
-        try w.writeByte(@intFromEnum(self.quantization));
+        try w.writeByte(@backingInt(self.metric));
+        try w.writeByte(@backingInt(self.quantization));
 
         try w.writeInt(u32, @intCast(self.vectors.count()), .little);
         var it = self.vectors.valueIterator();
@@ -228,9 +229,9 @@ pub const VectorSetValue = struct {
 
         const dim = std.mem.readInt(u64, data[pos..][0..8], .little);
         pos += 8;
-        const metric = std.meta.intToEnum(DistanceMetric, data[pos]) catch return error.InvalidRdbFile;
+        const metric = std.enums.fromInt(DistanceMetric, data[pos]) orelse return error.InvalidRdbFile;
         pos += 1;
-        const quantization = std.meta.intToEnum(QuantizationType, data[pos]) catch return error.InvalidRdbFile;
+        const quantization = std.enums.fromInt(QuantizationType, data[pos]) orelse return error.InvalidRdbFile;
         pos += 1;
         const vector_count = std.mem.readInt(u32, data[pos..][0..4], .little);
         pos += 4;
@@ -343,12 +344,13 @@ pub const VectorSetValue = struct {
     }
 
     /// Get a random vector ID
-    pub fn randomMember(self: *const VectorSetValue) ?[]const u8 {
+    pub fn randomMember(self: *const VectorSetValue, io: std.Io) ?[]const u8 {
         if (self.vectors.count() == 0) return null;
 
         var it = self.vectors.keyIterator();
         var count: usize = 0;
-        const target = @rem(std.crypto.random.int(usize), self.vectors.count());
+        const random_source: std.Random.IoSource = .{ .io = io };
+        const target = @rem(random_source.interface().int(usize), self.vectors.count());
 
         while (it.next()) |key| {
             if (count == target) return key.*;

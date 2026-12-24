@@ -45,7 +45,7 @@ pub const IntSet = struct {
     pub fn getAt(self: *const Self, pos: usize) !i64 {
         if (pos >= self.length) return error.IndexOutOfBounds;
 
-        const byte_size = @intFromEnum(self.encoding);
+        const byte_size = @backingInt(self.encoding);
         const offset = pos * byte_size;
 
         return switch (self.encoding) {
@@ -68,7 +68,7 @@ pub const IntSet = struct {
     fn setAt(self: *Self, pos: usize, value: i64) !void {
         if (pos >= self.length) return error.IndexOutOfBounds;
 
-        const byte_size = @intFromEnum(self.encoding);
+        const byte_size = @backingInt(self.encoding);
         const offset = pos * byte_size;
 
         switch (self.encoding) {
@@ -121,9 +121,9 @@ pub const IntSet = struct {
 
     /// Upgrade encoding to support larger values
     fn upgradeEncoding(self: *Self, new_encoding: Encoding) !void {
-        if (@intFromEnum(new_encoding) <= @intFromEnum(self.encoding)) return;
+        if (@backingInt(new_encoding) <= @backingInt(self.encoding)) return;
 
-        const new_size = @intFromEnum(new_encoding);
+        const new_size = @backingInt(new_encoding);
         var new_data = try std.ArrayListUnmanaged(u8).initCapacity(self.allocator, self.length * new_size);
         errdefer new_data.deinit(self.allocator);
 
@@ -158,7 +158,7 @@ pub const IntSet = struct {
     pub fn add(self: *Self, value: i64) !bool {
         // Check if value requires encoding upgrade
         const required_encoding = encodingForValue(value);
-        if (@intFromEnum(required_encoding) > @intFromEnum(self.encoding)) {
+        if (@backingInt(required_encoding) > @backingInt(self.encoding)) {
             try self.upgradeEncoding(required_encoding);
         }
 
@@ -166,7 +166,7 @@ pub const IntSet = struct {
         if (result.found) return false; // Already exists
 
         // Insert at position
-        const byte_size = @intFromEnum(self.encoding);
+        const byte_size = @backingInt(self.encoding);
         const insert_offset = result.pos * byte_size;
 
         // Resize data array
@@ -205,7 +205,7 @@ pub const IntSet = struct {
         const result = try self.search(value);
         if (!result.found) return false;
 
-        const byte_size = @intFromEnum(self.encoding);
+        const byte_size = @backingInt(self.encoding);
         const remove_offset = result.pos * byte_size;
 
         // Shift elements down

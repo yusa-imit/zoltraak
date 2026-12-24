@@ -1,5 +1,6 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const clock = @import("../utils/clock.zig");
 
 /// Function metadata stored in a library
 pub const FunctionInfo = struct {
@@ -104,13 +105,15 @@ pub const FunctionStore = struct {
     function_index: std.StringHashMap(*FunctionInfo), // function_name → *FunctionInfo (fast lookup)
     running_execution: ?ExecutionInfo, // Currently executing function (if any)
     allocator: Allocator,
+    io: std.Io,
 
-    pub fn init(allocator: Allocator) FunctionStore {
+    pub fn init(allocator: Allocator, io: std.Io) FunctionStore {
         return FunctionStore{
             .libraries = std.StringHashMap(Library).init(allocator),
             .function_index = std.StringHashMap(*FunctionInfo).init(allocator),
             .running_execution = null,
             .allocator = allocator,
+            .io = io,
         };
     }
 
@@ -221,7 +224,7 @@ pub const FunctionStore = struct {
     ///     - N bytes: Description
     ///     - 1 byte: Flags
     pub fn dump(self: *FunctionStore, allocator: Allocator) ![]u8 {
-        var buffer = std.ArrayList(u8){ .items = &[_]u8{}, .capacity = 0 };
+        var buffer = std.ArrayList(u8).empty;
         errdefer buffer.deinit(allocator);
 
         // Write magic header
@@ -399,7 +402,7 @@ pub const FunctionStore = struct {
             return error.AlreadyExecuting;
         }
 
-        const now_ms = @as(i64, @intCast(@divTrunc(std.time.milliTimestamp(), 1)));
+        const now_ms = @as(i64, @intCast(@divTrunc(clock.unix_ms(self.io), 1)));
         self.running_execution = try ExecutionInfo.init(self.allocator, function_name, command_args, now_ms);
     }
 
@@ -447,7 +450,7 @@ pub const FunctionStore = struct {
         duration_ms: i64,
     } {
         const exec = &(self.running_execution orelse return null);
-        const now_ms = @as(i64, @intCast(@divTrunc(std.time.milliTimestamp(), 1)));
+        const now_ms = @as(i64, @intCast(@divTrunc(clock.unix_ms(self.io), 1)));
         const duration = now_ms - exec.start_time;
 
         return .{
@@ -477,11 +480,11 @@ pub fn parseShebang(code: []const u8) !ShebangInfo {
     }
 
     // Find end of first line
-    const newline_pos = std.mem.indexOfScalar(u8, code, '\n') orelse code.len;
+    const newline_pos = std.mem.findScalar(u8, code, '\n') orelse code.len;
     const shebang_line = code[2..newline_pos]; // Skip "#!"
 
     // Find space separator between engine and name
-    const space_pos = std.mem.indexOfScalar(u8, shebang_line, ' ') orelse return error.InvalidShebang;
+    const space_pos = std.mem.findScalar(u8, shebang_line, ' ') orelse return error.InvalidShebang;
     const engine = std.mem.trim(u8, shebang_line[0..space_pos], " \t\r");
     const name_part = std.mem.trim(u8, shebang_line[space_pos + 1 ..], " \t\r");
 
@@ -545,7 +548,7 @@ test "Library addFunction" {
 test "FunctionStore init and deinit" {
     const allocator = std.testing.allocator;
 
-    var store = FunctionStore.init(allocator);
+    var store = FunctionStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     try std.testing.expectEqual(@as(usize, 0), store.libraries.count());
@@ -555,7 +558,7 @@ test "FunctionStore init and deinit" {
 test "FunctionStore addLibrary" {
     const allocator = std.testing.allocator;
 
-    var store = FunctionStore.init(allocator);
+    var store = FunctionStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     var lib = try Library.init(allocator, "mylib", "lua", "-- code --");
@@ -571,7 +574,7 @@ test "FunctionStore addLibrary" {
 test "FunctionStore addLibrary duplicate library error" {
     const allocator = std.testing.allocator;
 
-    var store = FunctionStore.init(allocator);
+    var store = FunctionStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     var lib1 = try Library.init(allocator, "mylib", "lua", "-- code 1 --");
@@ -591,7 +594,7 @@ test "FunctionStore addLibrary duplicate library error" {
 test "FunctionStore addLibrary duplicate function error" {
     const allocator = std.testing.allocator;
 
-    var store = FunctionStore.init(allocator);
+    var store = FunctionStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     var lib1 = try Library.init(allocator, "lib1", "lua", "-- code 1 --");
@@ -611,7 +614,7 @@ test "FunctionStore addLibrary duplicate function error" {
 test "FunctionStore getFunction" {
     const allocator = std.testing.allocator;
 
-    var store = FunctionStore.init(allocator);
+    var store = FunctionStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     var lib = try Library.init(allocator, "mylib", "lua", "-- code --");
@@ -631,7 +634,7 @@ test "FunctionStore getFunction" {
 test "FunctionStore removeLibrary" {
     const allocator = std.testing.allocator;
 
-    var store = FunctionStore.init(allocator);
+    var store = FunctionStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     var lib = try Library.init(allocator, "mylib", "lua", "-- code --");
@@ -647,7 +650,7 @@ test "FunctionStore removeLibrary" {
 test "FunctionStore removeLibrary not found error" {
     const allocator = std.testing.allocator;
 
-    var store = FunctionStore.init(allocator);
+    var store = FunctionStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     const result = store.removeLibrary("nonexistent");
@@ -657,7 +660,7 @@ test "FunctionStore removeLibrary not found error" {
 test "FunctionStore flush" {
     const allocator = std.testing.allocator;
 
-    var store = FunctionStore.init(allocator);
+    var store = FunctionStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     var lib1 = try Library.init(allocator, "lib1", "lua", "-- code 1 --");
@@ -681,7 +684,7 @@ test "FunctionStore flush" {
 test "FunctionStore replaceLibrary" {
     const allocator = std.testing.allocator;
 
-    var store = FunctionStore.init(allocator);
+    var store = FunctionStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     var lib1 = try Library.init(allocator, "mylib", "lua", "-- code 1 --");
@@ -877,7 +880,7 @@ test "FunctionRegistrationContext transferToLibrary" {
 test "FunctionStore dump empty store" {
     const allocator = std.testing.allocator;
 
-    var store = FunctionStore.init(allocator);
+    var store = FunctionStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     const payload = try store.dump(allocator);
@@ -891,7 +894,7 @@ test "FunctionStore dump empty store" {
 test "FunctionStore dump and restore single library" {
     const allocator = std.testing.allocator;
 
-    var store = FunctionStore.init(allocator);
+    var store = FunctionStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Add a library with functions
@@ -907,7 +910,7 @@ test "FunctionStore dump and restore single library" {
     defer allocator.free(payload);
 
     // Restore to new store
-    var store2 = FunctionStore.init(allocator);
+    var store2 = FunctionStore.init(allocator, std.testing.io);
     defer store2.deinit();
 
     try store2.restore(payload, .Append);
@@ -933,7 +936,7 @@ test "FunctionStore dump and restore single library" {
 test "FunctionStore dump and restore multiple libraries" {
     const allocator = std.testing.allocator;
 
-    var store = FunctionStore.init(allocator);
+    var store = FunctionStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Add first library
@@ -953,7 +956,7 @@ test "FunctionStore dump and restore multiple libraries" {
     defer allocator.free(payload);
 
     // Restore to new store
-    var store2 = FunctionStore.init(allocator);
+    var store2 = FunctionStore.init(allocator, std.testing.io);
     defer store2.deinit();
 
     try store2.restore(payload, .Append);
@@ -970,7 +973,7 @@ test "FunctionStore dump and restore multiple libraries" {
 test "FunctionStore restore with FLUSH mode" {
     const allocator = std.testing.allocator;
 
-    var store = FunctionStore.init(allocator);
+    var store = FunctionStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Add a library
@@ -1001,7 +1004,7 @@ test "FunctionStore restore with FLUSH mode" {
 test "FunctionStore restore with APPEND mode duplicate error" {
     const allocator = std.testing.allocator;
 
-    var store = FunctionStore.init(allocator);
+    var store = FunctionStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Add a library
@@ -1021,7 +1024,7 @@ test "FunctionStore restore with APPEND mode duplicate error" {
 test "FunctionStore restore with REPLACE mode" {
     const allocator = std.testing.allocator;
 
-    var store = FunctionStore.init(allocator);
+    var store = FunctionStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Add first version of library
@@ -1031,7 +1034,7 @@ test "FunctionStore restore with REPLACE mode" {
     try store.addLibrary(lib1);
 
     // Create second version payload
-    var store2 = FunctionStore.init(allocator);
+    var store2 = FunctionStore.init(allocator, std.testing.io);
     defer store2.deinit();
     var lib2 = try Library.init(allocator, "mylib", "lua", "-- new code --");
     const func2 = try FunctionInfo.init(allocator, "func2", "mylib", "New desc");
@@ -1058,7 +1061,7 @@ test "FunctionStore restore with REPLACE mode" {
 test "FunctionStore restore invalid payload" {
     const allocator = std.testing.allocator;
 
-    var store = FunctionStore.init(allocator);
+    var store = FunctionStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Invalid magic
@@ -1075,7 +1078,7 @@ test "FunctionStore restore invalid payload" {
 test "FunctionStore restore truncated payload" {
     const allocator = std.testing.allocator;
 
-    var store = FunctionStore.init(allocator);
+    var store = FunctionStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Add a library and dump
@@ -1090,7 +1093,7 @@ test "FunctionStore restore truncated payload" {
     // Create truncated payload (remove last 10 bytes)
     const truncated = full_payload[0 .. full_payload.len - 10];
 
-    var store2 = FunctionStore.init(allocator);
+    var store2 = FunctionStore.init(allocator, std.testing.io);
     defer store2.deinit();
 
     const result = store2.restore(truncated, .Append);

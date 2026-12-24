@@ -13,7 +13,7 @@ const streams = zoltraak.streams_commands;
 // outer w.writeArray() read the now-freed slices after the loop ended.
 test "XRANGE - returns actual field values not garbage bytes" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
@@ -79,7 +79,7 @@ test "XRANGE - returns actual field values not garbage bytes" {
 
 test "XRANGE - empty result for non-existent key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -96,7 +96,7 @@ test "XRANGE - empty result for non-existent key" {
 
 test "XRANGE - COUNT limits entries, no garbage" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
@@ -131,7 +131,7 @@ test "XRANGE - COUNT limits entries, no garbage" {
 
 test "XREVRANGE - returns entries in reverse with correct content" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();

@@ -107,8 +107,8 @@ pub fn cmdCfReserve(allocator: std.mem.Allocator, storage: *Storage, args: []con
     }
 
     // Check if key already exists
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     if (storage.data.contains(key)) {
         return RespValue{ .error_string = "ERR key already exists" };
@@ -161,15 +161,15 @@ pub fn cmdCfAdd(_: std.mem.Allocator, storage: *Storage, args: []const RespValue
         else => return RespValue{ .error_string = "ERR invalid item" },
     };
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Check if key exists
     if (storage.data.getEntry(key)) |entry| {
         // Key exists - verify it's a Cuckoo filter
         switch (entry.value_ptr.*) {
             .cuckoo => |*cf| {
-                cf.add(item) catch |err| {
+                cf.add(storage.io, item) catch |err| {
                     return switch (err) {
                         cuckoo_mod.CuckooError.FilterFull => RespValue{ .error_string = "ERR cuckoo filter is full" },
                         else => RespValue{ .error_string = "ERR failed to add item" },
@@ -188,7 +188,7 @@ pub fn cmdCfAdd(_: std.mem.Allocator, storage: *Storage, args: []const RespValue
         };
 
         // Try to add item
-        cf.add(item) catch |err| {
+        cf.add(storage.io, item) catch |err| {
             cf.deinit();
             return switch (err) {
                 cuckoo_mod.CuckooError.FilterFull => RespValue{ .error_string = "ERR cuckoo filter is full" },
@@ -233,15 +233,15 @@ pub fn cmdCfAddnx(_: std.mem.Allocator, storage: *Storage, args: []const RespVal
         else => return RespValue{ .error_string = "ERR invalid item" },
     };
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Check if key exists
     if (storage.data.getEntry(key)) |entry| {
         // Key exists - verify it's a Cuckoo filter
         switch (entry.value_ptr.*) {
             .cuckoo => |*cf| {
-                const was_added = cf.addnx(item) catch |err| {
+                const was_added = cf.addnx(storage.io, item) catch |err| {
                     return switch (err) {
                         cuckoo_mod.CuckooError.FilterFull => RespValue{ .error_string = "ERR cuckoo filter is full" },
                         else => RespValue{ .error_string = "ERR failed to add item" },
@@ -260,7 +260,7 @@ pub fn cmdCfAddnx(_: std.mem.Allocator, storage: *Storage, args: []const RespVal
         };
 
         // Try to add item (should always succeed since new filter is empty)
-        const was_added = cf.addnx(item) catch |err| {
+        const was_added = cf.addnx(storage.io, item) catch |err| {
             cf.deinit();
             return switch (err) {
                 cuckoo_mod.CuckooError.FilterFull => RespValue{ .error_string = "ERR cuckoo filter is full" },
@@ -307,8 +307,8 @@ pub fn cmdCfExists(allocator: std.mem.Allocator, storage: *Storage, args: []cons
         else => return RespValue{ .error_string = "ERR invalid item" },
     };
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Check if key exists
     if (storage.data.getEntry(key)) |entry| {
@@ -347,8 +347,8 @@ pub fn cmdCfDel(allocator: std.mem.Allocator, storage: *Storage, args: []const R
         else => return RespValue{ .error_string = "ERR invalid item" },
     };
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Check if key exists
     if (storage.data.getEntry(key)) |entry| {
@@ -387,8 +387,8 @@ pub fn cmdCfCount(allocator: std.mem.Allocator, storage: *Storage, args: []const
         else => return RespValue{ .error_string = "ERR invalid item" },
     };
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Check if key exists
     if (storage.data.getEntry(key)) |entry| {
@@ -409,7 +409,7 @@ pub fn cmdCfCount(allocator: std.mem.Allocator, storage: *Storage, args: []const
 // Unit tests
 test "CF.RESERVE with valid parameters" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -427,7 +427,7 @@ test "CF.RESERVE with valid parameters" {
 
 test "CF.RESERVE returns error if key exists" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "myfilter";
@@ -452,7 +452,7 @@ test "CF.RESERVE returns error if key exists" {
 
 test "CF.ADD on new key creates filter" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -470,7 +470,7 @@ test "CF.ADD on new key creates filter" {
 
 test "CF.EXISTS on non-existent key returns 0" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -488,7 +488,7 @@ test "CF.EXISTS on non-existent key returns 0" {
 
 test "CF.ADDNX returns 1 for new item" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -506,7 +506,7 @@ test "CF.ADDNX returns 1 for new item" {
 
 test "CF.ADDNX returns 0 for existing item" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "myfilter";
@@ -610,8 +610,8 @@ pub fn cmdCfInsert(allocator: std.mem.Allocator, storage: *Storage, args: []cons
     const results = try allocator.alloc(RespValue, num_items);
     errdefer allocator.free(results);
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Check if key exists
     if (storage.data.getEntry(key)) |entry| {
@@ -627,7 +627,7 @@ pub fn cmdCfInsert(allocator: std.mem.Allocator, storage: *Storage, args: []cons
                             return RespValue{ .error_string = "ERR invalid item" };
                         },
                     };
-                    cf.add(item) catch |err| {
+                    cf.add(storage.io, item) catch |err| {
                         const result: i64 = switch (err) {
                             cuckoo_mod.CuckooError.FilterFull => -1,
                             else => -1,
@@ -677,7 +677,7 @@ pub fn cmdCfInsert(allocator: std.mem.Allocator, storage: *Storage, args: []cons
                     return RespValue{ .error_string = "ERR invalid item" };
                 },
             };
-            cf.add(item) catch |err| {
+            cf.add(storage.io, item) catch |err| {
                 const result: i64 = switch (err) {
                     cuckoo_mod.CuckooError.FilterFull => -1,
                     else => -1,
@@ -768,8 +768,8 @@ pub fn cmdCfInsertnx(allocator: std.mem.Allocator, storage: *Storage, args: []co
     const results = try allocator.alloc(RespValue, num_items);
     errdefer allocator.free(results);
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Check if key exists
     if (storage.data.getEntry(key)) |entry| {
@@ -785,7 +785,7 @@ pub fn cmdCfInsertnx(allocator: std.mem.Allocator, storage: *Storage, args: []co
                             return RespValue{ .error_string = "ERR invalid item" };
                         },
                     };
-                    const was_added = cf.addnx(item) catch |err| {
+                    const was_added = cf.addnx(storage.io, item) catch |err| {
                         const result: i64 = switch (err) {
                             cuckoo_mod.CuckooError.FilterFull => -1,
                             else => -1,
@@ -835,7 +835,7 @@ pub fn cmdCfInsertnx(allocator: std.mem.Allocator, storage: *Storage, args: []co
                     return RespValue{ .error_string = "ERR invalid item" };
                 },
             };
-            const was_added = cf.addnx(item) catch |err| {
+            const was_added = cf.addnx(storage.io, item) catch |err| {
                 const result: i64 = switch (err) {
                     cuckoo_mod.CuckooError.FilterFull => -1,
                     else => -1,
@@ -869,8 +869,8 @@ pub fn cmdCfMexists(allocator: std.mem.Allocator, storage: *Storage, args: []con
     // Remaining arguments are items
     const items = args[1..];
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Pre-allocate result array
     var results = try std.ArrayList(RespValue).initCapacity(allocator, items.len);
@@ -915,7 +915,7 @@ pub fn cmdCfMexists(allocator: std.mem.Allocator, storage: *Storage, args: []con
 
 test "CF.INSERT basic batch insert" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const items_arr = [_]RespValue{
@@ -950,7 +950,7 @@ test "CF.INSERT basic batch insert" {
 
 test "CF.INSERT with CAPACITY option" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const items_arr = [_]RespValue{
@@ -977,7 +977,7 @@ test "CF.INSERT with CAPACITY option" {
 
 test "CF.INSERT returns error with NOCREATE on nonexistent key" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const items_arr = [_]RespValue{
@@ -1000,7 +1000,7 @@ test "CF.INSERT returns error with NOCREATE on nonexistent key" {
 
 test "CF.INSERT on existing filter adds to it" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "myfilter";
@@ -1042,7 +1042,7 @@ test "CF.INSERT on existing filter adds to it" {
 
 test "CF.INSERTNX returns 1/0 array correctly" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "myfilter";
@@ -1098,7 +1098,7 @@ test "CF.INSERTNX returns 1/0 array correctly" {
 
 test "CF.INSERTNX NOCREATE error on nonexistent key" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const items_arr = [_]RespValue{
@@ -1121,7 +1121,7 @@ test "CF.INSERTNX NOCREATE error on nonexistent key" {
 
 test "CF.MEXISTS batch check" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "myfilter";
@@ -1188,7 +1188,7 @@ test "CF.MEXISTS batch check" {
 
 test "CF.MEXISTS on nonexistent key returns all zeros" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const items_arr = [_]RespValue{
@@ -1220,7 +1220,7 @@ test "CF.MEXISTS on nonexistent key returns all zeros" {
 
 test "CF.MEXISTS WRONGTYPE error" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "mystring";
@@ -1245,7 +1245,7 @@ test "CF.MEXISTS WRONGTYPE error" {
 
 test "CF.DEL on non-existent key returns 0" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1263,7 +1263,7 @@ test "CF.DEL on non-existent key returns 0" {
 
 test "CF.DEL deletes existing item returns 1" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "myfilter";
@@ -1292,7 +1292,7 @@ test "CF.DEL deletes existing item returns 1" {
 
 test "CF.DEL on non-existent item returns 0" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "myfilter";
@@ -1320,7 +1320,7 @@ test "CF.DEL on non-existent item returns 0" {
 
 test "CF.DEL item no longer exists after deletion" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "myfilter";
@@ -1361,7 +1361,7 @@ test "CF.DEL item no longer exists after deletion" {
 
 test "CF.DEL returns WRONGTYPE for non-cuckoo key" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "stringkey";
@@ -1386,7 +1386,7 @@ test "CF.DEL returns WRONGTYPE for non-cuckoo key" {
 
 test "CF.DEL with wrong number of arguments" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1403,7 +1403,7 @@ test "CF.DEL with wrong number of arguments" {
 
 test "CF.DEL only removes one instance of duplicate item" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "myfilter";
@@ -1435,7 +1435,7 @@ test "CF.DEL only removes one instance of duplicate item" {
 
 test "CF.COUNT returns 0 for non-existent key" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1453,7 +1453,7 @@ test "CF.COUNT returns 0 for non-existent key" {
 
 test "CF.COUNT returns 0 for non-existent item" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "cf";
@@ -1481,7 +1481,7 @@ test "CF.COUNT returns 0 for non-existent item" {
 
 test "CF.COUNT returns 1 for single add" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "cf";
@@ -1517,7 +1517,7 @@ test "CF.COUNT returns 1 for single add" {
 
 test "CF.COUNT returns correct count for multiple adds" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "cf";
@@ -1555,7 +1555,7 @@ test "CF.COUNT returns correct count for multiple adds" {
 
 test "CF.COUNT decreases after delete" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "cf";
@@ -1603,7 +1603,7 @@ test "CF.COUNT decreases after delete" {
 
 test "CF.COUNT different items independently" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "cf";
@@ -1655,7 +1655,7 @@ test "CF.COUNT different items independently" {
 
 test "CF.COUNT returns WRONGTYPE for non-cuckoo key" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const key = "stringkey";
@@ -1680,7 +1680,7 @@ test "CF.COUNT returns WRONGTYPE for non-cuckoo key" {
 
 test "CF.COUNT requires exactly 2 arguments" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Test with 1 argument
@@ -1738,8 +1738,8 @@ pub fn cmdCfInfo(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         break :blk buf[0..len];
     } else null;
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Check if key exists
     const entry = storage.data.getEntry(key) orelse {
@@ -1837,8 +1837,8 @@ pub fn cmdCfScandump(allocator: std.mem.Allocator, storage: *Storage, args: []co
         return RespValue{ .error_string = "ERR iterator must be a valid integer" };
     };
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Get the value
     const value = storage.data.get(key) orelse {
@@ -1898,8 +1898,8 @@ pub fn cmdCfLoadchunk(_: std.mem.Allocator, storage: *Storage, args: []const Res
         else => return RespValue{ .error_string = "ERR invalid data" },
     };
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Get or create filter
     var cf: *CuckooFilterValue = undefined;

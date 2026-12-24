@@ -1,9 +1,10 @@
 const std = @import("std");
+const streams = @import("stream_helpers.zig");
 const zoltraak = @import("zoltraak");
 const Server = zoltraak.server.Server;
 const parser = zoltraak.protocol;
 
-fn sendCommand(stream: std.net.Stream, allocator: std.mem.Allocator, args: []const []const u8) !void {
+fn sendCommand(stream: std.Io.net.Stream, allocator: std.mem.Allocator, args: []const []const u8) !void {
     var msg = std.ArrayList(u8).init(allocator);
     defer msg.deinit();
 
@@ -13,32 +14,32 @@ fn sendCommand(stream: std.net.Stream, allocator: std.mem.Allocator, args: []con
         try writer.print("${d}\r\n{s}\r\n", .{ arg.len, arg });
     }
 
-    _ = try stream.write(msg.items);
+    try streams.write_all(stream, msg.items);
 }
 
-fn readResponse(stream: std.net.Stream, allocator: std.mem.Allocator) ![]const u8 {
+fn readResponse(stream: std.Io.net.Stream, allocator: std.mem.Allocator) ![]const u8 {
     var buffer: [8192]u8 = undefined;
-    const n = try stream.read(&buffer);
+    const n = try streams.read_some(stream, &buffer);
     return try allocator.dupe(u8, buffer[0..n]);
 }
 
 test "FUNCTION DELETE deletes library" {
     const allocator = std.testing.allocator;
 
-    var server = Server.init(allocator, "127.0.0.1", 20025, null, null, null);
+    var server = Server.init(allocator, std.testing.io, "127.0.0.1", 20025, null, null, null);
     defer server.deinit();
 
     const server_thread = try std.Thread.spawn(.{}, Server.start, .{&server});
-    std.time.sleep(100 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
 
     defer {
         server.stop();
         server_thread.join();
     }
 
-    const address = try std.net.Address.parseIp("127.0.0.1", 16379);
-    const stream = try std.net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try std.Io.net.IpAddress.parse("127.0.0.1", 16379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // Load a library
     const code = "#!lua name=mylib\nredis.register_function('myfunc', function(keys, args) return 'hello' end)";
@@ -63,20 +64,20 @@ test "FUNCTION DELETE deletes library" {
 test "FUNCTION DELETE nonexistent library returns error" {
     const allocator = std.testing.allocator;
 
-    var server = Server.init(allocator, "127.0.0.1", 20026, null, null, null);
+    var server = Server.init(allocator, std.testing.io, "127.0.0.1", 20026, null, null, null);
     defer server.deinit();
 
     const server_thread = try std.Thread.spawn(.{}, Server.start, .{&server});
-    std.time.sleep(100 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
 
     defer {
         server.stop();
         server_thread.join();
     }
 
-    const address = try std.net.Address.parseIp("127.0.0.1", 16380);
-    const stream = try std.net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try std.Io.net.IpAddress.parse("127.0.0.1", 16380);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     try sendCommand(stream, allocator, &[_][]const u8{ "FUNCTION", "DELETE", "nonexistent" });
     const resp = try readResponse(stream, allocator);
@@ -87,20 +88,20 @@ test "FUNCTION DELETE nonexistent library returns error" {
 test "FUNCTION LIST returns all libraries" {
     const allocator = std.testing.allocator;
 
-    var server = Server.init(allocator, "127.0.0.1", 20027, null, null, null);
+    var server = Server.init(allocator, std.testing.io, "127.0.0.1", 20027, null, null, null);
     defer server.deinit();
 
     const server_thread = try std.Thread.spawn(.{}, Server.start, .{&server});
-    std.time.sleep(100 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
 
     defer {
         server.stop();
         server_thread.join();
     }
 
-    const address = try std.net.Address.parseIp("127.0.0.1", 16381);
-    const stream = try std.net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try std.Io.net.IpAddress.parse("127.0.0.1", 16381);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // Load two libraries
     const code1 = "#!lua name=lib1\nredis.register_function('func1', function(keys, args) return 'one' end)";
@@ -128,20 +129,20 @@ test "FUNCTION LIST returns all libraries" {
 test "FUNCTION LIST LIBRARYNAME filters by name" {
     const allocator = std.testing.allocator;
 
-    var server = Server.init(allocator, "127.0.0.1", 20028, null, null, null);
+    var server = Server.init(allocator, std.testing.io, "127.0.0.1", 20028, null, null, null);
     defer server.deinit();
 
     const server_thread = try std.Thread.spawn(.{}, Server.start, .{&server});
-    std.time.sleep(100 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
 
     defer {
         server.stop();
         server_thread.join();
     }
 
-    const address = try std.net.Address.parseIp("127.0.0.1", 16382);
-    const stream = try std.net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try std.Io.net.IpAddress.parse("127.0.0.1", 16382);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // Load two libraries
     const code1 = "#!lua name=lib1\nredis.register_function('func1', function(keys, args) return 'one' end)";
@@ -167,20 +168,20 @@ test "FUNCTION LIST LIBRARYNAME filters by name" {
 test "FUNCTION LIST WITHCODE includes code" {
     const allocator = std.testing.allocator;
 
-    var server = Server.init(allocator, "127.0.0.1", 20029, null, null, null);
+    var server = Server.init(allocator, std.testing.io, "127.0.0.1", 20029, null, null, null);
     defer server.deinit();
 
     const server_thread = try std.Thread.spawn(.{}, Server.start, .{&server});
-    std.time.sleep(100 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
 
     defer {
         server.stop();
         server_thread.join();
     }
 
-    const address = try std.net.Address.parseIp("127.0.0.1", 16383);
-    const stream = try std.net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try std.Io.net.IpAddress.parse("127.0.0.1", 16383);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     const code = "#!lua name=mylib\nredis.register_function('myfunc', function(keys, args) return 'test' end)";
     try sendCommand(stream, allocator, &[_][]const u8{ "FUNCTION", "LOAD", code });
@@ -199,20 +200,20 @@ test "FUNCTION LIST WITHCODE includes code" {
 test "FUNCTION LIST without WITHCODE excludes code" {
     const allocator = std.testing.allocator;
 
-    var server = Server.init(allocator, "127.0.0.1", 20030, null, null, null);
+    var server = Server.init(allocator, std.testing.io, "127.0.0.1", 20030, null, null, null);
     defer server.deinit();
 
     const server_thread = try std.Thread.spawn(.{}, Server.start, .{&server});
-    std.time.sleep(100 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
 
     defer {
         server.stop();
         server_thread.join();
     }
 
-    const address = try std.net.Address.parseIp("127.0.0.1", 16384);
-    const stream = try std.net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try std.Io.net.IpAddress.parse("127.0.0.1", 16384);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     const code = "#!lua name=mylib\nredis.register_function('myfunc', function(keys, args) return 'test' end)";
     try sendCommand(stream, allocator, &[_][]const u8{ "FUNCTION", "LOAD", code });
@@ -233,20 +234,20 @@ test "FUNCTION LIST without WITHCODE excludes code" {
 test "FUNCTION DELETE wrong argument count" {
     const allocator = std.testing.allocator;
 
-    var server = Server.init(allocator, "127.0.0.1", 20031, null, null, null);
+    var server = Server.init(allocator, std.testing.io, "127.0.0.1", 20031, null, null, null);
     defer server.deinit();
 
     const server_thread = try std.Thread.spawn(.{}, Server.start, .{&server});
-    std.time.sleep(100 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
 
     defer {
         server.stop();
         server_thread.join();
     }
 
-    const address = try std.net.Address.parseIp("127.0.0.1", 16385);
-    const stream = try std.net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try std.Io.net.IpAddress.parse("127.0.0.1", 16385);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     try sendCommand(stream, allocator, &[_][]const u8{ "FUNCTION", "DELETE" });
     const resp = try readResponse(stream, allocator);
@@ -257,20 +258,20 @@ test "FUNCTION DELETE wrong argument count" {
 test "FUNCTION LIST empty when no libraries" {
     const allocator = std.testing.allocator;
 
-    var server = Server.init(allocator, "127.0.0.1", 20032, null, null, null);
+    var server = Server.init(allocator, std.testing.io, "127.0.0.1", 20032, null, null, null);
     defer server.deinit();
 
     const server_thread = try std.Thread.spawn(.{}, Server.start, .{&server});
-    std.time.sleep(100 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
 
     defer {
         server.stop();
         server_thread.join();
     }
 
-    const address = try std.net.Address.parseIp("127.0.0.1", 16386);
-    const stream = try std.net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try std.Io.net.IpAddress.parse("127.0.0.1", 16386);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     try sendCommand(stream, allocator, &[_][]const u8{ "FUNCTION", "LIST" });
     const resp = try readResponse(stream, allocator);
@@ -281,20 +282,20 @@ test "FUNCTION LIST empty when no libraries" {
 test "FCALL_RO executes read-only function successfully" {
     const allocator = std.testing.allocator;
 
-    var server = Server.init(allocator, "127.0.0.1", 20033, null, null, null);
+    var server = Server.init(allocator, std.testing.io, "127.0.0.1", 20033, null, null, null);
     defer server.deinit();
 
     const server_thread = try std.Thread.spawn(.{}, Server.start, .{&server});
-    std.time.sleep(100 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
 
     defer {
         server.stop();
         server_thread.join();
     }
 
-    const address = try std.net.Address.parseIp("127.0.0.1", 16387);
-    const stream = try std.net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try std.Io.net.IpAddress.parse("127.0.0.1", 16387);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // Load a library with a read-only function
     const code = "#!lua name=readonly_lib\nredis.register_function('get_value', function(keys, args) return redis.call('GET', keys[1]) end)";
@@ -318,20 +319,20 @@ test "FCALL_RO executes read-only function successfully" {
 test "FCALL_RO rejects write commands" {
     const allocator = std.testing.allocator;
 
-    var server = Server.init(allocator, "127.0.0.1", 20034, null, null, null);
+    var server = Server.init(allocator, std.testing.io, "127.0.0.1", 20034, null, null, null);
     defer server.deinit();
 
     const server_thread = try std.Thread.spawn(.{}, Server.start, .{&server});
-    std.time.sleep(100 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
 
     defer {
         server.stop();
         server_thread.join();
     }
 
-    const address = try std.net.Address.parseIp("127.0.0.1", 16388);
-    const stream = try std.net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try std.Io.net.IpAddress.parse("127.0.0.1", 16388);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // Load a library with a write function
     const code = "#!lua name=write_lib\nredis.register_function('set_value', function(keys, args) return redis.call('SET', keys[1], args[1]) end)";
@@ -351,20 +352,20 @@ test "FCALL_RO rejects write commands" {
 test "FCALL_RO wrong argument count" {
     const allocator = std.testing.allocator;
 
-    var server = Server.init(allocator, "127.0.0.1", 20035, null, null, null);
+    var server = Server.init(allocator, std.testing.io, "127.0.0.1", 20035, null, null, null);
     defer server.deinit();
 
     const server_thread = try std.Thread.spawn(.{}, Server.start, .{&server});
-    std.time.sleep(100 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
 
     defer {
         server.stop();
         server_thread.join();
     }
 
-    const address = try std.net.Address.parseIp("127.0.0.1", 16389);
-    const stream = try std.net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try std.Io.net.IpAddress.parse("127.0.0.1", 16389);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // Missing arguments
     try sendCommand(stream, allocator, &[_][]const u8{ "FCALL_RO", "myfunc" });
@@ -376,20 +377,20 @@ test "FCALL_RO wrong argument count" {
 test "FCALL_RO nonexistent function" {
     const allocator = std.testing.allocator;
 
-    var server = Server.init(allocator, "127.0.0.1", 20036, null, null, null);
+    var server = Server.init(allocator, std.testing.io, "127.0.0.1", 20036, null, null, null);
     defer server.deinit();
 
     const server_thread = try std.Thread.spawn(.{}, Server.start, .{&server});
-    std.time.sleep(100 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
 
     defer {
         server.stop();
         server_thread.join();
     }
 
-    const address = try std.net.Address.parseIp("127.0.0.1", 16390);
-    const stream = try std.net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try std.Io.net.IpAddress.parse("127.0.0.1", 16390);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     try sendCommand(stream, allocator, &[_][]const u8{ "FCALL_RO", "nonexistent", "0" });
     const resp = try readResponse(stream, allocator);
@@ -400,20 +401,20 @@ test "FCALL_RO nonexistent function" {
 test "FUNCTION STATS when no function running" {
     const allocator = std.testing.allocator;
 
-    var server = Server.init(allocator, "127.0.0.1", 20037, null, null, null);
+    var server = Server.init(allocator, std.testing.io, "127.0.0.1", 20037, null, null, null);
     defer server.deinit();
 
     const server_thread = try std.Thread.spawn(.{}, Server.start, .{&server});
-    std.time.sleep(100 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
 
     defer {
         server.stop();
         server_thread.join();
     }
 
-    const address = try std.net.Address.parseIp("127.0.0.1", 16391);
-    const stream = try std.net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try std.Io.net.IpAddress.parse("127.0.0.1", 16391);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     try sendCommand(stream, allocator, &[_][]const u8{ "FUNCTION", "STATS" });
     const resp = try readResponse(stream, allocator);
@@ -428,20 +429,20 @@ test "FUNCTION STATS when no function running" {
 test "FUNCTION STATS with wrong argument count" {
     const allocator = std.testing.allocator;
 
-    var server = Server.init(allocator, "127.0.0.1", 20038, null, null, null);
+    var server = Server.init(allocator, std.testing.io, "127.0.0.1", 20038, null, null, null);
     defer server.deinit();
 
     const server_thread = try std.Thread.spawn(.{}, Server.start, .{&server});
-    std.time.sleep(100 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
 
     defer {
         server.stop();
         server_thread.join();
     }
 
-    const address = try std.net.Address.parseIp("127.0.0.1", 16392);
-    const stream = try std.net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try std.Io.net.IpAddress.parse("127.0.0.1", 16392);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     try sendCommand(stream, allocator, &[_][]const u8{ "FUNCTION", "STATS", "extra_arg" });
     const resp = try readResponse(stream, allocator);
@@ -452,20 +453,20 @@ test "FUNCTION STATS with wrong argument count" {
 test "FUNCTION KILL when no function running" {
     const allocator = std.testing.allocator;
 
-    var server = Server.init(allocator, "127.0.0.1", 20039, null, null, null);
+    var server = Server.init(allocator, std.testing.io, "127.0.0.1", 20039, null, null, null);
     defer server.deinit();
 
     const server_thread = try std.Thread.spawn(.{}, Server.start, .{&server});
-    std.time.sleep(100 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
 
     defer {
         server.stop();
         server_thread.join();
     }
 
-    const address = try std.net.Address.parseIp("127.0.0.1", 16393);
-    const stream = try std.net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try std.Io.net.IpAddress.parse("127.0.0.1", 16393);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     try sendCommand(stream, allocator, &[_][]const u8{ "FUNCTION", "KILL" });
     const resp = try readResponse(stream, allocator);
@@ -476,20 +477,20 @@ test "FUNCTION KILL when no function running" {
 test "FUNCTION KILL with wrong argument count" {
     const allocator = std.testing.allocator;
 
-    var server = Server.init(allocator, "127.0.0.1", 20040, null, null, null);
+    var server = Server.init(allocator, std.testing.io, "127.0.0.1", 20040, null, null, null);
     defer server.deinit();
 
     const server_thread = try std.Thread.spawn(.{}, Server.start, .{&server});
-    std.time.sleep(100 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
 
     defer {
         server.stop();
         server_thread.join();
     }
 
-    const address = try std.net.Address.parseIp("127.0.0.1", 16394);
-    const stream = try std.net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try std.Io.net.IpAddress.parse("127.0.0.1", 16394);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     try sendCommand(stream, allocator, &[_][]const u8{ "FUNCTION", "KILL", "extra_arg" });
     const resp = try readResponse(stream, allocator);
@@ -500,20 +501,20 @@ test "FUNCTION KILL with wrong argument count" {
 test "FUNCTION HELP returns help text" {
     const allocator = std.testing.allocator;
 
-    var server = Server.init(allocator, "127.0.0.1", 20041, null, null, null);
+    var server = Server.init(allocator, std.testing.io, "127.0.0.1", 20041, null, null, null);
     defer server.deinit();
 
     const server_thread = try std.Thread.spawn(.{}, Server.start, .{&server});
-    std.time.sleep(100 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
 
     defer {
         server.stop();
         server_thread.join();
     }
 
-    const address = try std.net.Address.parseIp("127.0.0.1", 16395);
-    const stream = try std.net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try std.Io.net.IpAddress.parse("127.0.0.1", 16395);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     try sendCommand(stream, allocator, &[_][]const u8{ "FUNCTION", "HELP" });
     const resp = try readResponse(stream, allocator);
@@ -534,20 +535,20 @@ test "FUNCTION HELP returns help text" {
 test "FUNCTION HELP with wrong argument count" {
     const allocator = std.testing.allocator;
 
-    var server = Server.init(allocator, "127.0.0.1", 20042, null, null, null);
+    var server = Server.init(allocator, std.testing.io, "127.0.0.1", 20042, null, null, null);
     defer server.deinit();
 
     const server_thread = try std.Thread.spawn(.{}, Server.start, .{&server});
-    std.time.sleep(100 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
 
     defer {
         server.stop();
         server_thread.join();
     }
 
-    const address = try std.net.Address.parseIp("127.0.0.1", 16396);
-    const stream = try std.net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try std.Io.net.IpAddress.parse("127.0.0.1", 16396);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     try sendCommand(stream, allocator, &[_][]const u8{ "FUNCTION", "HELP", "extra_arg" });
     const resp = try readResponse(stream, allocator);
@@ -558,20 +559,20 @@ test "FUNCTION HELP with wrong argument count" {
 test "FUNCTION FLUSH with ASYNC mode" {
     const allocator = std.testing.allocator;
 
-    var server = Server.init(allocator, "127.0.0.1", 20043, null, null, null);
+    var server = Server.init(allocator, std.testing.io, "127.0.0.1", 20043, null, null, null);
     defer server.deinit();
 
     const server_thread = try std.Thread.spawn(.{}, Server.start, .{&server});
-    std.time.sleep(100 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
 
     defer {
         server.stop();
         server_thread.join();
     }
 
-    const address = try std.net.Address.parseIp("127.0.0.1", 16397);
-    const stream = try std.net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try std.Io.net.IpAddress.parse("127.0.0.1", 16397);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // Load a library
     const code = "#!lua name=testlib\nredis.register_function('testfunc', function(keys, args) return 'ok' end)";
@@ -594,20 +595,20 @@ test "FUNCTION FLUSH with ASYNC mode" {
 test "FUNCTION FLUSH with invalid mode" {
     const allocator = std.testing.allocator;
 
-    var server = Server.init(allocator, "127.0.0.1", 20044, null, null, null);
+    var server = Server.init(allocator, std.testing.io, "127.0.0.1", 20044, null, null, null);
     defer server.deinit();
 
     const server_thread = try std.Thread.spawn(.{}, Server.start, .{&server});
-    std.time.sleep(100 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
 
     defer {
         server.stop();
         server_thread.join();
     }
 
-    const address = try std.net.Address.parseIp("127.0.0.1", 16398);
-    const stream = try std.net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try std.Io.net.IpAddress.parse("127.0.0.1", 16398);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     try sendCommand(stream, allocator, &[_][]const u8{ "FUNCTION", "FLUSH", "INVALID" });
     const resp = try readResponse(stream, allocator);

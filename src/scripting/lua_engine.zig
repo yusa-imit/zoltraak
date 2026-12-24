@@ -8,6 +8,7 @@ const lua_libraries = @import("lua_libraries.zig");
 const lua_array = @import("lua_array.zig");
 const Storage = @import("../storage/memory.zig").Storage;
 const protocol = @import("../protocol/parser.zig");
+const clock = @import("../utils/clock.zig");
 const RespValue = protocol.RespValue;
 
 pub const RedisContext = redis_api.RedisContext;
@@ -16,6 +17,7 @@ pub const RedisContext = redis_api.RedisContext;
 pub const LuaEngine = struct {
     L: *lua.lua_State,
     allocator: std.mem.Allocator,
+    io: std.Io,
     redis_ctx: ?*RedisContext,
     timeout_ms: i64, // script timeout in milliseconds (0 = no timeout)
     deadline_ns: i64, // absolute deadline in nanoseconds (set when script starts)
@@ -23,7 +25,7 @@ pub const LuaEngine = struct {
     /// Initialize a new Lua engine with sandboxing
     /// If redis_ctx is provided, registers redis.call() and redis.pcall()
     /// timeout_ms: script timeout in milliseconds (0 = no timeout, default 5000)
-    pub fn init(allocator: std.mem.Allocator, redis_ctx: ?*RedisContext, timeout_ms: i64) !LuaEngine {
+    pub fn init(allocator: std.mem.Allocator, io: std.Io, redis_ctx: ?*RedisContext, timeout_ms: i64) !LuaEngine {
         const L = lua.luaL_newstate() orelse return error.LuaStateCreateFailed;
 
         // Open standard libraries
@@ -45,6 +47,7 @@ pub const LuaEngine = struct {
         return LuaEngine{
             .L = L,
             .allocator = allocator,
+            .io = io,
             .redis_ctx = redis_ctx,
             .timeout_ms = timeout_ms,
             .deadline_ns = 0,
@@ -143,7 +146,7 @@ pub const LuaEngine = struct {
 
             // Check if deadline exceeded
             if (engine.deadline_ns > 0) {
-                const now_ns: i64 = @intCast(std.time.nanoTimestamp());
+                const now_ns = clock.awake_ns(engine.io);
                 if (now_ns > engine.deadline_ns) {
                     // Timeout exceeded - raise Lua error
                     lua.lua_pushstring(L, "ERR script execution timeout exceeded");
@@ -158,7 +161,7 @@ pub const LuaEngine = struct {
     pub fn eval(self: *LuaEngine, script: []const u8, numkeys: usize, keys: []const []const u8, argv: []const []const u8) ![]const u8 {
         // Set up timeout if enabled
         if (self.timeout_ms > 0) {
-            const now_ns: i64 = @intCast(std.time.nanoTimestamp());
+            const now_ns = clock.awake_ns(self.io);
             const timeout_ns: i64 = @intCast(self.timeout_ms * 1_000_000);
             self.deadline_ns = now_ns + timeout_ns;
 
@@ -175,7 +178,7 @@ pub const LuaEngine = struct {
             }
         }
 
-        const script_z = try self.allocator.dupeZ(u8, script);
+        const script_z = try self.allocator.dupeSentinel(u8, script, 0);
         defer self.allocator.free(script_z);
 
         const load_result = lua.luaL_loadstring(self.L, script_z.ptr);
@@ -249,13 +252,13 @@ pub const LuaEngine = struct {
             lua.LUA_TNUMBER => {
                 const num = lua.lua_tonumber(self.L, abs_idx);
                 const int_val: i64 = @intFromFloat(num);
-                try std.fmt.format(buf.writer(self.allocator), ":{d}\r\n", .{int_val});
+                try buf.print(self.allocator, ":{d}\r\n", .{int_val});
             },
             lua.LUA_TSTRING => {
                 var len: usize = 0;
                 const str_ptr = lua.lua_tolstring(self.L, abs_idx, &len);
                 if (str_ptr) |ptr| {
-                    try std.fmt.format(buf.writer(self.allocator), "${d}\r\n", .{len});
+                    try buf.print(self.allocator, "${d}\r\n", .{len});
                     try buf.appendSlice(self.allocator, ptr[0..len]);
                     try buf.appendSlice(self.allocator, "\r\n");
                 } else {
@@ -299,7 +302,7 @@ pub const LuaEngine = struct {
 
                 // Array table: count sequential integer keys starting at 1
                 const count: usize = lua_array.sequence_len(self.L, abs_idx);
-                try std.fmt.format(buf.writer(self.allocator), "*{d}\r\n", .{count});
+                try buf.print(self.allocator, "*{d}\r\n", .{count});
                 for (0..count) |i| {
                     lua.lua_rawgeti(self.L, abs_idx, @intCast(i + 1));
                     try self.luaToRESP2Buf(buf, lua.lua_gettop(self.L));
@@ -355,7 +358,7 @@ pub const LuaEngine = struct {
         redis_api.registerFunctionsApi(self.L);
 
         // Load and execute the library code
-        const code_z = try self.allocator.dupeZ(u8, library_code);
+        const code_z = try self.allocator.dupeSentinel(u8, library_code, 0);
         defer self.allocator.free(code_z);
 
         const load_result = lua.luaL_loadstring(self.L, code_z.ptr);
@@ -384,7 +387,7 @@ pub const LuaEngine = struct {
     pub fn callFunction(self: *LuaEngine, library_code: []const u8, function_name: []const u8, numkeys: usize, keys: []const []const u8, argv: []const []const u8) ![]const u8 {
         // Set up timeout if enabled
         if (self.timeout_ms > 0) {
-            const now_ns: i64 = @intCast(std.time.nanoTimestamp());
+            const now_ns = clock.awake_ns(self.io);
             const timeout_ns: i64 = @intCast(self.timeout_ms * 1_000_000);
             self.deadline_ns = now_ns + timeout_ns;
 
@@ -407,7 +410,7 @@ pub const LuaEngine = struct {
         redis_api.registerFcallModeApi(self.L);
 
         // Load library code
-        const code_z = try self.allocator.dupeZ(u8, library_code);
+        const code_z = try self.allocator.dupeSentinel(u8, library_code, 0);
         defer self.allocator.free(code_z);
 
         const load_result = lua.luaL_loadstring(self.L, code_z.ptr);
@@ -482,7 +485,7 @@ pub const LuaEngine = struct {
 // Unit tests
 test "LuaEngine: basic initialization" {
     const allocator = std.testing.allocator;
-    var engine = try LuaEngine.init(allocator, null, 0); // 0 = no timeout
+    var engine = try LuaEngine.init(allocator, std.testing.io, null, 0); // 0 = no timeout
     defer engine.deinit();
 
     // If we got here, initialization succeeded
@@ -491,7 +494,7 @@ test "LuaEngine: basic initialization" {
 
 test "LuaEngine: simple script evaluation" {
     const allocator = std.testing.allocator;
-    var engine = try LuaEngine.init(allocator, null, 0);
+    var engine = try LuaEngine.init(allocator, std.testing.io, null, 0);
     defer engine.deinit();
 
     const result = try engine.eval("return 42", 0, &.{}, &.{});
@@ -502,7 +505,7 @@ test "LuaEngine: simple script evaluation" {
 
 test "LuaEngine: script with string return" {
     const allocator = std.testing.allocator;
-    var engine = try LuaEngine.init(allocator, null, 0);
+    var engine = try LuaEngine.init(allocator, std.testing.io, null, 0);
     defer engine.deinit();
 
     const result = try engine.eval("return 'hello world'", 0, &.{}, &.{});
@@ -513,7 +516,7 @@ test "LuaEngine: script with string return" {
 
 test "LuaEngine: script with KEYS access" {
     const allocator = std.testing.allocator;
-    var engine = try LuaEngine.init(allocator, null, 0);
+    var engine = try LuaEngine.init(allocator, std.testing.io, null, 0);
     defer engine.deinit();
 
     const result = try engine.eval("return KEYS[1]", 1, &.{"mykey"}, &.{});
@@ -524,7 +527,7 @@ test "LuaEngine: script with KEYS access" {
 
 test "LuaEngine: script with ARGV access" {
     const allocator = std.testing.allocator;
-    var engine = try LuaEngine.init(allocator, null, 0);
+    var engine = try LuaEngine.init(allocator, std.testing.io, null, 0);
     defer engine.deinit();
 
     const result = try engine.eval("return ARGV[1] .. ' ' .. ARGV[2]", 0, &.{}, &.{ "hello", "world" });
@@ -535,7 +538,7 @@ test "LuaEngine: script with ARGV access" {
 
 test "LuaEngine: script compilation error" {
     const allocator = std.testing.allocator;
-    var engine = try LuaEngine.init(allocator, null, 0);
+    var engine = try LuaEngine.init(allocator, std.testing.io, null, 0);
     defer engine.deinit();
 
     const result = try engine.eval("return 42 +", 0, &.{}, &.{});
@@ -546,7 +549,7 @@ test "LuaEngine: script compilation error" {
 
 test "LuaEngine: script runtime error" {
     const allocator = std.testing.allocator;
-    var engine = try LuaEngine.init(allocator, null, 0);
+    var engine = try LuaEngine.init(allocator, std.testing.io, null, 0);
     defer engine.deinit();
 
     const result = try engine.eval("return nil + 1", 0, &.{}, &.{});
@@ -557,7 +560,7 @@ test "LuaEngine: script runtime error" {
 
 test "LuaEngine: boolean true return value" {
     const allocator = std.testing.allocator;
-    var engine = try LuaEngine.init(allocator, null, 0);
+    var engine = try LuaEngine.init(allocator, std.testing.io, null, 0);
     defer engine.deinit();
 
     const result = try engine.eval("return true", 0, &.{}, &.{});
@@ -568,7 +571,7 @@ test "LuaEngine: boolean true return value" {
 
 test "LuaEngine: boolean false return value" {
     const allocator = std.testing.allocator;
-    var engine = try LuaEngine.init(allocator, null, 0);
+    var engine = try LuaEngine.init(allocator, std.testing.io, null, 0);
     defer engine.deinit();
 
     const result = try engine.eval("return false", 0, &.{}, &.{});
@@ -579,7 +582,7 @@ test "LuaEngine: boolean false return value" {
 
 test "LuaEngine: nil return value" {
     const allocator = std.testing.allocator;
-    var engine = try LuaEngine.init(allocator, null, 0);
+    var engine = try LuaEngine.init(allocator, std.testing.io, null, 0);
     defer engine.deinit();
 
     const result = try engine.eval("return nil", 0, &.{}, &.{});
@@ -632,7 +635,7 @@ fn mockExecuteFn(allocator: std.mem.Allocator, cmd: RespValue) anyerror![]const 
 
 test "LuaEngine: redis.call() basic execution" {
     const allocator = std.testing.allocator;
-    var engine = try LuaEngine.init(allocator, mockExecuteFn, 0);
+    var engine = try LuaEngine.init(allocator, std.testing.io, mockExecuteFn, 0);
     defer engine.deinit();
 
     const script = "return redis.call('GET', 'mykey')";
@@ -647,7 +650,7 @@ test "LuaEngine: redis.call() basic execution" {
 
 test "LuaEngine: redis.call() with SET command" {
     const allocator = std.testing.allocator;
-    var engine = try LuaEngine.init(allocator, mockExecuteFn, 0);
+    var engine = try LuaEngine.init(allocator, std.testing.io, mockExecuteFn, 0);
     defer engine.deinit();
 
     const script = "return redis.call('SET', 'mykey', 'myvalue')";
@@ -662,7 +665,7 @@ test "LuaEngine: redis.call() with SET command" {
 
 test "LuaEngine: redis.pcall() error handling" {
     const allocator = std.testing.allocator;
-    var engine = try LuaEngine.init(allocator, mockExecuteFn, 0);
+    var engine = try LuaEngine.init(allocator, std.testing.io, mockExecuteFn, 0);
     defer engine.deinit();
 
     const script = "local result = redis.pcall('ERRORTEST'); if result.err then return 'caught: ' .. result.err else return 'no error' end";
@@ -672,13 +675,13 @@ test "LuaEngine: redis.pcall() error handling" {
     const result = try engine.eval(script, 0, keys, argv);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR mock error") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR mock error") != null);
 }
 
 // Sandboxing tests
 test "LuaEngine: sandbox blocks os module" {
     const allocator = std.testing.allocator;
-    var engine = try LuaEngine.init(allocator, null, 0);
+    var engine = try LuaEngine.init(allocator, std.testing.io, null, 0);
     defer engine.deinit();
 
     const script = "return os.execute('echo hello')";
@@ -689,12 +692,12 @@ test "LuaEngine: sandbox blocks os module" {
     defer allocator.free(result);
 
     // Should error because os is nil
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR Error running script") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR Error running script") != null);
 }
 
 test "LuaEngine: sandbox blocks io module" {
     const allocator = std.testing.allocator;
-    var engine = try LuaEngine.init(allocator, null, 0);
+    var engine = try LuaEngine.init(allocator, std.testing.io, null, 0);
     defer engine.deinit();
 
     const script = "return io.open('/etc/passwd', 'r')";
@@ -705,12 +708,12 @@ test "LuaEngine: sandbox blocks io module" {
     defer allocator.free(result);
 
     // Should error because io is nil
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR Error running script") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR Error running script") != null);
 }
 
 test "LuaEngine: sandbox blocks loadfile" {
     const allocator = std.testing.allocator;
-    var engine = try LuaEngine.init(allocator, null, 0);
+    var engine = try LuaEngine.init(allocator, std.testing.io, null, 0);
     defer engine.deinit();
 
     const script = "return loadfile('/tmp/evil.lua')";
@@ -721,12 +724,12 @@ test "LuaEngine: sandbox blocks loadfile" {
     defer allocator.free(result);
 
     // Should error because loadfile is nil
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR Error running script") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR Error running script") != null);
 }
 
 test "LuaEngine: sandbox blocks dofile" {
     const allocator = std.testing.allocator;
-    var engine = try LuaEngine.init(allocator, null, 0);
+    var engine = try LuaEngine.init(allocator, std.testing.io, null, 0);
     defer engine.deinit();
 
     const script = "return dofile('/tmp/evil.lua')";
@@ -737,12 +740,12 @@ test "LuaEngine: sandbox blocks dofile" {
     defer allocator.free(result);
 
     // Should error because dofile is nil
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR Error running script") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR Error running script") != null);
 }
 
 test "LuaEngine: sandbox allows safe libraries" {
     const allocator = std.testing.allocator;
-    var engine = try LuaEngine.init(allocator, null, 0);
+    var engine = try LuaEngine.init(allocator, std.testing.io, null, 0);
     defer engine.deinit();
 
     const script = "return math.abs(-42) + string.len('hello')";
@@ -757,7 +760,7 @@ test "LuaEngine: sandbox allows safe libraries" {
 
 test "LuaEngine: sandbox blocks require of dangerous modules" {
     const allocator = std.testing.allocator;
-    var engine = try LuaEngine.init(allocator, null, 0);
+    var engine = try LuaEngine.init(allocator, std.testing.io, null, 0);
     defer engine.deinit();
 
     const script = "return require('os')";
@@ -768,12 +771,12 @@ test "LuaEngine: sandbox blocks require of dangerous modules" {
     defer allocator.free(result);
 
     // Should error with require restriction message
-    try std.testing.expect(std.mem.indexOf(u8, result, "require is restricted") != null);
+    try std.testing.expect(std.mem.find(u8, result, "require is restricted") != null);
 }
 
 test "LuaEngine: sandbox allows require of safe libraries" {
     const allocator = std.testing.allocator;
-    var engine = try LuaEngine.init(allocator, null, 0);
+    var engine = try LuaEngine.init(allocator, std.testing.io, null, 0);
     defer engine.deinit();
 
     // math library should be allowed
@@ -790,7 +793,7 @@ test "LuaEngine: sandbox allows require of safe libraries" {
 
 test "LuaEngine: sandbox blocks global variable creation" {
     const allocator = std.testing.allocator;
-    var engine = try LuaEngine.init(allocator, null, 0);
+    var engine = try LuaEngine.init(allocator, std.testing.io, null, 0);
     defer engine.deinit();
 
     const script = "evil_global = 42; return evil_global";
@@ -801,12 +804,12 @@ test "LuaEngine: sandbox blocks global variable creation" {
     defer allocator.free(result);
 
     // Should error with global variable creation message
-    try std.testing.expect(std.mem.indexOf(u8, result, "create global variable") != null);
+    try std.testing.expect(std.mem.find(u8, result, "create global variable") != null);
 }
 
 test "LuaEngine: sandbox allows local variables" {
     const allocator = std.testing.allocator;
-    var engine = try LuaEngine.init(allocator, null, 0);
+    var engine = try LuaEngine.init(allocator, std.testing.io, null, 0);
     defer engine.deinit();
 
     const script = "local safe_var = 42; return safe_var";
@@ -822,7 +825,7 @@ test "LuaEngine: sandbox allows local variables" {
 // Timeout tests
 test "LuaEngine: script without timeout executes normally" {
     const allocator = std.testing.allocator;
-    var engine = try LuaEngine.init(allocator, null, 0); // 0 = no timeout
+    var engine = try LuaEngine.init(allocator, std.testing.io, null, 0); // 0 = no timeout
     defer engine.deinit();
 
     const script = "local x = 0; for i = 1, 1000000 do x = x + i end; return x";
@@ -838,7 +841,7 @@ test "LuaEngine: script without timeout executes normally" {
 
 test "LuaEngine: script with timeout executes normally if within limit" {
     const allocator = std.testing.allocator;
-    var engine = try LuaEngine.init(allocator, null, 5000); // 5 second timeout
+    var engine = try LuaEngine.init(allocator, std.testing.io, null, 5000); // 5 second timeout
     defer engine.deinit();
 
     const script = "return 42";
@@ -853,7 +856,7 @@ test "LuaEngine: script with timeout executes normally if within limit" {
 
 test "LuaEngine: script exceeding timeout is terminated" {
     const allocator = std.testing.allocator;
-    var engine = try LuaEngine.init(allocator, null, 100); // 100ms timeout
+    var engine = try LuaEngine.init(allocator, std.testing.io, null, 100); // 100ms timeout
     defer engine.deinit();
 
     // Infinite loop that will exceed timeout
@@ -865,12 +868,12 @@ test "LuaEngine: script exceeding timeout is terminated" {
     defer allocator.free(result);
 
     // Should error with timeout message
-    try std.testing.expect(std.mem.indexOf(u8, result, "timeout exceeded") != null);
+    try std.testing.expect(std.mem.find(u8, result, "timeout exceeded") != null);
 }
 
 test "LuaEngine: script with long computation exceeding timeout" {
     const allocator = std.testing.allocator;
-    var engine = try LuaEngine.init(allocator, null, 50); // 50ms timeout
+    var engine = try LuaEngine.init(allocator, std.testing.io, null, 50); // 50ms timeout
     defer engine.deinit();
 
     // Long computation that exceeds timeout
@@ -882,12 +885,12 @@ test "LuaEngine: script with long computation exceeding timeout" {
     defer allocator.free(result);
 
     // Should error with timeout message
-    try std.testing.expect(std.mem.indexOf(u8, result, "timeout exceeded") != null);
+    try std.testing.expect(std.mem.find(u8, result, "timeout exceeded") != null);
 }
 
 test "LuaEngine: timeout hook is cleared after execution" {
     const allocator = std.testing.allocator;
-    var engine = try LuaEngine.init(allocator, null, 5000); // 5s timeout
+    var engine = try LuaEngine.init(allocator, std.testing.io, null, 5000); // 5s timeout
     defer engine.deinit();
 
     const script = "return 'first'";

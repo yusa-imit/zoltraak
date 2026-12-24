@@ -1,5 +1,6 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
 /// Count-Min Sketch probabilistic data structure for frequency estimation.
 /// Uses multiple hash functions with pairwise-independent hash family.
@@ -96,7 +97,7 @@ pub const CountMinSketchValue = struct {
     pub fn rdbSerialize(self: *const CountMinSketchValue, allocator: Allocator) ![]u8 {
         var buf = std.ArrayList(u8).empty;
         errdefer buf.deinit(allocator);
-        const w = buf.writer(allocator);
+        const w = ListWriter.init(&buf, allocator);
 
         try w.writeInt(u32, self.width, .little);
         try w.writeInt(u32, self.depth, .little);
@@ -524,7 +525,7 @@ test "CountMinSketch: hash produces uniform distribution" {
     defer cms.deinit();
 
     // Hash many items, count bucket distribution
-    var buckets = [_]u32{0} ** 100;
+    var buckets: [100]u32 = @splat(0);
     var i: u32 = 0;
     while (i < 1000) : (i += 1) {
         var buf: [32]u8 = undefined; // Plenty of room for "item_NNNN"

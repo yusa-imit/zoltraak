@@ -1,5 +1,6 @@
 const std = @import("std");
-const net = std.net;
+const streams = @import("stream_helpers.zig");
+const net = std.Io.net;
 const testing = std.testing;
 const Server = @import("../src/server.zig").Server;
 
@@ -8,16 +9,16 @@ const Server = @import("../src/server.zig").Server;
 
 // Helper function to connect to Zoltraak server
 fn connectToServer() !net.Stream {
-    const addr = try net.Address.parseIp("127.0.0.1", 6379);
-    return try net.tcpConnectToAddress(addr);
+    const addr = try net.IpAddress.parse("127.0.0.1", 6379);
+    return try streams.connect(addr);
 }
 
 // Helper function to send command and receive response
 fn sendCommand(stream: net.Stream, command: []const u8) ![]u8 {
-    _ = try stream.write(command);
+    try streams.write_all(stream, command);
 
     var buf: [8192]u8 = undefined;
-    const bytes_read = try stream.read(&buf);
+    const bytes_read = try streams.read_some(stream, &buf);
     if (bytes_read == 0) return error.ConnectionClosed;
 
     const allocator = testing.allocator;
@@ -144,7 +145,7 @@ test "ModuleStore: uses StringHashMap for modules map" {
 
 test "MODULE HELP: returns 4 lines of help text" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const allocator = testing.allocator;
 
@@ -164,7 +165,7 @@ test "MODULE HELP: returns 4 lines of help text" {
 
 test "MODULE HELP: arity validation (rejects extra args)" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const allocator = testing.allocator;
 
@@ -183,7 +184,7 @@ test "MODULE HELP: arity validation (rejects extra args)" {
 
 test "MODULE LIST: returns empty array when no modules loaded" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const allocator = testing.allocator;
 
@@ -200,7 +201,7 @@ test "MODULE LIST: returns empty array when no modules loaded" {
 
 test "MODULE LIST: arity validation (rejects extra args)" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const allocator = testing.allocator;
 
@@ -219,7 +220,7 @@ test "MODULE LIST: arity validation (rejects extra args)" {
 
 test "MODULE LOAD: requires path argument" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const allocator = testing.allocator;
 
@@ -238,7 +239,7 @@ test "MODULE LOAD: requires path argument" {
 
 test "MODULE LOAD: nonexistent file returns error" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const allocator = testing.allocator;
 
@@ -257,7 +258,7 @@ test "MODULE LOAD: nonexistent file returns error" {
 
 test "MODULE LOAD: accepts optional arguments" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const allocator = testing.allocator;
 
@@ -276,7 +277,7 @@ test "MODULE LOAD: accepts optional arguments" {
 
 test "MODULE LOAD: arity validation (requires at least 3 args)" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const allocator = testing.allocator;
 
@@ -295,7 +296,7 @@ test "MODULE LOAD: arity validation (requires at least 3 args)" {
 
 test "MODULE UNLOAD: requires name argument" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const allocator = testing.allocator;
 
@@ -314,7 +315,7 @@ test "MODULE UNLOAD: requires name argument" {
 
 test "MODULE UNLOAD: nonexistent module returns error" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const allocator = testing.allocator;
 
@@ -333,7 +334,7 @@ test "MODULE UNLOAD: nonexistent module returns error" {
 
 test "MODULE UNLOAD: arity validation (requires exactly 3 args)" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const allocator = testing.allocator;
 
@@ -352,7 +353,7 @@ test "MODULE UNLOAD: arity validation (requires exactly 3 args)" {
 
 test "MODULE commands: RESP2/RESP3 compatibility" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const allocator = testing.allocator;
 
@@ -386,7 +387,7 @@ test "MODULE commands: RESP2/RESP3 compatibility" {
 
 test "MODULE commands: ACL categories validation" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const allocator = testing.allocator;
 
@@ -405,7 +406,7 @@ test "MODULE commands: ACL categories validation" {
 
 test "MODULE dispatcher: case-insensitive subcommands" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const allocator = testing.allocator;
 
@@ -439,7 +440,7 @@ test "MODULE dispatcher: case-insensitive subcommands" {
 
 test "MODULE LOAD: empty path returns error" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const allocator = testing.allocator;
 
@@ -456,7 +457,7 @@ test "MODULE LOAD: empty path returns error" {
 
 test "MODULE LOAD: validates file extension in error cases" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const allocator = testing.allocator;
 

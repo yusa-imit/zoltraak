@@ -37,7 +37,7 @@ test "module command execution - basic flow" {
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
-    var storage = try Storage.init(allocator, 16);
+    var storage = try Storage.init(allocator, std.testing.io, 16);
     defer storage.deinit();
 
     // Register a mock module command
@@ -64,7 +64,7 @@ test "module command execution - override built-in" {
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
-    var storage = try Storage.init(allocator, 16);
+    var storage = try Storage.init(allocator, std.testing.io, 16);
     defer storage.deinit();
 
     // Register a module command with same name as built-in (PING)
@@ -90,7 +90,7 @@ test "module command execution - with arguments" {
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
-    var storage = try Storage.init(allocator, 16);
+    var storage = try Storage.init(allocator, std.testing.io, 16);
     defer storage.deinit();
 
     // Register command
@@ -127,7 +127,7 @@ test "module command execution - case insensitive" {
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
-    var storage = try Storage.init(allocator, 16);
+    var storage = try Storage.init(allocator, std.testing.io, 16);
     defer storage.deinit();
 
     // Register with uppercase
@@ -153,7 +153,7 @@ test "module command execution - command not found" {
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
-    var storage = try Storage.init(allocator, 16);
+    var storage = try Storage.init(allocator, std.testing.io, 16);
     defer storage.deinit();
 
     // No commands registered
@@ -167,7 +167,7 @@ test "module command execution - unload removes commands" {
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
-    var storage = try Storage.init(allocator, 16);
+    var storage = try Storage.init(allocator, std.testing.io, 16);
     defer storage.deinit();
 
     // Register multiple commands from same module

@@ -11,7 +11,7 @@ fn createBulkString(str: []const u8) RespValue {
 }
 
 test "BF.MADD basic usage - add multiple items" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Create filter first
@@ -47,7 +47,7 @@ test "BF.MADD basic usage - add multiple items" {
 }
 
 test "BF.MADD duplicate items - returns 0 for duplicates" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Create and add initial items
@@ -85,7 +85,7 @@ test "BF.MADD duplicate items - returns 0 for duplicates" {
 }
 
 test "BF.MADD auto-creates filter with defaults" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // BF.MADD on nonexistent key should auto-create
@@ -109,7 +109,7 @@ test "BF.MADD auto-creates filter with defaults" {
 }
 
 test "BF.MADD arity error" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{createBulkString("myfilter")};
@@ -120,7 +120,7 @@ test "BF.MADD arity error" {
 }
 
 test "BF.MADD WRONGTYPE error" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Create a string key
@@ -139,7 +139,7 @@ test "BF.MADD WRONGTYPE error" {
 }
 
 test "BF.MEXISTS basic usage - check multiple items" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Create filter and add items
@@ -181,7 +181,7 @@ test "BF.MEXISTS basic usage - check multiple items" {
 }
 
 test "BF.MEXISTS nonexistent key - returns all zeros" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -204,7 +204,7 @@ test "BF.MEXISTS nonexistent key - returns all zeros" {
 }
 
 test "BF.MEXISTS arity error" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{createBulkString("myfilter")};
@@ -215,7 +215,7 @@ test "BF.MEXISTS arity error" {
 }
 
 test "BF.MEXISTS WRONGTYPE error" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Create a string key
@@ -234,7 +234,7 @@ test "BF.MEXISTS WRONGTYPE error" {
 }
 
 test "BF.MADD and BF.MEXISTS integration" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Add items using MADD

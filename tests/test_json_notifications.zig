@@ -74,10 +74,10 @@ fn checkNotificationFired(
 
 test "JSON.SET fires notification on successful set" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "Kd"); // Enable keyspace + module (JSON)
     storage.config = &config;
@@ -106,10 +106,10 @@ test "JSON.SET fires notification on successful set" {
 
 test "JSON.SET respects NX condition (doesn't fire when key exists)" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "Kd");
     storage.config = &config;
@@ -159,10 +159,10 @@ test "JSON.SET respects NX condition (doesn't fire when key exists)" {
 
 test "JSON.SET respects XX condition (fires when key exists)" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "Kd");
     storage.config = &config;
@@ -202,10 +202,10 @@ test "JSON.SET respects XX condition (fires when key exists)" {
 
 test "JSON.SET fires notification on auto-create (new key)" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "Kd");
     storage.config = &config;
@@ -238,10 +238,10 @@ test "JSON.SET fires notification on auto-create (new key)" {
 
 test "JSON.DEL fires notification when deleting entire key" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "Kd");
     storage.config = &config;
@@ -278,10 +278,10 @@ test "JSON.DEL fires notification when deleting entire key" {
 
 test "JSON.DEL does NOT fire notification when key not found" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "Kd");
     storage.config = &config;
@@ -322,10 +322,10 @@ test "JSON.DEL does NOT fire notification when key not found" {
 
 test "JSON notifications respect disabled config (config=\"\")" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", ""); // Disabled
     storage.config = &config;
@@ -364,10 +364,10 @@ test "JSON notifications respect disabled config (config=\"\")" {
 
 test "JSON notifications fire with both K and d flags" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "Kd"); // Both K and d flags
     storage.config = &config;
@@ -410,10 +410,10 @@ test "JSON notifications fire with both K and d flags" {
 
 test "JSON notifications respect database index separation (DB 0 vs DB 1)" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "Kd");
     storage.config = &config;
@@ -464,10 +464,10 @@ test "JSON notifications respect database index separation (DB 0 vs DB 1)" {
 
 test "JSON.SET WRONGTYPE error does not fire notification" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "Kd");
     storage.config = &config;
@@ -519,10 +519,10 @@ test "JSON.SET WRONGTYPE error does not fire notification" {
 
 test "JSON.DEL WRONGTYPE error does not fire notification" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "Kd");
     storage.config = &config;
@@ -576,10 +576,10 @@ test "JSON.DEL WRONGTYPE error does not fire notification" {
 
 test "JSON write commands use module flag 'd' correctly" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     // Set only 'd' flag (module only, no keyspace)
     try config.set("notify-keyspace-events", "d");
@@ -615,10 +615,10 @@ test "JSON write commands use module flag 'd' correctly" {
 
 test "JSON.SET multiple consecutive calls fire multiple notifications" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "Kd");
     storage.config = &config;
@@ -667,10 +667,10 @@ test "JSON.SET multiple consecutive calls fire multiple notifications" {
 
 test "JSON.SET and JSON.DEL together fire separate notifications" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "Kd");
     storage.config = &config;

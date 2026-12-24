@@ -13,7 +13,7 @@ const RespValue = protocol.RespValue;
 
 test "ACL dispatcher - default user can execute all commands by default" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var pubsub = PubSub.init(allocator);
@@ -22,7 +22,7 @@ test "ACL dispatcher - default user can execute all commands by default" {
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const client_id = try client_registry.registerClient("127.0.0.1:54321", 10, "127.0.0.1:6379");
 
@@ -62,7 +62,7 @@ test "ACL dispatcher - default user can execute all commands by default" {
 
 test "ACL dispatcher - AUTH command always allowed" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var pubsub = PubSub.init(allocator);
@@ -71,7 +71,7 @@ test "ACL dispatcher - AUTH command always allowed" {
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const client_id = try client_registry.registerClient("127.0.0.1:54321", 10, "127.0.0.1:6379");
 
@@ -108,7 +108,7 @@ test "ACL dispatcher - AUTH command always allowed" {
 
 test "ACL dispatcher - PING command always allowed" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var pubsub = PubSub.init(allocator);
@@ -117,7 +117,7 @@ test "ACL dispatcher - PING command always allowed" {
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const client_id = try client_registry.registerClient("127.0.0.1:54321", 10, "127.0.0.1:6379");
 
@@ -153,7 +153,7 @@ test "ACL dispatcher - PING command always allowed" {
 
 test "ACL dispatcher - HELLO command always allowed" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var pubsub = PubSub.init(allocator);
@@ -162,7 +162,7 @@ test "ACL dispatcher - HELLO command always allowed" {
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const client_id = try client_registry.registerClient("127.0.0.1:54321", 10, "127.0.0.1:6379");
 
@@ -200,7 +200,7 @@ test "ACL dispatcher - HELLO command always allowed" {
 
 test "ACL dispatcher - restricted user denied GET command" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var pubsub = PubSub.init(allocator);
@@ -209,7 +209,7 @@ test "ACL dispatcher - restricted user denied GET command" {
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const client_id = try client_registry.registerClient("127.0.0.1:54321", 10, "127.0.0.1:6379");
 
@@ -279,7 +279,7 @@ test "ACL dispatcher - restricted user denied GET command" {
 
 test "ACL dispatcher - user with +GET allowed GET command" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var pubsub = PubSub.init(allocator);
@@ -288,7 +288,7 @@ test "ACL dispatcher - user with +GET allowed GET command" {
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const client_id = try client_registry.registerClient("127.0.0.1:54321", 10, "127.0.0.1:6379");
 
@@ -358,7 +358,7 @@ test "ACL dispatcher - user with +GET allowed GET command" {
 
 test "ACL dispatcher - user with +@read allowed GET but denied SET" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var pubsub = PubSub.init(allocator);
@@ -367,7 +367,7 @@ test "ACL dispatcher - user with +@read allowed GET but denied SET" {
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const client_id = try client_registry.registerClient("127.0.0.1:54321", 10, "127.0.0.1:6379");
 

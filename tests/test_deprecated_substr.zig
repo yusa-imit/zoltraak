@@ -6,7 +6,7 @@ const Storage = @import("../src/storage/memory.zig").Storage;
 
 test "SUBSTR - basic substring extraction" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // SET mykey "This is a string"
@@ -37,7 +37,7 @@ test "SUBSTR - basic substring extraction" {
 
 test "SUBSTR - identical behavior to GETRANGE" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("testkey", "Hello World", null);
@@ -68,7 +68,7 @@ test "SUBSTR - identical behavior to GETRANGE" {
 
 test "SUBSTR - non-existent key returns empty string" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -85,7 +85,7 @@ test "SUBSTR - non-existent key returns empty string" {
 
 test "SUBSTR - out of range indices" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("short", "Hi", null);
@@ -104,7 +104,7 @@ test "SUBSTR - out of range indices" {
 
 test "SUBSTR - WRONGTYPE error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create a list
@@ -124,7 +124,7 @@ test "SUBSTR - WRONGTYPE error" {
 
 test "SUBSTR - wrong number of arguments" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -139,7 +139,7 @@ test "SUBSTR - wrong number of arguments" {
 
 test "SUBSTR - negative indices from end" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("alphabet", "ABCDEFGHIJ", null);
@@ -159,7 +159,7 @@ test "SUBSTR - negative indices from end" {
 
 test "SUBSTR - zero-length string" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("empty", "", null);

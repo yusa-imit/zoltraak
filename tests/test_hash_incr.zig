@@ -4,7 +4,7 @@ const Server = @import("../src/server.zig").Server;
 const RespValue = @import("../src/protocol/parser.zig").RespValue;
 
 test "HINCRBY on nonexistent key auto-creates" {
-    var server = try Server.init(testing.allocator, .{ .port = 0 });
+    var server = try Server.init(testing.allocator, std.testing.io, .{ .port = 0 });
     defer server.deinit();
 
     const cmd = [_]RespValue{
@@ -21,7 +21,7 @@ test "HINCRBY on nonexistent key auto-creates" {
 }
 
 test "HINCRBY on nonexistent field auto-creates" {
-    var server = try Server.init(testing.allocator, .{ .port = 0 });
+    var server = try Server.init(testing.allocator, std.testing.io, .{ .port = 0 });
     defer server.deinit();
 
     // Create hash with one field
@@ -49,7 +49,7 @@ test "HINCRBY on nonexistent field auto-creates" {
 }
 
 test "HINCRBY with positive increment" {
-    var server = try Server.init(testing.allocator, .{ .port = 0 });
+    var server = try Server.init(testing.allocator, std.testing.io, .{ .port = 0 });
     defer server.deinit();
 
     // Set initial value
@@ -77,7 +77,7 @@ test "HINCRBY with positive increment" {
 }
 
 test "HINCRBY with negative increment" {
-    var server = try Server.init(testing.allocator, .{ .port = 0 });
+    var server = try Server.init(testing.allocator, std.testing.io, .{ .port = 0 });
     defer server.deinit();
 
     // Set initial value
@@ -105,7 +105,7 @@ test "HINCRBY with negative increment" {
 }
 
 test "HINCRBY error on WRONGTYPE" {
-    var server = try Server.init(testing.allocator, .{ .port = 0 });
+    var server = try Server.init(testing.allocator, std.testing.io, .{ .port = 0 });
     defer server.deinit();
 
     // Create a string key
@@ -132,7 +132,7 @@ test "HINCRBY error on WRONGTYPE" {
 }
 
 test "HINCRBY error on non-integer field value" {
-    var server = try Server.init(testing.allocator, .{ .port = 0 });
+    var server = try Server.init(testing.allocator, std.testing.io, .{ .port = 0 });
     defer server.deinit();
 
     // Set non-integer value
@@ -161,7 +161,7 @@ test "HINCRBY error on non-integer field value" {
 }
 
 test "HINCRBYFLOAT on nonexistent key auto-creates" {
-    var server = try Server.init(testing.allocator, .{ .port = 0 });
+    var server = try Server.init(testing.allocator, std.testing.io, .{ .port = 0 });
     defer server.deinit();
 
     const cmd = [_]RespValue{
@@ -178,7 +178,7 @@ test "HINCRBYFLOAT on nonexistent key auto-creates" {
 }
 
 test "HINCRBYFLOAT on nonexistent field auto-creates" {
-    var server = try Server.init(testing.allocator, .{ .port = 0 });
+    var server = try Server.init(testing.allocator, std.testing.io, .{ .port = 0 });
     defer server.deinit();
 
     // Create hash with one field
@@ -206,7 +206,7 @@ test "HINCRBYFLOAT on nonexistent field auto-creates" {
 }
 
 test "HINCRBYFLOAT with positive increment" {
-    var server = try Server.init(testing.allocator, .{ .port = 0 });
+    var server = try Server.init(testing.allocator, std.testing.io, .{ .port = 0 });
     defer server.deinit();
 
     // Set initial value
@@ -236,7 +236,7 @@ test "HINCRBYFLOAT with positive increment" {
 }
 
 test "HINCRBYFLOAT with negative increment" {
-    var server = try Server.init(testing.allocator, .{ .port = 0 });
+    var server = try Server.init(testing.allocator, std.testing.io, .{ .port = 0 });
     defer server.deinit();
 
     // Set initial value
@@ -265,7 +265,7 @@ test "HINCRBYFLOAT with negative increment" {
 }
 
 test "HINCRBYFLOAT precision preservation" {
-    var server = try Server.init(testing.allocator, .{ .port = 0 });
+    var server = try Server.init(testing.allocator, std.testing.io, .{ .port = 0 });
     defer server.deinit();
 
     // Set initial value with trailing zeros
@@ -294,7 +294,7 @@ test "HINCRBYFLOAT precision preservation" {
 }
 
 test "HINCRBYFLOAT error on WRONGTYPE" {
-    var server = try Server.init(testing.allocator, .{ .port = 0 });
+    var server = try Server.init(testing.allocator, std.testing.io, .{ .port = 0 });
     defer server.deinit();
 
     // Create a string key
@@ -321,7 +321,7 @@ test "HINCRBYFLOAT error on WRONGTYPE" {
 }
 
 test "HINCRBYFLOAT error on non-numeric field value" {
-    var server = try Server.init(testing.allocator, .{ .port = 0 });
+    var server = try Server.init(testing.allocator, std.testing.io, .{ .port = 0 });
     defer server.deinit();
 
     // Set non-numeric value
@@ -350,7 +350,7 @@ test "HINCRBYFLOAT error on non-numeric field value" {
 }
 
 test "HINCRBY arity error" {
-    var server = try Server.init(testing.allocator, .{ .port = 0 });
+    var server = try Server.init(testing.allocator, std.testing.io, .{ .port = 0 });
     defer server.deinit();
 
     const cmd = [_]RespValue{
@@ -365,7 +365,7 @@ test "HINCRBY arity error" {
 }
 
 test "HINCRBYFLOAT arity error" {
-    var server = try Server.init(testing.allocator, .{ .port = 0 });
+    var server = try Server.init(testing.allocator, std.testing.io, .{ .port = 0 });
     defer server.deinit();
 
     const cmd = [_]RespValue{

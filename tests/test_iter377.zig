@@ -61,9 +61,9 @@ fn execCmd(
 
 test "iter377 - INCRBYFLOAT RESP2 returns bulk string" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9401", 10, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -80,9 +80,9 @@ test "iter377 - INCRBYFLOAT RESP2 returns bulk string" {
 
 test "iter377 - INCRBYFLOAT RESP3 returns double type" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9402", 10, "127.0.0.1:6379");
     registry.setProtocol(client_id, .RESP3);
@@ -100,9 +100,9 @@ test "iter377 - INCRBYFLOAT RESP3 returns double type" {
 
 test "iter377 - INCRBYFLOAT RESP3 whole number result" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9403", 10, "127.0.0.1:6379");
     registry.setProtocol(client_id, .RESP3);
@@ -120,9 +120,9 @@ test "iter377 - INCRBYFLOAT RESP3 whole number result" {
 
 test "iter377 - INCRBYFLOAT RESP3 new key starts at increment" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9404", 10, "127.0.0.1:6379");
     registry.setProtocol(client_id, .RESP3);
@@ -138,9 +138,9 @@ test "iter377 - INCRBYFLOAT RESP3 new key starts at increment" {
 
 test "iter377 - INCRBYFLOAT RESP3 negative increment" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9405", 10, "127.0.0.1:6379");
     registry.setProtocol(client_id, .RESP3);
@@ -158,9 +158,9 @@ test "iter377 - INCRBYFLOAT RESP3 negative increment" {
 
 test "iter377 - INCRBYFLOAT RESP2 error still returns error string" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9406", 10, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -178,9 +178,9 @@ test "iter377 - INCRBYFLOAT RESP2 error still returns error string" {
 
 test "iter377 - GEODIST RESP2 returns bulk string" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9407", 10, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -199,9 +199,9 @@ test "iter377 - GEODIST RESP2 returns bulk string" {
 
 test "iter377 - GEODIST RESP3 returns double type" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9408", 10, "127.0.0.1:6379");
     registry.setProtocol(client_id, .RESP3);
@@ -221,9 +221,9 @@ test "iter377 - GEODIST RESP3 returns double type" {
 
 test "iter377 - GEODIST RESP3 nonexistent member returns null" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9409", 10, "127.0.0.1:6379");
     registry.setProtocol(client_id, .RESP3);
@@ -241,9 +241,9 @@ test "iter377 - GEODIST RESP3 nonexistent member returns null" {
 
 test "iter377 - GEODIST RESP2 default meters" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9410", 10, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -261,9 +261,9 @@ test "iter377 - GEODIST RESP2 default meters" {
 
 test "iter377 - GEODIST RESP3 meters unit" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9411", 10, "127.0.0.1:6379");
     registry.setProtocol(client_id, .RESP3);

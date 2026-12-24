@@ -7,6 +7,8 @@ const pubsub_mod = @import("../storage/pubsub.zig");
 const streams = @import("streams.zig");
 const client_mod = @import("./client.zig");
 const block_poll = @import("../utils/block_poll.zig");
+const clock = @import("../utils/clock.zig");
+const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
 const RespValue = protocol.RespValue;
 const Writer = writer_mod.Writer;
@@ -344,7 +346,7 @@ pub fn cmdXread(allocator: std.mem.Allocator, storage: *Storage, args: []const R
     var has_data = false;
     var result_buf = std.ArrayList(u8).empty;
     defer result_buf.deinit(allocator);
-    const result_writer = result_buf.writer(allocator);
+    const result_writer = ListWriter.init(&result_buf, allocator);
 
     var stream_count: usize = 0;
     var temp_results = std.ArrayList(struct { key: []const u8, entries: std.ArrayList(StreamEntry) }).empty;
@@ -414,7 +416,7 @@ pub fn cmdXread(allocator: std.mem.Allocator, storage: *Storage, args: []const R
     // If no data and BLOCK specified, enter blocking loop
     if (!has_data and block_ms != null) {
         const timeout_ms = block_ms.?;
-        const start_time = std.time.milliTimestamp();
+        const start_time = clock.awake_ms(storage.io);
 
         // Resolve "$" IDs to actual start IDs for blocking retries.
         // Key: key string (points into args), Value: next ID to poll from (exclusive start)
@@ -445,14 +447,14 @@ pub fn cmdXread(allocator: std.mem.Allocator, storage: *Storage, args: []const R
         // Blocking loop
         for (0..block_poll.poll_count_max) |_| {
             // Check timeout
-            const elapsed = std.time.milliTimestamp() - start_time;
+            const elapsed = clock.awake_ms(storage.io) - start_time;
             if (block_poll.timed_out(elapsed, timeout_ms)) {
                 // Timeout expired, return null array (Redis returns *-1\r\n for XREAD timeout)
                 return w.writeArray(null);
             }
 
             // Sleep before retrying
-            std.Thread.sleep(block_poll.poll_interval_ms * std.time.ns_per_ms);
+            try storage.io.sleep(.fromMilliseconds(block_poll.poll_interval_ms), .awake);
 
             // Retry reading from streams
             has_data = false;
@@ -666,7 +668,7 @@ pub fn cmdXreadgroup(allocator: std.mem.Allocator, storage: *Storage, args: []co
     var has_data = false;
     var result_buf = std.ArrayList(u8).empty;
     defer result_buf.deinit(allocator);
-    const result_writer = result_buf.writer(allocator);
+    const result_writer = ListWriter.init(&result_buf, allocator);
 
     var stream_count: usize = 0;
     var temp_results = std.ArrayList(struct { key: []const u8, entries: std.ArrayList(StreamEntry) }).empty;
@@ -728,19 +730,19 @@ pub fn cmdXreadgroup(allocator: std.mem.Allocator, storage: *Storage, args: []co
 
         if (should_block) {
             const timeout_ms = block_ms.?;
-            const start_time = std.time.milliTimestamp();
+            const start_time = clock.awake_ms(storage.io);
 
             // Blocking loop
             for (0..block_poll.poll_count_max) |_| {
                 // Check timeout
-                const elapsed = std.time.milliTimestamp() - start_time;
+                const elapsed = clock.awake_ms(storage.io) - start_time;
                 if (block_poll.timed_out(elapsed, timeout_ms)) {
                     // Timeout expired, return null array (Redis returns *-1\r\n for XREADGROUP timeout)
                     return w.writeArray(null);
                 }
 
                 // Sleep before retrying
-                std.Thread.sleep(block_poll.poll_interval_ms * std.time.ns_per_ms);
+                try storage.io.sleep(.fromMilliseconds(block_poll.poll_interval_ms), .awake);
 
                 // Retry reading from streams
                 has_data = false;
@@ -869,7 +871,7 @@ pub fn cmdXack(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
 
 test "XGROUP CREATE - creates consumer group" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create stream first
@@ -894,12 +896,12 @@ test "XGROUP CREATE - creates consumer group" {
     const result = try cmdXgroup(allocator, storage, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "+OK\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "+OK\r\n") != null);
 }
 
 test "XREADGROUP - reads new messages" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create stream
@@ -937,13 +939,13 @@ test "XREADGROUP - reads new messages" {
     const result = try cmdXreadgroup(allocator, storage, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "field1") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "value1") != null);
+    try std.testing.expect(std.mem.find(u8, result, "field1") != null);
+    try std.testing.expect(std.mem.find(u8, result, "value1") != null);
 }
 
 test "XACK - acknowledges messages" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create stream and add entry
@@ -991,7 +993,7 @@ test "XACK - acknowledges messages" {
     const result = try cmdXack(allocator, storage, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, ":1\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, ":1\r\n") != null);
 }
 
 /// XCLAIM key group consumer min-idle-time ID [ID ...] [IDLE ms] [TIME ms-unix-time]
@@ -1125,7 +1127,7 @@ pub fn cmdXclaim(allocator: std.mem.Allocator, storage: *Storage, args: []const 
     // Format response manually using RESP protocol
     var result_buf = std.ArrayList(u8).empty;
     defer result_buf.deinit(allocator);
-    const result_writer = result_buf.writer(allocator);
+    const result_writer = ListWriter.init(&result_buf, allocator);
 
     try result_writer.print("*{d}\r\n", .{result.items.len});
     for (result.items) |*entry| {
@@ -1259,7 +1261,7 @@ pub fn cmdXautoclaim(allocator: std.mem.Allocator, storage: *Storage, args: []co
     // Response format (Redis 7.0+): [next_cursor, [entries...], [deleted_ids...]]
     var result_buf = std.ArrayList(u8).empty;
     defer result_buf.deinit(allocator);
-    const result_writer = result_buf.writer(allocator);
+    const result_writer = ListWriter.init(&result_buf, allocator);
 
     try result_writer.writeAll("*3\r\n");
 
@@ -1308,7 +1310,7 @@ pub fn cmdXautoclaim(allocator: std.mem.Allocator, storage: *Storage, args: []co
 
 test "XCLAIM basic functionality" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create stream and add entry
@@ -1347,7 +1349,7 @@ test "XCLAIM basic functionality" {
     defer allocator.free(xreadgroup_result);
 
     // Sleep briefly to ensure idle time
-    std.Thread.sleep(std.time.ns_per_ms * 10);
+    try std.testing.io.sleep(.fromMilliseconds(10), .awake);
 
     // Claim message for consumer2
     const xclaim_args = [_]RespValue{
@@ -1361,13 +1363,13 @@ test "XCLAIM basic functionality" {
     const xclaim_result = try cmdXclaim(allocator, &storage, &xclaim_args, .RESP2);
     defer allocator.free(xclaim_result);
 
-    try std.testing.expect(std.mem.indexOf(u8, xclaim_result, "1000-0") != null);
-    try std.testing.expect(std.mem.indexOf(u8, xclaim_result, "field1") != null);
+    try std.testing.expect(std.mem.find(u8, xclaim_result, "1000-0") != null);
+    try std.testing.expect(std.mem.find(u8, xclaim_result, "field1") != null);
 }
 
 test "XAUTOCLAIM basic functionality" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create stream and add entries
@@ -1406,7 +1408,7 @@ test "XAUTOCLAIM basic functionality" {
     defer allocator.free(xreadgroup_result);
 
     // Sleep briefly
-    std.Thread.sleep(std.time.ns_per_ms * 10);
+    try std.testing.io.sleep(.fromMilliseconds(10), .awake);
 
     // Auto-claim for consumer2
     const xautoclaim_args = [_]RespValue{
@@ -1420,14 +1422,14 @@ test "XAUTOCLAIM basic functionality" {
     const xautoclaim_result = try cmdXautoclaim(allocator, &storage, &xautoclaim_args, .RESP2);
     defer allocator.free(xautoclaim_result);
 
-    try std.testing.expect(std.mem.indexOf(u8, xautoclaim_result, "1000-0") != null);
+    try std.testing.expect(std.mem.find(u8, xautoclaim_result, "1000-0") != null);
     // Verify 3-element response format (Redis 7.0+): [cursor, entries, deleted_ids]
     try std.testing.expect(std.mem.startsWith(u8, xautoclaim_result, "*3\r\n"));
 }
 
 test "XAUTOCLAIM returns 3-element array with empty deleted_ids when none deleted" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Add entry, read it, then autoclaim (without XDEL)
@@ -1458,7 +1460,7 @@ test "XAUTOCLAIM returns 3-element array with empty deleted_ids when none delete
     const xrg_r = try cmdXreadgroup(allocator, &storage, &xrg_args);
     defer allocator.free(xrg_r);
 
-    std.Thread.sleep(std.time.ns_per_ms * 5);
+    try std.testing.io.sleep(.fromMilliseconds(5), .awake);
 
     const xac_args = [_]RespValue{
         RespValue{ .bulk_string = "XAUTOCLAIM" }, RespValue{ .bulk_string = "s" },
@@ -1471,12 +1473,12 @@ test "XAUTOCLAIM returns 3-element array with empty deleted_ids when none delete
     // Should start with *3 (3-element array)
     try std.testing.expect(std.mem.startsWith(u8, xac_r, "*3\r\n"));
     // Third element should be empty array *0
-    try std.testing.expect(std.mem.indexOf(u8, xac_r, "*0\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, xac_r, "*0\r\n") != null);
 }
 
 test "XAUTOCLAIM deleted_ids contains XDEL'd pending entries" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Add two entries
@@ -1522,7 +1524,7 @@ test "XAUTOCLAIM deleted_ids contains XDEL'd pending entries" {
     const xdel_r = try streams.cmdXdel(allocator, &storage, &xdel_args);
     defer allocator.free(xdel_r);
 
-    std.Thread.sleep(std.time.ns_per_ms * 5);
+    try std.testing.io.sleep(.fromMilliseconds(5), .awake);
 
     // XAUTOCLAIM — should claim 3001-0 and report 3000-0 as deleted
     const xac_args = [_]RespValue{
@@ -1536,9 +1538,9 @@ test "XAUTOCLAIM deleted_ids contains XDEL'd pending entries" {
     // 3-element response
     try std.testing.expect(std.mem.startsWith(u8, xac_r, "*3\r\n"));
     // The claimed entry 3001-0 should appear
-    try std.testing.expect(std.mem.indexOf(u8, xac_r, "3001-0") != null);
+    try std.testing.expect(std.mem.find(u8, xac_r, "3001-0") != null);
     // The deleted entry 3000-0 should appear in the third element
-    try std.testing.expect(std.mem.indexOf(u8, xac_r, "3000-0") != null);
+    try std.testing.expect(std.mem.find(u8, xac_r, "3000-0") != null);
 }
 
 /// XACKDEL key group [KEEPREF | DELREF | ACKED] IDS numids id [id ...]
@@ -1640,12 +1642,12 @@ pub fn cmdXackdel(allocator: std.mem.Allocator, storage: *Storage, args: []const
     errdefer buffer.deinit(allocator);
 
     try buffer.append(allocator, '*');
-    try std.fmt.format(buffer.writer(allocator), "{d}", .{results.len});
+    try buffer.print(allocator, "{d}", .{results.len});
     try buffer.appendSlice(allocator, "\r\n");
 
     for (results) |status| {
         try buffer.append(allocator, ':');
-        try std.fmt.format(buffer.writer(allocator), "{d}", .{status});
+        try buffer.print(allocator, "{d}", .{status});
         try buffer.appendSlice(allocator, "\r\n");
     }
 
@@ -1745,12 +1747,12 @@ pub fn cmdXdelex(allocator: std.mem.Allocator, storage: *Storage, args: []const 
     errdefer buffer.deinit(allocator);
 
     try buffer.append(allocator, '*');
-    try std.fmt.format(buffer.writer(allocator), "{d}", .{results.len});
+    try buffer.print(allocator, "{d}", .{results.len});
     try buffer.appendSlice(allocator, "\r\n");
 
     for (results) |status| {
         try buffer.append(allocator, ':');
-        try std.fmt.format(buffer.writer(allocator), "{d}", .{status});
+        try buffer.print(allocator, "{d}", .{status});
         try buffer.appendSlice(allocator, "\r\n");
     }
 
@@ -1759,7 +1761,7 @@ pub fn cmdXdelex(allocator: std.mem.Allocator, storage: *Storage, args: []const 
 
 test "XACKDEL KEEPREF mode" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create stream
@@ -1791,7 +1793,7 @@ test "XACKDEL KEEPREF mode" {
     defer allocator.free(result);
 
     // Verify entry deleted and acknowledged
-    try std.testing.expect(std.mem.indexOf(u8, result, ":1") != null);
+    try std.testing.expect(std.mem.find(u8, result, ":1") != null);
 
     // Verify entry gone from stream
     const range = try storage.xrange(allocator, "mystream", "-", "+", null);
@@ -1801,7 +1803,7 @@ test "XACKDEL KEEPREF mode" {
 
 test "XACKDEL ACKED mode with multiple groups" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create stream
@@ -1834,7 +1836,7 @@ test "XACKDEL ACKED mode with multiple groups" {
     defer allocator.free(result1);
 
     // Should return 2 (not deleted)
-    try std.testing.expect(std.mem.indexOf(u8, result1, ":2") != null);
+    try std.testing.expect(std.mem.find(u8, result1, ":2") != null);
 
     // Verify entry still in stream
     const range1 = try storage.xrange(allocator, "mystream", "-", "+", null);
@@ -1855,7 +1857,7 @@ test "XACKDEL ACKED mode with multiple groups" {
     defer allocator.free(result2);
 
     // Should return 1 (deleted)
-    try std.testing.expect(std.mem.indexOf(u8, result2, ":1") != null);
+    try std.testing.expect(std.mem.find(u8, result2, ":1") != null);
 
     // Verify entry gone from stream
     const range2 = try storage.xrange(allocator, "mystream", "-", "+", null);
@@ -1865,7 +1867,7 @@ test "XACKDEL ACKED mode with multiple groups" {
 
 test "XDELEX DELREF cleans dangling references" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create stream
@@ -1899,7 +1901,7 @@ test "XDELEX DELREF cleans dangling references" {
     defer allocator.free(result);
 
     // Should return -1 (not in stream)
-    try std.testing.expect(std.mem.indexOf(u8, result, ":-1") != null);
+    try std.testing.expect(std.mem.find(u8, result, ":-1") != null);
 
     // Verify pending now clean
     const pending2 = try storage.xpendingSummary(allocator, "mystream", "mygroup");
@@ -1909,7 +1911,7 @@ test "XDELEX DELREF cleans dangling references" {
 
 test "XGROUP SETID ENTRIESREAD - sets entries_read and enables lag" {
     const allocator = std.testing.allocator;
-    var storage = try storage_mod.Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try storage_mod.Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var ps = try pubsub_mod.PubSub.init(allocator);
     defer ps.deinit();
@@ -1955,13 +1957,13 @@ test "XGROUP SETID ENTRIESREAD - sets entries_read and enables lag" {
     // XINFO GROUPS should show entries-read:2 and lag:0
     const info = try storage.xinfoGroups(allocator, "mystream", false);
     defer allocator.free(info);
-    try std.testing.expect(std.mem.indexOf(u8, info, "entries-read") != null);
-    try std.testing.expect(std.mem.indexOf(u8, info, "$-1") == null); // no null lag
+    try std.testing.expect(std.mem.find(u8, info, "entries-read") != null);
+    try std.testing.expect(std.mem.find(u8, info, "$-1") == null); // no null lag
 }
 
 test "XGROUP SETID ENTRIESREAD - invalid value returns error" {
     const allocator = std.testing.allocator;
-    var storage = try storage_mod.Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try storage_mod.Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var ps = try pubsub_mod.PubSub.init(allocator);
     defer ps.deinit();
@@ -1987,7 +1989,7 @@ test "XGROUP SETID ENTRIESREAD - invalid value returns error" {
 
 test "XGROUP CREATE ENTRIESREAD - sets accurate lag for arbitrary start" {
     const allocator = std.testing.allocator;
-    var storage = try storage_mod.Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try storage_mod.Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var ps = try pubsub_mod.PubSub.init(allocator);
     defer ps.deinit();
@@ -2014,13 +2016,13 @@ test "XGROUP CREATE ENTRIESREAD - sets accurate lag for arbitrary start" {
     // Group should have non-null lag: entries_added=3, entries_read=1, lag=2
     const info = try storage.xinfoGroups(allocator, "s", false);
     defer allocator.free(info);
-    try std.testing.expect(std.mem.indexOf(u8, info, "$-1") == null); // no null lag
-    try std.testing.expect(std.mem.indexOf(u8, info, ":2") != null); // lag is 2
+    try std.testing.expect(std.mem.find(u8, info, "$-1") == null); // no null lag
+    try std.testing.expect(std.mem.find(u8, info, ":2") != null); // lag is 2
 }
 
 test "XGROUP CREATE MKSTREAM ENTRIESREAD - both options together" {
     const allocator = std.testing.allocator;
-    var storage = try storage_mod.Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try storage_mod.Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var ps = try pubsub_mod.PubSub.init(allocator);
     defer ps.deinit();
@@ -2043,7 +2045,7 @@ test "XGROUP CREATE MKSTREAM ENTRIESREAD - both options together" {
 
 test "XGROUP CREATE ENTRIESREAD - invalid value returns error" {
     const allocator = std.testing.allocator;
-    var storage = try storage_mod.Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try storage_mod.Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var ps = try pubsub_mod.PubSub.init(allocator);
     defer ps.deinit();
@@ -2066,7 +2068,7 @@ test "XGROUP CREATE ENTRIESREAD - invalid value returns error" {
 
 test "XREAD BLOCK with $ ID on empty stream returns null after timeout" {
     const allocator = std.testing.allocator;
-    var storage = try storage_mod.Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try storage_mod.Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // XREAD BLOCK 100 STREAMS nonexistent $
@@ -2088,7 +2090,7 @@ test "XREAD BLOCK with $ ID on empty stream returns null after timeout" {
 
 test "XREAD BLOCK with $ ID on non-empty stream returns new entries" {
     const allocator = std.testing.allocator;
-    var storage = try storage_mod.Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try storage_mod.Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create stream with one entry
@@ -2113,7 +2115,7 @@ test "XREAD BLOCK with $ ID on non-empty stream returns new entries" {
 
 test "XREAD with specific ID (not $) works correctly" {
     const allocator = std.testing.allocator;
-    var storage = try storage_mod.Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try storage_mod.Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create stream with entries
@@ -2132,5 +2134,5 @@ test "XREAD with specific ID (not $) works correctly" {
 
     // Should return array with stream data
     try std.testing.expect(std.mem.startsWith(u8, result, "*"));
-    try std.testing.expect(std.mem.indexOf(u8, result, "2000-0") != null);
+    try std.testing.expect(std.mem.find(u8, result, "2000-0") != null);
 }

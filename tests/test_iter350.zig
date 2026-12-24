@@ -59,10 +59,10 @@ fn execCmd(
 
 test "iter350 - ACL WHOAMI returns 'default' for unauthenticated client" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9999", 10, "127.0.0.1:6379");
 
@@ -78,10 +78,10 @@ test "iter350 - ACL WHOAMI returns 'default' for unauthenticated client" {
 
 test "iter350 - ACL WHOAMI returns real username after AUTH" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9999", 10, "127.0.0.1:6379");
 
@@ -106,7 +106,7 @@ test "iter350 - ACL WHOAMI returns real username after AUTH" {
 
 test "iter350 - ACL LIST returns rules from real ACL store" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Add a second user
@@ -114,7 +114,7 @@ test "iter350 - ACL LIST returns rules from real ACL store" {
         try acl_store.setUser("bob", true, "bobpass");
     }
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9999", 10, "127.0.0.1:6379");
 
@@ -133,7 +133,7 @@ test "iter350 - ACL LIST returns rules from real ACL store" {
 
 test "iter350 - ACL USERS returns all usernames from ACL store" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Add users
@@ -141,7 +141,7 @@ test "iter350 - ACL USERS returns all usernames from ACL store" {
         try acl_store.setUser("carol", true, "carolpass");
     }
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9999", 10, "127.0.0.1:6379");
 
@@ -160,10 +160,10 @@ test "iter350 - ACL USERS returns all usernames from ACL store" {
 
 test "iter350 - ACL GETUSER default returns 12-field response" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9999", 10, "127.0.0.1:6379");
 
@@ -186,10 +186,10 @@ test "iter350 - ACL GETUSER default returns 12-field response" {
 
 test "iter350 - ACL GETUSER nonexistent returns nil" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9999", 10, "127.0.0.1:6379");
 
@@ -205,7 +205,7 @@ test "iter350 - ACL GETUSER nonexistent returns nil" {
 
 test "iter350 - ACL GETUSER user-with-password has non-empty passwords array" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create user with password
@@ -213,7 +213,7 @@ test "iter350 - ACL GETUSER user-with-password has non-empty passwords array" {
         try acl_store.setUser("dave", true, "davepass");
     }
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9999", 10, "127.0.0.1:6379");
 
@@ -234,10 +234,10 @@ test "iter350 - ACL GETUSER user-with-password has non-empty passwords array" {
 
 test "iter350 - ACL GETUSER default user has nopass flag" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9999", 10, "127.0.0.1:6379");
 
@@ -255,10 +255,10 @@ test "iter350 - ACL GETUSER default user has nopass flag" {
 
 test "iter350 - ACL SETUSER then GETUSER shows created user" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9999", 10, "127.0.0.1:6379");
 
@@ -281,10 +281,10 @@ test "iter350 - ACL SETUSER then GETUSER shows created user" {
 
 test "iter350 - ACL USERS includes newly created user" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9999", 10, "127.0.0.1:6379");
 
@@ -306,10 +306,10 @@ test "iter350 - ACL USERS includes newly created user" {
 
 test "iter350 - ACL LIST includes newly created user rule" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9999", 10, "127.0.0.1:6379");
 

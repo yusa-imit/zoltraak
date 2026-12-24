@@ -32,7 +32,7 @@ Zoltraak is a modern alternative to Redis, built from the ground up using the Zi
 
 ## Requirements
 
-- Zig 0.15.0 or later
+- Zig 0.17.1
 
 ## Building
 
@@ -47,7 +47,7 @@ zig build test
 zig build test-integration
 
 # Build in release mode
-zig build -Doptimize=ReleaseFast
+zig build -Doptimize=fast
 ```
 
 ## Usage

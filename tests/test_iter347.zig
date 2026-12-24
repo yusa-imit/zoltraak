@@ -19,7 +19,7 @@ test "iter347 - ACL GENPASS default returns 128 hex chars (512 bits)" {
     const args = [_]RespValue{
         .{ .bulk_string = "GENPASS" },
     };
-    const result = try acl.cmdACLGenpass(allocator, &args);
+    const result = try acl.cmdACLGenpass(std.testing.io, allocator, &args);
     defer allocator.free(result);
 
     // Format: $128\r\n<128 hex chars>\r\n
@@ -46,7 +46,7 @@ test "iter347 - ACL GENPASS with bits=64 returns 16 hex chars" {
         .{ .bulk_string = "GENPASS" },
         .{ .bulk_string = "64" },
     };
-    const result = try acl.cmdACLGenpass(allocator, &args);
+    const result = try acl.cmdACLGenpass(std.testing.io, allocator, &args);
     defer allocator.free(result);
 
     // Format: $16\r\n<16 hex chars>\r\n
@@ -67,7 +67,7 @@ test "iter347 - ACL GENPASS with bits=256 returns 64 hex chars" {
         .{ .bulk_string = "GENPASS" },
         .{ .bulk_string = "256" },
     };
-    const result = try acl.cmdACLGenpass(allocator, &args);
+    const result = try acl.cmdACLGenpass(std.testing.io, allocator, &args);
     defer allocator.free(result);
 
     try testing.expect(std.mem.startsWith(u8, result, "$64\r\n"));
@@ -85,7 +85,7 @@ test "iter347 - ACL GENPASS bits rounds up to multiple of 4" {
         .{ .bulk_string = "GENPASS" },
         .{ .bulk_string = "5" },
     };
-    const result = try acl.cmdACLGenpass(allocator, &args);
+    const result = try acl.cmdACLGenpass(std.testing.io, allocator, &args);
     defer allocator.free(result);
 
     // 5 bits → rounds to 8 bits → 2 hex chars
@@ -103,7 +103,7 @@ test "iter347 - ACL GENPASS rejects 0 bits" {
         .{ .bulk_string = "GENPASS" },
         .{ .bulk_string = "0" },
     };
-    const result = try acl.cmdACLGenpass(allocator, &args);
+    const result = try acl.cmdACLGenpass(std.testing.io, allocator, &args);
     defer allocator.free(result);
 
     try testing.expect(std.mem.startsWith(u8, result, "-ERR"));
@@ -116,7 +116,7 @@ test "iter347 - ACL GENPASS rejects bits > 4096" {
         .{ .bulk_string = "GENPASS" },
         .{ .bulk_string = "4097" },
     };
-    const result = try acl.cmdACLGenpass(allocator, &args);
+    const result = try acl.cmdACLGenpass(std.testing.io, allocator, &args);
     defer allocator.free(result);
 
     try testing.expect(std.mem.startsWith(u8, result, "-ERR"));
@@ -128,9 +128,9 @@ test "iter347 - ACL GENPASS returns different values each call" {
     const args = [_]RespValue{
         .{ .bulk_string = "GENPASS" },
     };
-    const result1 = try acl.cmdACLGenpass(allocator, &args);
+    const result1 = try acl.cmdACLGenpass(std.testing.io, allocator, &args);
     defer allocator.free(result1);
-    const result2 = try acl.cmdACLGenpass(allocator, &args);
+    const result2 = try acl.cmdACLGenpass(std.testing.io, allocator, &args);
     defer allocator.free(result2);
 
     // Extremely unlikely to be the same (2^(-512) probability)
@@ -139,7 +139,7 @@ test "iter347 - ACL GENPASS returns different values each call" {
 
 test "iter347 - ACL DRYRUN default user can run GET" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Dispatch: array[1..] → args[0]="DRYRUN", args[1]="default", args[2]="GET"
@@ -157,7 +157,7 @@ test "iter347 - ACL DRYRUN default user can run GET" {
 
 test "iter347 - ACL DRYRUN non-existent user returns error" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -175,7 +175,7 @@ test "iter347 - ACL DRYRUN non-existent user returns error" {
 
 test "iter347 - ACL DRYRUN wrong number of args returns error" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Only subcommand + username, no command

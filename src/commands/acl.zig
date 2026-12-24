@@ -7,6 +7,7 @@ const CommandRegistry = @import("command_registry.zig");
 const ACLStorage = @import("../storage/acl.zig");
 const Storage = @import("../storage/memory.zig").Storage;
 const client_mod = @import("./client.zig");
+const clock = @import("../utils/clock.zig");
 const ClientRegistry = client_mod.ClientRegistry;
 const RespProtocol = client_mod.RespProtocol;
 const CommandCategory = CommandRegistry.CommandCategory;
@@ -41,9 +42,9 @@ pub fn cmdACLList(
         var buffer = std.ArrayList(u8).empty;
         errdefer buffer.deinit(allocator);
 
-        try std.fmt.format(buffer.writer(allocator), "*{d}\r\n", .{rules.len});
+        try buffer.print(allocator, "*{d}\r\n", .{rules.len});
         for (rules) |rule| {
-            try std.fmt.format(buffer.writer(allocator), "${d}\r\n{s}\r\n", .{ rule.len, rule });
+            try buffer.print(allocator, "${d}\r\n{s}\r\n", .{ rule.len, rule });
         }
         return buffer.toOwnedSlice(allocator);
     }
@@ -70,9 +71,9 @@ pub fn cmdACLUsers(
         var buffer = std.ArrayList(u8).empty;
         errdefer buffer.deinit(allocator);
 
-        try std.fmt.format(buffer.writer(allocator), "*{d}\r\n", .{usernames.len});
+        try buffer.print(allocator, "*{d}\r\n", .{usernames.len});
         for (usernames) |name| {
-            try std.fmt.format(buffer.writer(allocator), "${d}\r\n{s}\r\n", .{ name.len, name });
+            try buffer.print(allocator, "${d}\r\n{s}\r\n", .{ name.len, name });
         }
         return buffer.toOwnedSlice(allocator);
     }
@@ -160,7 +161,7 @@ fn buildGetUserResponseResp2(allocator: Allocator, user: *const ACLStorage.User)
     // flags array: on/off + nopass (if applicable)
     const has_nopass = user.password == null;
     const flags_count: usize = if (has_nopass) 2 else 1;
-    try std.fmt.format(buf.writer(allocator), "*{d}\r\n", .{flags_count});
+    try buf.print(allocator, "*{d}\r\n", .{flags_count});
     if (user.enabled) {
         try buf.appendSlice(allocator, "$2\r\non\r\n");
     } else {
@@ -178,7 +179,7 @@ fn buildGetUserResponseResp2(allocator: Allocator, user: *const ACLStorage.User)
         // so return them prefixed with "#" for minimal compatibility.
         const hash_repr = try std.fmt.allocPrint(allocator, "#{s}", .{pwd});
         defer allocator.free(hash_repr);
-        try std.fmt.format(buf.writer(allocator), "*1\r\n${d}\r\n{s}\r\n", .{ hash_repr.len, hash_repr });
+        try buf.print(allocator, "*1\r\n${d}\r\n{s}\r\n", .{ hash_repr.len, hash_repr });
     } else {
         try buf.appendSlice(allocator, "*0\r\n");
     }
@@ -198,11 +199,11 @@ fn buildGetUserResponseResp2(allocator: Allocator, user: *const ACLStorage.User)
     } else if (user.allowed_key_patterns.items.len == 0) {
         try buf.appendSlice(allocator, "*0\r\n");
     } else {
-        try std.fmt.format(buf.writer(allocator), "*{d}\r\n", .{user.allowed_key_patterns.items.len});
+        try buf.print(allocator, "*{d}\r\n", .{user.allowed_key_patterns.items.len});
         for (user.allowed_key_patterns.items) |pat| {
             const full_pat = try std.fmt.allocPrint(allocator, "~{s}", .{pat});
             defer allocator.free(full_pat);
-            try std.fmt.format(buf.writer(allocator), "${d}\r\n{s}\r\n", .{ full_pat.len, full_pat });
+            try buf.print(allocator, "${d}\r\n{s}\r\n", .{ full_pat.len, full_pat });
         }
     }
 
@@ -493,12 +494,7 @@ pub fn parsePermissionRules(
 
 /// Convert string to CommandCategory
 fn stringToCategory(name: []const u8) ?CommandCategory {
-    inline for (@typeInfo(CommandCategory).@"enum".fields) |field| {
-        if (std.mem.eql(u8, name, field.name)) {
-            return @enumFromInt(field.value);
-        }
-    }
-    return null;
+    return std.meta.stringToEnum(CommandCategory, name);
 }
 
 /// Errors that can occur while parsing and applying a user's ACL rule tokens.
@@ -755,12 +751,12 @@ pub fn cmdACLCat(
         errdefer buffer.deinit(allocator);
 
         try buffer.append(allocator, '*');
-        try std.fmt.format(buffer.writer(allocator), "{d}", .{categories.len});
+        try buffer.print(allocator, "{d}", .{categories.len});
         try buffer.appendSlice(allocator, "\r\n");
 
         for (categories) |cat| {
             try buffer.append(allocator, '$');
-            try std.fmt.format(buffer.writer(allocator), "{d}", .{cat.len});
+            try buffer.print(allocator, "{d}", .{cat.len});
             try buffer.appendSlice(allocator, "\r\n");
             try buffer.appendSlice(allocator, cat);
             try buffer.appendSlice(allocator, "\r\n");
@@ -828,12 +824,12 @@ fn writeLowerCaseArray(allocator: Allocator, cmds: []const []const u8) ![]const 
     var buf = std.ArrayList(u8).empty;
     errdefer buf.deinit(allocator);
 
-    try std.fmt.format(buf.writer(allocator), "*{d}\r\n", .{cmds.len});
+    try buf.print(allocator, "*{d}\r\n", .{cmds.len});
     for (cmds) |name| {
         // Convert uppercase command name to lowercase (commands fit in 64 bytes)
         var lower_buf: [64]u8 = undefined;
         const lower = std.ascii.lowerString(lower_buf[0..@min(name.len, 64)], name[0..@min(name.len, 64)]);
-        try std.fmt.format(buf.writer(allocator), "${d}\r\n{s}\r\n", .{ lower.len, lower });
+        try buf.print(allocator, "${d}\r\n{s}\r\n", .{ lower.len, lower });
     }
 
     return buf.toOwnedSlice(allocator);
@@ -899,12 +895,12 @@ pub fn cmdACLHelp(
     errdefer buffer.deinit(allocator);
 
     try buffer.append(allocator, '*');
-    try std.fmt.format(buffer.writer(allocator), "{d}", .{help_lines.len});
+    try buffer.print(allocator, "{d}", .{help_lines.len});
     try buffer.appendSlice(allocator, "\r\n");
 
     for (help_lines) |line| {
         try buffer.append(allocator, '$');
-        try std.fmt.format(buffer.writer(allocator), "{d}", .{line.len});
+        try buffer.print(allocator, "{d}", .{line.len});
         try buffer.appendSlice(allocator, "\r\n");
         try buffer.appendSlice(allocator, line);
         try buffer.appendSlice(allocator, "\r\n");
@@ -1036,7 +1032,7 @@ pub fn cmdACLLog(
     defer allocator.free(header);
     try buf.appendSlice(allocator, header);
 
-    const now = std.time.timestamp();
+    const now = clock.unix_s(storage.io);
     // Return newest-first
     var i = entries.len;
     while (i > 0) {
@@ -1088,7 +1084,7 @@ pub fn cmdACLSave(
         try buf.appendSlice(allocator, "\n");
     }
 
-    std.fs.cwd().writeFile(.{ .sub_path = aclfile_path, .data = buf.items }) catch {
+    std.Io.Dir.cwd().writeFile(storage.io, .{ .sub_path = aclfile_path, .data = buf.items }) catch {
         return w.writeError("ERR Failed to write ACL file");
     };
 
@@ -1113,7 +1109,12 @@ pub fn cmdACLLoad(
         return w.writeError(NO_ACL_FILE_ERROR);
     }
 
-    const contents = std.fs.cwd().readFileAlloc(allocator, aclfile_path, 16 * 1024 * 1024) catch |err| {
+    const contents = std.Io.Dir.cwd().readFileAlloc(
+        storage.io,
+        aclfile_path,
+        allocator,
+        .limited(16 * 1024 * 1024),
+    ) catch |err| {
         return w.writeError(switch (err) {
             error.FileNotFound => "ERR I/O error while reading the ACL file: No such file or directory",
             else => "ERR I/O error while reading the ACL file",
@@ -1189,6 +1190,7 @@ pub fn cmdACLLoad(
 /// Default: 512 bits (128 hex characters).
 /// With bits: 1-4096 bits, rounded up to nearest multiple of 4.
 pub fn cmdACLGenpass(
+    io: std.Io,
     allocator: Allocator,
     args: []const RespValue,
 ) ![]const u8 {
@@ -1224,7 +1226,7 @@ pub fn cmdACLGenpass(
     const num_bytes = (num_hex_chars + 1) / 2;
     const random_bytes = try allocator.alloc(u8, num_bytes);
     defer allocator.free(random_bytes);
-    std.crypto.random.bytes(random_bytes);
+    try io.randomSecure(random_bytes);
 
     // Convert to hex string
     var hex_buf = try allocator.alloc(u8, num_hex_chars);
@@ -1311,10 +1313,10 @@ pub fn cmdACLDryrun(
 // Unit tests
 test "ACL WHOAMI returns authenticated username" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const client_id = try client_registry.registerClient("127.0.0.1:54321", 10);
 
@@ -1326,15 +1328,15 @@ test "ACL WHOAMI returns authenticated username" {
     // Unauthenticated → returns "default"
     const result = try cmdACLWhoami(allocator, &args, &client_registry, client_id);
     defer allocator.free(result);
-    try std.testing.expect(std.mem.indexOf(u8, result, "default") != null);
+    try std.testing.expect(std.mem.find(u8, result, "default") != null);
 }
 
 test "ACL WHOAMI returns real username after auth" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const client_id = try client_registry.registerClient("127.0.0.1:54322", 10);
 
@@ -1347,12 +1349,12 @@ test "ACL WHOAMI returns real username after auth" {
 
     const result = try cmdACLWhoami(allocator, &args, &client_registry, client_id);
     defer allocator.free(result);
-    try std.testing.expect(std.mem.indexOf(u8, result, "alice") != null);
+    try std.testing.expect(std.mem.find(u8, result, "alice") != null);
 }
 
 test "ACL LIST returns users from ACL store" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1364,14 +1366,14 @@ test "ACL LIST returns users from ACL store" {
     defer allocator.free(result);
 
     // Should contain the default user rule
-    try std.testing.expect(std.mem.indexOf(u8, result, "default") != null);
+    try std.testing.expect(std.mem.find(u8, result, "default") != null);
     // Should be a valid array
     try std.testing.expect(result[0] == '*');
 }
 
 test "ACL USERS returns usernames from ACL store" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1382,14 +1384,14 @@ test "ACL USERS returns usernames from ACL store" {
     const result = try cmdACLUsers(allocator, &args, &storage);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "default") != null);
+    try std.testing.expect(std.mem.find(u8, result, "default") != null);
     // Should include the default user
     try std.testing.expect(result[0] == '*');
 }
 
 test "ACL GETUSER default user returns proper format" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1404,15 +1406,15 @@ test "ACL GETUSER default user returns proper format" {
     // Should be a valid RESP array starting with *
     try std.testing.expect(result[0] == '*');
     // Should contain required field names
-    try std.testing.expect(std.mem.indexOf(u8, result, "flags") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "passwords") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "commands") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "keys") != null);
+    try std.testing.expect(std.mem.find(u8, result, "flags") != null);
+    try std.testing.expect(std.mem.find(u8, result, "passwords") != null);
+    try std.testing.expect(std.mem.find(u8, result, "commands") != null);
+    try std.testing.expect(std.mem.find(u8, result, "keys") != null);
 }
 
 test "ACL GETUSER default user RESP3 returns map format" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1426,17 +1428,17 @@ test "ACL GETUSER default user RESP3 returns map format" {
 
     // RESP3 map starts with %6 (6 key-value pairs)
     try std.testing.expect(std.mem.startsWith(u8, result, "%6\r\n"));
-    try std.testing.expect(std.mem.indexOf(u8, result, "flags") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "passwords") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "commands") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "keys") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "channels") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "selectors") != null);
+    try std.testing.expect(std.mem.find(u8, result, "flags") != null);
+    try std.testing.expect(std.mem.find(u8, result, "passwords") != null);
+    try std.testing.expect(std.mem.find(u8, result, "commands") != null);
+    try std.testing.expect(std.mem.find(u8, result, "keys") != null);
+    try std.testing.expect(std.mem.find(u8, result, "channels") != null);
+    try std.testing.expect(std.mem.find(u8, result, "selectors") != null);
 }
 
 test "ACL GETUSER RESP3 real ACL store user returns map with nested arrays" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const setuser_args = [_]RespValue{
@@ -1461,19 +1463,19 @@ test "ACL GETUSER RESP3 real ACL store user returns map with nested arrays" {
 
     try std.testing.expect(std.mem.startsWith(u8, result, "%6\r\n"));
     // "on" flag present, nopass absent (password was set)
-    try std.testing.expect(std.mem.indexOf(u8, result, "on") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "nopass") == null);
+    try std.testing.expect(std.mem.find(u8, result, "on") != null);
+    try std.testing.expect(std.mem.find(u8, result, "nopass") == null);
     // Password stored with "#" hash-prefix representation
-    try std.testing.expect(std.mem.indexOf(u8, result, "#secret") != null);
+    try std.testing.expect(std.mem.find(u8, result, "#secret") != null);
     // Key pattern preserved with "~" prefix inside nested array
-    try std.testing.expect(std.mem.indexOf(u8, result, "~foo:*") != null);
+    try std.testing.expect(std.mem.find(u8, result, "~foo:*") != null);
     // Commands string
-    try std.testing.expect(std.mem.indexOf(u8, result, "+@all") != null);
+    try std.testing.expect(std.mem.find(u8, result, "+@all") != null);
 }
 
 test "ACL GETUSER unknown user RESP3 returns nil" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1490,7 +1492,7 @@ test "ACL GETUSER unknown user RESP3 returns nil" {
 
 test "ACL GETUSER unknown user returns nil" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1518,7 +1520,7 @@ test "ACL SETUSER creates user" {
     const result = try cmdACLSetuser(allocator, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "+OK\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "+OK\r\n") != null);
 }
 
 test "ACL DELUSER cannot delete default" {
@@ -1533,12 +1535,12 @@ test "ACL DELUSER cannot delete default" {
     const result = try cmdACLDeluser(allocator, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "-ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result, "-ERR") != null);
 }
 
 test "ACL LOG returns empty array by default" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1555,7 +1557,7 @@ test "ACL LOG returns empty array by default" {
 
 test "ACL LOG RESET returns OK" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1572,7 +1574,7 @@ test "ACL LOG RESET returns OK" {
 
 test "ACL LOG with count returns empty array" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1590,7 +1592,7 @@ test "ACL LOG with count returns empty array" {
 
 test "ACL LOG records violations and returns them" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Add a violation directly to the ACL store
@@ -1608,17 +1610,17 @@ test "ACL LOG records violations and returns them" {
     // Should have 1 entry: *1\r\n
     try std.testing.expect(std.mem.startsWith(u8, result, "*1\r\n"));
     // Entry should contain the violation fields
-    try std.testing.expect(std.mem.indexOf(u8, result, "reason") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "command") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "SET") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "alice") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "username") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "entry-id") != null);
+    try std.testing.expect(std.mem.find(u8, result, "reason") != null);
+    try std.testing.expect(std.mem.find(u8, result, "command") != null);
+    try std.testing.expect(std.mem.find(u8, result, "SET") != null);
+    try std.testing.expect(std.mem.find(u8, result, "alice") != null);
+    try std.testing.expect(std.mem.find(u8, result, "username") != null);
+    try std.testing.expect(std.mem.find(u8, result, "entry-id") != null);
 }
 
 test "ACL LOG RESET clears violations" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const acl_store = storage.acl orelse return error.SkipZigTest;
@@ -1652,7 +1654,7 @@ test "ACL LOG RESET clears violations" {
 
 test "ACL LOG count limits returned entries" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const acl_store = storage.acl orelse return error.SkipZigTest;
@@ -1673,7 +1675,7 @@ test "ACL LOG count limits returned entries" {
 
 test "ACL SAVE errors when aclfile is not configured" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1685,12 +1687,12 @@ test "ACL SAVE errors when aclfile is not configured" {
     defer allocator.free(result);
 
     try std.testing.expect(std.mem.startsWith(u8, result, "-ERR"));
-    try std.testing.expect(std.mem.indexOf(u8, result, "ACL file") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ACL file") != null);
 }
 
 test "ACL LOAD errors when aclfile is not configured" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1702,17 +1704,17 @@ test "ACL LOAD errors when aclfile is not configured" {
     defer allocator.free(result);
 
     try std.testing.expect(std.mem.startsWith(u8, result, "-ERR"));
-    try std.testing.expect(std.mem.indexOf(u8, result, "ACL file") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ACL file") != null);
 }
 
 test "ACL SAVE writes users to aclfile, ACL LOAD round-trips them back" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tmp_dir = std.testing.tmpDir(.{});
     defer tmp_dir.cleanup();
-    const path = try tmp_dir.dir.realpathAlloc(allocator, ".");
+    const path = try tmp_dir.dir.realPathFileAlloc(std.testing.io, ".", allocator);
     defer allocator.free(path);
     const aclfile_path = try std.fs.path.join(allocator, &.{ path, "users.acl" });
     defer allocator.free(aclfile_path);
@@ -1741,8 +1743,8 @@ test "ACL SAVE writes users to aclfile, ACL LOAD round-trips them back" {
     // The file on disk should contain both the default user and alice.
     const contents = try tmp_dir.dir.readFileAlloc(allocator, "users.acl", 1024 * 1024);
     defer allocator.free(contents);
-    try std.testing.expect(std.mem.indexOf(u8, contents, "user default on nopass allkeys +@all") != null);
-    try std.testing.expect(std.mem.indexOf(u8, contents, "user alice on >secret123 ~cache:* -@all +GET") != null);
+    try std.testing.expect(std.mem.find(u8, contents, "user default on nopass allkeys +@all") != null);
+    try std.testing.expect(std.mem.find(u8, contents, "user alice on >secret123 ~cache:* -@all +GET") != null);
 
     // Mutate alice further so LOAD has something real to revert.
     const setuser_args2 = [_]RespValue{
@@ -1782,18 +1784,21 @@ test "ACL SAVE writes users to aclfile, ACL LOAD round-trips them back" {
 
 test "ACL LOAD rejects a malformed ACL file without mutating existing state" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tmp_dir = std.testing.tmpDir(.{});
     defer tmp_dir.cleanup();
-    const path = try tmp_dir.dir.realpathAlloc(allocator, ".");
+    const path = try tmp_dir.dir.realPathFileAlloc(std.testing.io, ".", allocator);
     defer allocator.free(path);
     const aclfile_path = try std.fs.path.join(allocator, &.{ path, "bad.acl" });
     defer allocator.free(aclfile_path);
 
     try storage.config.set("aclfile", aclfile_path);
-    try tmp_dir.dir.writeFile(.{ .sub_path = "bad.acl", .data = "user broken +@not-a-real-category\n" });
+    try tmp_dir.dir.writeFile(std.testing.io, .{
+        .sub_path = "bad.acl",
+        .data = "user broken +@not-a-real-category\n",
+    });
 
     // Seed an in-memory user that should survive the rejected load.
     const setuser_args = [_]RespValue{
@@ -1825,8 +1830,8 @@ test "ACL CAT lists categories" {
     const result = try cmdACLCat(allocator, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "keyspace") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "string") != null);
+    try std.testing.expect(std.mem.find(u8, result, "keyspace") != null);
+    try std.testing.expect(std.mem.find(u8, result, "string") != null);
 }
 
 test "parsePermissionRules handles +@fast" {
@@ -2112,7 +2117,7 @@ test "ACL SETUSER parses key pattern rules" {
     const result = try cmdACLSetuser(allocator, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "+OK\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "+OK\r\n") != null);
 }
 
 test "parsePermissionRules implements left-to-right precedence" {
@@ -2150,7 +2155,7 @@ test "Key permission enforcement: pattern allows matching keys" {
     const allocator = std.testing.allocator;
     const ACLStore = @import("../storage/acl.zig").ACLStore;
 
-    var acl_store = ACLStore.init(allocator);
+    var acl_store = ACLStore.init(allocator, std.testing.io);
     defer acl_store.deinit();
 
     // Create user with ~user:* pattern (full access to user:* keys)

@@ -67,9 +67,9 @@ fn execCmd(
 
 test "iter374 - CLIENT NO-EVICT with no arg returns arity error" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9101", 10, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -84,9 +84,9 @@ test "iter374 - CLIENT NO-EVICT with no arg returns arity error" {
 
 test "iter374 - CLIENT NO-EVICT ON returns OK" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9102", 10, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -100,9 +100,9 @@ test "iter374 - CLIENT NO-EVICT ON returns OK" {
 
 test "iter374 - CLIENT NO-EVICT with extra arg returns arity error" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9103", 10, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -119,9 +119,9 @@ test "iter374 - CLIENT NO-EVICT with extra arg returns arity error" {
 
 test "iter374 - CLIENT NO-TOUCH with no arg returns arity error" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9104", 10, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -136,9 +136,9 @@ test "iter374 - CLIENT NO-TOUCH with no arg returns arity error" {
 
 test "iter374 - CLIENT NO-TOUCH OFF returns OK" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9105", 10, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -154,7 +154,7 @@ test "iter374 - CLIENT NO-TOUCH OFF returns OK" {
 
 test "iter374 - LPOS RANK -1 COUNT 0 returns positions in descending order" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Build list: [a, b, c, a, b, c, a] → indices 0-6
@@ -173,7 +173,7 @@ test "iter374 - LPOS RANK -1 COUNT 0 returns positions in descending order" {
 
 test "iter374 - LPOS RANK -2 COUNT 0 skips first match from tail" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // list: [c, b, a, c, b, a, c] → indices 0-6
@@ -190,7 +190,7 @@ test "iter374 - LPOS RANK -2 COUNT 0 skips first match from tail" {
 
 test "iter374 - LPOS RANK 1 COUNT 0 still returns ascending order" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     _ = try storage.rpush("mylist3", &[_][]const u8{ "x", "y", "x", "y", "x" }, null);
@@ -209,7 +209,7 @@ test "iter374 - LPOS RANK 1 COUNT 0 still returns ascending order" {
 
 test "iter374 - SINTERCARD with unknown option returns syntax error" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     _ = try storage.sadd("myset", &[_][]const u8{"a"}, null);
 
@@ -228,7 +228,7 @@ test "iter374 - SINTERCARD with unknown option returns syntax error" {
 
 test "iter374 - SINTERCARD with LIMIT then garbage returns syntax error" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     _ = try storage.sadd("myset2", &[_][]const u8{"a"}, null);
 
@@ -249,7 +249,7 @@ test "iter374 - SINTERCARD with LIMIT then garbage returns syntax error" {
 
 test "iter374 - SINTERCARD valid LIMIT still works" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     _ = try storage.sadd("setA", &[_][]const u8{ "a", "b", "c" }, null);
     _ = try storage.sadd("setB", &[_][]const u8{ "a", "b", "d" }, null);

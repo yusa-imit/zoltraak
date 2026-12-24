@@ -75,8 +75,8 @@ fn setup(allocator: std.mem.Allocator) !struct {
     ps: PubSub,
     client_id: u64,
 } {
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
-    var registry = ClientRegistry.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     const client_id = try registry.registerClient("127.0.0.1:9201", 10, "127.0.0.1:6379");
     const ps = PubSub.init(allocator);
     return .{ .storage = storage, .registry = registry, .ps = ps, .client_id = client_id };
@@ -278,7 +278,7 @@ test "MONITOR: client_registry.getSelectedDb is accessible" {
     // This is a unit test to verify the getSelectedDb returns correct value
     // Real MONITOR output testing would require a live server connection
     const allocator = testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_id = try registry.registerClient("127.0.0.1:9202", 10, "127.0.0.1:6379");
@@ -291,7 +291,7 @@ test "MONITOR: client_registry.getSelectedDb is accessible" {
 
 test "MONITOR: client_registry.getClientAddr returns registered address" {
     const allocator = testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const addr = "127.0.0.1:54321";

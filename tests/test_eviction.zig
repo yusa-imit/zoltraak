@@ -4,7 +4,7 @@ const RespValue = @import("../src/protocol/parser.zig").RespValue;
 const Writer = @import("../src/protocol/writer.zig").Writer;
 
 test "eviction - noeviction policy blocks writes when memory full" {
-    var storage = try Storage.init(std.testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Set maxmemory to 1KB (very small for testing)
@@ -36,7 +36,7 @@ test "eviction - noeviction policy blocks writes when memory full" {
 }
 
 test "eviction - allkeys-lru evicts oldest accessed keys" {
-    var storage = try Storage.init(std.testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Set maxmemory to 1KB and policy to allkeys-lru
@@ -85,7 +85,7 @@ test "eviction - allkeys-lru evicts oldest accessed keys" {
 }
 
 test "eviction - LRU clock updates on access" {
-    var storage = try Storage.init(std.testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("mykey", "myvalue", null);
@@ -109,7 +109,7 @@ test "eviction - LRU clock updates on access" {
 }
 
 test "eviction - policy parsing is case-insensitive" {
-    var storage = try Storage.init(std.testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Test case-insensitive policy names
@@ -127,7 +127,7 @@ test "eviction - policy parsing is case-insensitive" {
 }
 
 test "eviction - maxmemory 0 disables limit" {
-    var storage = try Storage.init(std.testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Set maxmemory to 0 (unlimited)
@@ -141,7 +141,7 @@ test "eviction - maxmemory 0 disables limit" {
 }
 
 test "eviction - read-only commands bypass memory check" {
-    var storage = try Storage.init(std.testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Set maxmemory very low
@@ -160,7 +160,7 @@ test "eviction - read-only commands bypass memory check" {
 }
 
 test "eviction - DEL and EXPIRE bypass memory check" {
-    var storage = try Storage.init(std.testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Set maxmemory very low
@@ -177,7 +177,7 @@ test "eviction - DEL and EXPIRE bypass memory check" {
 }
 
 test "eviction - write commands trigger OOM with noeviction" {
-    var storage = try Storage.init(std.testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Set maxmemory very low
@@ -195,7 +195,7 @@ test "eviction - write commands trigger OOM with noeviction" {
 }
 
 test "eviction - LRU clock wraps correctly at 24-bit boundary" {
-    var storage = try Storage.init(std.testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Set clock near MAX
@@ -219,7 +219,7 @@ test "eviction - LRU clock wraps correctly at 24-bit boundary" {
 }
 
 test "eviction - volatile-lru evicts oldest key with TTL" {
-    var storage = try Storage.init(std.testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Set policy to volatile-lru
@@ -246,7 +246,7 @@ test "eviction - volatile-lru evicts oldest key with TTL" {
 }
 
 test "eviction - allkeys-lfu evicts least frequently used key" {
-    var storage = try Storage.init(std.testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.config.set("maxmemory", .{ .int = 512 });
@@ -277,7 +277,7 @@ test "eviction - allkeys-lfu evicts least frequently used key" {
 }
 
 test "eviction - volatile-lfu evicts LFU key among keys with TTL" {
-    var storage = try Storage.init(std.testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.config.set("maxmemory", .{ .int = 512 });
@@ -304,7 +304,7 @@ test "eviction - volatile-lfu evicts LFU key among keys with TTL" {
 }
 
 test "eviction - allkeys-random evicts random key" {
-    var storage = try Storage.init(std.testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.config.set("maxmemory", .{ .int = 512 });
@@ -323,7 +323,7 @@ test "eviction - allkeys-random evicts random key" {
 }
 
 test "eviction - volatile-random evicts random key with TTL" {
-    var storage = try Storage.init(std.testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.config.set("maxmemory", .{ .int = 512 });
@@ -348,14 +348,14 @@ test "eviction - volatile-random evicts random key with TTL" {
 }
 
 test "eviction - volatile-ttl evicts key with soonest expiration" {
-    var storage = try Storage.init(std.testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.config.set("maxmemory", .{ .int = 512 });
     try storage.config.set("maxmemory-policy", .{ .string = "volatile-ttl" });
 
     // Add keys with different TTLs
-    const now_ms = std.time.milliTimestamp();
+    const now_ms = std.Io.Clock.real.now(std.testing.io).toMilliseconds();
     try storage.set("expires_soon", "value", 1000); // 1 second
     try storage.set("expires_later", "value", 3600000); // 1 hour
     try storage.set("no_ttl", "value", null);
@@ -372,7 +372,7 @@ test "eviction - volatile-ttl evicts key with soonest expiration" {
 }
 
 test "eviction - LFU counter increments probabilistically" {
-    var storage = try Storage.init(std.testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Low counter increments frequently
@@ -396,7 +396,7 @@ test "eviction - LFU counter increments probabilistically" {
 }
 
 test "eviction - LFU counter caps at 255" {
-    var storage = try Storage.init(std.testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Manually set to 255
@@ -409,7 +409,7 @@ test "eviction - LFU counter caps at 255" {
 }
 
 test "eviction - all policies handle empty key set" {
-    var storage = try Storage.init(std.testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const policies = [_][]const u8{
@@ -433,7 +433,7 @@ test "eviction - all policies handle empty key set" {
 }
 
 test "eviction - volatile policies return OOM when no volatile keys exist" {
-    var storage = try Storage.init(std.testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const volatile_policies = [_][]const u8{
@@ -463,7 +463,7 @@ test "eviction - volatile policies return OOM when no volatile keys exist" {
 // ────────────────────────────────────────────────────────────────────────────────
 
 test "eviction - maxmemory-samples default is 5" {
-    var storage = try Storage.init(std.testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const samples_val = try storage.config.get("maxmemory-samples");
@@ -474,7 +474,7 @@ test "eviction - maxmemory-samples default is 5" {
 }
 
 test "eviction - maxmemory-samples can be set (1-10 range)" {
-    var storage = try Storage.init(std.testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Test valid range
@@ -490,7 +490,7 @@ test "eviction - maxmemory-samples can be set (1-10 range)" {
 }
 
 test "eviction - maxmemory-samples rejects out-of-range values" {
-    var storage = try Storage.init(std.testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Values outside 1-10 should be rejected
@@ -505,7 +505,7 @@ test "eviction - maxmemory-samples rejects out-of-range values" {
 }
 
 test "eviction - lfu-log-factor default is 10" {
-    var storage = try Storage.init(std.testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const factor_val = try storage.config.get("lfu-log-factor");
@@ -516,7 +516,7 @@ test "eviction - lfu-log-factor default is 10" {
 }
 
 test "eviction - lfu-log-factor can be set (0-255 range)" {
-    var storage = try Storage.init(std.testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Test valid range
@@ -532,7 +532,7 @@ test "eviction - lfu-log-factor can be set (0-255 range)" {
 }
 
 test "eviction - lfu-log-factor rejects out-of-range values" {
-    var storage = try Storage.init(std.testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const result_negative = storage.config.set("lfu-log-factor", .{ .int = -1 });
@@ -543,7 +543,7 @@ test "eviction - lfu-log-factor rejects out-of-range values" {
 }
 
 test "eviction - lfu-decay-time default is 1 minute" {
-    var storage = try Storage.init(std.testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const decay_val = try storage.config.get("lfu-decay-time");
@@ -554,7 +554,7 @@ test "eviction - lfu-decay-time default is 1 minute" {
 }
 
 test "eviction - lfu-decay-time can be set (0-max range)" {
-    var storage = try Storage.init(std.testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Test various valid values
@@ -570,7 +570,7 @@ test "eviction - lfu-decay-time can be set (0-max range)" {
 }
 
 test "eviction - lfu-decay-time rejects negative values" {
-    var storage = try Storage.init(std.testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const result = storage.config.set("lfu-decay-time", .{ .int = -1 });
@@ -578,7 +578,7 @@ test "eviction - lfu-decay-time rejects negative values" {
 }
 
 test "eviction - LFU counter uses configurable log-factor formula" {
-    var storage = try Storage.init(std.testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Set low log-factor for easier increments
@@ -612,7 +612,7 @@ test "eviction - LFU counter uses configurable log-factor formula" {
 }
 
 test "eviction - LFU decay reduces counters over time" {
-    var storage = try Storage.init(std.testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Set a key with high frequency
@@ -630,7 +630,7 @@ test "eviction - LFU decay reduces counters over time" {
 }
 
 test "eviction - evicted_keys counter increments on eviction" {
-    var storage = try Storage.init(std.testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Get initial count
@@ -656,7 +656,7 @@ test "eviction - evicted_keys counter increments on eviction" {
 }
 
 test "eviction - configurable sampling uses maxmemory-samples" {
-    var storage = try Storage.init(std.testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Add many keys (more than maxmemory-samples)
@@ -685,7 +685,7 @@ test "eviction - configurable sampling uses maxmemory-samples" {
 }
 
 test "eviction - INFO stats exposes evicted_keys" {
-    var storage = try Storage.init(std.testing.allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // evicted_keys should be 0 initially

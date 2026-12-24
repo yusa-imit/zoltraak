@@ -15,7 +15,7 @@ const Storage = storage_mod.Storage;
 
 test "getUsedMemoryRatio returns 0.0 when maxmemory is unconfigured (default 0 = unlimited)" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const ratio = storage.module_store.getUsedMemoryRatio();
@@ -24,7 +24,7 @@ test "getUsedMemoryRatio returns 0.0 when maxmemory is unconfigured (default 0 =
 
 test "getUsedMemoryRatio computes used/limit once maxmemory is configured" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.config.set("maxmemory", "1000");
@@ -36,7 +36,7 @@ test "getUsedMemoryRatio computes used/limit once maxmemory is configured" {
 
 test "getUsedMemoryRatio can exceed 1.0 when over the configured limit" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.config.set("maxmemory", "1000");
@@ -48,7 +48,7 @@ test "getUsedMemoryRatio can exceed 1.0 when over the configured limit" {
 
 test "getUsedMemoryRatio returns 0.0 again once maxmemory is reset to 0" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.config.set("maxmemory", "1000");
@@ -62,7 +62,7 @@ test "getUsedMemoryRatio returns 0.0 again once maxmemory is reset to 0" {
 
 test "ModuleCtx.getUsedMemoryRatio delegates to the owning ModuleStore" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.config.set("maxmemory", "2000");

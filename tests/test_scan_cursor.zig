@@ -11,7 +11,7 @@ const RespProtocol = zoltraak.client.RespProtocol;
 
 test "SCAN cursor is bulk string (not integer)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("key1", "v1", null);
@@ -31,7 +31,7 @@ test "SCAN cursor is bulk string (not integer)" {
 
 test "SCAN cursor 0 is bulk string $1\\r\\n0\\r\\n" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("only_key", "value", null);
@@ -51,7 +51,7 @@ test "SCAN cursor 0 is bulk string $1\\r\\n0\\r\\n" {
 
 test "HSCAN cursor is bulk string (not integer)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     _ = try storage.hset("myhash", &[_][]const u8{ "f1", "f2" }, &[_][]const u8{ "v1", "v2" }, null);
@@ -73,7 +73,7 @@ test "HSCAN cursor is bulk string (not integer)" {
 
 test "SSCAN cursor is bulk string (not integer)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     _ = try storage.sadd("myset", &[_][]const u8{ "alpha", "beta" }, null);
@@ -93,7 +93,7 @@ test "SSCAN cursor is bulk string (not integer)" {
 
 test "ZSCAN cursor is bulk string (not integer)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     _ = try storage.zadd("myzset", &[_]f64{ 1.0, 2.0 }, &[_][]const u8{ "mem1", "mem2" }, 0, null);
@@ -113,7 +113,7 @@ test "ZSCAN cursor is bulk string (not integer)" {
 
 test "SCAN full iteration returns all keys with bulk string cursor" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.set("aaa", "1", null);

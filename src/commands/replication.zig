@@ -4,6 +4,9 @@ const storage_mod = @import("../storage/memory.zig");
 const repl_mod = @import("../storage/replication.zig");
 const persistence_mod = @import("../storage/persistence.zig");
 const wait_poll = @import("../utils/wait_poll.zig");
+const clock = @import("../utils/clock.zig");
+const stream_io = @import("../network/stream_io.zig");
+const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
 const Writer = writer_mod.Writer;
 const Storage = storage_mod.Storage;
@@ -52,7 +55,7 @@ pub fn cmdReplicaof(
 
     // Tear down existing primary connection if any
     if (repl.primary_stream) |s| {
-        s.close();
+        s.close(repl.io);
         repl.primary_stream = null;
     }
     if (repl.primary_host) |h| {
@@ -96,7 +99,7 @@ fn cmdReplicaofNoOne(allocator: std.mem.Allocator, repl: *ReplicationState) ![]c
     defer w.deinit();
 
     if (repl.primary_stream) |s| {
-        s.close();
+        s.close(repl.io);
         repl.primary_stream = null;
     }
     if (repl.primary_host) |h| {
@@ -206,7 +209,7 @@ pub fn cmdPsync(
     storage: *Storage,
     repl: *ReplicationState,
     replica_idx: usize,
-    stream: std.net.Stream,
+    stream: std.Io.net.Stream,
 ) ![]const u8 {
     // Send FULLRESYNC response inline (not returning it as a string to avoid
     // the server writing it while we also write the RDB on the same stream).
@@ -216,7 +219,7 @@ pub fn cmdPsync(
         "+FULLRESYNC {s} {d}\r\n",
         .{ repl.replid, repl.repl_offset },
     );
-    stream.writeAll(header) catch |err| {
+    stream_io.write_all(repl.io, stream, header) catch |err| {
         std.log.warn("Replication: PSYNC header write error: {any}", .{err});
         return error.ReplicationError;
     };
@@ -284,7 +287,7 @@ pub fn cmdWait(
 
     // Poll until enough replicas are caught up or timeout expires. The timeout is client data,
     // so the deadline saturates and the loop is bounded by `poll_count_max`.
-    const deadline = wait_poll.deadline_ms(std.time.milliTimestamp(), timeout_ms);
+    const deadline = wait_poll.deadline_ms(clock.awake_ms(repl.io), timeout_ms);
 
     var caught_up: u32 = 0;
     for (0..wait_poll.poll_count_max) |_| {
@@ -299,9 +302,9 @@ pub fn cmdWait(
         if (caught_up >= num_replicas) break;
         // timeout == 0: return immediately
         if (timeout_ms == 0) break;
-        if (wait_poll.expired(std.time.milliTimestamp(), deadline)) break;
+        if (wait_poll.expired(clock.awake_ms(repl.io), deadline)) break;
 
-        std.Thread.sleep(wait_poll.poll_interval_ms * std.time.ns_per_ms);
+        try repl.io.sleep(.fromMilliseconds(wait_poll.poll_interval_ms), .awake);
     }
     return w.writeInteger(@intCast(caught_up));
 }
@@ -373,7 +376,7 @@ pub fn cmdWaitaof(
     if (numreplicas > 0) {
         // Poll until enough replicas are caught up or timeout expires; see cmdWait for why the
         // deadline saturates and the loop is bounded.
-        const deadline = wait_poll.deadline_ms(std.time.milliTimestamp(), timeout_ms);
+        const deadline = wait_poll.deadline_ms(clock.awake_ms(repl.io), timeout_ms);
 
         for (0..wait_poll.poll_count_max) |_| {
             replicas_fsynced = 0;
@@ -386,9 +389,9 @@ pub fn cmdWaitaof(
             if (replicas_fsynced >= numreplicas) break;
             // timeout == 0: for the stub implementation, check once and return.
             if (timeout_ms == 0) break;
-            if (wait_poll.expired(std.time.milliTimestamp(), deadline)) break;
+            if (wait_poll.expired(clock.awake_ms(repl.io), deadline)) break;
 
-            std.Thread.sleep(wait_poll.poll_interval_ms * std.time.ns_per_ms);
+            try repl.io.sleep(.fromMilliseconds(wait_poll.poll_interval_ms), .awake);
         }
     }
 
@@ -396,7 +399,7 @@ pub fn cmdWaitaof(
     // RESP array format: *2\r\n:N\r\n:M\r\n
     var buf = std.ArrayList(u8).empty;
     defer buf.deinit(allocator);
-    const buf_writer = buf.writer(allocator);
+    const buf_writer = ListWriter.init(&buf, allocator);
 
     try buf_writer.print("*2\r\n:{d}\r\n:{d}\r\n", .{ local_fsynced, replicas_fsynced });
 
@@ -527,7 +530,7 @@ pub fn cmdFailover(
 
     repl.failover_state = .waiting_for_sync;
     repl.failover_timeout_ms = timeout_ms;
-    repl.failover_start_ms = std.time.milliTimestamp();
+    repl.failover_start_ms = clock.unix_ms(repl.io);
 
     if (target_host) |host| {
         // Store target replica info
@@ -589,10 +592,10 @@ pub fn cmdRole(
         try buffer.appendSlice(allocator, "$6\r\nmaster\r\n");
 
         // Write offset as integer
-        try std.fmt.format(buffer.writer(allocator), ":{d}\r\n", .{repl.repl_offset});
+        try buffer.print(allocator, ":{d}\r\n", .{repl.repl_offset});
 
         // Write replica list array
-        try std.fmt.format(buffer.writer(allocator), "*{d}\r\n", .{repl.replicas.items.len});
+        try buffer.print(allocator, "*{d}\r\n", .{repl.replicas.items.len});
 
         // Write each replica as [ip, port, offset]
         for (repl.replicas.items) |replica| {
@@ -601,17 +604,17 @@ pub fn cmdRole(
 
             // IP address (hardcoded to 127.0.0.1 for now)
             const ip = "127.0.0.1";
-            try std.fmt.format(buffer.writer(allocator), "${d}\r\n{s}\r\n", .{ ip.len, ip });
+            try buffer.print(allocator, "${d}\r\n{s}\r\n", .{ ip.len, ip });
 
             // Port as bulk string
             const port_str = try std.fmt.allocPrint(allocator, "{d}", .{replica.port});
             defer allocator.free(port_str);
-            try std.fmt.format(buffer.writer(allocator), "${d}\r\n{s}\r\n", .{ port_str.len, port_str });
+            try buffer.print(allocator, "${d}\r\n{s}\r\n", .{ port_str.len, port_str });
 
             // Offset as bulk string
             const offset_str = try std.fmt.allocPrint(allocator, "{d}", .{replica.repl_offset});
             defer allocator.free(offset_str);
-            try std.fmt.format(buffer.writer(allocator), "${d}\r\n{s}\r\n", .{ offset_str.len, offset_str });
+            try buffer.print(allocator, "${d}\r\n{s}\r\n", .{ offset_str.len, offset_str });
         }
     } else {
         // Replica response: ["slave", master_ip, master_port, state, offset]
@@ -620,10 +623,10 @@ pub fn cmdRole(
 
         // Master IP (use primary_host if available, else use placeholder)
         const master_ip = repl.primary_host orelse "127.0.0.1";
-        try std.fmt.format(buffer.writer(allocator), "${d}\r\n{s}\r\n", .{ master_ip.len, master_ip });
+        try buffer.print(allocator, "${d}\r\n{s}\r\n", .{ master_ip.len, master_ip });
 
         // Master port as integer
-        try std.fmt.format(buffer.writer(allocator), ":{d}\r\n", .{repl.primary_port});
+        try buffer.print(allocator, ":{d}\r\n", .{repl.primary_port});
 
         // Connection state as bulk string
         const state: []const u8 = if (repl.primary_stream == null)
@@ -633,11 +636,11 @@ pub fn cmdRole(
         else
             "connected";
 
-        try std.fmt.format(buffer.writer(allocator), "${d}\r\n{s}\r\n", .{ state.len, state });
+        try buffer.print(allocator, "${d}\r\n{s}\r\n", .{ state.len, state });
 
         // Replication offset as integer (or -1 if not connected)
         const offset: i64 = if (repl.primary_stream == null) -1 else repl.repl_offset;
-        try std.fmt.format(buffer.writer(allocator), ":{d}\r\n", .{offset});
+        try buffer.print(allocator, ":{d}\r\n", .{offset});
     }
 
     return buffer.toOwnedSlice(allocator);
@@ -685,7 +688,7 @@ pub fn buildReplicationInfo(
     var buf = std.ArrayList(u8).empty;
     defer buf.deinit(allocator);
 
-    const bw = buf.writer(allocator);
+    const bw = ListWriter.init(&buf, allocator);
 
     try bw.writeAll("# Replication\r\n");
 
@@ -728,50 +731,55 @@ pub fn buildReplicationInfo(
 
 // ── Embedded unit tests ───────────────────────────────────────────────────────
 
+/// Stream that names a descriptor without owning a connection; it must never be used for I/O.
+fn mockStream(handle: std.Io.net.Socket.Handle) std.Io.net.Stream {
+    return .{ .socket = .{ .handle = handle, .address = .{ .ip4 = .loopback(0) } } };
+}
+
 test "replication commands - INFO primary role" {
     const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     const args = [_][]const u8{ "INFO", "replication" };
     const result = try cmdInfo(allocator, &repl, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "role:master") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "master_replid:") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "connected_slaves:0") != null);
+    try std.testing.expect(std.mem.find(u8, result, "role:master") != null);
+    try std.testing.expect(std.mem.find(u8, result, "master_replid:") != null);
+    try std.testing.expect(std.mem.find(u8, result, "connected_slaves:0") != null);
 }
 
 test "replication commands - INFO replica role" {
     const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initReplica(allocator, "127.0.0.1", 6379);
+    var repl = try ReplicationState.initReplica(allocator, std.testing.io, "127.0.0.1", 6379);
     defer repl.deinit();
 
     const args = [_][]const u8{ "INFO", "replication" };
     const result = try cmdInfo(allocator, &repl, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "role:slave") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "master_host:127.0.0.1") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "master_port:6379") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "master_link_status:down") != null);
+    try std.testing.expect(std.mem.find(u8, result, "role:slave") != null);
+    try std.testing.expect(std.mem.find(u8, result, "master_host:127.0.0.1") != null);
+    try std.testing.expect(std.mem.find(u8, result, "master_port:6379") != null);
+    try std.testing.expect(std.mem.find(u8, result, "master_link_status:down") != null);
 }
 
 test "replication commands - INFO all section" {
     const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     const args = [_][]const u8{"INFO"};
     const result = try cmdInfo(allocator, &repl, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "# Replication") != null);
+    try std.testing.expect(std.mem.find(u8, result, "# Replication") != null);
 }
 
 test "replication commands - INFO unknown section returns empty" {
     const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     const args = [_][]const u8{ "INFO", "server" };
@@ -784,11 +792,11 @@ test "replication commands - INFO unknown section returns empty" {
 
 test "replication commands - WAIT returns 0 with no replicas" {
     const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     const ClientRegistry = @import("client.zig").ClientRegistry;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_id = try registry.registerClient("127.0.0.1:12345", 3);
@@ -802,11 +810,11 @@ test "replication commands - WAIT returns 0 with no replicas" {
 
 test "replication commands - WAIT wrong args" {
     const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     const ClientRegistry = @import("client.zig").ClientRegistry;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_id = try registry.registerClient("127.0.0.1:12345", 3);
@@ -820,11 +828,11 @@ test "replication commands - WAIT wrong args" {
 
 test "replication commands - WAIT uses per-client offset" {
     const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     const ClientRegistry = @import("client.zig").ClientRegistry;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     // Register two clients
@@ -837,7 +845,7 @@ test "replication commands - WAIT uses per-client offset" {
     registry.updateClientReplOffset(client2_id, 200);
 
     // Add a mock replica at offset 150
-    const mock_stream = std.net.Stream{ .handle = 0 };
+    const mock_stream = mockStream(0);
     try repl.replicas.append(allocator, .{
         .stream = mock_stream,
         .port = 6380,
@@ -860,11 +868,11 @@ test "replication commands - WAIT uses per-client offset" {
 
 test "replication commands - WAIT with timeout and per-client offset" {
     const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     const ClientRegistry = @import("client.zig").ClientRegistry;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_id = try registry.registerClient("127.0.0.1:12345", 3);
@@ -873,7 +881,7 @@ test "replication commands - WAIT with timeout and per-client offset" {
     registry.updateClientReplOffset(client_id, 500);
 
     // Add replica at offset 400 (not caught up yet)
-    const mock_stream = std.net.Stream{ .handle = 0 };
+    const mock_stream = mockStream(0);
     try repl.replicas.append(allocator, .{
         .stream = mock_stream,
         .port = 6380,
@@ -883,9 +891,9 @@ test "replication commands - WAIT with timeout and per-client offset" {
 
     // WAIT with timeout=50ms should return 0 (replica not caught up)
     const args = [_][]const u8{ "WAIT", "1", "50" };
-    const start_time = std.time.milliTimestamp();
+    const start_time = clock.unix_ms(std.testing.io);
     const result = try cmdWait(allocator, &repl, &registry, client_id, &args);
-    const elapsed_ms = std.time.milliTimestamp() - start_time;
+    const elapsed_ms = clock.unix_ms(std.testing.io) - start_time;
     defer allocator.free(result);
 
     try std.testing.expectEqualStrings(":0\r\n", result);
@@ -895,17 +903,17 @@ test "replication commands - WAIT with timeout and per-client offset" {
 
 test "replication commands - WAIT with the largest timeout returns once replicas caught up" {
     const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     const ClientRegistry = @import("client.zig").ClientRegistry;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_id = try registry.registerClient("127.0.0.1:12345", 3);
     registry.updateClientReplOffset(client_id, 500);
 
-    const mock_stream = std.net.Stream{ .handle = 0 };
+    const mock_stream = mockStream(0);
     try repl.replicas.append(allocator, .{
         .stream = mock_stream,
         .port = 6380,
@@ -923,18 +931,18 @@ test "replication commands - WAIT with the largest timeout returns once replicas
 
 test "replication commands - WAIT default offset is 0" {
     const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     const ClientRegistry = @import("client.zig").ClientRegistry;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     // Register client without any writes (offset should be 0)
     const client_id = try registry.registerClient("127.0.0.1:12345", 3);
 
     // Add replica at offset 50
-    const mock_stream = std.net.Stream{ .handle = 0 };
+    const mock_stream = mockStream(0);
     try repl.replicas.append(allocator, .{
         .stream = mock_stream,
         .port = 6380,
@@ -951,7 +959,7 @@ test "replication commands - WAIT default offset is 0" {
 
 test "replication commands - REPLCONF listening-port" {
     const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     const args = [_][]const u8{ "REPLCONF", "listening-port", "6380" };
@@ -963,7 +971,7 @@ test "replication commands - REPLCONF listening-port" {
 
 test "replication commands - REPLCONF capa" {
     const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     const args = [_][]const u8{ "REPLCONF", "capa", "eof", "capa", "psync2" };
@@ -975,9 +983,9 @@ test "replication commands - REPLCONF capa" {
 
 test "replication commands - REPLICAOF NO ONE" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
-    var repl = try ReplicationState.initReplica(allocator, "127.0.0.1", 6379);
+    var repl = try ReplicationState.initReplica(allocator, std.testing.io, "127.0.0.1", 6379);
     defer repl.deinit();
 
     const args = [_][]const u8{ "REPLICAOF", "NO", "ONE" };
@@ -990,7 +998,7 @@ test "replication commands - REPLICAOF NO ONE" {
 
 test "replication commands - WAITAOF wrong number of args" {
     const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     const args = [_][]const u8{ "WAITAOF", "1", "0" };
@@ -1002,7 +1010,7 @@ test "replication commands - WAITAOF wrong number of args" {
 
 test "replication commands - WAITAOF invalid numlocal" {
     const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     const args = [_][]const u8{ "WAITAOF", "2", "0", "1000" };
@@ -1014,7 +1022,7 @@ test "replication commands - WAITAOF invalid numlocal" {
 
 test "replication commands - WAITAOF without AOF enabled" {
     const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     const args = [_][]const u8{ "WAITAOF", "1", "0", "1000" };
@@ -1022,12 +1030,12 @@ test "replication commands - WAITAOF without AOF enabled" {
     defer allocator.free(result);
 
     try std.testing.expect(std.mem.startsWith(u8, result, "-ERR"));
-    try std.testing.expect(std.mem.indexOf(u8, result, "appendonly") != null);
+    try std.testing.expect(std.mem.find(u8, result, "appendonly") != null);
 }
 
 test "replication commands - WAITAOF on replica" {
     const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initReplica(allocator, "127.0.0.1", 6379);
+    var repl = try ReplicationState.initReplica(allocator, std.testing.io, "127.0.0.1", 6379);
     defer repl.deinit();
 
     const args = [_][]const u8{ "WAITAOF", "1", "0", "1000" };
@@ -1035,12 +1043,12 @@ test "replication commands - WAITAOF on replica" {
     defer allocator.free(result);
 
     try std.testing.expect(std.mem.startsWith(u8, result, "-ERR"));
-    try std.testing.expect(std.mem.indexOf(u8, result, "replica") != null);
+    try std.testing.expect(std.mem.find(u8, result, "replica") != null);
 }
 
 test "replication commands - WAITAOF success with no AOF required" {
     const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     const args = [_][]const u8{ "WAITAOF", "0", "0", "0" };
@@ -1053,7 +1061,7 @@ test "replication commands - WAITAOF success with no AOF required" {
 
 test "replication commands - FAILOVER on replica fails" {
     const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initReplica(allocator, "127.0.0.1", 6379);
+    var repl = try ReplicationState.initReplica(allocator, std.testing.io, "127.0.0.1", 6379);
     defer repl.deinit();
 
     const args = [_][]const u8{"FAILOVER"};
@@ -1061,12 +1069,12 @@ test "replication commands - FAILOVER on replica fails" {
     defer allocator.free(result);
 
     try std.testing.expect(std.mem.startsWith(u8, result, "-ERR"));
-    try std.testing.expect(std.mem.indexOf(u8, result, "replica") != null);
+    try std.testing.expect(std.mem.find(u8, result, "replica") != null);
 }
 
 test "replication commands - FAILOVER basic (no options)" {
     const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     const args = [_][]const u8{"FAILOVER"};
@@ -1079,7 +1087,7 @@ test "replication commands - FAILOVER basic (no options)" {
 
 test "replication commands - FAILOVER with TIMEOUT" {
     const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     const args = [_][]const u8{ "FAILOVER", "TIMEOUT", "5000" };
@@ -1093,7 +1101,7 @@ test "replication commands - FAILOVER with TIMEOUT" {
 
 test "replication commands - FAILOVER ABORT without ongoing failover" {
     const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     const args = [_][]const u8{ "FAILOVER", "ABORT" };
@@ -1101,12 +1109,12 @@ test "replication commands - FAILOVER ABORT without ongoing failover" {
     defer allocator.free(result);
 
     try std.testing.expect(std.mem.startsWith(u8, result, "-ERR"));
-    try std.testing.expect(std.mem.indexOf(u8, result, "No failover") != null);
+    try std.testing.expect(std.mem.find(u8, result, "No failover") != null);
 }
 
 test "replication commands - FAILOVER ABORT after starting failover" {
     const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     // Start failover
@@ -1126,7 +1134,7 @@ test "replication commands - FAILOVER ABORT after starting failover" {
 
 test "replication commands - FAILOVER already in progress" {
     const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     // Start failover
@@ -1140,12 +1148,12 @@ test "replication commands - FAILOVER already in progress" {
     defer allocator.free(result2);
 
     try std.testing.expect(std.mem.startsWith(u8, result2, "-ERR"));
-    try std.testing.expect(std.mem.indexOf(u8, result2, "already in progress") != null);
+    try std.testing.expect(std.mem.find(u8, result2, "already in progress") != null);
 }
 
 test "replication commands - FAILOVER FORCE requires TO and TIMEOUT" {
     const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     const args = [_][]const u8{ "FAILOVER", "FORCE" };
@@ -1153,12 +1161,12 @@ test "replication commands - FAILOVER FORCE requires TO and TIMEOUT" {
     defer allocator.free(result);
 
     try std.testing.expect(std.mem.startsWith(u8, result, "-ERR"));
-    try std.testing.expect(std.mem.indexOf(u8, result, "FORCE requires") != null);
+    try std.testing.expect(std.mem.find(u8, result, "FORCE requires") != null);
 }
 
 test "replication commands - FAILOVER invalid timeout" {
     const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     const args = [_][]const u8{ "FAILOVER", "TIMEOUT", "notanumber" };
@@ -1170,18 +1178,18 @@ test "replication commands - FAILOVER invalid timeout" {
 
 test "replication commands - INFO replication includes master_failover_state" {
     const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     const info = try buildReplicationInfo(allocator, &repl);
     defer allocator.free(info);
 
-    try std.testing.expect(std.mem.indexOf(u8, info, "master_failover_state:no-failover") != null);
+    try std.testing.expect(std.mem.find(u8, info, "master_failover_state:no-failover") != null);
 }
 
 test "replication commands - ROLE returns master with no replicas" {
     const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     // ROLE command takes no arguments
@@ -1192,19 +1200,19 @@ test "replication commands - ROLE returns master with no replicas" {
     // Expected: *3\r\n$6\r\nmaster\r\n:0\r\n*0\r\n
     // Array of 3 elements: "master", offset (0), empty array of replicas
     try std.testing.expect(std.mem.startsWith(u8, result, "*3\r\n"));
-    try std.testing.expect(std.mem.indexOf(u8, result, "$6\r\nmaster\r\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, ":0\r\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "*0\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$6\r\nmaster\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, ":0\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "*0\r\n") != null);
 }
 
 test "replication commands - ROLE returns master with 2 replicas" {
     const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     // Manually add mock replica connections
-    const mock_stream1 = std.net.Stream{ .handle = 100 };
-    const mock_stream2 = std.net.Stream{ .handle = 101 };
+    const mock_stream1 = mockStream(100);
+    const mock_stream2 = mockStream(101);
 
     try repl.replicas.append(allocator, .{
         .stream = mock_stream1,
@@ -1226,20 +1234,20 @@ test "replication commands - ROLE returns master with 2 replicas" {
     // Expected: *3\r\n$6\r\nmaster\r\n:0\r\n*2\r\n*3\r\n$9\r\n127.0.0.1\r\n$4\r\n6380\r\n$4\r\n1024\r\n*3\r\n$9\r\n127.0.0.1\r\n$4\r\n6381\r\n$4\r\n2048\r\n
     // Array of 3 elements: "master", offset, array of 2 replica info arrays
     try std.testing.expect(std.mem.startsWith(u8, result, "*3\r\n"));
-    try std.testing.expect(std.mem.indexOf(u8, result, "$6\r\nmaster\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$6\r\nmaster\r\n") != null);
     // Should contain array of 2 replicas
-    try std.testing.expect(std.mem.indexOf(u8, result, "*2\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "*2\r\n") != null);
     // Should contain replica info (IP, port, offset)
-    try std.testing.expect(std.mem.indexOf(u8, result, "127.0.0.1") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "6380") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "1024") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "6381") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "2048") != null);
+    try std.testing.expect(std.mem.find(u8, result, "127.0.0.1") != null);
+    try std.testing.expect(std.mem.find(u8, result, "6380") != null);
+    try std.testing.expect(std.mem.find(u8, result, "1024") != null);
+    try std.testing.expect(std.mem.find(u8, result, "6381") != null);
+    try std.testing.expect(std.mem.find(u8, result, "2048") != null);
 }
 
 test "replication commands - ROLE returns replica not connected" {
     const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initReplica(allocator, "192.168.1.100", 6379);
+    var repl = try ReplicationState.initReplica(allocator, std.testing.io, "192.168.1.100", 6379);
     defer repl.deinit();
 
     // primary_stream is null → state is "connect"
@@ -1252,20 +1260,20 @@ test "replication commands - ROLE returns replica not connected" {
     // Expected: *5\r\n$5\r\nslave\r\n$13\r\n192.168.1.100\r\n:6379\r\n$7\r\nconnect\r\n:-1\r\n
     // Array of 5 elements: "slave", master_ip, master_port, state ("connect"), offset (-1)
     try std.testing.expect(std.mem.startsWith(u8, result, "*5\r\n"));
-    try std.testing.expect(std.mem.indexOf(u8, result, "$5\r\nslave\r\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "192.168.1.100") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, ":6379\r\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$7\r\nconnect\r\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, ":-1\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$5\r\nslave\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "192.168.1.100") != null);
+    try std.testing.expect(std.mem.find(u8, result, ":6379\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$7\r\nconnect\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, ":-1\r\n") != null);
 }
 
 test "replication commands - ROLE returns replica connected" {
     const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initReplica(allocator, "10.0.0.5", 6379);
+    var repl = try ReplicationState.initReplica(allocator, std.testing.io, "10.0.0.5", 6379);
     defer repl.deinit();
 
     // Simulate successful connection
-    const mock_stream = std.net.Stream{ .handle = 200 };
+    const mock_stream = mockStream(200);
     repl.primary_stream = mock_stream;
     repl.primary_link_up = true;
     repl.repl_offset = 4096;
@@ -1277,20 +1285,20 @@ test "replication commands - ROLE returns replica connected" {
     // Expected: *5\r\n$5\r\nslave\r\n$8\r\n10.0.0.5\r\n:6379\r\n$9\r\nconnected\r\n:4096\r\n
     // Array of 5 elements: "slave", master_ip, master_port, state ("connected"), offset
     try std.testing.expect(std.mem.startsWith(u8, result, "*5\r\n"));
-    try std.testing.expect(std.mem.indexOf(u8, result, "$5\r\nslave\r\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "10.0.0.5") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, ":6379\r\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$9\r\nconnected\r\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, ":4096\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$5\r\nslave\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "10.0.0.5") != null);
+    try std.testing.expect(std.mem.find(u8, result, ":6379\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$9\r\nconnected\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, ":4096\r\n") != null);
 }
 
 test "replication commands - ROLE returns replica connecting" {
     const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initReplica(allocator, "172.16.0.10", 6379);
+    var repl = try ReplicationState.initReplica(allocator, std.testing.io, "172.16.0.10", 6379);
     defer repl.deinit();
 
     // Simulate connection exists but link not fully up
-    const mock_stream = std.net.Stream{ .handle = 300 };
+    const mock_stream = mockStream(300);
     repl.primary_stream = mock_stream;
     repl.primary_link_up = false; // Link not fully established
     repl.repl_offset = 512;
@@ -1302,16 +1310,16 @@ test "replication commands - ROLE returns replica connecting" {
     // Expected: *5\r\n$5\r\nslave\r\n$11\r\n172.16.0.10\r\n:6379\r\n$10\r\nconnecting\r\n:512\r\n
     // Array of 5 elements: "slave", master_ip, master_port, state ("connecting"), offset
     try std.testing.expect(std.mem.startsWith(u8, result, "*5\r\n"));
-    try std.testing.expect(std.mem.indexOf(u8, result, "$5\r\nslave\r\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "172.16.0.10") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, ":6379\r\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$10\r\nconnecting\r\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, ":512\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$5\r\nslave\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "172.16.0.10") != null);
+    try std.testing.expect(std.mem.find(u8, result, ":6379\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$10\r\nconnecting\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, ":512\r\n") != null);
 }
 
 test "replication commands - ROLE rejects arguments" {
     const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
 
     // ROLE command accepts no arguments
@@ -1321,5 +1329,5 @@ test "replication commands - ROLE rejects arguments" {
 
     // Should return error
     try std.testing.expect(std.mem.startsWith(u8, result, "-ERR"));
-    try std.testing.expect(std.mem.indexOf(u8, result, "wrong number of arguments") != null);
+    try std.testing.expect(std.mem.find(u8, result, "wrong number of arguments") != null);
 }

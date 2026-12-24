@@ -160,7 +160,7 @@ test "TS.INCRBY command - basic auto-create" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // TS.INCRBY sensor:count 1000 5
@@ -189,7 +189,7 @@ test "TS.INCRBY command - increment existing sample" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create and add initial sample
@@ -229,7 +229,7 @@ test "TS.INCRBY command - wildcard timestamp" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // TS.INCRBY counter * 5
@@ -257,7 +257,7 @@ test "TS.INCRBY command - with RETENTION option" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // TS.INCRBY counter 1000 5 RETENTION 86400000
@@ -282,7 +282,7 @@ test "TS.INCRBY command - with LABELS option" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // TS.INCRBY counter 1000 5 LABELS type counter location room1
@@ -312,7 +312,7 @@ test "TS.INCRBY command - with ENCODING option" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // TS.INCRBY counter 1000 5 ENCODING COMPRESSED
@@ -337,7 +337,7 @@ test "TS.INCRBY command - with IGNORE option (stub)" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // TS.INCRBY counter 1000 5 IGNORE
@@ -361,7 +361,7 @@ test "TS.INCRBY command - NaN validation error" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Try to increment by NaN
@@ -383,7 +383,7 @@ test "TS.INCRBY command - WRONGTYPE error" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create a string key first
@@ -413,7 +413,7 @@ test "TS.INCRBY command - duplicate BLOCK policy error" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create with BLOCK policy
@@ -455,7 +455,7 @@ test "TS.INCRBY command - wrong number of arguments" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Too few arguments
@@ -474,7 +474,7 @@ test "TS.INCRBY command - invalid timestamp" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     const cmd = [_]RespValue{
@@ -494,7 +494,7 @@ test "TS.INCRBY command - invalid delta value" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     const cmd = [_]RespValue{
@@ -514,7 +514,7 @@ test "TS.INCRBY command - multiple increments (counter pattern)" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // First increment
@@ -557,7 +557,7 @@ test "TS.DECRBY command - basic auto-create" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // TS.DECRBY counter 1000 3
@@ -586,7 +586,7 @@ test "TS.DECRBY command - decrement existing sample" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create and add initial sample
@@ -626,7 +626,7 @@ test "TS.DECRBY command - with creation options" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // TS.DECRBY counter 1000 5 RETENTION 3600000 ENCODING UNCOMPRESSED
@@ -654,7 +654,7 @@ test "TS.DECRBY command - wildcard timestamp" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // TS.DECRBY counter * 3
@@ -681,7 +681,7 @@ test "TS.DECRBY command - WRONGTYPE error" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create a string key first
@@ -711,7 +711,7 @@ test "TS.DECRBY command - wrong number of arguments" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Too few arguments
@@ -731,7 +731,7 @@ test "TS.DECRBY command - invalid timestamp" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     const cmd = [_]RespValue{
@@ -751,7 +751,7 @@ test "TS.DECRBY command - invalid delta value" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     const cmd = [_]RespValue{
@@ -771,7 +771,7 @@ test "TS.DECRBY command - multiple decrements (counter pattern)" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // First decrement
@@ -814,7 +814,7 @@ test "TS.INCRBY command - respects existing configuration" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create with specific configuration

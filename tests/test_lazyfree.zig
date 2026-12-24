@@ -8,7 +8,7 @@ const keys_cmds = @import("../src/commands/keys.zig");
 test "FLUSHALL ASYNC submits work to background thread" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Add some test data
@@ -48,7 +48,7 @@ test "FLUSHALL ASYNC submits work to background thread" {
 test "FLUSHALL SYNC is synchronous" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Add some test data
@@ -87,7 +87,7 @@ test "FLUSHALL SYNC is synchronous" {
 test "FLUSHALL without argument defaults to SYNC" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Add some test data
@@ -118,7 +118,7 @@ test "FLUSHALL without argument defaults to SYNC" {
 test "FLUSHALL rejects invalid mode" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -146,7 +146,7 @@ test "FLUSHALL rejects invalid mode" {
 test "FLUSHALL rejects too many arguments" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -175,7 +175,7 @@ test "FLUSHALL rejects too many arguments" {
 test "UNLINK schedules async deletion" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Add test data
@@ -206,7 +206,7 @@ test "UNLINK schedules async deletion" {
 test "UNLINK returns 0 for nonexistent keys" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -223,7 +223,7 @@ test "UNLINK returns 0 for nonexistent keys" {
 test "UNLINK multiple keys with some nonexistent" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     _ = try storage.set("exists1", "value1", null);
@@ -247,7 +247,7 @@ test "UNLINK multiple keys with some nonexistent" {
 test "CONFIG SET lazyfree-lazy-eviction" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Set lazyfree-lazy-eviction to yes
@@ -261,7 +261,7 @@ test "CONFIG SET lazyfree-lazy-eviction" {
 test "CONFIG SET all lazyfree options" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Set all lazy free options
@@ -283,7 +283,7 @@ test "INFO stats includes lazyfree_pending_objects" {
     const info_cmds = @import("../src/commands/info.zig");
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     _ = try storage.set("key1", "value1", null);
@@ -314,7 +314,7 @@ test "INFO stats includes lazyfree_pending_objects" {
 test "lazyfree_pending_objects updates after UNLINK" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create a key with a larger value to ensure it's queued
@@ -342,7 +342,7 @@ test "lazyfree_pending_objects updates after UNLINK" {
 test "lazyfree_pending_objects shows 0 when queue empty" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // No keys, no async operations
@@ -351,7 +351,7 @@ test "lazyfree_pending_objects shows 0 when queue empty" {
 
 test "lazy_eviction atomic flag is false by default" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try std.testing.expectEqual(false, storage.lazy_eviction.load(.acquire));
@@ -361,7 +361,7 @@ test "lazy_eviction atomic flag is false by default" {
 
 test "updateLazyfreeFlags sets lazy_eviction" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.updateLazyfreeFlags("lazyfree-lazy-eviction", true);
@@ -373,7 +373,7 @@ test "updateLazyfreeFlags sets lazy_eviction" {
 
 test "updateLazyfreeFlags sets lazy_expire" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.updateLazyfreeFlags("lazyfree-lazy-expire", true);
@@ -385,7 +385,7 @@ test "updateLazyfreeFlags sets lazy_expire" {
 
 test "updateLazyfreeFlags sets lazy_server_del" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.updateLazyfreeFlags("lazyfree-lazy-server-del", true);
@@ -397,7 +397,7 @@ test "updateLazyfreeFlags sets lazy_server_del" {
 
 test "lazy-server-del: set on existing key submits to lazyfree queue" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Enable lazy server del
@@ -419,7 +419,7 @@ test "lazy-server-del: set on existing key submits to lazyfree queue" {
 
 test "lazy-server-del: set on new key does NOT submit to lazyfree queue" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.lazy_server_del.store(true, .release);
@@ -433,13 +433,13 @@ test "lazy-server-del: set on new key does NOT submit to lazyfree queue" {
 
 test "lazy-expire: expired key is still deleted from map synchronously" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.lazy_expire.store(true, .release);
 
     // Set key that expired in the past (1ms TTL in the past)
-    const past_ms = std.time.milliTimestamp() - 100;
+    const past_ms = std.Io.Clock.real.now(std.testing.io).toMilliseconds() - 100;
     try storage.set("expiring_key", "value", past_ms);
 
     // Get should return null and key should be removed from map
@@ -452,7 +452,7 @@ test "lazy-expire: expired key is still deleted from map synchronously" {
 
 test "lazy-eviction: eviction path behaves correctly with flag enabled" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Enable lazy eviction

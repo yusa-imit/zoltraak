@@ -2,6 +2,8 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const CommandRegistry = @import("../commands/command_registry.zig");
 const glob = @import("../utils/glob.zig");
+const clock = @import("../utils/clock.zig");
+const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
 /// ACL command category enum (21 core categories)
 pub const CommandCategory = CommandRegistry.CommandCategory;
@@ -237,7 +239,7 @@ pub const User = struct {
     pub fn formatAclLine(self: *const User, allocator: Allocator) ![]const u8 {
         var buf = std.ArrayList(u8).empty;
         errdefer buf.deinit(allocator);
-        const w = buf.writer(allocator);
+        const w = ListWriter.init(&buf, allocator);
 
         try w.print("user {s} {s}", .{ self.username, if (self.enabled) "on" else "off" });
 
@@ -359,17 +361,19 @@ pub const ACL_LOG_MAX_DEFAULT: usize = 128;
 /// ACL storage and management
 pub const ACLStore = struct {
     allocator: Allocator,
+    io: std.Io,
     users: std.StringHashMap(User),
-    mutex: std.Thread.Mutex,
+    mutex: std.Io.Mutex,
     log: std.ArrayList(LogEntry),
     log_max_len: usize,
     next_entry_id: u64,
 
-    pub fn init(allocator: Allocator) !ACLStore {
+    pub fn init(allocator: Allocator, io: std.Io) !ACLStore {
         var store = ACLStore{
             .allocator = allocator,
+            .io = io,
             .users = std.StringHashMap(User).init(allocator),
-            .mutex = .{},
+            .mutex = .init,
             .log = std.ArrayList(LogEntry).empty,
             .log_max_len = ACL_LOG_MAX_DEFAULT,
             .next_entry_id = 0,
@@ -382,8 +386,8 @@ pub const ACLStore = struct {
     }
 
     pub fn deinit(self: *ACLStore) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         var iter = self.users.iterator();
         while (iter.next()) |entry| {
@@ -407,10 +411,10 @@ pub const ACLStore = struct {
         username: []const u8,
         client_info: []const u8,
     ) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
-        const now = std.time.timestamp();
+        const now = clock.unix_s(self.io);
 
         // Check if last entry is the same violation (dedup)
         if (self.log.items.len > 0) {
@@ -465,8 +469,8 @@ pub const ACLStore = struct {
     /// Returns entries in reverse chronological order (newest first).
     /// Caller owns returned slice but NOT the LogEntry fields (they point into the store).
     pub fn getLogEntries(self: *ACLStore, count: usize) []const LogEntry {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const total = self.log.items.len;
         if (total == 0) return &[_]LogEntry{};
@@ -478,8 +482,8 @@ pub const ACLStore = struct {
 
     /// Clear the ACL log
     pub fn resetLog(self: *ACLStore) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         for (self.log.items) |*entry| {
             entry.deinit(self.allocator);
@@ -508,8 +512,8 @@ pub const ACLStore = struct {
 
     /// Get user by username
     pub fn getUser(self: *ACLStore, username: []const u8) ?*const User {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         return self.users.getPtr(username);
     }
@@ -534,8 +538,8 @@ pub const ACLStore = struct {
         allowed_categories: ?std.AutoHashMap(CommandCategory, void),
         denied_categories: ?std.AutoHashMap(CommandCategory, void),
     ) !void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         // Remove existing user if present
         if (self.users.fetchRemove(username)) |kv| {
@@ -611,8 +615,8 @@ pub const ACLStore = struct {
         read_only_key_patterns: std.ArrayList([]const u8),
         write_only_key_patterns: std.ArrayList([]const u8),
     ) !void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         // Remove existing user if present
         if (self.users.fetchRemove(username)) |kv| {
@@ -649,8 +653,8 @@ pub const ACLStore = struct {
     /// Update the default user's password (used by requirepass config)
     /// Pass null or empty string to restore nopass behavior.
     pub fn updateDefaultUserPassword(self: *ACLStore, password: []const u8) !void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const user = self.users.getPtr("default") orelse return error.UserNotFound;
         // Free old password
@@ -668,8 +672,8 @@ pub const ACLStore = struct {
     /// all keys allowed). Used by ACL LOAD to start from a clean slate before applying
     /// the rules found in the ACL file.
     pub fn resetDefaultUser(self: *ACLStore) !void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.users.fetchRemove("default")) |kv| {
             var old_user = kv.value;
@@ -680,8 +684,8 @@ pub const ACLStore = struct {
 
     /// Delete user
     pub fn deleteUser(self: *ACLStore, username: []const u8) !bool {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         // Cannot delete default user
         if (std.mem.eql(u8, username, "default")) {
@@ -699,8 +703,8 @@ pub const ACLStore = struct {
 
     /// List all usernames
     pub fn listUsernames(self: *ACLStore, allocator: Allocator) ![][]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         var list = std.ArrayList([]const u8).empty;
         errdefer {
@@ -719,8 +723,8 @@ pub const ACLStore = struct {
 
     /// Get ACL rules list (simplified stub implementation)
     pub fn getACLList(self: *ACLStore, allocator: Allocator) ![][]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         var list = std.ArrayList([]const u8).empty;
         errdefer {
@@ -757,7 +761,7 @@ pub const ACLStore = struct {
 test "ACLStore: create and get default user" {
     const allocator = std.testing.allocator;
 
-    var store = try ACLStore.init(allocator);
+    var store = try ACLStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     const user = store.getUser("default");
@@ -770,7 +774,7 @@ test "ACLStore: create and get default user" {
 test "ACLStore: set and get custom user" {
     const allocator = std.testing.allocator;
 
-    var store = try ACLStore.init(allocator);
+    var store = try ACLStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     try store.setUser("alice", true, "secret123");
@@ -786,7 +790,7 @@ test "ACLStore: set and get custom user" {
 test "ACLStore: delete user" {
     const allocator = std.testing.allocator;
 
-    var store = try ACLStore.init(allocator);
+    var store = try ACLStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     try store.setUser("bob", true, null);
@@ -800,7 +804,7 @@ test "ACLStore: delete user" {
 test "ACLStore: cannot delete default user" {
     const allocator = std.testing.allocator;
 
-    var store = try ACLStore.init(allocator);
+    var store = try ACLStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     const result = store.deleteUser("default");
@@ -810,7 +814,7 @@ test "ACLStore: cannot delete default user" {
 test "ACLStore: list usernames" {
     const allocator = std.testing.allocator;
 
-    var store = try ACLStore.init(allocator);
+    var store = try ACLStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     try store.setUser("alice", true, "pass1");
@@ -830,7 +834,7 @@ test "ACLStore: list usernames" {
 test "ACLStore: get ACL list" {
     const allocator = std.testing.allocator;
 
-    var store = try ACLStore.init(allocator);
+    var store = try ACLStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     try store.setUser("alice", true, "secret");
@@ -1435,7 +1439,7 @@ test "User: hasKeyPermission with common Redis key patterns" {
 test "ACLStore: createOrUpdateUser creates new user with all permissions" {
     const allocator = std.testing.allocator;
 
-    var store = try ACLStore.init(allocator);
+    var store = try ACLStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Create permission structures
@@ -1487,7 +1491,7 @@ test "ACLStore: createOrUpdateUser creates new user with all permissions" {
 test "ACLStore: createOrUpdateUser updates existing user" {
     const allocator = std.testing.allocator;
 
-    var store = try ACLStore.init(allocator);
+    var store = try ACLStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Create initial user
@@ -1556,7 +1560,7 @@ test "ACLStore: createOrUpdateUser updates existing user" {
 test "User: formatAclLine renders nopass + allkeys + allcommands default user" {
     const allocator = std.testing.allocator;
 
-    var store = try ACLStore.init(allocator);
+    var store = try ACLStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     const user = store.getUser("default").?;

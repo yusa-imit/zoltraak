@@ -493,7 +493,7 @@ pub fn cmdCommand(allocator: std.mem.Allocator, protocol_version: RespProtocol) 
 
     // Write array header (outer array is always array, not map)
     try buf.append(allocator, '*');
-    try std.fmt.format(buf.writer(allocator), "{d}", .{ALL_COMMANDS.len});
+    try buf.print(allocator, "{d}", .{ALL_COMMANDS.len});
     try buf.appendSlice(allocator, "\r\n");
 
     for (ALL_COMMANDS) |cmd| {
@@ -509,7 +509,7 @@ pub fn cmdCommandCount(allocator: std.mem.Allocator) ![]const u8 {
     errdefer buf.deinit(allocator);
 
     try buf.append(allocator, ':');
-    try std.fmt.format(buf.writer(allocator), "{d}", .{ALL_COMMANDS.len});
+    try buf.print(allocator, "{d}", .{ALL_COMMANDS.len});
     try buf.appendSlice(allocator, "\r\n");
 
     return buf.toOwnedSlice(allocator);
@@ -522,7 +522,7 @@ pub fn cmdCommandInfo(allocator: std.mem.Allocator, args: []const []const u8, pr
     errdefer buf.deinit(allocator);
 
     try buf.append(allocator, '*');
-    try std.fmt.format(buf.writer(allocator), "{d}", .{args.len});
+    try buf.print(allocator, "{d}", .{args.len});
     try buf.appendSlice(allocator, "\r\n");
 
     for (args) |name| {
@@ -590,7 +590,7 @@ pub fn cmdCommandGetKeys(allocator: std.mem.Allocator, args: []const []const u8)
             }
 
             try buf.append(allocator, '*');
-            try std.fmt.format(buf.writer(allocator), "{d}", .{key_count});
+            try buf.print(allocator, "{d}", .{key_count});
             try buf.appendSlice(allocator, "\r\n");
 
             i = cmd.first_key;
@@ -706,9 +706,9 @@ pub fn cmdCommandList(allocator: std.mem.Allocator, filter_type: ?[]const u8, fi
 
     // RESP3: return as set (~), RESP2: return as array (*)
     if (protocol_version == .RESP3) {
-        try std.fmt.format(buf.writer(allocator), "~{d}\r\n", .{matching.items.len});
+        try buf.print(allocator, "~{d}\r\n", .{matching.items.len});
     } else {
-        try std.fmt.format(buf.writer(allocator), "*{d}\r\n", .{matching.items.len});
+        try buf.print(allocator, "*{d}\r\n", .{matching.items.len});
     }
     for (matching.items) |name| {
         try writeBulkString(allocator, &buf, name);
@@ -1154,9 +1154,9 @@ pub fn cmdCommandDocs(allocator: std.mem.Allocator, args: []const []const u8, pr
         // Return docs for all commands
         const count = COMMAND_DOCS.len;
         if (resp3) {
-            try std.fmt.format(buf.writer(allocator), "%{d}\r\n", .{count});
+            try buf.print(allocator, "%{d}\r\n", .{count});
         } else {
-            try std.fmt.format(buf.writer(allocator), "*{d}\r\n", .{count * 2});
+            try buf.print(allocator, "*{d}\r\n", .{count * 2});
         }
         for (COMMAND_DOCS) |doc| {
             try writeBulkString(allocator, &buf, doc.name);
@@ -1174,9 +1174,9 @@ pub fn cmdCommandDocs(allocator: std.mem.Allocator, args: []const []const u8, pr
             }
         }
         if (resp3) {
-            try std.fmt.format(buf.writer(allocator), "%{d}\r\n", .{found_count});
+            try buf.print(allocator, "%{d}\r\n", .{found_count});
         } else {
-            try std.fmt.format(buf.writer(allocator), "*{d}\r\n", .{found_count * 2});
+            try buf.print(allocator, "*{d}\r\n", .{found_count * 2});
         }
         for (args) |arg| {
             for (COMMAND_DOCS) |doc| {
@@ -1202,9 +1202,9 @@ fn writeDocEntry(allocator: std.mem.Allocator, buf: *std.ArrayList(u8), doc: Com
     if (doc.replaced_by.len > 0) pair_count += 1;
 
     if (resp3) {
-        try std.fmt.format(buf.writer(allocator), "%{d}\r\n", .{pair_count});
+        try buf.print(allocator, "%{d}\r\n", .{pair_count});
     } else {
-        try std.fmt.format(buf.writer(allocator), "*{d}\r\n", .{pair_count * 2});
+        try buf.print(allocator, "*{d}\r\n", .{pair_count * 2});
     }
 
     // summary
@@ -1293,7 +1293,7 @@ pub fn cmdCommandGetKeysAndFlags(allocator: std.mem.Allocator, args: []const []c
 
             // Outer array: N keys
             try buf.append(allocator, '*');
-            try std.fmt.format(buf.writer(allocator), "{d}", .{key_count});
+            try buf.print(allocator, "{d}", .{key_count});
             try buf.appendSlice(allocator, "\r\n");
 
             // Each key: [key, [flags...]]
@@ -1308,7 +1308,7 @@ pub fn cmdCommandGetKeysAndFlags(allocator: std.mem.Allocator, args: []const []c
 
                 // Flags array
                 try buf.append(allocator, '*');
-                try std.fmt.format(buf.writer(allocator), "{d}", .{key_flags.items.len});
+                try buf.print(allocator, "{d}", .{key_flags.items.len});
                 try buf.appendSlice(allocator, "\r\n");
                 for (key_flags.items) |flag| {
                     try writeBulkString(allocator, &buf, flag);
@@ -1342,7 +1342,7 @@ pub fn cmdCommandHelp(allocator: std.mem.Allocator) ![]const u8 {
     };
 
     try buf.append(allocator, '*');
-    try std.fmt.format(buf.writer(allocator), "{d}", .{help_lines.len});
+    try buf.print(allocator, "{d}", .{help_lines.len});
     try buf.appendSlice(allocator, "\r\n");
 
     for (help_lines) |line| {
@@ -1528,11 +1528,11 @@ fn writeCommandInfo(allocator: std.mem.Allocator, buf: *std.ArrayList(u8), cmd: 
 
         // arity
         try buf.appendSlice(allocator, "$5\r\narity\r\n");
-        try std.fmt.format(buf.writer(allocator), ":{d}\r\n", .{cmd.arity});
+        try buf.print(allocator, ":{d}\r\n", .{cmd.arity});
 
         // flags → set type (~)
         try buf.appendSlice(allocator, "$5\r\nflags\r\n");
-        try std.fmt.format(buf.writer(allocator), "~{d}\r\n", .{cmd.flags.len});
+        try buf.print(allocator, "~{d}\r\n", .{cmd.flags.len});
         for (cmd.flags) |flag| {
             try buf.append(allocator, '+');
             try buf.appendSlice(allocator, flag);
@@ -1541,19 +1541,19 @@ fn writeCommandInfo(allocator: std.mem.Allocator, buf: *std.ArrayList(u8), cmd: 
 
         // first-key (hyphenated in RESP3 map)
         try buf.appendSlice(allocator, "$9\r\nfirst-key\r\n");
-        try std.fmt.format(buf.writer(allocator), ":{d}\r\n", .{cmd.first_key});
+        try buf.print(allocator, ":{d}\r\n", .{cmd.first_key});
 
         // last-key
         try buf.appendSlice(allocator, "$8\r\nlast-key\r\n");
-        try std.fmt.format(buf.writer(allocator), ":{d}\r\n", .{cmd.last_key});
+        try buf.print(allocator, ":{d}\r\n", .{cmd.last_key});
 
         // step
         try buf.appendSlice(allocator, "$4\r\nstep\r\n");
-        try std.fmt.format(buf.writer(allocator), ":{d}\r\n", .{cmd.step});
+        try buf.print(allocator, ":{d}\r\n", .{cmd.step});
 
         // acl-categories → set type (~)
         try buf.appendSlice(allocator, "$14\r\nacl-categories\r\n");
-        try std.fmt.format(buf.writer(allocator), "~{d}\r\n", .{acl_cats.len});
+        try buf.print(allocator, "~{d}\r\n", .{acl_cats.len});
         for (acl_cats) |cat| {
             try buf.append(allocator, '+');
             try buf.appendSlice(allocator, cat);
@@ -1572,10 +1572,10 @@ fn writeCommandInfo(allocator: std.mem.Allocator, buf: *std.ArrayList(u8), cmd: 
         try writeBulkString(allocator, buf, cmd.name);
 
         // 2. Arity
-        try std.fmt.format(buf.writer(allocator), ":{d}\r\n", .{cmd.arity});
+        try buf.print(allocator, ":{d}\r\n", .{cmd.arity});
 
         // 3. Flags (array of simple strings)
-        try std.fmt.format(buf.writer(allocator), "*{d}\r\n", .{cmd.flags.len});
+        try buf.print(allocator, "*{d}\r\n", .{cmd.flags.len});
         for (cmd.flags) |flag| {
             try buf.append(allocator, '+');
             try buf.appendSlice(allocator, flag);
@@ -1583,16 +1583,16 @@ fn writeCommandInfo(allocator: std.mem.Allocator, buf: *std.ArrayList(u8), cmd: 
         }
 
         // 4. First key position
-        try std.fmt.format(buf.writer(allocator), ":{d}\r\n", .{cmd.first_key});
+        try buf.print(allocator, ":{d}\r\n", .{cmd.first_key});
 
         // 5. Last key position
-        try std.fmt.format(buf.writer(allocator), ":{d}\r\n", .{cmd.last_key});
+        try buf.print(allocator, ":{d}\r\n", .{cmd.last_key});
 
         // 6. Step
-        try std.fmt.format(buf.writer(allocator), ":{d}\r\n", .{cmd.step});
+        try buf.print(allocator, ":{d}\r\n", .{cmd.step});
 
         // 7. ACL categories (array of simple strings)
-        try std.fmt.format(buf.writer(allocator), "*{d}\r\n", .{acl_cats.len});
+        try buf.print(allocator, "*{d}\r\n", .{acl_cats.len});
         for (acl_cats) |cat| {
             try buf.append(allocator, '+');
             try buf.appendSlice(allocator, cat);
@@ -1613,7 +1613,7 @@ fn writeCommandInfo(allocator: std.mem.Allocator, buf: *std.ArrayList(u8), cmd: 
 /// Write a bulk string to buffer
 fn writeBulkString(allocator: std.mem.Allocator, buf: *std.ArrayList(u8), str: []const u8) !void {
     try buf.append(allocator, '$');
-    try std.fmt.format(buf.writer(allocator), "{d}", .{str.len});
+    try buf.print(allocator, "{d}", .{str.len});
     try buf.appendSlice(allocator, "\r\n");
     try buf.appendSlice(allocator, str);
     try buf.appendSlice(allocator, "\r\n");
@@ -1621,7 +1621,7 @@ fn writeBulkString(allocator: std.mem.Allocator, buf: *std.ArrayList(u8), str: [
 
 /// Simple glob pattern matching (supports * only)
 fn matchesPattern(name: []const u8, pattern: []const u8) bool {
-    if (std.mem.indexOf(u8, pattern, "*") == null) {
+    if (std.mem.find(u8, pattern, "*") == null) {
         return std.ascii.eqlIgnoreCase(name, pattern);
     }
 
@@ -1689,11 +1689,11 @@ test "COMMAND INFO - returns 10-element format for Redis 7.0+" {
     // Outer array: *1 (one command result)
     try std.testing.expect(std.mem.startsWith(u8, result, "*1\r\n"));
     // Inner: *10 (10 elements per command)
-    try std.testing.expect(std.mem.indexOf(u8, result, "*10\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "*10\r\n") != null);
     // Element 1: name as bulk string
-    try std.testing.expect(std.mem.indexOf(u8, result, "$3\r\nget\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$3\r\nget\r\n") != null);
     // Element 8-10: trailing empty arrays for tips/key_specs/subcommands
-    try std.testing.expect(std.mem.indexOf(u8, result, "*0\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "*0\r\n") != null);
 }
 
 test "COMMAND INFO - flags as simple strings with + prefix" {
@@ -1704,8 +1704,8 @@ test "COMMAND INFO - flags as simple strings with + prefix" {
     defer allocator.free(result);
 
     // Flags should use simple string format (+readonly, +fast)
-    try std.testing.expect(std.mem.indexOf(u8, result, "+readonly\r\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "+fast\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "+readonly\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "+fast\r\n") != null);
 }
 
 test "COMMAND INFO - acl_categories populated" {
@@ -1715,14 +1715,14 @@ test "COMMAND INFO - acl_categories populated" {
     const get_args = [_][]const u8{"get"};
     const get_result = try cmdCommandInfo(allocator, &get_args, .RESP2);
     defer allocator.free(get_result);
-    try std.testing.expect(std.mem.indexOf(u8, get_result, "@read") != null);
-    try std.testing.expect(std.mem.indexOf(u8, get_result, "@string") != null);
+    try std.testing.expect(std.mem.find(u8, get_result, "@read") != null);
+    try std.testing.expect(std.mem.find(u8, get_result, "@string") != null);
 
     // SET command should have @write
     const set_args = [_][]const u8{"set"};
     const set_result = try cmdCommandInfo(allocator, &set_args, .RESP2);
     defer allocator.free(set_result);
-    try std.testing.expect(std.mem.indexOf(u8, set_result, "@write") != null);
+    try std.testing.expect(std.mem.find(u8, set_result, "@write") != null);
 }
 
 test "COMMAND INFO - write command has @write category" {
@@ -1732,8 +1732,8 @@ test "COMMAND INFO - write command has @write category" {
     const result = try cmdCommandInfo(allocator, &args, .RESP2);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "@write") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "@hash") != null);
+    try std.testing.expect(std.mem.find(u8, result, "@write") != null);
+    try std.testing.expect(std.mem.find(u8, result, "@hash") != null);
 }
 
 test "COMMAND INFO - unknown command returns nil bulk string" {
@@ -1744,7 +1744,7 @@ test "COMMAND INFO - unknown command returns nil bulk string" {
     defer allocator.free(result);
 
     // Should return *1\r\n$-1\r\n (nil bulk string for unknown command)
-    try std.testing.expect(std.mem.indexOf(u8, result, "$-1\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$-1\r\n") != null);
 }
 
 test "COMMAND INFO - list commands returns multiple 10-element entries" {
@@ -1759,7 +1759,7 @@ test "COMMAND INFO - list commands returns multiple 10-element entries" {
     // Both should have 10-element format
     var count: usize = 0;
     var remaining = result;
-    while (std.mem.indexOf(u8, remaining, "*10\r\n")) |pos| {
+    while (std.mem.find(u8, remaining, "*10\r\n")) |pos| {
         count += 1;
         remaining = remaining[pos + 5 ..];
     }
@@ -1774,8 +1774,8 @@ test "COMMAND - deriveAclCategories for server commands" {
     defer allocator.free(result);
 
     // FLUSHDB should have @write and @server categories
-    try std.testing.expect(std.mem.indexOf(u8, result, "@write") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "@server") != null);
+    try std.testing.expect(std.mem.find(u8, result, "@write") != null);
+    try std.testing.expect(std.mem.find(u8, result, "@server") != null);
 }
 
 test "pattern matching" {
@@ -1809,9 +1809,9 @@ test "COMMAND DOCS - specific command lookup" {
 
     // Should contain "get" and "summary"
     try std.testing.expect(result.len > 0);
-    try std.testing.expect(std.mem.indexOf(u8, result, "get") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "summary") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "string") != null);
+    try std.testing.expect(std.mem.find(u8, result, "get") != null);
+    try std.testing.expect(std.mem.find(u8, result, "summary") != null);
+    try std.testing.expect(std.mem.find(u8, result, "string") != null);
 }
 
 test "COMMAND DOCS - unknown command returns empty" {
@@ -1832,8 +1832,8 @@ test "COMMAND DOCS - deprecated command has doc_flags" {
     const result = try cmdCommandDocs(allocator, &args, .RESP2);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "deprecated") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "replaced_by") != null);
+    try std.testing.expect(std.mem.find(u8, result, "deprecated") != null);
+    try std.testing.expect(std.mem.find(u8, result, "replaced_by") != null);
 }
 
 test "COMMAND DOCS - no args returns all commands" {
@@ -1844,7 +1844,7 @@ test "COMMAND DOCS - no args returns all commands" {
 
     // Should be a large response covering many commands
     try std.testing.expect(result.len > 1000);
-    try std.testing.expect(std.mem.indexOf(u8, result, "summary") != null);
+    try std.testing.expect(std.mem.find(u8, result, "summary") != null);
 }
 
 test "COMMAND DOCS - multiple commands" {
@@ -1854,9 +1854,9 @@ test "COMMAND DOCS - multiple commands" {
     const result = try cmdCommandDocs(allocator, &args, .RESP2);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "set") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "get") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "hash") != null);
+    try std.testing.expect(std.mem.find(u8, result, "set") != null);
+    try std.testing.expect(std.mem.find(u8, result, "get") != null);
+    try std.testing.expect(std.mem.find(u8, result, "hash") != null);
 }
 
 test "COMMAND GETKEYSANDFLAGS - readonly command returns read flag" {
@@ -1870,11 +1870,11 @@ test "COMMAND GETKEYSANDFLAGS - readonly command returns read flag" {
     // Outer array has 1 entry
     try std.testing.expect(std.mem.startsWith(u8, result, "*1\r\n"));
     // Contains the key name
-    try std.testing.expect(std.mem.indexOf(u8, result, "mykey") != null);
+    try std.testing.expect(std.mem.find(u8, result, "mykey") != null);
     // Contains "read" flag
-    try std.testing.expect(std.mem.indexOf(u8, result, "read") != null);
+    try std.testing.expect(std.mem.find(u8, result, "read") != null);
     // Does NOT contain "write" flag for GET
-    try std.testing.expect(std.mem.indexOf(u8, result, "write") == null);
+    try std.testing.expect(std.mem.find(u8, result, "write") == null);
 }
 
 test "COMMAND GETKEYSANDFLAGS - write command returns write flag" {
@@ -1886,10 +1886,10 @@ test "COMMAND GETKEYSANDFLAGS - write command returns write flag" {
     defer allocator.free(result);
 
     try std.testing.expect(std.mem.startsWith(u8, result, "*1\r\n"));
-    try std.testing.expect(std.mem.indexOf(u8, result, "mykey") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "write") != null);
+    try std.testing.expect(std.mem.find(u8, result, "mykey") != null);
+    try std.testing.expect(std.mem.find(u8, result, "write") != null);
     // Should not contain "read" flag for SET
-    try std.testing.expect(std.mem.indexOf(u8, result, "read") == null);
+    try std.testing.expect(std.mem.find(u8, result, "read") == null);
 }
 
 test "COMMAND GETKEYSANDFLAGS - delete command returns write and delete flags" {
@@ -1901,9 +1901,9 @@ test "COMMAND GETKEYSANDFLAGS - delete command returns write and delete flags" {
     defer allocator.free(result);
 
     try std.testing.expect(std.mem.startsWith(u8, result, "*1\r\n"));
-    try std.testing.expect(std.mem.indexOf(u8, result, "mykey") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "write") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "delete") != null);
+    try std.testing.expect(std.mem.find(u8, result, "mykey") != null);
+    try std.testing.expect(std.mem.find(u8, result, "write") != null);
+    try std.testing.expect(std.mem.find(u8, result, "delete") != null);
 }
 
 test "COMMAND GETKEYSANDFLAGS - multi-key command returns all keys with flags" {
@@ -1916,10 +1916,10 @@ test "COMMAND GETKEYSANDFLAGS - multi-key command returns all keys with flags" {
 
     // 3 keys
     try std.testing.expect(std.mem.startsWith(u8, result, "*3\r\n"));
-    try std.testing.expect(std.mem.indexOf(u8, result, "k1") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "k2") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "k3") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "read") != null);
+    try std.testing.expect(std.mem.find(u8, result, "k1") != null);
+    try std.testing.expect(std.mem.find(u8, result, "k2") != null);
+    try std.testing.expect(std.mem.find(u8, result, "k3") != null);
+    try std.testing.expect(std.mem.find(u8, result, "read") != null);
 }
 
 test "COMMAND GETKEYSANDFLAGS - no-key command returns empty array" {
@@ -1958,7 +1958,7 @@ test "COMMAND HELP - includes GETKEYSANDFLAGS" {
     const result = try cmdCommandHelp(allocator);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "GETKEYSANDFLAGS") != null);
+    try std.testing.expect(std.mem.find(u8, result, "GETKEYSANDFLAGS") != null);
 }
 
 test "COMMAND LIST - no filter returns all commands" {
@@ -1968,8 +1968,8 @@ test "COMMAND LIST - no filter returns all commands" {
     // Should start with a large array
     try std.testing.expect(std.mem.startsWith(u8, result, "*"));
     // Should include "get" and "set"
-    try std.testing.expect(std.mem.indexOf(u8, result, "get") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "set") != null);
+    try std.testing.expect(std.mem.find(u8, result, "get") != null);
+    try std.testing.expect(std.mem.find(u8, result, "set") != null);
 }
 
 test "COMMAND LIST FILTERBY ACLCAT string - returns string commands" {
@@ -1977,10 +1977,10 @@ test "COMMAND LIST FILTERBY ACLCAT string - returns string commands" {
     const result = try cmdCommandList(allocator, "ACLCAT", "string", .RESP2);
     defer allocator.free(result);
     // Should contain string commands like "get", "set"
-    try std.testing.expect(std.mem.indexOf(u8, result, "get") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "set") != null);
+    try std.testing.expect(std.mem.find(u8, result, "get") != null);
+    try std.testing.expect(std.mem.find(u8, result, "set") != null);
     // Should NOT contain list commands like "lpush"
-    try std.testing.expect(std.mem.indexOf(u8, result, "$5\r\nlpush") == null);
+    try std.testing.expect(std.mem.find(u8, result, "$5\r\nlpush") == null);
 }
 
 test "COMMAND LIST FILTERBY ACLCAT list - returns list commands" {
@@ -1988,26 +1988,26 @@ test "COMMAND LIST FILTERBY ACLCAT list - returns list commands" {
     const result = try cmdCommandList(allocator, "ACLCAT", "list", .RESP2);
     defer allocator.free(result);
     // Should contain list commands
-    try std.testing.expect(std.mem.indexOf(u8, result, "lpush") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "lrange") != null);
+    try std.testing.expect(std.mem.find(u8, result, "lpush") != null);
+    try std.testing.expect(std.mem.find(u8, result, "lrange") != null);
     // Should NOT contain string commands like "append"
-    try std.testing.expect(std.mem.indexOf(u8, result, "$6\r\nappend") == null);
+    try std.testing.expect(std.mem.find(u8, result, "$6\r\nappend") == null);
 }
 
 test "COMMAND LIST FILTERBY ACLCAT hash - returns hash commands" {
     const allocator = std.testing.allocator;
     const result = try cmdCommandList(allocator, "ACLCAT", "hash", .RESP2);
     defer allocator.free(result);
-    try std.testing.expect(std.mem.indexOf(u8, result, "hset") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "hget") != null);
+    try std.testing.expect(std.mem.find(u8, result, "hset") != null);
+    try std.testing.expect(std.mem.find(u8, result, "hget") != null);
 }
 
 test "COMMAND LIST FILTERBY ACLCAT @sortedset - returns zset commands (with @ prefix)" {
     const allocator = std.testing.allocator;
     const result = try cmdCommandList(allocator, "ACLCAT", "@sortedset", .RESP2);
     defer allocator.free(result);
-    try std.testing.expect(std.mem.indexOf(u8, result, "zadd") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "zrange") != null);
+    try std.testing.expect(std.mem.find(u8, result, "zadd") != null);
+    try std.testing.expect(std.mem.find(u8, result, "zrange") != null);
 }
 
 test "COMMAND LIST FILTERBY PATTERN z* - returns commands starting with z" {
@@ -2015,9 +2015,9 @@ test "COMMAND LIST FILTERBY PATTERN z* - returns commands starting with z" {
     const result = try cmdCommandList(allocator, "PATTERN", "z*", .RESP2);
     defer allocator.free(result);
     // Should contain zadd, zrange, etc.
-    try std.testing.expect(std.mem.indexOf(u8, result, "zadd") != null);
+    try std.testing.expect(std.mem.find(u8, result, "zadd") != null);
     // Should NOT contain "set" (no z prefix)
-    try std.testing.expect(std.mem.indexOf(u8, result, "$3\r\nset") == null);
+    try std.testing.expect(std.mem.find(u8, result, "$3\r\nset") == null);
 }
 
 test "COMMAND LIST FILTERBY PATTERN *get* - returns commands with 'get' substring" {
@@ -2025,7 +2025,7 @@ test "COMMAND LIST FILTERBY PATTERN *get* - returns commands with 'get' substrin
     const result = try cmdCommandList(allocator, "PATTERN", "*get*", .RESP2);
     defer allocator.free(result);
     // "get", "getset", "getdel", "getex" should all match
-    try std.testing.expect(std.mem.indexOf(u8, result, "getset") != null or std.mem.indexOf(u8, result, "get") != null);
+    try std.testing.expect(std.mem.find(u8, result, "getset") != null or std.mem.find(u8, result, "get") != null);
 }
 
 test "COMMAND LIST FILTERBY MODULE - returns empty (built-in commands have no module)" {
@@ -2063,21 +2063,21 @@ test "COMMAND INFO RESP3 - returns map per entry" {
     // Outer: *1\r\n (array of 1)
     try std.testing.expect(std.mem.startsWith(u8, result, "*1\r\n"));
     // Each entry: %10\r\n (map with 10 pairs)
-    try std.testing.expect(std.mem.indexOf(u8, result, "%10\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "%10\r\n") != null);
     // name key: $4\r\nname\r\n
-    try std.testing.expect(std.mem.indexOf(u8, result, "$4\r\nname\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$4\r\nname\r\n") != null);
     // flags key: $5\r\nflags\r\n
-    try std.testing.expect(std.mem.indexOf(u8, result, "$5\r\nflags\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$5\r\nflags\r\n") != null);
     // flags value: set type ~
-    try std.testing.expect(std.mem.indexOf(u8, result, "~2\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "~2\r\n") != null);
     // first-key with hyphen: $9\r\nfirst-key\r\n
-    try std.testing.expect(std.mem.indexOf(u8, result, "$9\r\nfirst-key\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$9\r\nfirst-key\r\n") != null);
     // last-key with hyphen: $8\r\nlast-key\r\n
-    try std.testing.expect(std.mem.indexOf(u8, result, "$8\r\nlast-key\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$8\r\nlast-key\r\n") != null);
     // acl-categories with hyphen: $14\r\nacl-categories\r\n
-    try std.testing.expect(std.mem.indexOf(u8, result, "$14\r\nacl-categories\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$14\r\nacl-categories\r\n") != null);
     // acl-categories value: set type ~
-    try std.testing.expect(std.mem.indexOf(u8, result, "$14\r\nacl-categories\r\n~") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$14\r\nacl-categories\r\n~") != null);
 }
 
 test "COMMAND INFO RESP3 - multiple commands return map per entry" {
@@ -2092,7 +2092,7 @@ test "COMMAND INFO RESP3 - multiple commands return map per entry" {
     // Both entries use %10\r\n map format
     var count: usize = 0;
     var remaining = result;
-    while (std.mem.indexOf(u8, remaining, "%10\r\n")) |pos| {
+    while (std.mem.find(u8, remaining, "%10\r\n")) |pos| {
         count += 1;
         remaining = remaining[pos + 5 ..];
     }
@@ -2106,7 +2106,7 @@ test "COMMAND INFO RESP3 - unknown command still returns nil" {
     const result = try cmdCommandInfo(allocator, &args, .RESP3);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "$-1\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$-1\r\n") != null);
 }
 
 test "COMMAND LIST RESP3 - returns set type" {
@@ -2118,8 +2118,8 @@ test "COMMAND LIST RESP3 - returns set type" {
     // RESP3: starts with ~ (set type)
     try std.testing.expect(std.mem.startsWith(u8, result, "~"));
     // Should include "get" and "set" as bulk strings
-    try std.testing.expect(std.mem.indexOf(u8, result, "get") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "set") != null);
+    try std.testing.expect(std.mem.find(u8, result, "get") != null);
+    try std.testing.expect(std.mem.find(u8, result, "set") != null);
 }
 
 test "COMMAND LIST RESP3 - MODULE filter returns empty set" {
@@ -2139,5 +2139,5 @@ test "COMMAND LIST RESP3 - PATTERN filter returns set" {
 
     // Should be set type (~) containing zadd
     try std.testing.expect(std.mem.startsWith(u8, result, "~"));
-    try std.testing.expect(std.mem.indexOf(u8, result, "zadd") != null);
+    try std.testing.expect(std.mem.find(u8, result, "zadd") != null);
 }

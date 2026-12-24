@@ -88,8 +88,8 @@ const Ctx = struct {
 };
 
 fn setup(allocator: std.mem.Allocator, port_str: []const u8) !Ctx {
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
-    var registry = ClientRegistry.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     const client_id = try registry.registerClient(port_str, 10, "127.0.0.1:6379");
     const ps = PubSub.init(allocator);
     return .{ .storage = storage, .registry = registry, .ps = ps, .client_id = client_id };
@@ -109,19 +109,19 @@ test "iter442 - stream survives BGREWRITEAOF-style rewrite + replay (regression 
 
     var tmp_dir = testing.tmpDir(.{});
     defer tmp_dir.cleanup();
-    const dir_path = try tmp_dir.dir.realpathAlloc(allocator, ".");
+    const dir_path = try tmp_dir.dir.realPathFileAlloc(std.testing.io, ".", allocator);
     defer allocator.free(dir_path);
     const aof_path = try std.fs.path.join(allocator, &.{ dir_path, "stream.aof" });
     defer allocator.free(aof_path);
 
     try Aof.rewrite(ctx.storage, aof_path, allocator);
 
-    const fresh = try Storage.init(allocator, 6379, "127.0.0.1");
+    const fresh = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer fresh.deinit();
     const replayed = try Aof.replay(fresh, aof_path, allocator);
     try testing.expect(replayed >= 1);
 
-    var fresh_registry = ClientRegistry.init(allocator);
+    var fresh_registry = ClientRegistry.init(allocator, std.testing.io);
     defer fresh_registry.deinit();
     const fresh_client_id = try fresh_registry.registerClient("10451", 10, "127.0.0.1:6379");
     var fresh_ps = PubSub.init(allocator);
@@ -154,18 +154,18 @@ test "iter442 - HyperLogLog survives BGREWRITEAOF-style rewrite + replay (regres
 
     var tmp_dir = testing.tmpDir(.{});
     defer tmp_dir.cleanup();
-    const dir_path = try tmp_dir.dir.realpathAlloc(allocator, ".");
+    const dir_path = try tmp_dir.dir.realPathFileAlloc(std.testing.io, ".", allocator);
     defer allocator.free(dir_path);
     const aof_path = try std.fs.path.join(allocator, &.{ dir_path, "hll.aof" });
     defer allocator.free(aof_path);
 
     try Aof.rewrite(ctx.storage, aof_path, allocator);
 
-    const fresh = try Storage.init(allocator, 6379, "127.0.0.1");
+    const fresh = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer fresh.deinit();
     _ = try Aof.replay(fresh, aof_path, allocator);
 
-    var fresh_registry = ClientRegistry.init(allocator);
+    var fresh_registry = ClientRegistry.init(allocator, std.testing.io);
     defer fresh_registry.deinit();
     const fresh_client_id = try fresh_registry.registerClient("10453", 10, "127.0.0.1:6379");
     var fresh_ps = PubSub.init(allocator);
@@ -192,18 +192,18 @@ test "iter442 - a trailing plain key after an advanced-type key is not dropped b
 
     var tmp_dir = testing.tmpDir(.{});
     defer tmp_dir.cleanup();
-    const dir_path = try tmp_dir.dir.realpathAlloc(allocator, ".");
+    const dir_path = try tmp_dir.dir.realPathFileAlloc(std.testing.io, ".", allocator);
     defer allocator.free(dir_path);
     const aof_path = try std.fs.path.join(allocator, &.{ dir_path, "trailing.aof" });
     defer allocator.free(aof_path);
 
     try Aof.rewrite(ctx.storage, aof_path, allocator);
 
-    const fresh = try Storage.init(allocator, 6379, "127.0.0.1");
+    const fresh = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer fresh.deinit();
     _ = try Aof.replay(fresh, aof_path, allocator);
 
-    var fresh_registry = ClientRegistry.init(allocator);
+    var fresh_registry = ClientRegistry.init(allocator, std.testing.io);
     defer fresh_registry.deinit();
     const fresh_client_id = try fresh_registry.registerClient("10455", 10, "127.0.0.1:6379");
     var fresh_ps = PubSub.init(allocator);
@@ -230,18 +230,18 @@ test "iter442 - stream TTL is preserved across rewrite + replay" {
 
     var tmp_dir = testing.tmpDir(.{});
     defer tmp_dir.cleanup();
-    const dir_path = try tmp_dir.dir.realpathAlloc(allocator, ".");
+    const dir_path = try tmp_dir.dir.realPathFileAlloc(std.testing.io, ".", allocator);
     defer allocator.free(dir_path);
     const aof_path = try std.fs.path.join(allocator, &.{ dir_path, "ttl.aof" });
     defer allocator.free(aof_path);
 
     try Aof.rewrite(ctx.storage, aof_path, allocator);
 
-    const fresh = try Storage.init(allocator, 6379, "127.0.0.1");
+    const fresh = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer fresh.deinit();
     _ = try Aof.replay(fresh, aof_path, allocator);
 
-    var fresh_registry = ClientRegistry.init(allocator);
+    var fresh_registry = ClientRegistry.init(allocator, std.testing.io);
     defer fresh_registry.deinit();
     const fresh_client_id = try fresh_registry.registerClient("10457", 10, "127.0.0.1:6379");
     var fresh_ps = PubSub.init(allocator);

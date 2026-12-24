@@ -58,10 +58,10 @@ fn execCmd(
 
 test "iter352 - CLIENT LIST shows sub=0 for normal client" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9001", 10, "127.0.0.1:6379");
 
@@ -79,10 +79,10 @@ test "iter352 - CLIENT LIST shows sub=0 for normal client" {
 
 test "iter352 - CLIENT LIST shows sub=1 after SUBSCRIBE" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const sub_client_id = try registry.registerClient("127.0.0.1:9002", 11, "127.0.0.1:6379");
     // Use a separate monitor client to call CLIENT LIST (subscribed client can't run non-pub/sub commands)
@@ -107,10 +107,10 @@ test "iter352 - CLIENT LIST shows sub=1 after SUBSCRIBE" {
 
 test "iter352 - CLIENT LIST shows psub=1 after PSUBSCRIBE" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const sub_client_id = try registry.registerClient("127.0.0.1:9003", 12, "127.0.0.1:6379");
     const monitor_id = try registry.registerClient("127.0.0.1:9003b", 120, "127.0.0.1:6379");
@@ -134,10 +134,10 @@ test "iter352 - CLIENT LIST shows psub=1 after PSUBSCRIBE" {
 
 test "iter352 - CLIENT LIST TYPE pubsub returns subscribed clients" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const normal_id = try registry.registerClient("127.0.0.1:9004", 13, "127.0.0.1:6379");
     const pubsub_id = try registry.registerClient("127.0.0.1:9005", 14, "127.0.0.1:6379");
@@ -161,10 +161,10 @@ test "iter352 - CLIENT LIST TYPE pubsub returns subscribed clients" {
 
 test "iter352 - CLIENT LIST TYPE normal excludes subscribed clients" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const normal_id = try registry.registerClient("127.0.0.1:9006", 15, "127.0.0.1:6379");
     const pubsub_id = try registry.registerClient("127.0.0.1:9007", 16, "127.0.0.1:6379");
@@ -185,10 +185,10 @@ test "iter352 - CLIENT LIST TYPE normal excludes subscribed clients" {
 
 test "iter352 - CLIENT LIST sub count resets after UNSUBSCRIBE" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const sub_client_id = try registry.registerClient("127.0.0.1:9008", 17, "127.0.0.1:6379");
     const monitor_id = try registry.registerClient("127.0.0.1:9008b", 170, "127.0.0.1:6379");
@@ -223,10 +223,10 @@ test "iter352 - CLIENT LIST sub count resets after UNSUBSCRIBE" {
 
 test "iter352 - CLIENT INFO shows real sub counts" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const sub_client_id = try registry.registerClient("127.0.0.1:9009", 18, "127.0.0.1:6379");
     const monitor_id = try registry.registerClient("127.0.0.1:9009b", 180, "127.0.0.1:6379");
@@ -254,10 +254,10 @@ test "iter352 - CLIENT INFO shows real sub counts" {
 
 test "iter352 - CLIENT LIST multiple subscriptions show correct counts" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const sub_client_id = try registry.registerClient("127.0.0.1:9010", 19, "127.0.0.1:6379");
     const monitor_id = try registry.registerClient("127.0.0.1:9010b", 190, "127.0.0.1:6379");

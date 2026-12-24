@@ -18,7 +18,7 @@ const streams_cmds = zoltraak.streams_commands;
 
 test "SORT - non-existent key returns empty array" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -34,7 +34,7 @@ test "SORT - non-existent key returns empty array" {
 
 test "SORT - non-existent key with ALPHA returns empty array" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -50,7 +50,7 @@ test "SORT - non-existent key with ALPHA returns empty array" {
 
 test "SORT - non-existent key with LIMIT returns empty array" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -68,7 +68,7 @@ test "SORT - non-existent key with LIMIT returns empty array" {
 
 test "SORT - non-existent key STORE deletes dest and returns 0" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Set up a dest key to be deleted
@@ -91,7 +91,7 @@ test "SORT - non-existent key STORE deletes dest and returns 0" {
 
 test "SORT - existing list returns sorted elements" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     _ = try storage.rpush("mylist", &[_][]const u8{ "3", "1", "2" }, null);
@@ -112,7 +112,7 @@ test "SORT - existing list returns sorted elements" {
 
 test "XPENDING - extended form on non-existent key returns empty array" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -132,7 +132,7 @@ test "XPENDING - extended form on non-existent key returns empty array" {
 
 test "XPENDING - summary form on non-existent key returns NOGROUP error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_]RespValue{

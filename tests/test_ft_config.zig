@@ -5,7 +5,7 @@ const RespValue = @import("../src/protocol/writer.zig").RespValue;
 
 test "FT.CONFIG GET: default timeout" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_][]const u8{ "GET", "TIMEOUT" };
@@ -22,7 +22,7 @@ test "FT.CONFIG GET: default timeout" {
 
 test "FT.CONFIG GET: on_timeout default" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_][]const u8{ "GET", "ON_TIMEOUT" };
@@ -36,7 +36,7 @@ test "FT.CONFIG GET: on_timeout default" {
 
 test "FT.CONFIG GET: case insensitive option" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_][]const u8{ "GET", "timeout" };
@@ -49,7 +49,7 @@ test "FT.CONFIG GET: case insensitive option" {
 
 test "FT.CONFIG GET: unknown option" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_][]const u8{ "GET", "NOSUCHOPTION" };
@@ -62,7 +62,7 @@ test "FT.CONFIG GET: unknown option" {
 
 test "FT.CONFIG SET: timeout" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const set_args = [_][]const u8{ "SET", "TIMEOUT", "1000" };
@@ -79,7 +79,7 @@ test "FT.CONFIG SET: timeout" {
 
 test "FT.CONFIG SET: on_timeout valid values" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set to "fail"
@@ -102,7 +102,7 @@ test "FT.CONFIG SET: on_timeout valid values" {
 
 test "FT.CONFIG SET: on_timeout invalid value" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_][]const u8{ "SET", "ON_TIMEOUT", "invalid" };
@@ -115,7 +115,7 @@ test "FT.CONFIG SET: on_timeout invalid value" {
 
 test "FT.CONFIG SET: maxexpansions" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const set_args = [_][]const u8{ "SET", "MAXEXPANSIONS", "500" };
@@ -131,7 +131,7 @@ test "FT.CONFIG SET: maxexpansions" {
 
 test "FT.CONFIG SET: invalid number format" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_][]const u8{ "SET", "TIMEOUT", "notanumber" };
@@ -144,7 +144,7 @@ test "FT.CONFIG SET: invalid number format" {
 
 test "FT.CONFIG HELP: returns help text" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_][]const u8{"HELP"};
@@ -158,7 +158,7 @@ test "FT.CONFIG HELP: returns help text" {
 
 test "FT.CONFIG: unknown subcommand" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_][]const u8{"UNKNOWN"};
@@ -171,7 +171,7 @@ test "FT.CONFIG: unknown subcommand" {
 
 test "FT.CONFIG GET: arity error" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_][]const u8{ "GET" };
@@ -183,7 +183,7 @@ test "FT.CONFIG GET: arity error" {
 
 test "FT.CONFIG SET: arity error" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_][]const u8{ "SET", "TIMEOUT" };

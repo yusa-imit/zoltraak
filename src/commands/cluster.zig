@@ -4,11 +4,14 @@ const Storage = @import("../storage/memory.zig").Storage;
 const RespValue = @import("../protocol/parser.zig").RespValue;
 const cluster_mod = @import("../storage/cluster.zig");
 const memory_mod = @import("../storage/memory.zig");
+const clock = @import("../utils/clock.zig");
+const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 const ClusterError = cluster_mod.ClusterError;
 const ClusterState = cluster_mod.ClusterState;
 const client_mod = @import("./client.zig");
 const RespProtocol = client_mod.RespProtocol;
 const reply_line = @import("../network/reply_line.zig");
+const stream_io = @import("../network/stream_io.zig");
 
 /// Format a slot error message with the first offending slot number
 fn formatSlotError(
@@ -186,7 +189,7 @@ pub fn cmdClusterNodes(
     defer nodes_buf.deinit(allocator);
 
     const cluster = &storage.cluster;
-    const writer = nodes_buf.writer(allocator);
+    const writer = ListWriter.init(&nodes_buf, allocator);
 
     // Iterate all nodes and format each one
     var it = cluster.nodes.iterator();
@@ -319,7 +322,7 @@ pub fn cmdClusterInfo(
     // Get my epoch (same as current for now)
     const my_epoch = cluster.current_epoch;
 
-    const writer = info_buf.writer(allocator);
+    const writer = ListWriter.init(&info_buf, allocator);
     // cluster_enabled is the first field — client libraries check this to determine standalone vs cluster
     try writer.print("cluster_enabled:0\r\n", .{});
     try writer.print("cluster_state:{s}\r\n", .{state_str});
@@ -444,7 +447,7 @@ pub fn cmdClusterHelp(
 
 test "cmdClusterInfo - single node returns valid info" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const result = try cmdClusterInfo(allocator, &[_][]const u8{}, storage, null, 0, .RESP2);
@@ -460,14 +463,14 @@ test "cmdClusterInfo - single node returns valid info" {
     const content = it.next() orelse "";
 
     // Check for required fields
-    try std.testing.expect(std.mem.indexOf(u8, content, "cluster_state:ok") != null);
-    try std.testing.expect(std.mem.indexOf(u8, content, "cluster_slots_assigned:16384") != null);
-    try std.testing.expect(std.mem.indexOf(u8, content, "cluster_known_nodes:1") != null);
+    try std.testing.expect(std.mem.find(u8, content, "cluster_state:ok") != null);
+    try std.testing.expect(std.mem.find(u8, content, "cluster_slots_assigned:16384") != null);
+    try std.testing.expect(std.mem.find(u8, content, "cluster_known_nodes:1") != null);
 }
 
 test "cmdClusterInfo - contains all required fields" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const result = try cmdClusterInfo(allocator, &[_][]const u8{}, storage, null, 0, .RESP2);
@@ -478,24 +481,24 @@ test "cmdClusterInfo - contains all required fields" {
     const content = it.next() orelse "";
 
     // Verify all required fields are present (including Redis 7.x additions)
-    try std.testing.expect(std.mem.indexOf(u8, content, "cluster_enabled:0") != null);
-    try std.testing.expect(std.mem.indexOf(u8, content, "cluster_state") != null);
-    try std.testing.expect(std.mem.indexOf(u8, content, "cluster_slots_assigned") != null);
-    try std.testing.expect(std.mem.indexOf(u8, content, "cluster_slots_ok") != null);
-    try std.testing.expect(std.mem.indexOf(u8, content, "cluster_slots_pfail") != null);
-    try std.testing.expect(std.mem.indexOf(u8, content, "cluster_slots_fail") != null);
-    try std.testing.expect(std.mem.indexOf(u8, content, "cluster_known_nodes") != null);
-    try std.testing.expect(std.mem.indexOf(u8, content, "cluster_size") != null);
-    try std.testing.expect(std.mem.indexOf(u8, content, "cluster_total_shards:0") != null);
-    try std.testing.expect(std.mem.indexOf(u8, content, "cluster_current_epoch") != null);
-    try std.testing.expect(std.mem.indexOf(u8, content, "cluster_my_epoch") != null);
-    try std.testing.expect(std.mem.indexOf(u8, content, "cluster_stats_messages") != null);
-    try std.testing.expect(std.mem.indexOf(u8, content, "total_cluster_links_buffer_limit_exceeded:0") != null);
+    try std.testing.expect(std.mem.find(u8, content, "cluster_enabled:0") != null);
+    try std.testing.expect(std.mem.find(u8, content, "cluster_state") != null);
+    try std.testing.expect(std.mem.find(u8, content, "cluster_slots_assigned") != null);
+    try std.testing.expect(std.mem.find(u8, content, "cluster_slots_ok") != null);
+    try std.testing.expect(std.mem.find(u8, content, "cluster_slots_pfail") != null);
+    try std.testing.expect(std.mem.find(u8, content, "cluster_slots_fail") != null);
+    try std.testing.expect(std.mem.find(u8, content, "cluster_known_nodes") != null);
+    try std.testing.expect(std.mem.find(u8, content, "cluster_size") != null);
+    try std.testing.expect(std.mem.find(u8, content, "cluster_total_shards:0") != null);
+    try std.testing.expect(std.mem.find(u8, content, "cluster_current_epoch") != null);
+    try std.testing.expect(std.mem.find(u8, content, "cluster_my_epoch") != null);
+    try std.testing.expect(std.mem.find(u8, content, "cluster_stats_messages") != null);
+    try std.testing.expect(std.mem.find(u8, content, "total_cluster_links_buffer_limit_exceeded:0") != null);
 }
 
 test "cmdClusterInfo - cluster_enabled is first field" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const result = try cmdClusterInfo(allocator, &[_][]const u8{}, storage, null, 0, .RESP2);
@@ -506,14 +509,14 @@ test "cmdClusterInfo - cluster_enabled is first field" {
     const content = it.next() orelse "";
 
     // cluster_enabled must appear before cluster_state (it's the first field)
-    const enabled_pos = std.mem.indexOf(u8, content, "cluster_enabled:0") orelse unreachable;
-    const state_pos = std.mem.indexOf(u8, content, "cluster_state:") orelse unreachable;
+    const enabled_pos = std.mem.find(u8, content, "cluster_enabled:0") orelse unreachable;
+    const state_pos = std.mem.find(u8, content, "cluster_state:") orelse unreachable;
     try std.testing.expect(enabled_pos < state_pos);
 }
 
 test "cmdClusterInfo - Redis 7.x new fields present" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const result = try cmdClusterInfo(allocator, &[_][]const u8{}, storage, null, 0, .RESP2);
@@ -524,14 +527,14 @@ test "cmdClusterInfo - Redis 7.x new fields present" {
     const content = it.next() orelse "";
 
     // cluster_total_shards: introduced in Redis 7.0
-    try std.testing.expect(std.mem.indexOf(u8, content, "cluster_total_shards:0") != null);
+    try std.testing.expect(std.mem.find(u8, content, "cluster_total_shards:0") != null);
     // total_cluster_links_buffer_limit_exceeded: introduced in Redis 7.0
-    try std.testing.expect(std.mem.indexOf(u8, content, "total_cluster_links_buffer_limit_exceeded:0") != null);
+    try std.testing.expect(std.mem.find(u8, content, "total_cluster_links_buffer_limit_exceeded:0") != null);
 }
 
 test "cmdClusterNodes - single node format" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const result = try cmdClusterNodes(allocator, &[_][]const u8{}, storage, null, 0);
@@ -546,10 +549,10 @@ test "cmdClusterNodes - single node format" {
 
     // Should have node ID, address, and flags
     try std.testing.expect(content.len > 0);
-    try std.testing.expect(std.mem.indexOf(u8, content, "myself") != null);
-    try std.testing.expect(std.mem.indexOf(u8, content, "master") != null);
-    try std.testing.expect(std.mem.indexOf(u8, content, "connected") != null);
-    try std.testing.expect(std.mem.indexOf(u8, content, "0-16383") != null or std.mem.indexOf(u8, content, "0") != null);
+    try std.testing.expect(std.mem.find(u8, content, "myself") != null);
+    try std.testing.expect(std.mem.find(u8, content, "master") != null);
+    try std.testing.expect(std.mem.find(u8, content, "connected") != null);
+    try std.testing.expect(std.mem.find(u8, content, "0-16383") != null or std.mem.find(u8, content, "0") != null);
 }
 
 /// CLUSTER ADDSLOTS - Assign individual slots to the current node
@@ -891,7 +894,7 @@ pub fn cmdClusterForget(
     }
 
     // Get current time in milliseconds
-    const now_ms = @as(i64, @intCast(std.time.milliTimestamp()));
+    const now_ms = @as(i64, @intCast(clock.unix_ms(storage.io)));
 
     // Try to forget the node
     storage.cluster.forgetNode(allocator, node_id, now_ms) catch |err| {
@@ -1227,14 +1230,18 @@ pub fn cmdMigrate(
     }
 
     // Open TCP connection to the destination instance.
-    const address = std.net.Address.parseIp(host, port) catch {
+    const address = std.Io.net.IpAddress.parse(host, port) catch {
         return w.writeError("IOERR error or timeout connecting to the target instance");
     };
-    const stream = std.net.tcpConnectToAddress(address) catch {
-        return w.writeError("IOERR error or timeout connecting to the target instance");
+    const stream = address.connect(storage.io, .{ .mode = .stream }) catch |err| {
+        return migrateIoError(&w, err, "connecting");
     };
-    defer stream.close();
-    setSocketTimeout(stream, timeout_ms);
+    defer stream.close(storage.io);
+    const target: MigrateTarget = .{
+        .io = storage.io,
+        .stream = stream,
+        .timeout = migrateTimeout(timeout_ms),
+    };
 
     // Authenticate on the target instance if credentials were provided.
     if (auth_password) |password| {
@@ -1244,8 +1251,8 @@ pub fn cmdMigrate(
             try buildRespCommand(allocator, &.{ "AUTH", password });
         defer allocator.free(auth_cmd);
 
-        sendAndExpectOk(stream, auth_cmd, allocator) catch {
-            return migrateIoError(&w, "writing");
+        sendAndExpectOk(target, auth_cmd, allocator) catch |err| {
+            return migrateIoError(&w, err, "writing");
         };
     }
 
@@ -1258,8 +1265,8 @@ pub fn cmdMigrate(
     ) catch unreachable; // u16 fits in 5, buf 8
     const select_cmd = try buildRespCommand(allocator, &.{ "SELECT", dest_db_str_fmt });
     defer allocator.free(select_cmd);
-    sendAndExpectOk(stream, select_cmd, allocator) catch {
-        return migrateIoError(&w, "writing");
+    sendAndExpectOk(target, select_cmd, allocator) catch |err| {
+        return migrateIoError(&w, err, "writing");
     };
 
     // Transfer each key via DUMP + RESTORE, tracking which ones succeed.
@@ -1287,15 +1294,15 @@ pub fn cmdMigrate(
             try buildRespCommand(allocator, &.{ "RESTORE", key, ttl_str, dump });
         defer allocator.free(restore_cmd);
 
-        const reply = sendAndReadReply(stream, restore_cmd, allocator) catch {
-            return migrateIoError(&w, "writing");
+        const reply = sendAndReadReply(target, restore_cmd, allocator) catch |err| {
+            return migrateIoError(&w, err, "writing");
         };
         defer allocator.free(reply);
 
         if (std.mem.startsWith(u8, reply, "+")) {
             try migrated_keys.append(allocator, key);
         } else if (first_error == null) {
-            const trimmed = std.mem.trimRight(u8, reply, "\r\n");
+            const trimmed = std.mem.trimEnd(u8, reply, "\r\n");
             const detail = if (std.mem.startsWith(u8, trimmed, "-")) trimmed[1..] else trimmed;
             first_error = try std.fmt.allocPrint(allocator, "ERR Target instance replied with error: {s}", .{detail});
         }
@@ -1313,17 +1320,18 @@ pub fn cmdMigrate(
     return w.writeSimpleString("OK");
 }
 
-/// Apply the MIGRATE timeout (milliseconds) as a socket send/receive timeout.
-/// Best-effort: failures to set the timeout do not abort the migration.
-fn setSocketTimeout(stream: std.net.Stream, timeout_ms: u32) void {
-    if (timeout_ms == 0) return;
-    const tv = std.posix.timeval{
-        .sec = @intCast(timeout_ms / 1000),
-        .usec = @intCast((timeout_ms % 1000) * 1000),
-    };
-    const tv_bytes = std.mem.asBytes(&tv);
-    std.posix.setsockopt(stream.handle, std.posix.SOL.SOCKET, std.posix.SO.RCVTIMEO, tv_bytes) catch {};
-    std.posix.setsockopt(stream.handle, std.posix.SOL.SOCKET, std.posix.SO.SNDTIMEO, tv_bytes) catch {};
+/// Connection to the MIGRATE destination. `timeout` bounds every single wait for the peer,
+/// sending or receiving, like a socket send/receive timeout does.
+const MigrateTarget = struct {
+    io: std.Io,
+    stream: std.Io.net.Stream,
+    timeout: std.Io.Timeout,
+};
+
+/// The MIGRATE timeout argument (milliseconds); 0 means no timeout.
+fn migrateTimeout(timeout_ms: u32) std.Io.Timeout {
+    if (timeout_ms == 0) return .none;
+    return .{ .duration = .{ .raw = .fromMilliseconds(timeout_ms), .clock = .awake } };
 }
 
 /// Serialize a command as a RESP array of bulk strings, e.g. `["SET", "k", "v"]`.
@@ -1331,7 +1339,7 @@ fn setSocketTimeout(stream: std.net.Stream, timeout_ms: u32) void {
 fn buildRespCommand(allocator: std.mem.Allocator, parts: []const []const u8) ![]u8 {
     var buf = try std.ArrayList(u8).initCapacity(allocator, 0);
     errdefer buf.deinit(allocator);
-    const w = buf.writer(allocator);
+    const w = ListWriter.init(&buf, allocator);
     try w.print("*{d}\r\n", .{parts.len});
     for (parts) |part| {
         try w.print("${d}\r\n", .{part.len});
@@ -1341,24 +1349,26 @@ fn buildRespCommand(allocator: std.mem.Allocator, parts: []const []const u8) ![]
     return buf.toOwnedSlice(allocator);
 }
 
-/// Send `cmd` over `stream` and read back a single reply line (up to and including `\r\n`).
+/// Send `cmd` to `target` and read back a single reply line (up to and including `\r\n`).
 /// Caller owns the returned buffer. Only simple/error replies (`+`/`-`) are expected from
 /// the destination instance for AUTH/SELECT/RESTORE; a longer line than
 /// `reply_line.reply_line_max` bytes fails with `error.ReplyTooLong`.
-fn sendAndReadReply(stream: std.net.Stream, cmd: []const u8, allocator: std.mem.Allocator) ![]u8 {
-    try stream.writeAll(cmd);
-    return reply_line.read_reply_line(allocator, stream);
+fn sendAndReadReply(target: MigrateTarget, cmd: []const u8, allocator: std.mem.Allocator) ![]u8 {
+    try stream_io.write_all_timeout(target.io, target.stream, cmd, target.timeout);
+    return reply_line.read_reply_line(target.io, allocator, target.stream, target.timeout);
 }
 
 /// Send `cmd` and require a `+OK` simple-string reply.
-fn sendAndExpectOk(stream: std.net.Stream, cmd: []const u8, allocator: std.mem.Allocator) !void {
-    const reply = try sendAndReadReply(stream, cmd, allocator);
+fn sendAndExpectOk(target: MigrateTarget, cmd: []const u8, allocator: std.mem.Allocator) !void {
+    const reply = try sendAndReadReply(target, cmd, allocator);
     defer allocator.free(reply);
     if (!std.mem.startsWith(u8, reply, "+OK")) return error.UnexpectedReply;
 }
 
 /// Map a network error encountered mid-transfer to the matching Redis MIGRATE IOERR message.
-fn migrateIoError(w: *Writer, comptime phase: []const u8) ![]const u8 {
+/// Cancelation is not a network error and stays an error.
+fn migrateIoError(w: *Writer, err: anyerror, comptime phase: []const u8) ![]const u8 {
+    if (err == error.Canceled) return error.Canceled;
     return w.writeError("IOERR error or timeout " ++ phase ++ " to the target instance");
 }
 
@@ -1858,7 +1868,7 @@ pub fn cmdClusterSlotStats(
 
 test "cmdClusterSlotStats - reports real cpu-usec and network-bytes after recordSlotActivity" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = true;
@@ -1876,14 +1886,14 @@ test "cmdClusterSlotStats - reports real cpu-usec and network-bytes after record
     const result = try cmdClusterSlotStats(allocator, &args, storage, null, 0);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, ":300\r\n") != null); // cpu_usec: 250 + 50
-    try std.testing.expect(std.mem.indexOf(u8, result, ":50\r\n") != null); // network_bytes_in: 40 + 10
-    try std.testing.expect(std.mem.indexOf(u8, result, ":20\r\n") != null); // network_bytes_out: 15 + 5
+    try std.testing.expect(std.mem.find(u8, result, ":300\r\n") != null); // cpu_usec: 250 + 50
+    try std.testing.expect(std.mem.find(u8, result, ":50\r\n") != null); // network_bytes_in: 40 + 10
+    try std.testing.expect(std.mem.find(u8, result, ":20\r\n") != null); // network_bytes_out: 15 + 5
 }
 
 test "cmdClusterSlotStats - zero cpu-usec/network-bytes for slot with no recorded activity" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = true;
@@ -1898,12 +1908,12 @@ test "cmdClusterSlotStats - zero cpu-usec/network-bytes for slot with no recorde
     defer allocator.free(result);
 
     // [slot, key-count=1, cpu-usec=0, memory-bytes=N, network-bytes-in=0, network-bytes-out=0]
-    try std.testing.expect(std.mem.indexOf(u8, result, ":0\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, ":0\r\n") != null);
 }
 
 test "cmdClusterAddSlots - single slot" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_][]const u8{ "CLUSTER", "ADDSLOTS", "1000" };
@@ -1911,19 +1921,19 @@ test "cmdClusterAddSlots - single slot" {
     defer allocator.free(result);
 
     // Should return "+OK\r\n"
-    try std.testing.expect(std.mem.indexOf(u8, result, "OK") != null);
+    try std.testing.expect(std.mem.find(u8, result, "OK") != null);
 }
 
 test "cmdClusterAddSlots - multiple slots" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_][]const u8{ "CLUSTER", "ADDSLOTS", "1000", "1001", "1002" };
     const result = try cmdClusterAddSlots(allocator, &args, storage, null, 0);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "OK") != null);
+    try std.testing.expect(std.mem.find(u8, result, "OK") != null);
 
     // Verify slots are assigned
     if (storage.cluster.myself) |node| {
@@ -1935,19 +1945,19 @@ test "cmdClusterAddSlots - multiple slots" {
 
 test "cmdClusterAddSlots - invalid slot" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_][]const u8{ "CLUSTER", "ADDSLOTS", "16384" };
     const result = try cmdClusterAddSlots(allocator, &args, storage, null, 0);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR") != null);
 }
 
 test "cmdClusterDelSlots - remove slots" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // First add slots
@@ -1960,20 +1970,20 @@ test "cmdClusterDelSlots - remove slots" {
     const del_result = try cmdClusterDelSlots(allocator, &del_args, storage, null, 0);
     defer allocator.free(del_result);
 
-    try std.testing.expect(std.mem.indexOf(u8, del_result, "OK") != null);
+    try std.testing.expect(std.mem.find(u8, del_result, "OK") != null);
     try std.testing.expectEqual(null, storage.cluster.slots[1001]);
 }
 
 test "cmdClusterAddSlotsRange - range assignment" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_][]const u8{ "CLUSTER", "ADDSLOTSRANGE", "2000", "2100" };
     const result = try cmdClusterAddSlotsRange(allocator, &args, storage, null, 0);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "OK") != null);
+    try std.testing.expect(std.mem.find(u8, result, "OK") != null);
 
     // Verify all slots in range assigned
     if (storage.cluster.myself) |node| {
@@ -1985,7 +1995,7 @@ test "cmdClusterAddSlotsRange - range assignment" {
 
 test "cmdClusterDelSlotsRange - range removal" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Add range first
@@ -1998,7 +2008,7 @@ test "cmdClusterDelSlotsRange - range removal" {
     const del_result = try cmdClusterDelSlotsRange(allocator, &del_args, storage, null, 0);
     defer allocator.free(del_result);
 
-    try std.testing.expect(std.mem.indexOf(u8, del_result, "OK") != null);
+    try std.testing.expect(std.mem.find(u8, del_result, "OK") != null);
 
     // Verify slots in removed range unassigned
     for (2050..2076) |slot| {
@@ -2008,7 +2018,7 @@ test "cmdClusterDelSlotsRange - range removal" {
 
 test "cmdClusterFlushSlots - clear all slots" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Add some slots
@@ -2021,7 +2031,7 @@ test "cmdClusterFlushSlots - clear all slots" {
     const flush_result = try cmdClusterFlushSlots(allocator, &flush_args, storage, null, 0);
     defer allocator.free(flush_result);
 
-    try std.testing.expect(std.mem.indexOf(u8, flush_result, "OK") != null);
+    try std.testing.expect(std.mem.find(u8, flush_result, "OK") != null);
 
     // Verify all slots unassigned
     for (0..cluster_mod.CLUSTER_SLOTS) |i| {
@@ -2032,14 +2042,14 @@ test "cmdClusterFlushSlots - clear all slots" {
 
 test "cmdClusterMeet - add node" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_][]const u8{ "CLUSTER", "MEET", "127.0.0.2", "7001" };
     const result = try cmdClusterMeet(allocator, &args, storage, null, 0);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "OK") != null);
+    try std.testing.expect(std.mem.find(u8, result, "OK") != null);
 
     // Verify node added
     try std.testing.expectEqual(@as(usize, 2), storage.cluster.nodes.count());
@@ -2047,7 +2057,7 @@ test "cmdClusterMeet - add node" {
 
 test "cmdClusterForget - remove node" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Add a node first
@@ -2077,7 +2087,7 @@ test "cmdClusterForget - remove node" {
     const forget_result = try cmdClusterForget(allocator, &forget_args, storage, null, 0);
     defer allocator.free(forget_result);
 
-    try std.testing.expect(std.mem.indexOf(u8, forget_result, "OK") != null);
+    try std.testing.expect(std.mem.find(u8, forget_result, "OK") != null);
 
     // Verify node removed
     try std.testing.expectEqual(@as(usize, 1), storage.cluster.nodes.count());
@@ -2085,7 +2095,7 @@ test "cmdClusterForget - remove node" {
 
 test "cmdClusterSetslot - MIGRATING success" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // First assign slot 100 to myself
@@ -2104,12 +2114,12 @@ test "cmdClusterSetslot - MIGRATING success" {
     const result = try cmdClusterSetslot(allocator, &setslot_args, storage, null, 0);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "OK") != null);
+    try std.testing.expect(std.mem.find(u8, result, "OK") != null);
 }
 
 test "cmdClusterSetslot - MIGRATING error when not owner" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Don't assign slot 100 - try to migrate without ownership
@@ -2118,13 +2128,13 @@ test "cmdClusterSetslot - MIGRATING error when not owner" {
     const result = try cmdClusterSetslot(allocator, &setslot_args, storage, null, 0);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "not the owner") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result, "not the owner") != null);
 }
 
 test "cmdClusterSetslot - IMPORTING success" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Don't assign slot 100 to myself - we're the destination
@@ -2133,12 +2143,12 @@ test "cmdClusterSetslot - IMPORTING success" {
     const result = try cmdClusterSetslot(allocator, &setslot_args, storage, null, 0);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "OK") != null);
+    try std.testing.expect(std.mem.find(u8, result, "OK") != null);
 }
 
 test "cmdClusterSetslot - IMPORTING error when already owner" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Assign slot 100 to myself
@@ -2152,13 +2162,13 @@ test "cmdClusterSetslot - IMPORTING error when already owner" {
     const result = try cmdClusterSetslot(allocator, &setslot_args, storage, null, 0);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "already the owner") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result, "already the owner") != null);
 }
 
 test "cmdClusterSetslot - STABLE clears migration states" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Assign slot 100 and set to MIGRATING
@@ -2176,12 +2186,12 @@ test "cmdClusterSetslot - STABLE clears migration states" {
     const result = try cmdClusterSetslot(allocator, &stable_args, storage, null, 0);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "OK") != null);
+    try std.testing.expect(std.mem.find(u8, result, "OK") != null);
 }
 
 test "cmdClusterSetslot - NODE finalizes ownership" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Set slot to IMPORTING first
@@ -2197,25 +2207,25 @@ test "cmdClusterSetslot - NODE finalizes ownership" {
     const result = try cmdClusterSetslot(allocator, &node_args, storage, null, 0);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "OK") != null);
+    try std.testing.expect(std.mem.find(u8, result, "OK") != null);
 }
 
 test "cmdClusterSetslot - invalid subcommand" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_][]const u8{ "CLUSTER", "SETSLOT", "100", "INVALID" };
     const result = try cmdClusterSetslot(allocator, &args, storage, null, 0);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "invalid subcommand") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result, "invalid subcommand") != null);
 }
 
 test "cmdClusterSlots - returns array of arrays" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const result = try cmdClusterSlots(allocator, &[_][]const u8{}, storage, null, 0);
@@ -2228,13 +2238,13 @@ test "cmdClusterSlots - returns array of arrays" {
     try std.testing.expect(result.len > 5);
 
     // Check for integers representing slots 0 and 16383
-    try std.testing.expect(std.mem.indexOf(u8, result, ":0") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, ":16383") != null);
+    try std.testing.expect(std.mem.find(u8, result, ":0") != null);
+    try std.testing.expect(std.mem.find(u8, result, ":16383") != null);
 }
 
 test "cmdAsking - sets ASKING flag" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const client_id: u64 = 12345;
@@ -2247,7 +2257,7 @@ test "cmdAsking - sets ASKING flag" {
     const result = try cmdAsking(allocator, &args, storage, null, client_id);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "OK") != null);
+    try std.testing.expect(std.mem.find(u8, result, "OK") != null);
 
     // ASKING flag should now be set
     try std.testing.expect(storage.cluster.hasAsking(client_id));
@@ -2255,20 +2265,20 @@ test "cmdAsking - sets ASKING flag" {
 
 test "cmdAsking - wrong argument count" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_][]const u8{ "ASKING", "extra_arg" };
     const result = try cmdAsking(allocator, &args, storage, null, 0);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "wrong number of arguments") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result, "wrong number of arguments") != null);
 }
 
 test "ClusterState - ASKING flag lifecycle" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const client_id: u64 = 42;
@@ -2287,7 +2297,7 @@ test "ClusterState - ASKING flag lifecycle" {
 
 test "ClusterState - multiple clients ASKING flags" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const client1: u64 = 100;
@@ -2313,80 +2323,85 @@ test "ClusterState - multiple clients ASKING flags" {
 
 test "cmdMigrate - basic syntax validation" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Wrong number of arguments (need at least 5: MIGRATE host port key dest-db timeout)
     const args1 = [_][]const u8{ "MIGRATE", "127.0.0.1", "6380", "mykey" };
     const result1 = try cmdMigrate(allocator, &args1, storage, null, 0);
     defer allocator.free(result1);
-    try std.testing.expect(std.mem.indexOf(u8, result1, "ERR") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result1, "wrong number of arguments") != null);
+    try std.testing.expect(std.mem.find(u8, result1, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result1, "wrong number of arguments") != null);
 }
 
 test "cmdMigrate - invalid timeout" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Invalid timeout (not a number)
     const args = [_][]const u8{ "MIGRATE", "127.0.0.1", "6380", "mykey", "0", "invalid" };
     const result = try cmdMigrate(allocator, &args, storage, null, 0);
     defer allocator.free(result);
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "timeout") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result, "timeout") != null);
 }
 
 test "cmdMigrate - invalid destination db" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Invalid dest-db (not a number)
     const args = [_][]const u8{ "MIGRATE", "127.0.0.1", "6380", "mykey", "invalid", "5000" };
     const result = try cmdMigrate(allocator, &args, storage, null, 0);
     defer allocator.free(result);
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR") != null);
 }
 
 test "cmdMigrate - nonexistent key returns NOKEY" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Try to migrate a key that doesn't exist
     const args = [_][]const u8{ "MIGRATE", "127.0.0.1", "6380", "nonexistent", "0", "5000" };
     const result = try cmdMigrate(allocator, &args, storage, null, 0);
     defer allocator.free(result);
-    try std.testing.expect(std.mem.indexOf(u8, result, "NOKEY") != null);
+    try std.testing.expect(std.mem.find(u8, result, "NOKEY") != null);
 }
 
 /// Test double for a destination MIGRATE target: accepts exactly one connection
 /// and replies with `responses[i]` to the i-th command it receives, in order.
-fn mockMigrateServerRun(server: *std.net.Server, responses: []const []const u8) void {
-    const conn = server.accept() catch return;
-    defer conn.stream.close();
+fn mockMigrateServerRun(
+    io: std.Io,
+    server: *std.Io.net.Server,
+    responses: []const []const u8,
+) void {
+    const stream = server.accept(io) catch return;
+    defer stream.close(io);
     var buf: [8192]u8 = undefined;
     for (responses) |resp| {
-        const n = conn.stream.read(&buf) catch return;
+        const n = stream_io.read_some(io, stream, &buf) catch return;
         if (n == 0) return;
-        conn.stream.writeAll(resp) catch return;
+        stream_io.write_all(io, stream, resp) catch return;
     }
 }
 
 test "cmdMigrate - transfers key over real TCP connection and deletes source" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     _ = try storage.set("mykey", "myvalue");
 
-    const bind_address = try std.net.Address.parseIp("127.0.0.1", 0);
-    var server = try bind_address.listen(.{ .reuse_address = true });
-    defer server.deinit();
-    const port = server.listen_address.getPort();
+    const io = std.testing.io;
+    const bind_address: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    var server = try bind_address.listen(io, .{ .reuse_address = true });
+    defer server.deinit(io);
+    const port = server.socket.address.getPort();
 
     const responses = [_][]const u8{ "+OK\r\n", "+OK\r\n" }; // SELECT, RESTORE
-    const thread = try std.Thread.spawn(.{}, mockMigrateServerRun, .{ &server, &responses });
+    const thread = try std.Thread.spawn(.{}, mockMigrateServerRun, .{ io, &server, &responses });
 
     var port_buf: [8]u8 = undefined;
     const port_str = try std.fmt.bufPrint(&port_buf, "{d}", .{port});
@@ -2401,17 +2416,18 @@ test "cmdMigrate - transfers key over real TCP connection and deletes source" {
 
 test "cmdMigrate - with COPY option keeps the source key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     _ = try storage.set("mykey", "myvalue");
 
-    const bind_address = try std.net.Address.parseIp("127.0.0.1", 0);
-    var server = try bind_address.listen(.{ .reuse_address = true });
-    defer server.deinit();
-    const port = server.listen_address.getPort();
+    const io = std.testing.io;
+    const bind_address: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    var server = try bind_address.listen(io, .{ .reuse_address = true });
+    defer server.deinit(io);
+    const port = server.socket.address.getPort();
 
     const responses = [_][]const u8{ "+OK\r\n", "+OK\r\n" };
-    const thread = try std.Thread.spawn(.{}, mockMigrateServerRun, .{ &server, &responses });
+    const thread = try std.Thread.spawn(.{}, mockMigrateServerRun, .{ io, &server, &responses });
 
     var port_buf: [8]u8 = undefined;
     const port_str = try std.fmt.bufPrint(&port_buf, "{d}", .{port});
@@ -2426,17 +2442,18 @@ test "cmdMigrate - with COPY option keeps the source key" {
 
 test "cmdMigrate - with REPLACE option forwards the flag to RESTORE" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     _ = try storage.set("mykey", "myvalue");
 
-    const bind_address = try std.net.Address.parseIp("127.0.0.1", 0);
-    var server = try bind_address.listen(.{ .reuse_address = true });
-    defer server.deinit();
-    const port = server.listen_address.getPort();
+    const io = std.testing.io;
+    const bind_address: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    var server = try bind_address.listen(io, .{ .reuse_address = true });
+    defer server.deinit(io);
+    const port = server.socket.address.getPort();
 
     const responses = [_][]const u8{ "+OK\r\n", "+OK\r\n" };
-    const thread = try std.Thread.spawn(.{}, mockMigrateServerRun, .{ &server, &responses });
+    const thread = try std.Thread.spawn(.{}, mockMigrateServerRun, .{ io, &server, &responses });
 
     var port_buf: [8]u8 = undefined;
     const port_str = try std.fmt.bufPrint(&port_buf, "{d}", .{port});
@@ -2450,20 +2467,21 @@ test "cmdMigrate - with REPLACE option forwards the flag to RESTORE" {
 
 test "cmdMigrate - KEYS option with multiple keys" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     _ = try storage.set("key1", "value1");
     _ = try storage.set("key2", "value2");
     _ = try storage.set("key3", "value3");
 
-    const bind_address = try std.net.Address.parseIp("127.0.0.1", 0);
-    var server = try bind_address.listen(.{ .reuse_address = true });
-    defer server.deinit();
-    const port = server.listen_address.getPort();
+    const io = std.testing.io;
+    const bind_address: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    var server = try bind_address.listen(io, .{ .reuse_address = true });
+    defer server.deinit(io);
+    const port = server.socket.address.getPort();
 
     // SELECT + RESTORE*3
     const responses = [_][]const u8{ "+OK\r\n", "+OK\r\n", "+OK\r\n", "+OK\r\n" };
-    const thread = try std.Thread.spawn(.{}, mockMigrateServerRun, .{ &server, &responses });
+    const thread = try std.Thread.spawn(.{}, mockMigrateServerRun, .{ io, &server, &responses });
 
     var port_buf: [8]u8 = undefined;
     const port_str = try std.fmt.bufPrint(&port_buf, "{d}", .{port});
@@ -2480,18 +2498,19 @@ test "cmdMigrate - KEYS option with multiple keys" {
 
 test "cmdMigrate - AUTH option sends AUTH before SELECT/RESTORE" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     _ = try storage.set("mykey", "myvalue");
 
-    const bind_address = try std.net.Address.parseIp("127.0.0.1", 0);
-    var server = try bind_address.listen(.{ .reuse_address = true });
-    defer server.deinit();
-    const port = server.listen_address.getPort();
+    const io = std.testing.io;
+    const bind_address: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    var server = try bind_address.listen(io, .{ .reuse_address = true });
+    defer server.deinit(io);
+    const port = server.socket.address.getPort();
 
     // AUTH + SELECT + RESTORE
     const responses = [_][]const u8{ "+OK\r\n", "+OK\r\n", "+OK\r\n" };
-    const thread = try std.Thread.spawn(.{}, mockMigrateServerRun, .{ &server, &responses });
+    const thread = try std.Thread.spawn(.{}, mockMigrateServerRun, .{ io, &server, &responses });
 
     var port_buf: [8]u8 = undefined;
     const port_str = try std.fmt.bufPrint(&port_buf, "{d}", .{port});
@@ -2505,17 +2524,18 @@ test "cmdMigrate - AUTH option sends AUTH before SELECT/RESTORE" {
 
 test "cmdMigrate - AUTH2 option sends username+password" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     _ = try storage.set("mykey", "myvalue");
 
-    const bind_address = try std.net.Address.parseIp("127.0.0.1", 0);
-    var server = try bind_address.listen(.{ .reuse_address = true });
-    defer server.deinit();
-    const port = server.listen_address.getPort();
+    const io = std.testing.io;
+    const bind_address: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    var server = try bind_address.listen(io, .{ .reuse_address = true });
+    defer server.deinit(io);
+    const port = server.socket.address.getPort();
 
     const responses = [_][]const u8{ "+OK\r\n", "+OK\r\n", "+OK\r\n" };
-    const thread = try std.Thread.spawn(.{}, mockMigrateServerRun, .{ &server, &responses });
+    const thread = try std.Thread.spawn(.{}, mockMigrateServerRun, .{ io, &server, &responses });
 
     var port_buf: [8]u8 = undefined;
     const port_str = try std.fmt.bufPrint(&port_buf, "{d}", .{port});
@@ -2529,17 +2549,18 @@ test "cmdMigrate - AUTH2 option sends username+password" {
 
 test "cmdMigrate - target BUSYKEY error leaves key on source" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     _ = try storage.set("mykey", "myvalue");
 
-    const bind_address = try std.net.Address.parseIp("127.0.0.1", 0);
-    var server = try bind_address.listen(.{ .reuse_address = true });
-    defer server.deinit();
-    const port = server.listen_address.getPort();
+    const io = std.testing.io;
+    const bind_address: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    var server = try bind_address.listen(io, .{ .reuse_address = true });
+    defer server.deinit(io);
+    const port = server.socket.address.getPort();
 
     const responses = [_][]const u8{ "+OK\r\n", "-BUSYKEYERR Target key name already exists\r\n" };
-    const thread = try std.Thread.spawn(.{}, mockMigrateServerRun, .{ &server, &responses });
+    const thread = try std.Thread.spawn(.{}, mockMigrateServerRun, .{ io, &server, &responses });
 
     var port_buf: [8]u8 = undefined;
     const port_str = try std.fmt.bufPrint(&port_buf, "{d}", .{port});
@@ -2549,21 +2570,22 @@ test "cmdMigrate - target BUSYKEY error leaves key on source" {
     thread.join();
 
     try std.testing.expect(std.mem.startsWith(u8, result, "-ERR"));
-    try std.testing.expect(std.mem.indexOf(u8, result, "BUSYKEYERR") != null);
+    try std.testing.expect(std.mem.find(u8, result, "BUSYKEYERR") != null);
     try std.testing.expect(storage.exists("mykey"));
 }
 
 test "cmdMigrate - connection refused returns IOERR" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     _ = try storage.set("mykey", "myvalue");
 
     // Bind then immediately release a port so nothing is listening on it.
-    const bind_address = try std.net.Address.parseIp("127.0.0.1", 0);
-    var server = try bind_address.listen(.{ .reuse_address = true });
-    const port = server.listen_address.getPort();
-    server.deinit();
+    const io = std.testing.io;
+    const bind_address: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    var server = try bind_address.listen(io, .{ .reuse_address = true });
+    const port = server.socket.address.getPort();
+    server.deinit(io);
 
     var port_buf: [8]u8 = undefined;
     const port_str = try std.fmt.bufPrint(&port_buf, "{d}", .{port});
@@ -2577,7 +2599,7 @@ test "cmdMigrate - connection refused returns IOERR" {
 
 test "cmdClusterFailover - wrong arguments" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Too many arguments
@@ -2585,31 +2607,37 @@ test "cmdClusterFailover - wrong arguments" {
     const result = try cmdClusterFailover(allocator, &args, storage, null, 0);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR") != null);
 }
 
 test "cmdClusterFailover - invalid mode" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_][]const u8{ "CLUSTER", "FAILOVER", "INVALID" };
     const result = try cmdClusterFailover(allocator, &args, storage, null, 0);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "Invalid") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result, "Invalid") != null);
 }
 
 test "cmdClusterFailover - not a replica" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Setup myself as master (not replica)
     const my_id = "0123456789abcdef0123456789abcdef01234567".*;
     const my_node = try allocator.create(cluster_mod.ClusterNode);
-    my_node.* = try cluster_mod.ClusterNode.init(allocator, my_id, "127.0.0.1", 7000);
+    my_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        my_id,
+        "127.0.0.1",
+        7000,
+    );
     my_node.flags.master = true;
     my_node.flags.slave = false;
     storage.cluster.myself = my_node;
@@ -2618,18 +2646,24 @@ test "cmdClusterFailover - not a replica" {
     const result = try cmdClusterFailover(allocator, &args, storage, null, 0);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR") != null);
 }
 
 test "cmdClusterReplicas - list replicas of master" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create master node
     const master_id = "1111111111111111111111111111111111111111".*;
     const master_node = try allocator.create(cluster_mod.ClusterNode);
-    master_node.* = try cluster_mod.ClusterNode.init(allocator, master_id, "127.0.0.1", 7000);
+    master_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        master_id,
+        "127.0.0.1",
+        7000,
+    );
     master_node.flags.master = true;
     master_node.flags.slave = false;
     try storage.cluster.nodes.put(&master_id, master_node);
@@ -2637,7 +2671,13 @@ test "cmdClusterReplicas - list replicas of master" {
     // Create replica 1
     const replica1_id = "2222222222222222222222222222222222222222".*;
     const replica1_node = try allocator.create(cluster_mod.ClusterNode);
-    replica1_node.* = try cluster_mod.ClusterNode.init(allocator, replica1_id, "127.0.0.1", 7001);
+    replica1_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        replica1_id,
+        "127.0.0.1",
+        7001,
+    );
     replica1_node.flags.master = false;
     replica1_node.flags.slave = true;
     replica1_node.master_id = master_id;
@@ -2646,7 +2686,13 @@ test "cmdClusterReplicas - list replicas of master" {
     // Create replica 2
     const replica2_id = "3333333333333333333333333333333333333333".*;
     const replica2_node = try allocator.create(cluster_mod.ClusterNode);
-    replica2_node.* = try cluster_mod.ClusterNode.init(allocator, replica2_id, "127.0.0.1", 7002);
+    replica2_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        replica2_id,
+        "127.0.0.1",
+        7002,
+    );
     replica2_node.flags.master = false;
     replica2_node.flags.slave = true;
     replica2_node.master_id = master_id;
@@ -2658,20 +2704,26 @@ test "cmdClusterReplicas - list replicas of master" {
     defer allocator.free(result);
 
     // Should return array with 2 replicas
-    try std.testing.expect(std.mem.indexOf(u8, result, "2222222222222222222222222222222222222222") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "3333333333333333333333333333333333333333") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "slave") != null);
+    try std.testing.expect(std.mem.find(u8, result, "2222222222222222222222222222222222222222") != null);
+    try std.testing.expect(std.mem.find(u8, result, "3333333333333333333333333333333333333333") != null);
+    try std.testing.expect(std.mem.find(u8, result, "slave") != null);
 }
 
 test "cmdClusterReplicas - no replicas" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create master node with no replicas
     const master_id = "1111111111111111111111111111111111111111".*;
     const master_node = try allocator.create(cluster_mod.ClusterNode);
-    master_node.* = try cluster_mod.ClusterNode.init(allocator, master_id, "127.0.0.1", 7000);
+    master_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        master_id,
+        "127.0.0.1",
+        7000,
+    );
     master_node.flags.master = true;
     try storage.cluster.nodes.put(&master_id, master_node);
 
@@ -2680,44 +2732,50 @@ test "cmdClusterReplicas - no replicas" {
     defer allocator.free(result);
 
     // Should return empty array
-    try std.testing.expect(std.mem.indexOf(u8, result, "*0") != null);
+    try std.testing.expect(std.mem.find(u8, result, "*0") != null);
 }
 
 test "cmdClusterReplicas - unknown node" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_][]const u8{ "CLUSTER", "REPLICAS", "9999999999999999999999999999999999999999" };
     const result = try cmdClusterReplicas(allocator, &args, storage, null, 0);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "Unknown node") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result, "Unknown node") != null);
 }
 
 test "cmdClusterReplicas - invalid node id length" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_][]const u8{ "CLUSTER", "REPLICAS", "short" };
     const result = try cmdClusterReplicas(allocator, &args, storage, null, 0);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "Invalid node ID") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result, "Invalid node ID") != null);
 }
 
 test "cmdClusterReplicate - configure as replica" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create master node
     const master_id = "1111111111111111111111111111111111111111".*;
     const master_node = try allocator.create(cluster_mod.ClusterNode);
-    master_node.* = try cluster_mod.ClusterNode.init(allocator, master_id, "127.0.0.1", 7000);
+    master_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        master_id,
+        "127.0.0.1",
+        7000,
+    );
     master_node.flags.master = true;
     master_node.flags.slave = false;
     try storage.cluster.nodes.put(&master_id, master_node);
@@ -2725,7 +2783,13 @@ test "cmdClusterReplicate - configure as replica" {
     // Setup myself as a master (to be converted to replica)
     const my_id = "2222222222222222222222222222222222222222".*;
     const my_node = try allocator.create(cluster_mod.ClusterNode);
-    my_node.* = try cluster_mod.ClusterNode.init(allocator, my_id, "127.0.0.1", 7001);
+    my_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        my_id,
+        "127.0.0.1",
+        7001,
+    );
     my_node.flags.master = true;
     my_node.flags.slave = false;
     storage.cluster.myself = my_node;
@@ -2736,7 +2800,7 @@ test "cmdClusterReplicate - configure as replica" {
     const result = try cmdClusterReplicate(allocator, &args, storage, null, 0);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "OK") != null);
+    try std.testing.expect(std.mem.find(u8, result, "OK") != null);
 
     // Verify node is now a replica
     try std.testing.expect(my_node.flags.slave);
@@ -2747,13 +2811,19 @@ test "cmdClusterReplicate - configure as replica" {
 
 test "cmdClusterReplicate - cannot replicate self" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Setup myself
     const my_id = "1111111111111111111111111111111111111111".*;
     const my_node = try allocator.create(cluster_mod.ClusterNode);
-    my_node.* = try cluster_mod.ClusterNode.init(allocator, my_id, "127.0.0.1", 7000);
+    my_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        my_id,
+        "127.0.0.1",
+        7000,
+    );
     my_node.flags.master = true;
     storage.cluster.myself = my_node;
     try storage.cluster.nodes.put(&my_id, my_node);
@@ -2763,19 +2833,25 @@ test "cmdClusterReplicate - cannot replicate self" {
     const result = try cmdClusterReplicate(allocator, &args, storage, null, 0);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "replicate myself") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result, "replicate myself") != null);
 }
 
 test "cmdClusterReplicate - unknown master" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Setup myself
     const my_id = "1111111111111111111111111111111111111111".*;
     const my_node = try allocator.create(cluster_mod.ClusterNode);
-    my_node.* = try cluster_mod.ClusterNode.init(allocator, my_id, "127.0.0.1", 7000);
+    my_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        my_id,
+        "127.0.0.1",
+        7000,
+    );
     storage.cluster.myself = my_node;
     try storage.cluster.nodes.put(&my_id, my_node);
 
@@ -2784,19 +2860,25 @@ test "cmdClusterReplicate - unknown master" {
     const result = try cmdClusterReplicate(allocator, &args, storage, null, 0);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "Unknown") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result, "Unknown") != null);
 }
 
 test "cmdClusterReplicate - cannot replicate a replica" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create a replica node (not a master)
     const replica_id = "1111111111111111111111111111111111111111".*;
     const replica_node = try allocator.create(cluster_mod.ClusterNode);
-    replica_node.* = try cluster_mod.ClusterNode.init(allocator, replica_id, "127.0.0.1", 7000);
+    replica_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        replica_id,
+        "127.0.0.1",
+        7000,
+    );
     replica_node.flags.master = false;
     replica_node.flags.slave = true;
     try storage.cluster.nodes.put(&replica_id, replica_node);
@@ -2804,7 +2886,13 @@ test "cmdClusterReplicate - cannot replicate a replica" {
     // Setup myself
     const my_id = "2222222222222222222222222222222222222222".*;
     const my_node = try allocator.create(cluster_mod.ClusterNode);
-    my_node.* = try cluster_mod.ClusterNode.init(allocator, my_id, "127.0.0.1", 7001);
+    my_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        my_id,
+        "127.0.0.1",
+        7001,
+    );
     storage.cluster.myself = my_node;
     try storage.cluster.nodes.put(&my_id, my_node);
 
@@ -2813,26 +2901,38 @@ test "cmdClusterReplicate - cannot replicate a replica" {
     const result = try cmdClusterReplicate(allocator, &args, storage, null, 0);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "not a master") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result, "not a master") != null);
 }
 
 test "cmdClusterReplicate - clears slot assignments" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Create master node
     const master_id = "1111111111111111111111111111111111111111".*;
     const master_node = try allocator.create(cluster_mod.ClusterNode);
-    master_node.* = try cluster_mod.ClusterNode.init(allocator, master_id, "127.0.0.1", 7000);
+    master_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        master_id,
+        "127.0.0.1",
+        7000,
+    );
     master_node.flags.master = true;
     try storage.cluster.nodes.put(&master_id, master_node);
 
     // Setup myself with slot assignments
     const my_id = "2222222222222222222222222222222222222222".*;
     const my_node = try allocator.create(cluster_mod.ClusterNode);
-    my_node.* = try cluster_mod.ClusterNode.init(allocator, my_id, "127.0.0.1", 7001);
+    my_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        my_id,
+        "127.0.0.1",
+        7001,
+    );
     my_node.flags.master = true;
     storage.cluster.myself = my_node;
     try storage.cluster.nodes.put(&my_id, my_node);
@@ -2850,7 +2950,7 @@ test "cmdClusterReplicate - clears slot assignments" {
     const result = try cmdClusterReplicate(allocator, &args, storage, null, 0);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "OK") != null);
+    try std.testing.expect(std.mem.find(u8, result, "OK") != null);
 
     // Verify slots are cleared
     try std.testing.expect(storage.cluster.slots[1000] == null);
@@ -2861,20 +2961,20 @@ test "cmdClusterReplicate - clears slot assignments" {
 
 test "cmdClusterReplicate - wrong arguments" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Too few arguments
     const args1 = [_][]const u8{ "CLUSTER", "REPLICATE" };
     const result1 = try cmdClusterReplicate(allocator, &args1, storage, null, 0);
     defer allocator.free(result1);
-    try std.testing.expect(std.mem.indexOf(u8, result1, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result1, "ERR") != null);
 
     // Too many arguments
     const args2 = [_][]const u8{ "CLUSTER", "REPLICATE", "1111111111111111111111111111111111111111", "EXTRA" };
     const result2 = try cmdClusterReplicate(allocator, &args2, storage, null, 0);
     defer allocator.free(result2);
-    try std.testing.expect(std.mem.indexOf(u8, result2, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result2, "ERR") != null);
 }
 
 // ============================================================================
@@ -2886,7 +2986,7 @@ test "cmdClusterSaveConfig - returns OK on success" {
     var tmpdir = std.testing.tmpDir(.{});
     defer tmpdir.cleanup();
 
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Enable cluster
@@ -2895,7 +2995,13 @@ test "cmdClusterSaveConfig - returns OK on success" {
     // Setup myself
     const my_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".*;
     const my_node = try allocator.create(cluster_mod.ClusterNode);
-    my_node.* = try cluster_mod.ClusterNode.init(allocator, my_id, "127.0.0.1", 7000);
+    my_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        my_id,
+        "127.0.0.1",
+        7000,
+    );
     storage.cluster.myself = my_node;
     try storage.cluster.nodes.put(&my_id, my_node);
 
@@ -2906,12 +3012,12 @@ test "cmdClusterSaveConfig - returns OK on success" {
     defer allocator.free(result);
 
     // Should return OK
-    try std.testing.expect(std.mem.indexOf(u8, result, "OK") != null);
+    try std.testing.expect(std.mem.find(u8, result, "OK") != null);
 }
 
 test "cmdClusterSaveConfig - cluster disabled returns error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Cluster is disabled by default
@@ -2922,12 +3028,12 @@ test "cmdClusterSaveConfig - cluster disabled returns error" {
     defer allocator.free(result);
 
     // Should return error
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR") != null);
 }
 
 test "cmdClusterSaveConfig - wrong arity returns error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = true;
@@ -2938,12 +3044,12 @@ test "cmdClusterSaveConfig - wrong arity returns error" {
     defer allocator.free(result);
 
     // Should return error
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR") != null);
 }
 
 test "cmdClusterBumpEpoch - returns BUMPED when incremented" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Enable cluster
@@ -2952,7 +3058,13 @@ test "cmdClusterBumpEpoch - returns BUMPED when incremented" {
     // Setup myself with config_epoch = 0
     const my_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".*;
     const my_node = try allocator.create(cluster_mod.ClusterNode);
-    my_node.* = try cluster_mod.ClusterNode.init(allocator, my_id, "127.0.0.1", 7000);
+    my_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        my_id,
+        "127.0.0.1",
+        7000,
+    );
     my_node.config_epoch = 0;
     storage.cluster.myself = my_node;
     storage.cluster.current_epoch = 5;
@@ -2963,13 +3075,13 @@ test "cmdClusterBumpEpoch - returns BUMPED when incremented" {
     defer allocator.free(result);
 
     // Should return BUMPED with epoch 6
-    try std.testing.expect(std.mem.indexOf(u8, result, "BUMPED") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "6") != null);
+    try std.testing.expect(std.mem.find(u8, result, "BUMPED") != null);
+    try std.testing.expect(std.mem.find(u8, result, "6") != null);
 }
 
 test "cmdClusterBumpEpoch - returns STILL when no increment" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Enable cluster
@@ -2978,7 +3090,13 @@ test "cmdClusterBumpEpoch - returns STILL when no increment" {
     // Setup myself with config_epoch == current_epoch
     const my_id = "cccccccccccccccccccccccccccccccccccccccc".*;
     const my_node = try allocator.create(cluster_mod.ClusterNode);
-    my_node.* = try cluster_mod.ClusterNode.init(allocator, my_id, "127.0.0.1", 7000);
+    my_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        my_id,
+        "127.0.0.1",
+        7000,
+    );
     my_node.config_epoch = 10;
     storage.cluster.myself = my_node;
     storage.cluster.current_epoch = 10;
@@ -2989,13 +3107,13 @@ test "cmdClusterBumpEpoch - returns STILL when no increment" {
     defer allocator.free(result);
 
     // Should return STILL with epoch 10
-    try std.testing.expect(std.mem.indexOf(u8, result, "STILL") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "10") != null);
+    try std.testing.expect(std.mem.find(u8, result, "STILL") != null);
+    try std.testing.expect(std.mem.find(u8, result, "10") != null);
 }
 
 test "cmdClusterBumpEpoch - cluster disabled returns error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Cluster is disabled by default
@@ -3006,12 +3124,12 @@ test "cmdClusterBumpEpoch - cluster disabled returns error" {
     defer allocator.free(result);
 
     // Should return error
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR") != null);
 }
 
 test "cmdClusterBumpEpoch - wrong arity returns error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = true;
@@ -3022,7 +3140,7 @@ test "cmdClusterBumpEpoch - wrong arity returns error" {
     defer allocator.free(result);
 
     // Should return error
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR") != null);
 }
 
 /// CLUSTER COUNTKEYSINSLOT <slot>
@@ -3327,7 +3445,7 @@ pub fn cmdClusterShards(
 
 test "cmdClusterCountkeysInSlot - count keys in slot" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = true;
@@ -3335,7 +3453,13 @@ test "cmdClusterCountkeysInSlot - count keys in slot" {
     // Setup myself
     const my_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".*;
     const my_node = try allocator.create(cluster_mod.ClusterNode);
-    my_node.* = try cluster_mod.ClusterNode.init(allocator, my_id, "127.0.0.1", 7000);
+    my_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        my_id,
+        "127.0.0.1",
+        7000,
+    );
     storage.cluster.myself = my_node;
     try storage.cluster.nodes.put(&my_id, my_node);
 
@@ -3356,19 +3480,25 @@ test "cmdClusterCountkeysInSlot - count keys in slot" {
     defer allocator.free(result);
 
     // Should return 3
-    try std.testing.expect(std.mem.indexOf(u8, result, ":3") != null);
+    try std.testing.expect(std.mem.find(u8, result, ":3") != null);
 }
 
 test "cmdClusterCountkeysInSlot - empty slot returns 0" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = true;
 
     const my_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".*;
     const my_node = try allocator.create(cluster_mod.ClusterNode);
-    my_node.* = try cluster_mod.ClusterNode.init(allocator, my_id, "127.0.0.1", 7000);
+    my_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        my_id,
+        "127.0.0.1",
+        7000,
+    );
     storage.cluster.myself = my_node;
     try storage.cluster.nodes.put(&my_id, my_node);
 
@@ -3378,12 +3508,12 @@ test "cmdClusterCountkeysInSlot - empty slot returns 0" {
     defer allocator.free(result);
 
     // Should return 0
-    try std.testing.expect(std.mem.indexOf(u8, result, ":0") != null);
+    try std.testing.expect(std.mem.find(u8, result, ":0") != null);
 }
 
 test "cmdClusterCountkeysInSlot - invalid slot returns error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = true;
@@ -3392,12 +3522,12 @@ test "cmdClusterCountkeysInSlot - invalid slot returns error" {
     const result = try cmdClusterCountkeysInSlot(allocator, &args, storage, null, 0);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR") != null);
 }
 
 test "cmdClusterCountkeysInSlot - cluster disabled returns error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = false;
@@ -3406,19 +3536,25 @@ test "cmdClusterCountkeysInSlot - cluster disabled returns error" {
     const result = try cmdClusterCountkeysInSlot(allocator, &args, storage, null, 0);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR") != null);
 }
 
 test "cmdClusterGetKeysInSlot - returns keys in slot" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = true;
 
     const my_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".*;
     const my_node = try allocator.create(cluster_mod.ClusterNode);
-    my_node.* = try cluster_mod.ClusterNode.init(allocator, my_id, "127.0.0.1", 7000);
+    my_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        my_id,
+        "127.0.0.1",
+        7000,
+    );
     storage.cluster.myself = my_node;
     try storage.cluster.nodes.put(&my_id, my_node);
 
@@ -3438,19 +3574,25 @@ test "cmdClusterGetKeysInSlot - returns keys in slot" {
     defer allocator.free(result);
 
     // Should return array with 2 keys
-    try std.testing.expect(std.mem.indexOf(u8, result, "*2") != null);
+    try std.testing.expect(std.mem.find(u8, result, "*2") != null);
 }
 
 test "cmdClusterGetKeysInSlot - respects count limit" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = true;
 
     const my_id = "cccccccccccccccccccccccccccccccccccccccc".*;
     const my_node = try allocator.create(cluster_mod.ClusterNode);
-    my_node.* = try cluster_mod.ClusterNode.init(allocator, my_id, "127.0.0.1", 7000);
+    my_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        my_id,
+        "127.0.0.1",
+        7000,
+    );
     storage.cluster.myself = my_node;
     try storage.cluster.nodes.put(&my_id, my_node);
 
@@ -3473,12 +3615,12 @@ test "cmdClusterGetKeysInSlot - respects count limit" {
     defer allocator.free(result);
 
     // Should return array with 3 keys
-    try std.testing.expect(std.mem.indexOf(u8, result, "*3") != null);
+    try std.testing.expect(std.mem.find(u8, result, "*3") != null);
 }
 
 test "cmdClusterGetKeysInSlot - invalid slot returns error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = true;
@@ -3487,12 +3629,12 @@ test "cmdClusterGetKeysInSlot - invalid slot returns error" {
     const result = try cmdClusterGetKeysInSlot(allocator, &args, storage, null, 0);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR") != null);
 }
 
 test "cmdClusterKeyslot - returns slot for key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = true;
@@ -3507,12 +3649,12 @@ test "cmdClusterKeyslot - returns slot for key" {
     defer allocator.free(result);
 
     // Should return the slot number
-    try std.testing.expect(std.mem.indexOf(u8, result, expected_str) != null);
+    try std.testing.expect(std.mem.find(u8, result, expected_str) != null);
 }
 
 test "cmdClusterKeyslot - hash tag support" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = true;
@@ -3532,7 +3674,7 @@ test "cmdClusterKeyslot - hash tag support" {
 
 test "cmdClusterKeyslot - cluster disabled returns error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = false;
@@ -3541,7 +3683,7 @@ test "cmdClusterKeyslot - cluster disabled returns error" {
     const result = try cmdClusterKeyslot(allocator, &args, storage, null, 0);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR") != null);
 }
 
 // ============================================================================
@@ -3550,7 +3692,7 @@ test "cmdClusterKeyslot - cluster disabled returns error" {
 
 test "cmdReadonly - sets readonly flag" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const client_id: u64 = 555;
@@ -3560,7 +3702,7 @@ test "cmdReadonly - sets readonly flag" {
     defer allocator.free(result);
 
     // Should return OK
-    try std.testing.expect(std.mem.indexOf(u8, result, "+OK") != null);
+    try std.testing.expect(std.mem.find(u8, result, "+OK") != null);
 
     // Verify flag is set
     try std.testing.expect(storage.cluster.hasReadonly(client_id));
@@ -3568,7 +3710,7 @@ test "cmdReadonly - sets readonly flag" {
 
 test "cmdReadwrite - clears readonly flag" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const client_id: u64 = 666;
@@ -3583,7 +3725,7 @@ test "cmdReadwrite - clears readonly flag" {
     defer allocator.free(result);
 
     // Should return OK
-    try std.testing.expect(std.mem.indexOf(u8, result, "+OK") != null);
+    try std.testing.expect(std.mem.find(u8, result, "+OK") != null);
 
     // Verify flag is cleared
     try std.testing.expect(!storage.cluster.hasReadonly(client_id));
@@ -3591,7 +3733,7 @@ test "cmdReadwrite - clears readonly flag" {
 
 test "cmdReadonly - wrong number of arguments" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const client_id: u64 = 777;
@@ -3601,13 +3743,13 @@ test "cmdReadonly - wrong number of arguments" {
     defer allocator.free(result);
 
     // Should return error
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "wrong number of arguments") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result, "wrong number of arguments") != null);
 }
 
 test "cmdReadwrite - wrong number of arguments" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const client_id: u64 = 888;
@@ -3617,13 +3759,13 @@ test "cmdReadwrite - wrong number of arguments" {
     defer allocator.free(result);
 
     // Should return error
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "wrong number of arguments") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result, "wrong number of arguments") != null);
 }
 
 test "cmdReadonly/cmdReadwrite - multiple clients independently" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const client1: u64 = 100;
@@ -3662,7 +3804,7 @@ test "cmdReadonly/cmdReadwrite - multiple clients independently" {
 
 test "cmdClusterShards - empty cluster" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = true;
@@ -3672,12 +3814,12 @@ test "cmdClusterShards - empty cluster" {
     defer allocator.free(result);
 
     // Should return empty array
-    try std.testing.expect(std.mem.indexOf(u8, result, "*0") != null);
+    try std.testing.expect(std.mem.find(u8, result, "*0") != null);
 }
 
 test "cmdClusterShards - single-node cluster" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = true;
@@ -3685,7 +3827,13 @@ test "cmdClusterShards - single-node cluster" {
     // Setup single master node
     const my_id = "0123456789abcdef0123456789abcdef01234567".*;
     const my_node = try allocator.create(cluster_mod.ClusterNode);
-    my_node.* = try cluster_mod.ClusterNode.init(allocator, my_id, "127.0.0.1", 7000);
+    my_node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        my_id,
+        "127.0.0.1",
+        7000,
+    );
     storage.cluster.myself = my_node;
     try storage.cluster.nodes.put(&my_id, my_node);
 
@@ -3705,20 +3853,20 @@ test "cmdClusterShards - single-node cluster" {
     defer allocator.free(result);
 
     // Should return array with 1 shard
-    try std.testing.expect(std.mem.indexOf(u8, result, "*1") != null);
+    try std.testing.expect(std.mem.find(u8, result, "*1") != null);
     // Should contain node id
-    try std.testing.expect(std.mem.indexOf(u8, result, "0123456789abcdef0123456789abcdef01234567") != null);
+    try std.testing.expect(std.mem.find(u8, result, "0123456789abcdef0123456789abcdef01234567") != null);
     // Should contain node role
-    try std.testing.expect(std.mem.indexOf(u8, result, "role") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "master") != null);
+    try std.testing.expect(std.mem.find(u8, result, "role") != null);
+    try std.testing.expect(std.mem.find(u8, result, "master") != null);
     // Should contain health
-    try std.testing.expect(std.mem.indexOf(u8, result, "health") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "online") != null);
+    try std.testing.expect(std.mem.find(u8, result, "health") != null);
+    try std.testing.expect(std.mem.find(u8, result, "online") != null);
 }
 
 test "cmdClusterShards - multi-shard with replicas" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = true;
@@ -3726,7 +3874,13 @@ test "cmdClusterShards - multi-shard with replicas" {
     // Create master 1
     const master1_id = "1111111111111111111111111111111111111111".*;
     const master1 = try allocator.create(cluster_mod.ClusterNode);
-    master1.* = try cluster_mod.ClusterNode.init(allocator, master1_id, "127.0.0.1", 7000);
+    master1.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        master1_id,
+        "127.0.0.1",
+        7000,
+    );
     storage.cluster.myself = master1;
     try storage.cluster.nodes.put(&master1_id, master1);
     master1.flags.master = true;
@@ -3735,7 +3889,13 @@ test "cmdClusterShards - multi-shard with replicas" {
     // Create replica
     const replica1_id = "2222222222222222222222222222222222222222".*;
     const replica1 = try allocator.create(cluster_mod.ClusterNode);
-    replica1.* = try cluster_mod.ClusterNode.init(allocator, replica1_id, "127.0.0.1", 7001);
+    replica1.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        replica1_id,
+        "127.0.0.1",
+        7001,
+    );
     try storage.cluster.nodes.put(&replica1_id, replica1);
     replica1.flags.master = false;
     replica1.flags.slave = true;
@@ -3744,7 +3904,13 @@ test "cmdClusterShards - multi-shard with replicas" {
     // Create master 2
     const master2_id = "3333333333333333333333333333333333333333".*;
     const master2 = try allocator.create(cluster_mod.ClusterNode);
-    master2.* = try cluster_mod.ClusterNode.init(allocator, master2_id, "127.0.0.1", 7002);
+    master2.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        master2_id,
+        "127.0.0.1",
+        7002,
+    );
     try storage.cluster.nodes.put(&master2_id, master2);
     master2.flags.master = true;
     master2.flags.slave = false;
@@ -3769,17 +3935,17 @@ test "cmdClusterShards - multi-shard with replicas" {
     defer allocator.free(result);
 
     // Should return array with 2 shards
-    try std.testing.expect(std.mem.indexOf(u8, result, "*2") != null);
+    try std.testing.expect(std.mem.find(u8, result, "*2") != null);
     // Should contain both master IDs
-    try std.testing.expect(std.mem.indexOf(u8, result, "1111111111111111111111111111111111111111") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "3333333333333333333333333333333333333333") != null);
+    try std.testing.expect(std.mem.find(u8, result, "1111111111111111111111111111111111111111") != null);
+    try std.testing.expect(std.mem.find(u8, result, "3333333333333333333333333333333333333333") != null);
     // Should contain replica ID
-    try std.testing.expect(std.mem.indexOf(u8, result, "2222222222222222222222222222222222222222") != null);
+    try std.testing.expect(std.mem.find(u8, result, "2222222222222222222222222222222222222222") != null);
 }
 
 test "cmdClusterShards - wrong number of arguments" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_][]const u8{ "CLUSTER", "SHARDS", "extra" };
@@ -3787,8 +3953,8 @@ test "cmdClusterShards - wrong number of arguments" {
     defer allocator.free(result);
 
     // Should return error
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "wrong number of arguments") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result, "wrong number of arguments") != null);
 }
 
 /// CLUSTER LINKS - Return cluster bus links information
@@ -3866,7 +4032,7 @@ pub fn cmdClusterLinks(
 
 test "cmdClusterLinks - empty cluster (single node)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_][]const u8{ "CLUSTER", "LINKS" };
@@ -3874,12 +4040,12 @@ test "cmdClusterLinks - empty cluster (single node)" {
     defer allocator.free(result);
 
     // Should return empty array
-    try std.testing.expect(std.mem.indexOf(u8, result, "*0") != null);
+    try std.testing.expect(std.mem.find(u8, result, "*0") != null);
 }
 
 test "cmdClusterLinks - arity error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_][]const u8{ "CLUSTER", "LINKS", "extra" };
@@ -3887,18 +4053,24 @@ test "cmdClusterLinks - arity error" {
     defer allocator.free(result);
 
     // Should return error
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "wrong number of arguments") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result, "wrong number of arguments") != null);
 }
 
 test "cmdClusterLinks - with one peer node" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const myself_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".*;
     const myself = try allocator.create(cluster_mod.ClusterNode);
-    myself.* = try cluster_mod.ClusterNode.init(allocator, myself_id, "127.0.0.1", 7000);
+    myself.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        myself_id,
+        "127.0.0.1",
+        7000,
+    );
     defer {
         myself.deinit(allocator);
         allocator.destroy(myself);
@@ -3906,7 +4078,13 @@ test "cmdClusterLinks - with one peer node" {
 
     const peer_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".*;
     const peer = try allocator.create(cluster_mod.ClusterNode);
-    peer.* = try cluster_mod.ClusterNode.init(allocator, peer_id, "127.0.0.1", 7001);
+    peer.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        peer_id,
+        "127.0.0.1",
+        7001,
+    );
     defer {
         peer.deinit(allocator);
         allocator.destroy(peer);
@@ -3924,18 +4102,18 @@ test "cmdClusterLinks - with one peer node" {
     defer allocator.free(result);
 
     // Should return array with 2 links
-    try std.testing.expect(std.mem.indexOf(u8, result, "*2") != null);
+    try std.testing.expect(std.mem.find(u8, result, "*2") != null);
     // Should contain direction fields
-    try std.testing.expect(std.mem.indexOf(u8, result, "direction") != null);
+    try std.testing.expect(std.mem.find(u8, result, "direction") != null);
     // Should contain node-id field
-    try std.testing.expect(std.mem.indexOf(u8, result, "node-id") != null);
+    try std.testing.expect(std.mem.find(u8, result, "node-id") != null);
     // Should contain create-time field
-    try std.testing.expect(std.mem.indexOf(u8, result, "create-time") != null);
+    try std.testing.expect(std.mem.find(u8, result, "create-time") != null);
     // Should contain events field
-    try std.testing.expect(std.mem.indexOf(u8, result, "events") != null);
+    try std.testing.expect(std.mem.find(u8, result, "events") != null);
     // Should contain send-buffer fields
-    try std.testing.expect(std.mem.indexOf(u8, result, "send-buffer-allocated") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "send-buffer-used") != null);
+    try std.testing.expect(std.mem.find(u8, result, "send-buffer-allocated") != null);
+    try std.testing.expect(std.mem.find(u8, result, "send-buffer-used") != null);
 }
 
 // ============================================================================
@@ -4303,7 +4481,7 @@ fn formatMigrationTask(allocator: std.mem.Allocator, task: *const cluster_mod.Mi
 
 test "cmdClusterCountFailureReports - arity error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = true;
@@ -4312,18 +4490,18 @@ test "cmdClusterCountFailureReports - arity error" {
     const args1 = [_][]const u8{ "CLUSTER", "COUNT-FAILURE-REPORTS" };
     const result1 = try cmdClusterCountFailureReports(allocator, &args1, storage, null, 0);
     defer allocator.free(result1);
-    try std.testing.expect(std.mem.indexOf(u8, result1, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result1, "ERR") != null);
 
     // Too many arguments
     const args2 = [_][]const u8{ "CLUSTER", "COUNT-FAILURE-REPORTS", "node-id", "extra" };
     const result2 = try cmdClusterCountFailureReports(allocator, &args2, storage, null, 0);
     defer allocator.free(result2);
-    try std.testing.expect(std.mem.indexOf(u8, result2, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result2, "ERR") != null);
 }
 
 test "cmdClusterCountFailureReports - cluster disabled" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const node_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -4331,13 +4509,13 @@ test "cmdClusterCountFailureReports - cluster disabled" {
     const result = try cmdClusterCountFailureReports(allocator, &args, storage, null, 0);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "cluster support disabled") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result, "cluster support disabled") != null);
 }
 
 test "cmdClusterCountFailureReports - invalid node ID length" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = true;
@@ -4346,13 +4524,13 @@ test "cmdClusterCountFailureReports - invalid node ID length" {
     const result = try cmdClusterCountFailureReports(allocator, &args, storage, null, 0);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "Invalid node ID") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result, "Invalid node ID") != null);
 }
 
 test "cmdClusterCountFailureReports - unknown node returns 0" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = true;
@@ -4363,12 +4541,12 @@ test "cmdClusterCountFailureReports - unknown node returns 0" {
     defer allocator.free(result);
 
     // Should return :0
-    try std.testing.expect(std.mem.indexOf(u8, result, ":0") != null);
+    try std.testing.expect(std.mem.find(u8, result, ":0") != null);
 }
 
 test "cmdClusterCountFailureReports - with failure reports" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = true;
@@ -4376,7 +4554,13 @@ test "cmdClusterCountFailureReports - with failure reports" {
     // Create a node
     const node_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".*;
     const node = try allocator.create(cluster_mod.ClusterNode);
-    node.* = try cluster_mod.ClusterNode.init(allocator, node_id, "127.0.0.1", 7000);
+    node.* = try cluster_mod.ClusterNode.init(
+        allocator,
+        std.testing.io,
+        node_id,
+        "127.0.0.1",
+        7000,
+    );
     defer {
         node.deinit(allocator);
         allocator.destroy(node);
@@ -4396,12 +4580,12 @@ test "cmdClusterCountFailureReports - with failure reports" {
     defer allocator.free(result);
 
     // Should return :2
-    try std.testing.expect(std.mem.indexOf(u8, result, ":2") != null);
+    try std.testing.expect(std.mem.find(u8, result, ":2") != null);
 }
 
 test "CLUSTER INFO cluster_enabled is zero for standalone" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const result = try cmdClusterInfo(allocator, &[_][]const u8{}, storage, null, 0, .RESP2);
@@ -4412,12 +4596,12 @@ test "CLUSTER INFO cluster_enabled is zero for standalone" {
     const content = it.next() orelse "";
 
     // cluster_enabled:0 must be present and be 0 (standalone server)
-    try std.testing.expect(std.mem.indexOf(u8, content, "cluster_enabled:0\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, content, "cluster_enabled:0\r\n") != null);
 }
 
 test "Storage config cluster-enabled defaults to no" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // CONFIG GET cluster-enabled should return "no" for standalone server
@@ -4429,7 +4613,7 @@ test "Storage config cluster-enabled defaults to no" {
 
 test "Storage config cluster-node-timeout defaults to 15000" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const val = storage.config.getAsString("cluster-node-timeout") catch null;
@@ -4440,7 +4624,7 @@ test "Storage config cluster-node-timeout defaults to 15000" {
 
 test "cmdClusterInfo - RESP2 returns bulk string" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const result = try cmdClusterInfo(allocator, &[_][]const u8{}, storage, null, 0, .RESP2);
@@ -4448,12 +4632,12 @@ test "cmdClusterInfo - RESP2 returns bulk string" {
 
     // RESP2: bulk string starts with '$'
     try std.testing.expect(result[0] == '$');
-    try std.testing.expect(std.mem.indexOf(u8, result, "cluster_enabled:0") != null);
+    try std.testing.expect(std.mem.find(u8, result, "cluster_enabled:0") != null);
 }
 
 test "cmdClusterInfo - RESP3 returns verbatim string" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const result = try cmdClusterInfo(allocator, &[_][]const u8{}, storage, null, 0, .RESP3);
@@ -4462,21 +4646,21 @@ test "cmdClusterInfo - RESP3 returns verbatim string" {
     // RESP3: verbatim string starts with '='
     try std.testing.expect(result[0] == '=');
     // Content includes "txt:" prefix embedded in the verbatim string
-    try std.testing.expect(std.mem.indexOf(u8, result, "txt:") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "cluster_enabled:0") != null);
+    try std.testing.expect(std.mem.find(u8, result, "txt:") != null);
+    try std.testing.expect(std.mem.find(u8, result, "cluster_enabled:0") != null);
 }
 
 test "cmdClusterInfo - RESP3 verbatim string contains all required fields" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const result = try cmdClusterInfo(allocator, &[_][]const u8{}, storage, null, 0, .RESP3);
     defer allocator.free(result);
 
     // Check all required fields are present in RESP3 verbatim response
-    try std.testing.expect(std.mem.indexOf(u8, result, "cluster_state:ok") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "cluster_slots_assigned") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "cluster_known_nodes") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "cluster_total_shards:0") != null);
+    try std.testing.expect(std.mem.find(u8, result, "cluster_state:ok") != null);
+    try std.testing.expect(std.mem.find(u8, result, "cluster_slots_assigned") != null);
+    try std.testing.expect(std.mem.find(u8, result, "cluster_known_nodes") != null);
+    try std.testing.expect(std.mem.find(u8, result, "cluster_total_shards:0") != null);
 }

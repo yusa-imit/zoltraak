@@ -9,7 +9,7 @@ const cmdMemoryMallocStats = @import("../src/commands/introspection.zig").cmdMem
 const cmdMemoryHelp = @import("../src/commands/introspection.zig").cmdMemoryHelp;
 
 test "MEMORY STATS integration" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     // Populate with keys
@@ -32,7 +32,7 @@ test "MEMORY STATS integration" {
 }
 
 test "MEMORY USAGE with existing string key" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     const test_value = "Hello, Redis!";
@@ -54,7 +54,7 @@ test "MEMORY USAGE with existing string key" {
 }
 
 test "MEMORY USAGE with SAMPLES parameter" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     _ = try storage.set("key1", "value1", null);
@@ -67,7 +67,7 @@ test "MEMORY USAGE with SAMPLES parameter" {
 }
 
 test "MEMORY USAGE with list" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     _ = try storage.rpush("mylist", &[_][]const u8{ "a", "b", "c", "d", "e" }, null);
@@ -82,7 +82,7 @@ test "MEMORY USAGE with list" {
 }
 
 test "MEMORY USAGE with hash" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     const fields = [_][]const u8{ "field1", "field2" };
@@ -99,7 +99,7 @@ test "MEMORY USAGE with hash" {
 }
 
 test "MEMORY USAGE with missing key" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     const args = [_][]const u8{ "usage", "nonexistent" };
@@ -110,7 +110,7 @@ test "MEMORY USAGE with missing key" {
 }
 
 test "MEMORY DOCTOR with healthy memory" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     const args = [_][]const u8{"doctor"};
@@ -123,7 +123,7 @@ test "MEMORY DOCTOR with healthy memory" {
 }
 
 test "MEMORY PURGE returns OK" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     const args = [_][]const u8{"purge"};
@@ -134,7 +134,7 @@ test "MEMORY PURGE returns OK" {
 }
 
 test "MEMORY MALLOC-STATS returns stats" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     const args = [_][]const u8{"malloc-stats"};
@@ -146,7 +146,7 @@ test "MEMORY MALLOC-STATS returns stats" {
 }
 
 test "MEMORY HELP returns help text" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     const args = [_][]const u8{"help"};
@@ -163,7 +163,7 @@ test "MEMORY HELP returns help text" {
 }
 
 test "MEMORY wrong number of args" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     const args = [_][]const u8{};
@@ -174,7 +174,7 @@ test "MEMORY wrong number of args" {
 }
 
 test "MEMORY unknown subcommand" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     const args = [_][]const u8{"invalid"};
@@ -185,7 +185,7 @@ test "MEMORY unknown subcommand" {
 }
 
 test "MEMORY tracking with key operations" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     // Initial state

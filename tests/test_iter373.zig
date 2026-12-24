@@ -66,8 +66,8 @@ fn setup(allocator: std.mem.Allocator) !struct {
     client_id: u64,
     script_store: ScriptStore,
 } {
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
-    var registry = ClientRegistry.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     const client_id = try registry.registerClient("127.0.0.1:9201", 10, "127.0.0.1:6379");
     const ps = PubSub.init(allocator);
     const script_store = ScriptStore.init(allocator);

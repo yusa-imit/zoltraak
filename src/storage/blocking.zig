@@ -1,6 +1,7 @@
 // Blocking queue infrastructure for XREAD BLOCK, XREADGROUP BLOCK, and other blocking commands
 const std = @import("std");
 const memory = @import("memory.zig");
+const clock = @import("../utils/clock.zig");
 const StreamId = memory.Value.StreamId;
 
 /// Unblock behavior mode
@@ -331,7 +332,7 @@ test "BlockingQueue: basic operations" {
         .start_ids = start_ids,
         .count = null,
         .timeout_ms = 1000,
-        .start_time = std.time.milliTimestamp(),
+        .start_time = clock.unix_ms(std.testing.io),
         .allocator = testing.allocator,
     };
 
@@ -349,7 +350,7 @@ test "BlockingQueue: timeout checking" {
     var queue = BlockingQueue.init(testing.allocator);
     defer queue.deinit();
 
-    const now = std.time.milliTimestamp();
+    const now = clock.unix_ms(std.testing.io);
 
     // Create expired client
     const keys = try testing.allocator.alloc([]const u8, 1);
@@ -398,7 +399,7 @@ test "BlockingQueue: remove client" {
         .start_ids = start_ids1,
         .count = null,
         .timeout_ms = 0,
-        .start_time = std.time.milliTimestamp(),
+        .start_time = clock.unix_ms(std.testing.io),
         .allocator = testing.allocator,
     };
 
@@ -413,7 +414,7 @@ test "BlockingQueue: remove client" {
         .start_ids = start_ids2,
         .count = null,
         .timeout_ms = 0,
-        .start_time = std.time.milliTimestamp(),
+        .start_time = clock.unix_ms(std.testing.io),
         .allocator = testing.allocator,
     };
 

@@ -8,7 +8,7 @@ const Storage = @import("../src/storage/memory.zig").Storage;
 
 test "SETEX - basic set with expiry" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // SETEX mykey 10 "Hello"
@@ -35,9 +35,9 @@ test "SETEX - basic set with expiry" {
 
 test "SETEX - identical behavior to SET with EX" {
     const allocator = std.testing.allocator;
-    const storage1 = try Storage.init(allocator);
+    const storage1 = try Storage.init(allocator, std.testing.io);
     defer storage1.deinit();
-    const storage2 = try Storage.init(allocator);
+    const storage2 = try Storage.init(allocator, std.testing.io);
     defer storage2.deinit();
 
     // SET key1 value1 EX 60
@@ -67,7 +67,7 @@ test "SETEX - identical behavior to SET with EX" {
 
 test "SETEX - wrong number of arguments" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -83,7 +83,7 @@ test "SETEX - wrong number of arguments" {
 
 test "SETEX - invalid expiry value" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -102,7 +102,7 @@ test "SETEX - invalid expiry value" {
 
 test "PSETEX - basic set with millisecond expiry" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // PSETEX mykey 5000 "World"
@@ -127,9 +127,9 @@ test "PSETEX - basic set with millisecond expiry" {
 
 test "PSETEX - identical behavior to SET with PX" {
     const allocator = std.testing.allocator;
-    const storage1 = try Storage.init(allocator);
+    const storage1 = try Storage.init(allocator, std.testing.io);
     defer storage1.deinit();
-    const storage2 = try Storage.init(allocator);
+    const storage2 = try Storage.init(allocator, std.testing.io);
     defer storage2.deinit();
 
     // SET key2 value2 PX 3000
@@ -158,7 +158,7 @@ test "PSETEX - identical behavior to SET with PX" {
 
 test "PSETEX - wrong number of arguments" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -175,7 +175,7 @@ test "PSETEX - wrong number of arguments" {
 
 test "SETNX - set if not exists" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // SETNX newkey "first"
@@ -207,9 +207,9 @@ test "SETNX - set if not exists" {
 
 test "SETNX - identical behavior to SET with NX" {
     const allocator = std.testing.allocator;
-    const storage1 = try Storage.init(allocator);
+    const storage1 = try Storage.init(allocator, std.testing.io);
     defer storage1.deinit();
-    const storage2 = try Storage.init(allocator);
+    const storage2 = try Storage.init(allocator, std.testing.io);
     defer storage2.deinit();
 
     // SET key3 value3 NX
@@ -236,7 +236,7 @@ test "SETNX - identical behavior to SET with NX" {
 
 test "SETNX - wrong number of arguments" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -253,7 +253,7 @@ test "SETNX - wrong number of arguments" {
 
 test "GETSET - get old value and set new" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set initial value
@@ -277,7 +277,7 @@ test "GETSET - get old value and set new" {
 
 test "GETSET - returns nil for non-existent key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // GETSET nonexistent "value"
@@ -298,9 +298,9 @@ test "GETSET - returns nil for non-existent key" {
 
 test "GETSET - identical behavior to SET with GET" {
     const allocator = std.testing.allocator;
-    const storage1 = try Storage.init(allocator);
+    const storage1 = try Storage.init(allocator, std.testing.io);
     defer storage1.deinit();
-    const storage2 = try Storage.init(allocator);
+    const storage2 = try Storage.init(allocator, std.testing.io);
     defer storage2.deinit();
 
     try storage1.set("key4", "old1", null);
@@ -332,7 +332,7 @@ test "GETSET - identical behavior to SET with GET" {
 
 test "GETSET - wrong number of arguments" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -347,7 +347,7 @@ test "GETSET - wrong number of arguments" {
 
 test "GETSET - WRONGTYPE error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create a list

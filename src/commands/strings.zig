@@ -11,6 +11,7 @@ const repl_cmds = @import("replication.zig");
 const lists = @import("lists.zig");
 const sets = @import("sets.zig");
 const hashes = @import("hashes.zig");
+const clock = @import("../utils/clock.zig");
 pub const hashes_cmds = hashes;
 const sorted_sets = @import("sorted_sets.zig");
 const streams = @import("streams.zig");
@@ -83,8 +84,8 @@ const DEFAULT_AOF_PATH = "appendonly.aof";
 
 /// Get the RESP protocol version for a client (defaults to RESP2 if not found)
 fn getClientProtocol(client_registry: *ClientRegistry, client_id: u64) RespProtocol {
-    client_registry.mutex.lock();
-    defer client_registry.mutex.unlock();
+    client_registry.mutex.lockUncancelable(client_registry.io);
+    defer client_registry.mutex.unlock(client_registry.io);
 
     if (client_registry.clients.get(client_id)) |client_info| {
         return client_info.protocol;
@@ -422,7 +423,7 @@ pub fn executeCommand(
     tx: *TxState,
     repl: ?*ReplicationState,
     my_port: u16,
-    replica_stream: ?std.net.Stream,
+    replica_stream: ?std.Io.net.Stream,
     replica_idx: ?usize,
     client_registry: *ClientRegistry,
     client_id: u64,
@@ -550,7 +551,7 @@ pub fn executeCommand(
         }
 
         // Get current timestamp
-        const now = std.time.milliTimestamp();
+        const now = clock.unix_ms(storage.io);
         const timestamp_sec = @divTrunc(now, 1000);
         const timestamp_usec = @mod(now, 1000) * 1000;
 
@@ -1545,7 +1546,7 @@ pub fn executeCommand(
                 break :blk try info_cmds.cmdInfo(allocator, storage, r, server_config, server_stats, str_args, databases, num_databases, info_proto);
             }
             // Fallback without replication
-            var fallback_repl = try ReplicationState.initPrimary(allocator);
+            var fallback_repl = try ReplicationState.initPrimary(allocator, storage.io);
             defer fallback_repl.deinit();
             break :blk try info_cmds.cmdInfo(allocator, storage, &fallback_repl, server_config, server_stats, str_args, databases, num_databases, info_proto);
         }
@@ -1717,22 +1718,22 @@ pub fn executeCommand(
         else if (std.mem.eql(u8, cmd_upper, "EVAL")) {
             const args = try extractBulkStrings(allocator, array[1..]);
             defer allocator.free(args);
-            const resp_version = @intFromEnum(getClientProtocol(client_registry, client_id));
+            const resp_version = @backingInt(getClientProtocol(client_registry, client_id));
             break :blk try scripting_cmds.cmdEval(allocator, storage, script_store, args, resp_version, aof, ps, subscriber_id, tx, repl, my_port, replica_stream, replica_idx, client_registry, client_id, shutdown_state, databases, num_databases);
         } else if (std.mem.eql(u8, cmd_upper, "EVALSHA")) {
             const args = try extractBulkStrings(allocator, array[1..]);
             defer allocator.free(args);
-            const resp_version = @intFromEnum(getClientProtocol(client_registry, client_id));
+            const resp_version = @backingInt(getClientProtocol(client_registry, client_id));
             break :blk try scripting_cmds.cmdEvalSHA(allocator, storage, script_store, args, resp_version, aof, ps, subscriber_id, tx, repl, my_port, replica_stream, replica_idx, client_registry, client_id, shutdown_state, databases, num_databases);
         } else if (std.mem.eql(u8, cmd_upper, "EVAL_RO")) {
             const args = try extractBulkStrings(allocator, array[1..]);
             defer allocator.free(args);
-            const resp_version = @intFromEnum(getClientProtocol(client_registry, client_id));
+            const resp_version = @backingInt(getClientProtocol(client_registry, client_id));
             break :blk try scripting_cmds.cmdEvalRo(allocator, storage, script_store, args, resp_version, aof, ps, subscriber_id, tx, repl, my_port, replica_stream, replica_idx, client_registry, client_id, shutdown_state, databases, num_databases);
         } else if (std.mem.eql(u8, cmd_upper, "EVALSHA_RO")) {
             const args = try extractBulkStrings(allocator, array[1..]);
             defer allocator.free(args);
-            const resp_version = @intFromEnum(getClientProtocol(client_registry, client_id));
+            const resp_version = @backingInt(getClientProtocol(client_registry, client_id));
             break :blk try scripting_cmds.cmdEvalShaRo(allocator, storage, script_store, args, resp_version, aof, ps, subscriber_id, tx, repl, my_port, replica_stream, replica_idx, client_registry, client_id, shutdown_state, databases, num_databases);
         } else if (std.mem.eql(u8, cmd_upper, "SCRIPT")) {
             if (array.len < 2) {
@@ -3111,7 +3112,7 @@ pub fn executeCommand(
             } else if (std.mem.eql(u8, subcmd_upper, "HELP")) {
                 break :blk try acl_cmds.cmdACLHelp(allocator, array[1..]);
             } else if (std.mem.eql(u8, subcmd_upper, "GENPASS")) {
-                break :blk try acl_cmds.cmdACLGenpass(allocator, array[1..]);
+                break :blk try acl_cmds.cmdACLGenpass(storage.io, allocator, array[1..]);
             } else if (std.mem.eql(u8, subcmd_upper, "DRYRUN")) {
                 break :blk try acl_cmds.cmdACLDryrun(allocator, storage, array[1..]);
             } else {
@@ -3133,7 +3134,7 @@ pub fn executeCommand(
                 };
             }
             const client_protocol = client_registry.getProtocol(client_id);
-            break :blk try utility_cmds.cmdEcho(allocator, args, storage, ps, null, client_registry, client_id, storage.config, @intFromEnum(client_protocol));
+            break :blk try utility_cmds.cmdEcho(allocator, args, storage, ps, null, client_registry, client_id, storage.config, @backingInt(client_protocol));
         } else if (std.mem.eql(u8, cmd_upper, "QUIT")) {
             var args = try allocator.alloc([]const u8, array.len);
             defer allocator.free(args);
@@ -3144,7 +3145,7 @@ pub fn executeCommand(
                 };
             }
             const client_protocol = client_registry.getProtocol(client_id);
-            break :blk try utility_cmds.cmdQuit(allocator, args, storage, ps, null, client_registry, client_id, storage.config, @intFromEnum(client_protocol));
+            break :blk try utility_cmds.cmdQuit(allocator, args, storage, ps, null, client_registry, client_id, storage.config, @backingInt(client_protocol));
         } else if (std.mem.eql(u8, cmd_upper, "RESET")) {
             var args = try allocator.alloc([]const u8, array.len);
             defer allocator.free(args);
@@ -3155,7 +3156,7 @@ pub fn executeCommand(
                 };
             }
             const client_protocol = client_registry.getProtocol(client_id);
-            break :blk try utility_cmds.cmdReset(allocator, args, storage, ps, tx, client_registry, client_id, storage.config, @intFromEnum(client_protocol));
+            break :blk try utility_cmds.cmdReset(allocator, args, storage, ps, tx, client_registry, client_id, storage.config, @backingInt(client_protocol));
         } else if (std.mem.eql(u8, cmd_upper, "TIME")) {
             var args = try allocator.alloc([]const u8, array.len);
             defer allocator.free(args);
@@ -3166,7 +3167,7 @@ pub fn executeCommand(
                 };
             }
             const client_protocol = client_registry.getProtocol(client_id);
-            break :blk try utility_cmds.cmdTime(allocator, args, storage, ps, null, client_registry, client_id, storage.config, @intFromEnum(client_protocol));
+            break :blk try utility_cmds.cmdTime(allocator, args, storage, ps, null, client_registry, client_id, storage.config, @backingInt(client_protocol));
         } else if (std.mem.eql(u8, cmd_upper, "LASTSAVE")) {
             var args = try allocator.alloc([]const u8, array.len);
             defer allocator.free(args);
@@ -3177,7 +3178,7 @@ pub fn executeCommand(
                 };
             }
             const client_protocol = client_registry.getProtocol(client_id);
-            break :blk try utility_cmds.cmdLastsave(allocator, args, storage, ps, null, client_registry, client_id, storage.config, @intFromEnum(client_protocol));
+            break :blk try utility_cmds.cmdLastsave(allocator, args, storage, ps, null, client_registry, client_id, storage.config, @backingInt(client_protocol));
         } else if (std.mem.eql(u8, cmd_upper, "SHUTDOWN")) {
             var args = try allocator.alloc([]const u8, array.len);
             defer allocator.free(args);
@@ -3188,7 +3189,7 @@ pub fn executeCommand(
                 };
             }
             const client_protocol = client_registry.getProtocol(client_id);
-            break :blk try utility_cmds.cmdShutdown(allocator, args, storage, ps, null, client_registry, client_id, storage.config, @intFromEnum(client_protocol), shutdown_state);
+            break :blk try utility_cmds.cmdShutdown(allocator, args, storage, ps, null, client_registry, client_id, storage.config, @backingInt(client_protocol), shutdown_state);
         } else if (std.mem.eql(u8, cmd_upper, "MONITOR")) {
             var args = try allocator.alloc([]const u8, array.len);
             defer allocator.free(args);
@@ -3199,7 +3200,7 @@ pub fn executeCommand(
                 };
             }
             const client_protocol = client_registry.getProtocol(client_id);
-            break :blk try utility_cmds.cmdMonitor(allocator, args, storage, ps, null, client_registry, client_id, storage.config, @intFromEnum(client_protocol));
+            break :blk try utility_cmds.cmdMonitor(allocator, args, storage, ps, null, client_registry, client_id, storage.config, @backingInt(client_protocol));
         } else if (std.mem.eql(u8, cmd_upper, "DEBUG")) {
             var args = try allocator.alloc([]const u8, array.len);
             defer allocator.free(args);
@@ -3210,7 +3211,7 @@ pub fn executeCommand(
                 };
             }
             const client_protocol = client_registry.getProtocol(client_id);
-            break :blk try utility_cmds.cmdDebug(allocator, args, storage, ps, null, client_registry, client_id, storage.config, @intFromEnum(client_protocol), repl);
+            break :blk try utility_cmds.cmdDebug(allocator, args, storage, ps, null, client_registry, client_id, storage.config, @backingInt(client_protocol), repl);
         } else if (std.mem.eql(u8, cmd_upper, "LOLWUT")) {
             var args = try allocator.alloc([]const u8, array.len);
             defer allocator.free(args);
@@ -3221,7 +3222,7 @@ pub fn executeCommand(
                 };
             }
             const client_protocol = client_registry.getProtocol(client_id);
-            break :blk try utility_cmds.cmdLolwut(allocator, args, storage, ps, null, client_registry, client_id, storage.config, @intFromEnum(client_protocol));
+            break :blk try utility_cmds.cmdLolwut(allocator, args, storage, ps, null, client_registry, client_id, storage.config, @backingInt(client_protocol));
         } else if (std.mem.eql(u8, cmd_upper, "SELECT")) {
             var args = try allocator.alloc([]const u8, array.len);
             defer allocator.free(args);
@@ -3232,7 +3233,7 @@ pub fn executeCommand(
                 };
             }
             const client_protocol = client_registry.getProtocol(client_id);
-            break :blk try utility_cmds.cmdSelect(allocator, args, storage, ps, null, client_registry, client_id, storage.config, @intFromEnum(client_protocol));
+            break :blk try utility_cmds.cmdSelect(allocator, args, storage, ps, null, client_registry, client_id, storage.config, @backingInt(client_protocol));
         } else if (std.mem.eql(u8, cmd_upper, "SWAPDB")) {
             var args = try allocator.alloc([]const u8, array.len);
             defer allocator.free(args);
@@ -3243,7 +3244,7 @@ pub fn executeCommand(
                 };
             }
             const client_protocol = client_registry.getProtocol(client_id);
-            break :blk try utility_cmds.cmdSwapdb(allocator, args, storage, ps, null, client_registry, client_id, storage.config, @intFromEnum(client_protocol), databases, num_databases);
+            break :blk try utility_cmds.cmdSwapdb(allocator, args, storage, ps, null, client_registry, client_id, storage.config, @backingInt(client_protocol), databases, num_databases);
         } else {
             var w = Writer.init(allocator);
             defer w.deinit();
@@ -3508,7 +3509,7 @@ fn cmdSet(allocator: std.mem.Allocator, storage: *Storage, args: []const RespVal
             const seconds = parseInteger(args[i]) catch return w.writeError(
                 "ERR value is not an integer or out of range",
             );
-            expires_at = relativeExpiryMs(Storage.getCurrentTimestamp(), seconds, 1000) catch
+            expires_at = relativeExpiryMs(Storage.getCurrentTimestamp(storage.io), seconds, 1000) catch
                 return w.writeError("ERR invalid expire time in 'set' command");
         } else if (std.mem.eql(u8, opt_upper, "PX")) {
             if (expires_at != null or keepttl) return w.writeError("ERR syntax error");
@@ -3517,7 +3518,7 @@ fn cmdSet(allocator: std.mem.Allocator, storage: *Storage, args: []const RespVal
             const milliseconds = parseInteger(args[i]) catch return w.writeError(
                 "ERR value is not an integer or out of range",
             );
-            expires_at = relativeExpiryMs(Storage.getCurrentTimestamp(), milliseconds, 1) catch
+            expires_at = relativeExpiryMs(Storage.getCurrentTimestamp(storage.io), milliseconds, 1) catch
                 return w.writeError("ERR invalid expire time in 'set' command");
         } else if (std.mem.eql(u8, opt_upper, "EXAT")) {
             if (expires_at != null or keepttl) return w.writeError("ERR syntax error");
@@ -4076,7 +4077,7 @@ fn cmdIncrbyfloat(allocator: std.mem.Allocator, storage: *Storage, args: []const
     var buf: [64]u8 = undefined;
     const raw = std.fmt.bufPrint(&buf, "{d}", .{new_val}) catch return error.OutOfMemory;
     const formatted = blk: {
-        if (std.mem.indexOf(u8, raw, ".") == null) break :blk raw;
+        if (std.mem.find(u8, raw, ".") == null) break :blk raw;
         var end = raw.len;
         while (end > 0 and raw[end - 1] == '0') end -= 1;
         if (end > 0 and raw[end - 1] == '.') end -= 1;
@@ -4266,12 +4267,12 @@ fn cmdGetex(allocator: std.mem.Allocator, storage: *Storage, args: []const RespV
             if (args.len < 4) return w.writeError("ERR syntax error");
             const secs = parseInteger(args[3]) catch return w.writeError("ERR value is not an integer or out of range");
             if (secs <= 0) return w.writeError("ERR invalid expire time in 'getex' command");
-            expires_at = Storage.getCurrentTimestamp() + (secs * 1000);
+            expires_at = Storage.getCurrentTimestamp(storage.io) + (secs * 1000);
         } else if (std.mem.eql(u8, opt_upper, "PX")) {
             if (args.len < 4) return w.writeError("ERR syntax error");
             const ms = parseInteger(args[3]) catch return w.writeError("ERR value is not an integer or out of range");
             if (ms <= 0) return w.writeError("ERR invalid expire time in 'getex' command");
-            expires_at = Storage.getCurrentTimestamp() + ms;
+            expires_at = Storage.getCurrentTimestamp(storage.io) + ms;
         } else if (std.mem.eql(u8, opt_upper, "EXAT")) {
             if (args.len < 4) return w.writeError("ERR syntax error");
             const ts = parseInteger(args[3]) catch return w.writeError("ERR value is not an integer or out of range");
@@ -4368,7 +4369,7 @@ fn cmdSetex(allocator: std.mem.Allocator, storage: *Storage, args: []const RespV
     const seconds = parseInteger(args[2]) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
-    const expires_at = relativeExpiryMs(Storage.getCurrentTimestamp(), seconds, 1000) catch
+    const expires_at = relativeExpiryMs(Storage.getCurrentTimestamp(storage.io), seconds, 1000) catch
         return w.writeError("ERR invalid expire time in 'setex' command");
 
     const value = switch (args[3]) {
@@ -4412,7 +4413,7 @@ fn cmdPsetex(allocator: std.mem.Allocator, storage: *Storage, args: []const Resp
     const milliseconds = parseInteger(args[2]) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
-    const expires_at = relativeExpiryMs(Storage.getCurrentTimestamp(), milliseconds, 1) catch
+    const expires_at = relativeExpiryMs(Storage.getCurrentTimestamp(storage.io), milliseconds, 1) catch
         return w.writeError("ERR invalid expire time in 'psetex' command");
 
     const value = switch (args[3]) {
@@ -4447,7 +4448,7 @@ fn cmdMget(allocator: std.mem.Allocator, storage: *Storage, args: []const RespVa
 
     const count = args.len - 1;
     assert(count >= 1);
-    var buf = std.ArrayList(u8){ .items = &.{}, .capacity = 0 };
+    var buf = std.ArrayList(u8).empty;
     defer buf.deinit(allocator);
 
     const header = try std.fmt.allocPrint(allocator, "*{d}\r\n", .{count});
@@ -4668,7 +4669,7 @@ fn cmdMsetex(allocator: std.mem.Allocator, storage: *Storage, args: []const Resp
             const seconds = parseInteger(args[i]) catch return w.writeError(
                 "ERR value is not an integer or out of range",
             );
-            expires_at = relativeExpiryMs(Storage.getCurrentTimestamp(), seconds, 1000) catch
+            expires_at = relativeExpiryMs(Storage.getCurrentTimestamp(storage.io), seconds, 1000) catch
                 return w.writeError("ERR invalid expire time in 'msetex' command");
             i += 1;
         } else if (std.mem.eql(u8, opt_upper, "PX")) {
@@ -4678,7 +4679,7 @@ fn cmdMsetex(allocator: std.mem.Allocator, storage: *Storage, args: []const Resp
             const millis = parseInteger(args[i]) catch return w.writeError(
                 "ERR value is not an integer or out of range",
             );
-            expires_at = relativeExpiryMs(Storage.getCurrentTimestamp(), millis, 1) catch
+            expires_at = relativeExpiryMs(Storage.getCurrentTimestamp(storage.io), millis, 1) catch
                 return w.writeError("ERR invalid expire time in 'msetex' command");
             i += 1;
         } else if (std.mem.eql(u8, opt_upper, "EXAT")) {
@@ -5282,13 +5283,13 @@ test "commands - PING too many arguments" {
 
 test "commands - SET basic" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = PubSub.init(allocator);
     defer ps.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const args = [_]RespValue{
@@ -5306,13 +5307,13 @@ test "commands - SET basic" {
 
 test "commands - SET with EX option" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = PubSub.init(allocator);
     defer ps.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const args = [_]RespValue{
@@ -5332,7 +5333,7 @@ test "commands - SET with EX option" {
 
 test "commands - SET with PX option" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -5347,7 +5348,7 @@ test "commands - SET with PX option" {
 
     defer ps.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
 
     defer registry.deinit();
 
@@ -5360,7 +5361,7 @@ test "commands - SET with PX option" {
 
 test "commands - SET with NX when key doesn't exist" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -5374,7 +5375,7 @@ test "commands - SET with NX when key doesn't exist" {
 
     defer ps.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
 
     defer registry.deinit();
 
@@ -5386,7 +5387,7 @@ test "commands - SET with NX when key doesn't exist" {
 
 test "commands - SET with NX when key exists" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("key1", "existing", null);
@@ -5402,7 +5403,7 @@ test "commands - SET with NX when key exists" {
 
     defer ps.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
 
     defer registry.deinit();
 
@@ -5415,7 +5416,7 @@ test "commands - SET with NX when key exists" {
 
 test "commands - SET with XX when key exists" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("key1", "existing", null);
@@ -5431,7 +5432,7 @@ test "commands - SET with XX when key exists" {
 
     defer ps.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
 
     defer registry.deinit();
 
@@ -5444,7 +5445,7 @@ test "commands - SET with XX when key exists" {
 
 test "commands - SET with XX when key doesn't exist" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -5458,7 +5459,7 @@ test "commands - SET with XX when key doesn't exist" {
 
     defer ps.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
 
     defer registry.deinit();
 
@@ -5471,7 +5472,7 @@ test "commands - SET with XX when key doesn't exist" {
 
 test "commands - SET with both NX and XX returns error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -5486,7 +5487,7 @@ test "commands - SET with both NX and XX returns error" {
 
     defer ps.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
 
     defer registry.deinit();
 
@@ -5498,7 +5499,7 @@ test "commands - SET with both NX and XX returns error" {
 
 test "commands - SET with negative expiration" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -5513,7 +5514,7 @@ test "commands - SET with negative expiration" {
 
     defer ps.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
 
     defer registry.deinit();
 
@@ -5525,11 +5526,11 @@ test "commands - SET with negative expiration" {
 
 test "commands - SET with GET returns nil when key missing" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const args = [_]RespValue{
@@ -5548,11 +5549,11 @@ test "commands - SET with GET returns nil when key missing" {
 
 test "commands - SET with GET returns old value" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     try storage.set("mykey", "old", null);
@@ -5571,11 +5572,11 @@ test "commands - SET with GET returns old value" {
 
 test "commands - SET with NX GET returns old value without setting" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     try storage.set("mykey", "existing", null);
@@ -5597,14 +5598,14 @@ test "commands - SET with NX GET returns old value without setting" {
 
 test "commands - SET with KEEPTTL preserves expiry" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
-    const future = Storage.getCurrentTimestamp() + 5000;
+    const future = Storage.getCurrentTimestamp(std.testing.io) + 5000;
     try storage.set("mykey", "old", future);
 
     const args = [_]RespValue{
@@ -5626,14 +5627,14 @@ test "commands - SET with KEEPTTL preserves expiry" {
 
 test "commands - SET with EXAT sets absolute expiry" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
-    const future_sec: i64 = @divTrunc(Storage.getCurrentTimestamp(), 1000) + 3600;
+    const future_sec: i64 = @divTrunc(Storage.getCurrentTimestamp(std.testing.io), 1000) + 3600;
     const args = [_]RespValue{
         RespValue{ .bulk_string = "SET" },
         RespValue{ .bulk_string = "mykey" },
@@ -5652,14 +5653,14 @@ test "commands - SET with EXAT sets absolute expiry" {
 
 test "commands - SET with PXAT sets absolute ms expiry" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
-    const future_ms: i64 = Storage.getCurrentTimestamp() + 3_600_000;
+    const future_ms: i64 = Storage.getCurrentTimestamp(std.testing.io) + 3_600_000;
     const args = [_]RespValue{
         RespValue{ .bulk_string = "SET" },
         RespValue{ .bulk_string = "mykey" },
@@ -5678,11 +5679,11 @@ test "commands - SET with PXAT sets absolute ms expiry" {
 
 test "commands - SET KEEPTTL with EX returns syntax error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const args = [_]RespValue{
@@ -5700,7 +5701,7 @@ test "commands - SET KEEPTTL with EX returns syntax error" {
 
 test "commands - GET existing key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("key1", "hello", null);
@@ -5710,7 +5711,7 @@ test "commands - GET existing key" {
         RespValue{ .bulk_string = "key1" },
     };
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
 
     defer registry.deinit();
 
@@ -5722,7 +5723,7 @@ test "commands - GET existing key" {
 
 test "commands - GET non-existent key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -5730,7 +5731,7 @@ test "commands - GET non-existent key" {
         RespValue{ .bulk_string = "nosuchkey" },
     };
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
 
     defer registry.deinit();
 
@@ -5742,14 +5743,14 @@ test "commands - GET non-existent key" {
 
 test "commands - GET wrong number of arguments" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
         RespValue{ .bulk_string = "GET" },
     };
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
 
     defer registry.deinit();
 
@@ -5761,7 +5762,7 @@ test "commands - GET wrong number of arguments" {
 
 test "commands - DEL single key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("key1", "value1", null);
@@ -5775,7 +5776,7 @@ test "commands - DEL single key" {
 
     defer ps.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
 
     defer registry.deinit();
 
@@ -5788,7 +5789,7 @@ test "commands - DEL single key" {
 
 test "commands - DEL multiple keys" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("key1", "value1", null);
@@ -5805,7 +5806,7 @@ test "commands - DEL multiple keys" {
 
     defer ps.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
 
     defer registry.deinit();
 
@@ -5817,7 +5818,7 @@ test "commands - DEL multiple keys" {
 
 test "commands - DEL non-existent key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -5829,7 +5830,7 @@ test "commands - DEL non-existent key" {
 
     defer ps.deinit();
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
 
     defer registry.deinit();
 
@@ -5841,7 +5842,7 @@ test "commands - DEL non-existent key" {
 
 test "commands - EXISTS single existing key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("key1", "value1", null);
@@ -5859,7 +5860,7 @@ test "commands - EXISTS single existing key" {
 
 test "commands - EXISTS non-existent key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -5875,7 +5876,7 @@ test "commands - EXISTS non-existent key" {
 
 test "commands - EXISTS multiple keys" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("key1", "value1", null);
@@ -5896,7 +5897,7 @@ test "commands - EXISTS multiple keys" {
 
 test "commands - EXISTS with duplicate keys" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("key1", "value1", null);
@@ -5916,7 +5917,7 @@ test "commands - EXISTS with duplicate keys" {
 
 test "commands - executeCommand dispatches PING" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -5936,7 +5937,7 @@ test "commands - executeCommand dispatches PING" {
 
 test "commands - executeCommand case insensitive" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -5956,7 +5957,7 @@ test "commands - executeCommand case insensitive" {
 
 test "commands - executeCommand unknown command" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -6181,7 +6182,6 @@ pub fn cmdGetbit(allocator: std.mem.Allocator, storage: *Storage, args: []const 
 
     const bit = storage.getbit(key, offset) catch |err| switch (err) {
         error.WrongType => return w.writeError(wrongtype_message),
-        else => return err,
     };
 
     return w.writeInteger(bit);
@@ -6238,7 +6238,6 @@ pub fn cmdBitcount(allocator: std.mem.Allocator, storage: *Storage, args: []cons
 
     const count = storage.bitcount(key, start, end, unit) catch |err| switch (err) {
         error.WrongType => return w.writeError(wrongtype_message),
-        else => return err,
     };
 
     return w.writeInteger(count);
@@ -6370,7 +6369,6 @@ pub fn cmdBitpos(allocator: std.mem.Allocator, storage: *Storage, args: []const 
 
     const position = storage.bitpos(key, bit, start, end, unit) catch |err| switch (err) {
         error.WrongType => return w.writeError(wrongtype_message),
-        else => return err,
     };
 
     return w.writeInteger(position);
@@ -6380,7 +6378,7 @@ pub fn cmdBitpos(allocator: std.mem.Allocator, storage: *Storage, args: []const 
 
 test "commands - INCR basic" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -6398,7 +6396,7 @@ test "commands - INCR basic" {
 
 test "commands - INCR on non-integer returns error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("key", "notanint", null);
@@ -6414,7 +6412,7 @@ test "commands - INCR on non-integer returns error" {
 
 test "commands - DECR basic" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("counter", "10", null);
@@ -6430,7 +6428,7 @@ test "commands - DECR basic" {
 
 test "commands - INCRBY basic" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -6445,7 +6443,7 @@ test "commands - INCRBY basic" {
 
 test "commands - DECRBY basic" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("counter", "20", null);
@@ -6462,7 +6460,7 @@ test "commands - DECRBY basic" {
 
 test "commands - INCRBYFLOAT basic" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("key", "10.5", null);
@@ -6480,7 +6478,7 @@ test "commands - INCRBYFLOAT basic" {
 
 test "commands - INCRBYFLOAT non-float error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -6495,7 +6493,7 @@ test "commands - INCRBYFLOAT non-float error" {
 
 test "commands - APPEND creates key and returns length" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -6521,7 +6519,7 @@ test "commands - APPEND creates key and returns length" {
 
 test "commands - STRLEN returns correct length" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("key", "Hello", null);
@@ -6537,7 +6535,7 @@ test "commands - STRLEN returns correct length" {
 
 test "commands - STRLEN on missing key returns 0" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -6551,7 +6549,7 @@ test "commands - STRLEN on missing key returns 0" {
 
 test "commands - GETSET returns old value" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = PubSub.init(allocator);
@@ -6573,7 +6571,7 @@ test "commands - GETSET returns old value" {
 
 test "commands - GETDEL returns value and removes key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = PubSub.init(allocator);
@@ -6594,7 +6592,7 @@ test "commands - GETDEL returns value and removes key" {
 
 test "commands - GETDEL on missing key returns null" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = PubSub.init(allocator);
@@ -6611,7 +6609,7 @@ test "commands - GETDEL on missing key returns null" {
 
 test "commands - SETNX sets only when key missing" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = PubSub.init(allocator);
@@ -6633,7 +6631,7 @@ test "commands - SETNX sets only when key missing" {
 
 test "commands - SETEX sets key with expiry" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -6653,7 +6651,7 @@ test "commands - SETEX sets key with expiry" {
 
 test "commands - SETEX rejects non-positive expiry" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -6669,7 +6667,7 @@ test "commands - SETEX rejects non-positive expiry" {
 
 test "commands - PSETEX sets key with ms expiry" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -6685,13 +6683,13 @@ test "commands - PSETEX sets key with ms expiry" {
 
 test "commands - MGET multiple keys" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("k1", "v1", null);
     try storage.set("k2", "v2", null);
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const args = [_]RespValue{
@@ -6705,12 +6703,12 @@ test "commands - MGET multiple keys" {
 
     // Should be *3\r\n$2\r\nv1\r\n$2\r\nv2\r\n$-1\r\n
     try std.testing.expect(std.mem.startsWith(u8, result, "*3\r\n"));
-    try std.testing.expect(std.mem.indexOf(u8, result, "$-1\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$-1\r\n") != null);
 }
 
 test "commands - MSET sets all keys" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -6730,7 +6728,7 @@ test "commands - MSET sets all keys" {
 
 test "commands - MSETNX sets all or none" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args1 = [_]RespValue{
@@ -6763,7 +6761,7 @@ test "commands - MSETNX sets all or none" {
 
 test "commands - MSETEX basic operation" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -6788,7 +6786,7 @@ test "commands - MSETEX basic operation" {
 
 test "commands - MSETEX with EX option" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -6812,7 +6810,7 @@ test "commands - MSETEX with EX option" {
 
 test "commands - MSETEX with NX flag succeeds" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -6835,7 +6833,7 @@ test "commands - MSETEX with NX flag succeeds" {
 
 test "commands - MSETEX with NX flag fails when key exists" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Pre-existing key
@@ -6861,7 +6859,7 @@ test "commands - MSETEX with NX flag fails when key exists" {
 
 test "commands - MSETEX with XX flag succeeds when all keys exist" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Pre-existing keys
@@ -6888,7 +6886,7 @@ test "commands - MSETEX with XX flag succeeds when all keys exist" {
 
 test "commands - MSETEX with XX flag fails when any key missing" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Only k1 exists
@@ -6913,11 +6911,11 @@ test "commands - MSETEX with XX flag fails when any key missing" {
 
 test "commands - MSETEX with KEEPTTL preserves existing TTL" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set k1 with expiry
-    const future = std.time.milliTimestamp() + 100000;
+    const future = clock.unix_ms(std.testing.io) + 100000;
     try storage.set("k1", "old", future);
 
     const args = [_]RespValue{
@@ -6941,7 +6939,7 @@ test "commands - MSETEX with KEEPTTL preserves existing TTL" {
 
 test "commands - LCS basic string comparison" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set two strings
@@ -6957,12 +6955,12 @@ test "commands - LCS basic string comparison" {
     defer allocator.free(result);
 
     // Expected LCS is "mytext"
-    try std.testing.expect(std.mem.indexOf(u8, result, "mytext") != null);
+    try std.testing.expect(std.mem.find(u8, result, "mytext") != null);
 }
 
 test "commands - LCS with LEN option" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("key1", "ohmytext", null);
@@ -6983,7 +6981,7 @@ test "commands - LCS with LEN option" {
 
 test "commands - LCS with empty strings" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("key1", "hello", null);
@@ -7003,7 +7001,7 @@ test "commands - LCS with empty strings" {
 
 test "commands - LCS with nonexistent keys" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -7020,7 +7018,7 @@ test "commands - LCS with nonexistent keys" {
 
 test "commands - LCS with IDX option" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set two strings with a clear pattern
@@ -7037,14 +7035,14 @@ test "commands - LCS with IDX option" {
     defer allocator.free(result);
 
     // Should return array with "matches" and "len" keys
-    try std.testing.expect(std.mem.indexOf(u8, result, "matches") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "len") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, ":6\r\n") != null); // LCS length is 6
+    try std.testing.expect(std.mem.find(u8, result, "matches") != null);
+    try std.testing.expect(std.mem.find(u8, result, "len") != null);
+    try std.testing.expect(std.mem.find(u8, result, ":6\r\n") != null); // LCS length is 6
 }
 
 test "commands - LCS with IDX and WITHMATCHLEN options" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("key1", "ohmytext", null);
@@ -7061,15 +7059,15 @@ test "commands - LCS with IDX and WITHMATCHLEN options" {
     defer allocator.free(result);
 
     // Should include match lengths in the output
-    try std.testing.expect(std.mem.indexOf(u8, result, "matches") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "len") != null);
+    try std.testing.expect(std.mem.find(u8, result, "matches") != null);
+    try std.testing.expect(std.mem.find(u8, result, "len") != null);
     // Should have 3 elements per match (key1_range, key2_range, match_len)
-    try std.testing.expect(std.mem.indexOf(u8, result, "*3\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "*3\r\n") != null);
 }
 
 test "commands - LCS with IDX and MINMATCHLEN options" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("key1", "ohmytext", null);
@@ -7087,13 +7085,13 @@ test "commands - LCS with IDX and MINMATCHLEN options" {
     defer allocator.free(result);
 
     // Should filter out matches shorter than 3 characters
-    try std.testing.expect(std.mem.indexOf(u8, result, "matches") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "len") != null);
+    try std.testing.expect(std.mem.find(u8, result, "matches") != null);
+    try std.testing.expect(std.mem.find(u8, result, "len") != null);
 }
 
 test "commands - DIGEST returns hash for existing key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("mykey", "myvalue", null);
@@ -7112,7 +7110,7 @@ test "commands - DIGEST returns hash for existing key" {
 
 test "commands - DIGEST returns null for non-existent key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -7127,7 +7125,7 @@ test "commands - DIGEST returns null for non-existent key" {
 
 test "commands - DIGEST wrong argument count" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -7136,12 +7134,12 @@ test "commands - DIGEST wrong argument count" {
     const result = try cmdDigest(allocator, storage, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR wrong number") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR wrong number") != null);
 }
 
 test "commands - DELEX unconditional delete" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("key1", "value1", null);
@@ -7159,7 +7157,7 @@ test "commands - DELEX unconditional delete" {
 
 test "commands - DELEX with IFEQ matches" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("key1", "value1", null);
@@ -7179,7 +7177,7 @@ test "commands - DELEX with IFEQ matches" {
 
 test "commands - DELEX with IFEQ no match" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("key1", "value1", null);
@@ -7200,7 +7198,7 @@ test "commands - DELEX with IFEQ no match" {
 
 test "commands - DELEX with IFNE matches" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("key1", "value1", null);
@@ -7220,7 +7218,7 @@ test "commands - DELEX with IFNE matches" {
 
 test "commands - DELEX with IFDEQ matches" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("key1", "value1", null);
@@ -7234,8 +7232,8 @@ test "commands - DELEX with IFDEQ matches" {
     defer allocator.free(digest_result);
 
     // Extract hex digest from RESP bulk string ($N\r\nHEX\r\n)
-    const digest_start = std.mem.indexOf(u8, digest_result, "\r\n").? + 2;
-    const digest_end = std.mem.lastIndexOf(u8, digest_result, "\r\n").?;
+    const digest_start = std.mem.find(u8, digest_result, "\r\n").? + 2;
+    const digest_end = std.mem.findLast(u8, digest_result, "\r\n").?;
     const digest_hex = digest_result[digest_start..digest_end];
 
     const args = [_]RespValue{
@@ -7253,7 +7251,7 @@ test "commands - DELEX with IFDEQ matches" {
 
 test "commands - DELEX with IFDNE matches" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("key1", "value1", null);
@@ -7273,7 +7271,7 @@ test "commands - DELEX with IFDNE matches" {
 
 test "commands - DELEX multiple conditions error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("key1", "value1", null);
@@ -7289,14 +7287,14 @@ test "commands - DELEX multiple conditions error" {
     const result = try cmdDelex(allocator, storage, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR multiple conditions") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR multiple conditions") != null);
 }
 
 // SUBSTR tests (deprecated alias for GETRANGE)
 
 test "commands - SUBSTR basic substring" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("mykey", "Hello World", null);
@@ -7315,7 +7313,7 @@ test "commands - SUBSTR basic substring" {
 
 test "commands - SUBSTR negative indices" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("mykey", "Hello World", null);
@@ -7334,7 +7332,7 @@ test "commands - SUBSTR negative indices" {
 
 test "commands - SUBSTR out of range" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("mykey", "Hello", null);
@@ -7353,7 +7351,7 @@ test "commands - SUBSTR out of range" {
 
 test "commands - SUBSTR non-existent key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -7370,7 +7368,7 @@ test "commands - SUBSTR non-existent key" {
 
 test "commands - SUBSTR WRONGTYPE error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set a non-string value (list)
@@ -7385,12 +7383,12 @@ test "commands - SUBSTR WRONGTYPE error" {
     const result = try cmdSubstr(allocator, storage, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "WRONGTYPE") != null);
+    try std.testing.expect(std.mem.find(u8, result, "WRONGTYPE") != null);
 }
 
 test "commands - SUBSTR wrong number of arguments" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -7400,7 +7398,7 @@ test "commands - SUBSTR wrong number of arguments" {
     const result = try cmdSubstr(allocator, storage, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR wrong number of arguments") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR wrong number of arguments") != null);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -7409,7 +7407,7 @@ test "commands - SUBSTR wrong number of arguments" {
 
 test "BITCOUNT - non-existent key returns 0" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -7423,7 +7421,7 @@ test "BITCOUNT - non-existent key returns 0" {
 
 test "BITCOUNT - full string popcount" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // 0xFF has 8 set bits
@@ -7440,7 +7438,7 @@ test "BITCOUNT - full string popcount" {
 
 test "BITCOUNT BYTE mode - byte range" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // "\xFF\x00": byte 0 = 8 bits, byte 1 = 0 bits
@@ -7460,7 +7458,7 @@ test "BITCOUNT BYTE mode - byte range" {
 
 test "BITCOUNT BIT mode - bit range equals byte range for full byte" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // "\xFF": bits 0-7 should equal byte 0 BYTE mode
@@ -7494,7 +7492,7 @@ test "BITCOUNT BIT mode - bit range equals byte range for full byte" {
 
 test "BITCOUNT BIT mode - single bit" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // 0x80 = 1000 0000: only bit 0 (MSB) is set
@@ -7527,7 +7525,7 @@ test "BITCOUNT BIT mode - single bit" {
 
 test "BITCOUNT BIT mode - negative indices" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // "\xF0" = 1111 0000, 8 bits; bit -1 is bit 7 (last bit), which is 0
@@ -7548,7 +7546,7 @@ test "BITCOUNT BIT mode - negative indices" {
 
 test "BITCOUNT BIT mode - cross-byte range" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // "\xFF\xFF" = all bits set, 16 bits total
@@ -7569,7 +7567,7 @@ test "BITCOUNT BIT mode - cross-byte range" {
 
 test "BITCOUNT - WRONGTYPE error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.lpush("mylist", &[_][]const u8{"value"});
@@ -7580,12 +7578,12 @@ test "BITCOUNT - WRONGTYPE error" {
     };
     const result = try cmdBitcount(allocator, storage, &args);
     defer allocator.free(result);
-    try std.testing.expect(std.mem.indexOf(u8, result, "WRONGTYPE") != null);
+    try std.testing.expect(std.mem.find(u8, result, "WRONGTYPE") != null);
 }
 
 test "BITCOUNT - invalid unit string" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("k", "hello", null);
@@ -7599,12 +7597,12 @@ test "BITCOUNT - invalid unit string" {
     };
     const result = try cmdBitcount(allocator, storage, &args);
     defer allocator.free(result);
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR syntax error") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR syntax error") != null);
 }
 
 test "BITCOUNT - wrong argument count" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // 3 args: BITCOUNT key start (end missing)
@@ -7615,12 +7613,12 @@ test "BITCOUNT - wrong argument count" {
     };
     const result = try cmdBitcount(allocator, storage, &args);
     defer allocator.free(result);
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR wrong number of arguments") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR wrong number of arguments") != null);
 }
 
 test "commands - GETEX EXAT 0 expires key immediately (not an error)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set a key first
@@ -7640,13 +7638,13 @@ test "commands - GETEX EXAT 0 expires key immediately (not an error)" {
     defer allocator.free(result);
 
     // Should return the value, not an error
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR") == null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "hello") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR") == null);
+    try std.testing.expect(std.mem.find(u8, result, "hello") != null);
 }
 
 test "commands - GETEX PXAT 0 expires key immediately (not an error)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     _ = try storage.set(allocator, "mykey2", "world", null, false, false, false, false);
@@ -7664,13 +7662,13 @@ test "commands - GETEX PXAT 0 expires key immediately (not an error)" {
     defer allocator.free(result);
 
     // Should return the value, not an error
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR") == null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "world") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR") == null);
+    try std.testing.expect(std.mem.find(u8, result, "world") != null);
 }
 
 test "commands - GETEX EXAT negative is still an error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     _ = try storage.set(allocator, "mykey3", "data", null, false, false, false, false);
@@ -7688,18 +7686,18 @@ test "commands - GETEX EXAT negative is still an error" {
     defer allocator.free(result);
 
     // Negative timestamp should return an error
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR invalid expire time") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR invalid expire time") != null);
 }
 
 test "commands - SET EXAT 0 expires key immediately (not an error)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const ps = try @import("../storage/pubsub.zig").PubSub.init(allocator);
     defer ps.deinit();
 
-    const cr = try @import("../server.zig").ClientRegistry.init(allocator);
+    const cr = try @import("../server.zig").ClientRegistry.init(allocator, std.testing.io);
     defer cr.deinit();
 
     const args = [_]RespValue{
@@ -7718,13 +7716,13 @@ test "commands - SET EXAT 0 expires key immediately (not an error)" {
 
 test "commands - SET PXAT 0 expires key immediately (not an error)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const ps = try @import("../storage/pubsub.zig").PubSub.init(allocator);
     defer ps.deinit();
 
-    const cr = try @import("../server.zig").ClientRegistry.init(allocator);
+    const cr = try @import("../server.zig").ClientRegistry.init(allocator, std.testing.io);
     defer cr.deinit();
 
     const args = [_]RespValue{
@@ -7743,13 +7741,13 @@ test "commands - SET PXAT 0 expires key immediately (not an error)" {
 
 test "commands - SET EXAT negative is still an error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const ps = try @import("../storage/pubsub.zig").PubSub.init(allocator);
     defer ps.deinit();
 
-    const cr = try @import("../server.zig").ClientRegistry.init(allocator);
+    const cr = try @import("../server.zig").ClientRegistry.init(allocator, std.testing.io);
     defer cr.deinit();
 
     const args = [_]RespValue{
@@ -7762,12 +7760,12 @@ test "commands - SET EXAT negative is still an error" {
     const result = try cmdSet(allocator, storage, &args, ps, cr, 0, .resp2);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR invalid expire time") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR invalid expire time") != null);
 }
 
 test "SETRANGE - rejects offset that would exceed 512MB" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -7783,12 +7781,12 @@ test "SETRANGE - rejects offset that would exceed 512MB" {
     const result = try cmdSetrange(allocator, storage, &args, &ps, 0);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR string exceeds maximum allowed size") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR string exceeds maximum allowed size") != null);
 }
 
 test "APPEND - normal operation works correctly" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);

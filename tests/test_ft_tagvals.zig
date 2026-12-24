@@ -10,7 +10,7 @@ const search_mod = @import("../src/storage/search.zig");
 // ============================================================================
 
 test "FT.TAGVALS: basic usage - create index, add documents, retrieve distinct values" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -63,7 +63,7 @@ test "FT.TAGVALS: basic usage - create index, add documents, retrieve distinct v
 // ============================================================================
 
 test "FT.TAGVALS: multiple documents with same tag (deduplication)" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -110,7 +110,7 @@ test "FT.TAGVALS: multiple documents with same tag (deduplication)" {
 // ============================================================================
 
 test "FT.TAGVALS: case normalization (FOO, foo, Foo should be same)" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -141,7 +141,7 @@ test "FT.TAGVALS: case normalization (FOO, foo, Foo should be same)" {
 }
 
 test "FT.TAGVALS: whitespace trimming (tags with leading/trailing spaces)" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -173,7 +173,7 @@ test "FT.TAGVALS: whitespace trimming (tags with leading/trailing spaces)" {
 // ============================================================================
 
 test "FT.TAGVALS: empty result when field has no indexed values" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -201,7 +201,7 @@ test "FT.TAGVALS: empty result when field has no indexed values" {
 // ============================================================================
 
 test "FT.TAGVALS: error on unknown index name" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -216,7 +216,7 @@ test "FT.TAGVALS: error on unknown index name" {
 }
 
 test "FT.TAGVALS: error on unknown field name" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -238,7 +238,7 @@ test "FT.TAGVALS: error on unknown field name" {
 }
 
 test "FT.TAGVALS: error on field that is not TAG type (try with TEXT field)" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -261,7 +261,7 @@ test "FT.TAGVALS: error on field that is not TAG type (try with TEXT field)" {
 }
 
 test "FT.TAGVALS: error on arity mismatch (too few args)" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -277,7 +277,7 @@ test "FT.TAGVALS: error on arity mismatch (too few args)" {
 }
 
 test "FT.TAGVALS: error on arity mismatch (too many args)" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -297,7 +297,7 @@ test "FT.TAGVALS: error on arity mismatch (too many args)" {
 // ============================================================================
 
 test "FT.TAGVALS: alias resolution (create alias, use alias with FT.TAGVALS)" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -346,7 +346,7 @@ test "FT.TAGVALS: alias resolution (create alias, use alias with FT.TAGVALS)" {
 // ============================================================================
 
 test "FT.TAGVALS: multiple distinct tags from multiple documents" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -399,7 +399,7 @@ test "FT.TAGVALS: multiple distinct tags from multiple documents" {
 // ============================================================================
 
 test "FT.TAGVALS: unicode tags (日本語, français)" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -451,7 +451,7 @@ test "FT.TAGVALS: unicode tags (日本語, français)" {
 // ============================================================================
 
 test "FT.TAGVALS: complex tag values (c++, node.js, rust-lang)" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -511,7 +511,7 @@ test "FT.TAGVALS: complex tag values (c++, node.js, rust-lang)" {
 // ============================================================================
 
 test "FT.TAGVALS: multiple TAG fields in same index" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -558,7 +558,7 @@ test "FT.TAGVALS: multiple TAG fields in same index" {
 // ============================================================================
 
 test "FT.TAGVALS: large tag value set (100 distinct tags)" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -600,7 +600,7 @@ test "FT.TAGVALS: large tag value set (100 distinct tags)" {
 // ============================================================================
 
 test "FT.TAGVALS: error when mixed field types (TAG + NUMERIC + TEXT in same index)" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -648,7 +648,7 @@ test "FT.TAGVALS: error when mixed field types (TAG + NUMERIC + TEXT in same ind
 // ============================================================================
 
 test "FT.TAGVALS: case sensitivity in field names" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -682,7 +682,7 @@ test "FT.TAGVALS: case sensitivity in field names" {
 // ============================================================================
 
 test "FT.TAGVALS: empty tag values" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -713,7 +713,7 @@ test "FT.TAGVALS: empty tag values" {
 // ============================================================================
 
 test "FT.TAGVALS: same tag added multiple times to same document" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -746,7 +746,7 @@ test "FT.TAGVALS: same tag added multiple times to same document" {
 // ============================================================================
 
 test "FT.TAGVALS: special characters in tag values" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -802,7 +802,7 @@ test "FT.TAGVALS: special characters in tag values" {
 // ============================================================================
 
 test "FT.TAGVALS: numeric-like tag values (stored as strings)" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -854,7 +854,7 @@ test "FT.TAGVALS: numeric-like tag values (stored as strings)" {
 // ============================================================================
 
 test "FT.TAGVALS: response format is array of bulk strings" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);

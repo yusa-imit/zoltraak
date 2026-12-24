@@ -10,7 +10,7 @@ test "TS.CREATE basic" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // TS.CREATE sensor:temp
@@ -34,7 +34,7 @@ test "TS.CREATE with RETENTION" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // TS.CREATE sensor:temp RETENTION 86400000
@@ -59,7 +59,7 @@ test "TS.CREATE with ENCODING" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // TS.CREATE sensor:temp ENCODING COMPRESSED
@@ -80,7 +80,7 @@ test "TS.CREATE with DUPLICATE_POLICY" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // TS.CREATE sensor:temp DUPLICATE_POLICY SUM
@@ -105,7 +105,7 @@ test "TS.CREATE with LABELS" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // TS.CREATE sensor:temp LABELS sensor temp location room1
@@ -133,7 +133,7 @@ test "TS.CREATE full options" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // TS.CREATE sensor:temp RETENTION 86400000 ENCODING COMPRESSED CHUNK_SIZE 8192 DUPLICATE_POLICY LAST LABELS sensor temp
@@ -169,7 +169,7 @@ test "TS.CREATE duplicate key error" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create first time
@@ -192,7 +192,7 @@ test "TS.CREATE invalid RETENTION" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     const create_cmd = [_]RespValue{
@@ -211,7 +211,7 @@ test "TS.CREATE invalid ENCODING" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     const create_cmd = [_]RespValue{
@@ -230,7 +230,7 @@ test "TS.CREATE arity error" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     const create_cmd = [_]RespValue{
@@ -246,7 +246,7 @@ test "TS.INFO basic" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create time series
@@ -280,7 +280,7 @@ test "TS.INFO key not found" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     const info_cmd = [_]RespValue{
@@ -297,7 +297,7 @@ test "TS.INFO wrong type" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create a string key
@@ -324,7 +324,7 @@ test "TS.INFO arity error" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     const info_cmd = [_]RespValue{
@@ -344,7 +344,7 @@ test "TS.ALTER basic retention" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create time series
@@ -377,7 +377,7 @@ test "TS.ALTER chunk_size and duplicate_policy" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create time series
@@ -411,7 +411,7 @@ test "TS.ALTER labels replacement" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create with labels
@@ -451,7 +451,7 @@ test "TS.ALTER nonexistent key error" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     const alter_cmd = [_]RespValue{
@@ -470,7 +470,7 @@ test "TS.ALTER WRONGTYPE error" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Set a string key
@@ -499,7 +499,7 @@ test "TS.ALTER ENCODING error" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create time series
@@ -531,7 +531,7 @@ test "TS.MGET basic filter" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create time series with labels
@@ -595,7 +595,7 @@ test "TS.MGET with WITHLABELS" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create with labels
@@ -636,7 +636,7 @@ test "TS.MGET with multiple filters (AND)" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // Create time series
@@ -702,7 +702,7 @@ test "TS.MGET no positive filter error" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // TS.MGET with only negative filter (should fail)
@@ -721,7 +721,7 @@ test "TS.MGET no filter error" {
     const allocator = testing.allocator;
 
     var config = Config.default();
-    var storage = try Storage.init(allocator, &config);
+    var storage = try Storage.init(allocator, std.testing.io, &config);
     defer storage.deinit();
 
     // TS.MGET without FILTER (should fail)

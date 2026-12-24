@@ -66,8 +66,8 @@ fn setup(allocator: std.mem.Allocator) !struct {
     ps: PubSub,
     client_id: u64,
 } {
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
-    var registry = ClientRegistry.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     const client_id = try registry.registerClient("127.0.0.1:9200", 10, "127.0.0.1:6379");
     const ps = PubSub.init(allocator);
     return .{ .storage = storage, .registry = registry, .ps = ps, .client_id = client_id };
@@ -142,8 +142,8 @@ test "iter366 - DEBUG OBJECT reports raw for long strings" {
     defer s.ps.deinit();
 
     // Long string (>44 bytes) → raw encoding
-    const long_val = "a" ** 45;
-    allocator.free(try execCmd(allocator, s.storage, &s.registry, s.client_id, &s.ps, &.{ "SET", "longkey", long_val }));
+    const long_val: [45]u8 = @splat('a');
+    allocator.free(try execCmd(allocator, s.storage, &s.registry, s.client_id, &s.ps, &.{ "SET", "longkey", &long_val }));
     const result = try execCmd(allocator, s.storage, &s.registry, s.client_id, &s.ps, &.{ "DEBUG", "OBJECT", "longkey" });
     defer allocator.free(result);
 

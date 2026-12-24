@@ -73,10 +73,10 @@ fn checkNotification(
 
 test "GEOSEARCHSTORE fires notification on successful store" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "KEz"); // Enable keyspace + keyevent + sorted set
     storage.config = &config;
@@ -118,10 +118,10 @@ test "GEOSEARCHSTORE fires notification on successful store" {
 
 test "GEOSEARCHSTORE no notification when 0 results" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "KEz");
     storage.config = &config;
@@ -169,10 +169,10 @@ test "GEOSEARCHSTORE no notification when 0 results" {
 
 test "GEOSEARCHSTORE with COUNT limit fires notification" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "Ez"); // Enable keyevent + sorted set
     storage.config = &config;
@@ -222,10 +222,10 @@ test "GEOSEARCHSTORE with COUNT limit fires notification" {
 
 test "GEOSEARCHSTORE respects disabled notifications" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", ""); // Disabled
     storage.config = &config;
@@ -273,10 +273,10 @@ test "GEOSEARCHSTORE respects disabled notifications" {
 
 test "GEOSEARCHSTORE overwrites existing key" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "KEz");
     storage.config = &config;
@@ -318,10 +318,10 @@ test "GEOSEARCHSTORE overwrites existing key" {
 
 test "GEOSEARCHSTORE BYBOX variant fires notification" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "Ez");
     storage.config = &config;
@@ -370,10 +370,10 @@ test "GEOSEARCHSTORE BYBOX variant fires notification" {
 
 test "Geo notifications respect database index separation" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "KEz");
     storage.config = &config;

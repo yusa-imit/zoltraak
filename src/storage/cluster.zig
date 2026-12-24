@@ -1,4 +1,6 @@
 const std = @import("std");
+const clock = @import("../utils/clock.zig");
+const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
 /// Redis Cluster uses CRC16-CCITT with 16,384 slots (0-16383)
 pub const CLUSTER_SLOTS = 16384;
@@ -163,17 +165,17 @@ pub const ClusterNode = struct {
         end: u16,
     };
 
-    pub fn init(allocator: std.mem.Allocator, id: [40]u8, addr: []const u8, port: u16) !ClusterNode {
+    pub fn init(allocator: std.mem.Allocator, io: std.Io, id: [40]u8, addr: []const u8, port: u16) !ClusterNode {
         // Generate a random 40-char hex shard_id
         var shard_id: [40]u8 = undefined;
-        var prng = std.Random.DefaultPrng.init(@intCast(std.time.microTimestamp()));
+        var prng = std.Random.DefaultPrng.init(@intCast(clock.unix_us(io)));
         const random = prng.random();
         const hex_chars = "0123456789abcdef";
         for (&shard_id) |*c| {
             c.* = hex_chars[random.intRangeLessThan(u8, 0, 16)];
         }
 
-        const now = std.time.milliTimestamp();
+        const now = clock.unix_ms(io);
         return ClusterNode{
             .id = id,
             .shard_id = shard_id,
@@ -186,7 +188,7 @@ pub const ClusterNode = struct {
             .pong_recv = 0,
             .config_epoch = 0,
             .link_state = .connected,
-            .slots = .{},
+            .slots = .empty,
             .to_link_created = now,
             .from_link_created = now,
             .to_link_events = "rw",
@@ -365,6 +367,7 @@ pub const MigrationTask = struct {
 /// Cluster state management
 pub const ClusterState = struct {
     allocator: std.mem.Allocator,
+    io: std.Io,
     /// Cluster enabled
     enabled: bool,
     /// Current node
@@ -413,14 +416,15 @@ pub const ClusterState = struct {
         network_bytes_out: u64 = 0,
     };
 
-    pub fn init(allocator: std.mem.Allocator) ClusterState {
+    pub fn init(allocator: std.mem.Allocator, io: std.Io) ClusterState {
         return ClusterState{
             .allocator = allocator,
+            .io = io,
             .enabled = false,
             .myself = null,
             .nodes = std.StringHashMap(*ClusterNode).init(allocator),
-            .slots = [_]?*ClusterNode{null} ** CLUSTER_SLOTS,
-            .slot_migration_states = [_]SlotMigrationState{.{}} ** CLUSTER_SLOTS,
+            .slots = @splat(null),
+            .slot_migration_states = @splat(.{}),
             .current_epoch = 0,
             .state = .fail,
             .banned_nodes = std.StringHashMap(i64).init(allocator),
@@ -430,7 +434,7 @@ pub const ClusterState = struct {
             .my_replication_offset = 0,
             .failure_reports = std.StringHashMap(std.ArrayListUnmanaged(FailureReport)).init(allocator),
             .migration_tasks = std.StringHashMap(*MigrationTask).init(allocator),
-            .slot_activity = [_]SlotActivity{.{}} ** CLUSTER_SLOTS,
+            .slot_activity = @splat(.{}),
         };
     }
 
@@ -615,7 +619,7 @@ pub const ClusterState = struct {
 
         // Generate a new node ID (random 40-char hex)
         var node_id: [40]u8 = undefined;
-        var prng = std.Random.DefaultPrng.init(@intCast(std.time.microTimestamp()));
+        var prng = std.Random.DefaultPrng.init(@intCast(clock.unix_us(self.io)));
         const random = prng.random();
         const hex_chars = "0123456789abcdef";
         for (&node_id) |*c| {
@@ -626,7 +630,7 @@ pub const ClusterState = struct {
         const node = try allocator.create(ClusterNode);
         errdefer allocator.destroy(node);
 
-        node.* = try ClusterNode.init(allocator, node_id, ip, port);
+        node.* = try ClusterNode.init(allocator, self.io, node_id, ip, port);
         errdefer node.deinit(allocator);
 
         node.cluster_port = cluster_port;
@@ -866,7 +870,7 @@ pub const ClusterState = struct {
             .sender_id = myself.id,
             .sender_addr = myself.addr,
             .sender_port = myself.port,
-            .timestamp = std.time.milliTimestamp(),
+            .timestamp = clock.unix_ms(self.io),
             .config_epoch = self.current_epoch,
             .gossip_nodes = gossip_nodes,
         };
@@ -884,7 +888,7 @@ pub const ClusterState = struct {
             .sender_id = myself.id,
             .sender_addr = myself.addr,
             .sender_port = myself.port,
-            .timestamp = std.time.milliTimestamp(),
+            .timestamp = clock.unix_ms(self.io),
             .config_epoch = self.current_epoch,
             .gossip_nodes = gossip_nodes,
         };
@@ -903,7 +907,7 @@ pub const ClusterState = struct {
         const new_node = try allocator.create(ClusterNode);
         errdefer allocator.destroy(new_node);
 
-        new_node.* = try ClusterNode.init(allocator, msg.sender_id, msg.sender_addr, msg.sender_port);
+        new_node.* = try ClusterNode.init(allocator, self.io, msg.sender_id, msg.sender_addr, msg.sender_port);
         new_node.config_epoch = msg.config_epoch;
         new_node.pong_recv = msg.timestamp;
         new_node.flags.master = true; // Default to master
@@ -939,7 +943,7 @@ pub const ClusterState = struct {
                 const new_node = try allocator.create(ClusterNode);
                 errdefer allocator.destroy(new_node);
 
-                new_node.* = try ClusterNode.init(allocator, gossip_info.node_id, gossip_info.addr, gossip_info.port);
+                new_node.* = try ClusterNode.init(allocator, self.io, gossip_info.node_id, gossip_info.addr, gossip_info.port);
                 errdefer new_node.deinit(allocator);
                 new_node.pong_recv = gossip_info.pong_recv;
                 new_node.flags = gossip_info.flags;
@@ -1014,7 +1018,7 @@ pub const ClusterState = struct {
         }
 
         // Fisher-Yates shuffle for first selection_count elements
-        var prng = std.Random.DefaultPrng.init(@intCast(std.time.microTimestamp()));
+        var prng = std.Random.DefaultPrng.init(@intCast(clock.unix_us(self.io)));
         const random = prng.random();
 
         var i: usize = 0;
@@ -1046,7 +1050,7 @@ pub const ClusterState = struct {
     /// Update node health status based on ping/pong timestamps
     /// Marks nodes as pfail if no PONG received within timeout (5 seconds)
     pub fn updateNodeHealth(self: *ClusterState) void {
-        const now = std.time.milliTimestamp();
+        const now = clock.unix_ms(self.io);
         const timeout_ms = 5000; // 5 second timeout
 
         var it = self.nodes.valueIterator();
@@ -1072,7 +1076,7 @@ pub const ClusterState = struct {
     /// Send PING to a specific node (updates ping_sent timestamp)
     pub fn sendPingToNode(self: *ClusterState, node_id: [40]u8) void {
         if (self.nodes.get(&node_id)) |node| {
-            node.ping_sent = std.time.milliTimestamp();
+            node.ping_sent = clock.unix_ms(self.io);
         }
     }
 
@@ -1337,7 +1341,7 @@ pub const ClusterState = struct {
     /// Creates a report from reporter_id claiming that reported_node_id has failed
     /// Reports are used in cluster consensus to determine if a node should be marked as failed
     pub fn addFailureReport(self: *ClusterState, reported_node_id: [40]u8, reporter_id: [40]u8) !void {
-        const now = std.time.milliTimestamp();
+        const now = clock.unix_ms(self.io);
         const report = FailureReport{
             .reporter_id = reporter_id,
             .timestamp = now,
@@ -1381,7 +1385,7 @@ pub const ClusterState = struct {
     /// Expire old failure reports (older than 60 seconds)
     /// Should be called periodically to clean up stale reports
     pub fn expireOldFailureReports(self: *ClusterState) !void {
-        const now = std.time.milliTimestamp();
+        const now = clock.unix_ms(self.io);
         const expiry_threshold = now - 60_000; // 60 seconds
 
         var it = self.failure_reports.iterator();
@@ -1578,20 +1582,20 @@ pub const ClusterState = struct {
         if (config_path.len == 0) return error.InvalidPath;
 
         // Reject path traversal attempts
-        if (std.mem.indexOf(u8, config_path, "..") != null) {
+        if (std.mem.find(u8, config_path, "..") != null) {
             std.log.err("Rejected path with .. component: {s}", .{config_path});
             return error.InvalidPath;
         }
 
-        var file = std.fs.cwd().createFile(config_path, .{}) catch |err| {
+        var file = std.Io.Dir.cwd().createFile(self.io, config_path, .{}) catch |err| {
             std.log.err("Failed to create config file at {s}: {}", .{ config_path, err });
             return err;
         };
-        defer file.close();
+        defer file.close(self.io);
 
         var buf = try std.ArrayList(u8).initCapacity(self.allocator, 4096);
         defer buf.deinit(self.allocator);
-        const w = buf.writer(self.allocator);
+        const w = ListWriter.init(&buf, self.allocator);
 
         // Write header comment
         try w.print("# Cluster configuration file, created by zoltraak\n", .{});
@@ -1684,8 +1688,8 @@ pub const ClusterState = struct {
         try w.print("vars currentEpoch {d} lastVoteEpoch 0\n", .{self.current_epoch});
 
         // Write buffer to file and sync to disk
-        try file.writeAll(buf.items);
-        try file.sync();
+        try file.writeStreamingAll(self.io, buf.items);
+        try file.sync(self.io);
     }
 
     /// Attempt to bump the configuration epoch
@@ -1909,7 +1913,7 @@ pub const ClusterState = struct {
     /// Clear all accumulated per-slot CPU/network activity (used by CLUSTER
     /// RESET so a freshly reset node starts SLOT-STATS from zero).
     pub fn resetSlotActivity(self: *ClusterState) void {
-        self.slot_activity = [_]SlotActivity{.{}} ** CLUSTER_SLOTS;
+        self.slot_activity = @splat(.{});
     }
 
     /// Get statistics for slots in a range [start, end]
@@ -2099,7 +2103,7 @@ pub const ClusterState = struct {
         if (self.myself) |myself| {
             std.log.info("CLUSTER RESET hard: generating new node ID", .{});
 
-            var prng = std.Random.DefaultPrng.init(@intCast(std.time.microTimestamp()));
+            var prng = std.Random.DefaultPrng.init(@intCast(clock.unix_us(self.io)));
             const random = prng.random();
             const hex_chars = "0123456789abcdef";
             for (&myself.id) |*c| {
@@ -2139,7 +2143,7 @@ pub const ClusterState = struct {
 
         // Generate task ID (simplified: use timestamp + random)
         var task_id: [40]u8 = undefined;
-        var prng = std.Random.DefaultPrng.init(@intCast(std.time.microTimestamp()));
+        var prng = std.Random.DefaultPrng.init(@intCast(clock.unix_us(self.io)));
         const random = prng.random();
         const hex_chars = "0123456789abcdef";
         for (&task_id) |*c| {
@@ -2159,16 +2163,16 @@ pub const ClusterState = struct {
             try slots_str.appendSlice(allocator, range_str);
         }
 
-        const now = std.time.milliTimestamp();
+        const now = clock.unix_ms(self.io);
 
         task.* = MigrationTask{
             .id = task_id,
             .slots = slots_str,
-            .source = [_]u8{0} ** 40, // Will be set during import
-            .dest = if (self.myself) |node| node.id else [_]u8{0} ** 40,
+            .source = @splat(0), // Will be set during import
+            .dest = if (self.myself) |node| node.id else @splat(0),
             .operation = .import,
             .state = .in_progress,
-            .last_error = .{},
+            .last_error = .empty,
             .retries = 0,
             .create_time = now,
             .start_time = now,
@@ -2297,7 +2301,7 @@ test "Key slot calculation" {
 
 test "ClusterState init and deinit" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     try std.testing.expectEqual(false, cluster.enabled);
@@ -2307,12 +2311,12 @@ test "ClusterState init and deinit" {
 
 test "ClusterState slot assignment" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const node = try allocator.create(ClusterNode);
-    node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 7000);
+    node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7000);
     defer {
         node.deinit(allocator);
         allocator.destroy(node);
@@ -2333,7 +2337,7 @@ test "ClusterState slot assignment" {
 
 test "ClusterState: recordSlotActivity accumulates cpu/network stats for getSlotStats" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     var data = std.StringHashMap(u32).init(allocator);
@@ -2376,7 +2380,7 @@ test "ClusterState: recordSlotActivity accumulates cpu/network stats for getSlot
 
 test "ClusterState: resetSlotActivity clears accumulated stats" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     var data = std.StringHashMap(u32).init(allocator);
@@ -2401,7 +2405,7 @@ test "ClusterState: resetSlotActivity clears accumulated stats" {
 
 test "ClusterState: resetSoft clears accumulated slot activity" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     var data = std.StringHashMap(u32).init(allocator);
@@ -2425,12 +2429,12 @@ test "ClusterState: resetSoft clears accumulated slot activity" {
 
 test "ClusterState key routing" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const node = try allocator.create(ClusterNode);
-    node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 7000);
+    node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7000);
     defer {
         node.deinit(allocator);
         allocator.destroy(node);
@@ -2447,12 +2451,12 @@ test "ClusterState key routing" {
 
 test "addSlotsToNode - assign individual slots" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const node = try allocator.create(ClusterNode);
-    node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 7000);
+    node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7000);
     defer {
         node.deinit(allocator);
         allocator.destroy(node);
@@ -2475,12 +2479,12 @@ test "addSlotsToNode - assign individual slots" {
 
 test "addSlotsToNode - reject already busy slot" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const node = try allocator.create(ClusterNode);
-    node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 7000);
+    node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7000);
     defer {
         node.deinit(allocator);
         allocator.destroy(node);
@@ -2497,12 +2501,12 @@ test "addSlotsToNode - reject already busy slot" {
 
 test "removeSlotsFromNode - remove assigned slots" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const node = try allocator.create(ClusterNode);
-    node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 7000);
+    node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7000);
     defer {
         node.deinit(allocator);
         allocator.destroy(node);
@@ -2527,12 +2531,12 @@ test "removeSlotsFromNode - remove assigned slots" {
 
 test "removeSlotsFromNode - reject unassigned slot" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const node = try allocator.create(ClusterNode);
-    node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 7000);
+    node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7000);
     defer {
         node.deinit(allocator);
         allocator.destroy(node);
@@ -2546,12 +2550,12 @@ test "removeSlotsFromNode - reject unassigned slot" {
 
 test "flushSlots - clear all assignments" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const node = try allocator.create(ClusterNode);
-    node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 7000);
+    node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7000);
     defer {
         node.deinit(allocator);
         allocator.destroy(node);
@@ -2579,12 +2583,12 @@ test "flushSlots - clear all assignments" {
 
 test "updateClusterState - ok when all slots covered" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const node = try allocator.create(ClusterNode);
-    node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 7000);
+    node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7000);
     defer {
         node.deinit(allocator);
         allocator.destroy(node);
@@ -2599,12 +2603,12 @@ test "updateClusterState - ok when all slots covered" {
 
 test "updateClusterState - fail when slots missing" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const node = try allocator.create(ClusterNode);
-    node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 7000);
+    node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7000);
     defer {
         node.deinit(allocator);
         allocator.destroy(node);
@@ -2619,7 +2623,7 @@ test "updateClusterState - fail when slots missing" {
 
 test "meetNode - add new node to cluster" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const node = try cluster.meetNode(allocator, "127.0.0.1", 7001, 17001);
@@ -2636,7 +2640,7 @@ test "meetNode - add new node to cluster" {
 
 test "forgetNode - remove node from cluster" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const node = try cluster.meetNode(allocator, "127.0.0.1", 7001, 17001);
@@ -2659,12 +2663,12 @@ test "forgetNode - remove node from cluster" {
 
 test "setSlotMigrating - success when node owns slot" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const node = try allocator.create(ClusterNode);
-    node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 7000);
+    node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7000);
     defer {
         node.deinit(allocator);
         allocator.destroy(node);
@@ -2687,12 +2691,12 @@ test "setSlotMigrating - success when node owns slot" {
 
 test "setSlotMigrating - error when node doesn't own slot" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const node = try allocator.create(ClusterNode);
-    node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 7000);
+    node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7000);
     defer {
         node.deinit(allocator);
         allocator.destroy(node);
@@ -2710,12 +2714,12 @@ test "setSlotMigrating - error when node doesn't own slot" {
 
 test "setSlotImporting - success when node doesn't own slot" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const node = try allocator.create(ClusterNode);
-    node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 7000);
+    node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7000);
     defer {
         node.deinit(allocator);
         allocator.destroy(node);
@@ -2734,12 +2738,12 @@ test "setSlotImporting - success when node doesn't own slot" {
 
 test "setSlotImporting - error when node owns slot" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const node = try allocator.create(ClusterNode);
-    node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 7000);
+    node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7000);
     defer {
         node.deinit(allocator);
         allocator.destroy(node);
@@ -2761,12 +2765,12 @@ test "setSlotImporting - error when node owns slot" {
 
 test "setSlotStable - clears migration states" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const node = try allocator.create(ClusterNode);
-    node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 7000);
+    node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7000);
     defer {
         node.deinit(allocator);
         allocator.destroy(node);
@@ -2795,12 +2799,12 @@ test "setSlotStable - clears migration states" {
 
 test "setSlotStable - idempotent when no migration state" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const node = try allocator.create(ClusterNode);
-    node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 7000);
+    node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7000);
     defer {
         node.deinit(allocator);
         allocator.destroy(node);
@@ -2822,12 +2826,12 @@ test "setSlotStable - idempotent when no migration state" {
 
 test "setSlotNode - finalizes ownership without config epoch change" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const my_node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_node_id, "127.0.0.1", 7000);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_node_id, "127.0.0.1", 7000);
     defer {
         my_node.deinit(allocator);
         allocator.destroy(my_node);
@@ -2837,7 +2841,13 @@ test "setSlotNode - finalizes ownership without config epoch change" {
 
     const other_node_id = "abcdefabcdefabcdefabcdefabcdefabcdefabcd".*;
     const other_node = try allocator.create(ClusterNode);
-    other_node.* = try ClusterNode.init(allocator, other_node_id, "127.0.0.1", 7001);
+    other_node.* = try ClusterNode.init(
+        allocator,
+        std.testing.io,
+        other_node_id,
+        "127.0.0.1",
+        7001,
+    );
     defer {
         other_node.deinit(allocator);
         allocator.destroy(other_node);
@@ -2869,12 +2879,12 @@ test "setSlotNode - finalizes ownership without config epoch change" {
 
 test "setSlotNode - generates config epoch on importing to owner transition" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const my_node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_node_id, "127.0.0.1", 7000);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_node_id, "127.0.0.1", 7000);
     defer {
         my_node.deinit(allocator);
         allocator.destroy(my_node);
@@ -2906,12 +2916,12 @@ test "setSlotNode - generates config epoch on importing to owner transition" {
 
 test "setSlotNode - error when slot has keys" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const my_node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_node_id, "127.0.0.1", 7000);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_node_id, "127.0.0.1", 7000);
     defer {
         my_node.deinit(allocator);
         allocator.destroy(my_node);
@@ -2921,7 +2931,13 @@ test "setSlotNode - error when slot has keys" {
 
     const other_node_id = "abcdefabcdefabcdefabcdefabcdefabcdefabcd".*;
     const other_node = try allocator.create(ClusterNode);
-    other_node.* = try ClusterNode.init(allocator, other_node_id, "127.0.0.1", 7001);
+    other_node.* = try ClusterNode.init(
+        allocator,
+        std.testing.io,
+        other_node_id,
+        "127.0.0.1",
+        7001,
+    );
     defer {
         other_node.deinit(allocator);
         allocator.destroy(other_node);
@@ -2944,12 +2960,12 @@ test "setSlotNode - error when slot has keys" {
 
 test "setSlotNode - allows reassignment when slot is empty" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const my_node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_node_id, "127.0.0.1", 7000);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_node_id, "127.0.0.1", 7000);
     defer {
         my_node.deinit(allocator);
         allocator.destroy(my_node);
@@ -2959,7 +2975,13 @@ test "setSlotNode - allows reassignment when slot is empty" {
 
     const other_node_id = "abcdefabcdefabcdefabcdefabcdefabcdefabcd".*;
     const other_node = try allocator.create(ClusterNode);
-    other_node.* = try ClusterNode.init(allocator, other_node_id, "127.0.0.1", 7001);
+    other_node.* = try ClusterNode.init(
+        allocator,
+        std.testing.io,
+        other_node_id,
+        "127.0.0.1",
+        7001,
+    );
     defer {
         other_node.deinit(allocator);
         allocator.destroy(other_node);
@@ -2982,12 +3004,12 @@ test "setSlotNode - allows reassignment when slot is empty" {
 
 test "setSlot state transitions - MIGRATING to STABLE" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const node = try allocator.create(ClusterNode);
-    node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 7000);
+    node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7000);
     defer {
         node.deinit(allocator);
         allocator.destroy(node);
@@ -3012,12 +3034,12 @@ test "setSlot state transitions - MIGRATING to STABLE" {
 
 test "setSlot state transitions - IMPORTING to NODE" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const my_node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_node_id, "127.0.0.1", 7000);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_node_id, "127.0.0.1", 7000);
     defer {
         my_node.deinit(allocator);
         allocator.destroy(my_node);
@@ -3041,12 +3063,12 @@ test "setSlot state transitions - IMPORTING to NODE" {
 
 test "setSlotNode - unknown node ID" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const my_node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_node_id, "127.0.0.1", 7000);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_node_id, "127.0.0.1", 7000);
     defer {
         my_node.deinit(allocator);
         allocator.destroy(my_node);
@@ -3064,13 +3086,13 @@ test "setSlotNode - unknown node ID" {
 
 test "shouldAskRedirect - slot MIGRATING returns destination node" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Create two nodes
     const my_node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_node_id, "127.0.0.1", 7000);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_node_id, "127.0.0.1", 7000);
     defer {
         my_node.deinit(allocator);
         allocator.destroy(my_node);
@@ -3078,7 +3100,7 @@ test "shouldAskRedirect - slot MIGRATING returns destination node" {
 
     const dest_node_id = "fedcba9876543210fedcba9876543210fedcba98".*;
     const dest_node = try allocator.create(ClusterNode);
-    dest_node.* = try ClusterNode.init(allocator, dest_node_id, "127.0.0.2", 7001);
+    dest_node.* = try ClusterNode.init(allocator, std.testing.io, dest_node_id, "127.0.0.2", 7001);
 
     cluster.myself = my_node;
     const key = try allocator.dupe(u8, &dest_node_id);
@@ -3100,12 +3122,12 @@ test "shouldAskRedirect - slot MIGRATING returns destination node" {
 
 test "shouldAskRedirect - slot IMPORTING with ASKING allows execution" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const my_node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_node_id, "127.0.0.1", 7000);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_node_id, "127.0.0.1", 7000);
     defer {
         my_node.deinit(allocator);
         allocator.destroy(my_node);
@@ -3129,13 +3151,13 @@ test "shouldAskRedirect - slot IMPORTING with ASKING allows execution" {
 
 test "shouldMovedRedirect - slot not owned returns owner node" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Create two nodes
     const my_node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_node_id, "127.0.0.1", 7000);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_node_id, "127.0.0.1", 7000);
     defer {
         my_node.deinit(allocator);
         allocator.destroy(my_node);
@@ -3143,7 +3165,13 @@ test "shouldMovedRedirect - slot not owned returns owner node" {
 
     const owner_node_id = "fedcba9876543210fedcba9876543210fedcba98".*;
     const owner_node = try allocator.create(ClusterNode);
-    owner_node.* = try ClusterNode.init(allocator, owner_node_id, "127.0.0.2", 7001);
+    owner_node.* = try ClusterNode.init(
+        allocator,
+        std.testing.io,
+        owner_node_id,
+        "127.0.0.2",
+        7001,
+    );
 
     cluster.myself = my_node;
     const key = try allocator.dupe(u8, &owner_node_id);
@@ -3159,12 +3187,12 @@ test "shouldMovedRedirect - slot not owned returns owner node" {
 
 test "shouldMovedRedirect - slot owned by myself allows execution" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const my_node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_node_id, "127.0.0.1", 7000);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_node_id, "127.0.0.1", 7000);
     defer {
         my_node.deinit(allocator);
         allocator.destroy(my_node);
@@ -3182,12 +3210,12 @@ test "shouldMovedRedirect - slot owned by myself allows execution" {
 
 test "shouldMovedRedirect - IMPORTING with ASKING allows execution" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const my_node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_node_id, "127.0.0.1", 7000);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_node_id, "127.0.0.1", 7000);
     defer {
         my_node.deinit(allocator);
         allocator.destroy(my_node);
@@ -3213,12 +3241,12 @@ test "shouldMovedRedirect - IMPORTING with ASKING allows execution" {
 
 test "Gossip message creation - PING" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const node = try allocator.create(ClusterNode);
-    node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 7000);
+    node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7000);
     defer {
         node.deinit(allocator);
         allocator.destroy(node);
@@ -3240,12 +3268,12 @@ test "Gossip message creation - PING" {
 
 test "Gossip message creation - PONG" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const node = try allocator.create(ClusterNode);
-    node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 7000);
+    node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7000);
     defer {
         node.deinit(allocator);
         allocator.destroy(node);
@@ -3265,13 +3293,13 @@ test "Gossip message creation - PONG" {
 
 test "Process MEET message - add new node" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Setup myself
     const my_id = "0123456789abcdef0123456789abcdef01234567".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_id, "127.0.0.1", 7000);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7000);
     cluster.myself = my_node;
 
     // Create MEET message from another node
@@ -3281,7 +3309,7 @@ test "Process MEET message - add new node" {
         .sender_id = other_id,
         .sender_addr = "127.0.0.1",
         .sender_port = 7001,
-        .timestamp = std.time.milliTimestamp(),
+        .timestamp = clock.unix_ms(std.testing.io),
         .config_epoch = 1,
         .gossip_nodes = &[_]GossipNodeInfo{},
     };
@@ -3298,19 +3326,19 @@ test "Process MEET message - add new node" {
 
 test "Process PING message - respond with PONG" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Setup myself
     const my_id = "0123456789abcdef0123456789abcdef01234567".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_id, "127.0.0.1", 7000);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7000);
     cluster.myself = my_node;
 
     // Add another node
     const other_id = "abcdefabcdefabcdefabcdefabcdefabcdefabcd".*;
     const other_node = try allocator.create(ClusterNode);
-    other_node.* = try ClusterNode.init(allocator, other_id, "127.0.0.1", 7001);
+    other_node.* = try ClusterNode.init(allocator, std.testing.io, other_id, "127.0.0.1", 7001);
     const node_key = try allocator.dupe(u8, &other_id);
     try cluster.nodes.put(node_key, other_node);
 
@@ -3320,7 +3348,7 @@ test "Process PING message - respond with PONG" {
         .sender_id = other_id,
         .sender_addr = "127.0.0.1",
         .sender_port = 7001,
-        .timestamp = std.time.milliTimestamp(),
+        .timestamp = clock.unix_ms(std.testing.io),
         .config_epoch = 1,
         .gossip_nodes = &[_]GossipNodeInfo{},
     };
@@ -3336,24 +3364,24 @@ test "Process PING message - respond with PONG" {
 
 test "Process PONG message - update node state" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Setup myself
     const my_id = "0123456789abcdef0123456789abcdef01234567".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_id, "127.0.0.1", 7000);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7000);
     cluster.myself = my_node;
 
     // Add another node with old timestamp
     const other_id = "abcdefabcdefabcdefabcdefabcdefabcdefabcd".*;
     const other_node = try allocator.create(ClusterNode);
-    other_node.* = try ClusterNode.init(allocator, other_id, "127.0.0.1", 7001);
+    other_node.* = try ClusterNode.init(allocator, std.testing.io, other_id, "127.0.0.1", 7001);
     other_node.pong_recv = 1000; // Old timestamp
     const node_key = try allocator.dupe(u8, &other_id);
     try cluster.nodes.put(node_key, other_node);
 
-    const now = std.time.milliTimestamp();
+    const now = clock.unix_ms(std.testing.io);
 
     // Create PONG message
     var pong_msg = GossipMessage{
@@ -3376,19 +3404,19 @@ test "Process PONG message - update node state" {
 
 test "Gossip node discovery - learn about third node" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Setup myself (Node A)
     const my_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_id, "127.0.0.1", 7000);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7000);
     cluster.myself = my_node;
 
     // Add Node B
     const node_b_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".*;
     const node_b = try allocator.create(ClusterNode);
-    node_b.* = try ClusterNode.init(allocator, node_b_id, "127.0.0.1", 7001);
+    node_b.* = try ClusterNode.init(allocator, std.testing.io, node_b_id, "127.0.0.1", 7001);
     const node_b_key = try allocator.dupe(u8, &node_b_id);
     try cluster.nodes.put(node_b_key, node_b);
 
@@ -3399,7 +3427,7 @@ test "Gossip node discovery - learn about third node" {
         .addr = "127.0.0.1",
         .port = 7002,
         .flags = .{ .master = true },
-        .pong_recv = std.time.milliTimestamp(),
+        .pong_recv = clock.unix_ms(std.testing.io),
     };
 
     var ping_msg = GossipMessage{
@@ -3407,7 +3435,7 @@ test "Gossip node discovery - learn about third node" {
         .sender_id = node_b_id,
         .sender_addr = "127.0.0.1",
         .sender_port = 7001,
-        .timestamp = std.time.milliTimestamp(),
+        .timestamp = clock.unix_ms(std.testing.io),
         .config_epoch = 1,
         .gossip_nodes = &[_]GossipNodeInfo{node_c_info},
     };
@@ -3424,24 +3452,24 @@ test "Gossip node discovery - learn about third node" {
 
 test "Node health detection - mark pfail on missing PONG" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Setup myself
     const my_id = "0123456789abcdef0123456789abcdef01234567".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_id, "127.0.0.1", 7000);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7000);
     cluster.myself = my_node;
 
     // Add another node
     const other_id = "abcdefabcdefabcdefabcdefabcdefabcdefabcd".*;
     const other_node = try allocator.create(ClusterNode);
-    other_node.* = try ClusterNode.init(allocator, other_id, "127.0.0.1", 7001);
+    other_node.* = try ClusterNode.init(allocator, std.testing.io, other_id, "127.0.0.1", 7001);
     const node_key = try allocator.dupe(u8, &other_id);
     try cluster.nodes.put(node_key, other_node);
 
     // Simulate old ping_sent and no pong_recv (timeout)
-    const now = std.time.milliTimestamp();
+    const now = clock.unix_ms(std.testing.io);
     other_node.ping_sent = now - 6000; // 6 seconds ago (> 5 sec timeout)
     other_node.pong_recv = 0; // Never received PONG
 
@@ -3455,13 +3483,13 @@ test "Node health detection - mark pfail on missing PONG" {
 
 test "Select random nodes for gossip" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Setup myself
     const my_id = "0123456789abcdef0123456789abcdef01234567".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_id, "127.0.0.1", 7000);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7000);
     cluster.myself = my_node;
 
     // Add 10 nodes
@@ -3470,7 +3498,7 @@ test "Select random nodes for gossip" {
         var node_id: [40]u8 = undefined;
         @memset(&node_id, '0' + i);
         const node = try allocator.create(ClusterNode);
-        node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 7000 + i);
+        node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7000 + i);
         const node_key = try allocator.dupe(u8, &node_id);
         try cluster.nodes.put(node_key, node);
     }
@@ -3490,13 +3518,13 @@ test "Select random nodes for gossip" {
 
 test "Select random nodes for gossip - uniform distribution" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Setup myself
     const my_id = "0123456789abcdef0123456789abcdef01234567".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_id, "127.0.0.1", 7000);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7000);
     cluster.myself = my_node;
 
     // Add 5 nodes
@@ -3505,13 +3533,13 @@ test "Select random nodes for gossip - uniform distribution" {
         var node_id: [40]u8 = undefined;
         @memset(&node_id, 'A' + i);
         const node = try allocator.create(ClusterNode);
-        node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 7000 + i);
+        node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7000 + i);
         const node_key = try allocator.dupe(u8, &node_id);
         try cluster.nodes.put(node_key, node);
     }
 
     // Track selection count for each node (5 nodes: A, B, C, D, E)
-    var selection_counts = [_]usize{0} ** 5;
+    var selection_counts: [5]usize = @splat(0);
 
     // Run selection 100 times (select 2 out of 5 each time)
     var run: usize = 0;
@@ -3543,13 +3571,13 @@ test "Select random nodes for gossip - uniform distribution" {
 
 test "Select random nodes for gossip - edge cases" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Setup myself
     const my_id = "0123456789abcdef0123456789abcdef01234567".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_id, "127.0.0.1", 7000);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7000);
     cluster.myself = my_node;
 
     // Test 1: Empty cluster (only myself)
@@ -3564,7 +3592,7 @@ test "Select random nodes for gossip - edge cases" {
         var node_id: [40]u8 = undefined;
         @memset(&node_id, 'X');
         const node = try allocator.create(ClusterNode);
-        node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 7001);
+        node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7001);
         const node_key = try allocator.dupe(u8, &node_id);
         try cluster.nodes.put(node_key, node);
 
@@ -3576,13 +3604,13 @@ test "Select random nodes for gossip - edge cases" {
 
 test "Background gossip: periodic PING creation" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Setup myself
     const my_id = "0123456789abcdef0123456789abcdef01234567".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_id, "127.0.0.1", 7000);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7000);
     cluster.myself = my_node;
 
     // Add 5 nodes to the cluster
@@ -3591,7 +3619,7 @@ test "Background gossip: periodic PING creation" {
         var node_id: [40]u8 = undefined;
         @memset(&node_id, 'a' + i);
         const node = try allocator.create(ClusterNode);
-        node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 7001 + i);
+        node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7001 + i);
         const node_key = try allocator.dupe(u8, &node_id);
         try cluster.nodes.put(node_key, node);
     }
@@ -3611,20 +3639,20 @@ test "Background gossip: periodic PING creation" {
 
 test "Background gossip: node health monitoring" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Setup myself
     const my_id = "0123456789abcdef0123456789abcdef01234567".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_id, "127.0.0.1", 7000);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7000);
     cluster.myself = my_node;
 
     // Add healthy node
     var healthy_id: [40]u8 = undefined;
     @memset(&healthy_id, 'h');
     const healthy_node = try allocator.create(ClusterNode);
-    healthy_node.* = try ClusterNode.init(allocator, healthy_id, "127.0.0.1", 7001);
+    healthy_node.* = try ClusterNode.init(allocator, std.testing.io, healthy_id, "127.0.0.1", 7001);
     const healthy_key = try allocator.dupe(u8, &healthy_id);
     try cluster.nodes.put(healthy_key, healthy_node);
 
@@ -3632,12 +3660,18 @@ test "Background gossip: node health monitoring" {
     var unhealthy_id: [40]u8 = undefined;
     @memset(&unhealthy_id, 'u');
     const unhealthy_node = try allocator.create(ClusterNode);
-    unhealthy_node.* = try ClusterNode.init(allocator, unhealthy_id, "127.0.0.1", 7002);
+    unhealthy_node.* = try ClusterNode.init(
+        allocator,
+        std.testing.io,
+        unhealthy_id,
+        "127.0.0.1",
+        7002,
+    );
     const unhealthy_key = try allocator.dupe(u8, &unhealthy_id);
     try cluster.nodes.put(unhealthy_key, unhealthy_node);
 
     // Simulate PING sent to both nodes
-    const now = std.time.milliTimestamp();
+    const now = clock.unix_ms(std.testing.io);
     healthy_node.ping_sent = now - 1000; // 1 second ago
     healthy_node.pong_recv = now - 500; // PONG received 500ms ago (healthy)
 
@@ -3658,20 +3692,20 @@ test "Background gossip: node health monitoring" {
 
 test "Background gossip: PING tracking" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Setup myself
     const my_id = "0123456789abcdef0123456789abcdef01234567".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_id, "127.0.0.1", 7000);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7000);
     cluster.myself = my_node;
 
     // Add target node
     var target_id: [40]u8 = undefined;
     @memset(&target_id, 't');
     const target_node = try allocator.create(ClusterNode);
-    target_node.* = try ClusterNode.init(allocator, target_id, "127.0.0.1", 7001);
+    target_node.* = try ClusterNode.init(allocator, std.testing.io, target_id, "127.0.0.1", 7001);
     const target_key = try allocator.dupe(u8, &target_id);
     try cluster.nodes.put(target_key, target_node);
 
@@ -3688,13 +3722,13 @@ test "Background gossip: PING tracking" {
 
 test "Background gossip: integration - full cycle" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Setup myself
     const my_id = "0123456789abcdef0123456789abcdef01234567".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_id, "127.0.0.1", 7000);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7000);
     cluster.myself = my_node;
 
     // Add 3 nodes
@@ -3703,7 +3737,7 @@ test "Background gossip: integration - full cycle" {
         var node_id: [40]u8 = undefined;
         @memset(&node_id, 'a' + i);
         const node = try allocator.create(ClusterNode);
-        node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 7001 + i);
+        node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7001 + i);
         const node_key = try allocator.dupe(u8, &node_id);
         try cluster.nodes.put(node_key, node);
     }
@@ -3734,13 +3768,13 @@ test "Background gossip: integration - full cycle" {
 
 test "Failover: pfail promotion to fail with majority" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Setup myself as master
     const my_id = "0123456789abcdef0123456789abcdef01234567".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_id, "127.0.0.1", 7000);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7000);
     cluster.myself = my_node;
 
     // Add 4 other master nodes (total 5 masters, majority = 3)
@@ -3749,7 +3783,7 @@ test "Failover: pfail promotion to fail with majority" {
         var node_id: [40]u8 = undefined;
         @memset(&node_id, 'a' + i);
         const node = try allocator.create(ClusterNode);
-        node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 7001 + i);
+        node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7001 + i);
         const node_key = try allocator.dupe(u8, &node_id);
         try cluster.nodes.put(node_key, node);
     }
@@ -3758,7 +3792,7 @@ test "Failover: pfail promotion to fail with majority" {
     var failing_id: [40]u8 = undefined;
     @memset(&failing_id, 'f');
     const failing_node = try allocator.create(ClusterNode);
-    failing_node.* = try ClusterNode.init(allocator, failing_id, "127.0.0.1", 7010);
+    failing_node.* = try ClusterNode.init(allocator, std.testing.io, failing_id, "127.0.0.1", 7010);
     failing_node.flags.pfail = true;
     const failing_key = try allocator.dupe(u8, &failing_id);
     try cluster.nodes.put(failing_key, failing_node);
@@ -3774,14 +3808,14 @@ test "Failover: pfail promotion to fail with majority" {
 
 test "Failover: get replicas of master" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Setup master node
     var master_id: [40]u8 = undefined;
     @memset(&master_id, 'm');
     const master_node = try allocator.create(ClusterNode);
-    master_node.* = try ClusterNode.init(allocator, master_id, "127.0.0.1", 7000);
+    master_node.* = try ClusterNode.init(allocator, std.testing.io, master_id, "127.0.0.1", 7000);
     const master_key = try allocator.dupe(u8, &master_id);
     try cluster.nodes.put(master_key, master_node);
 
@@ -3791,7 +3825,13 @@ test "Failover: get replicas of master" {
         var replica_id: [40]u8 = undefined;
         @memset(&replica_id, 'r' + i);
         const replica_node = try allocator.create(ClusterNode);
-        replica_node.* = try ClusterNode.init(allocator, replica_id, "127.0.0.1", 7001 + i);
+        replica_node.* = try ClusterNode.init(
+            allocator,
+            std.testing.io,
+            replica_id,
+            "127.0.0.1",
+            7001 + i,
+        );
         replica_node.flags.master = false;
         replica_node.flags.slave = true;
         replica_node.master_id = master_id;
@@ -3816,14 +3856,14 @@ test "Failover: get replicas of master" {
 
 test "Failover: replica should start election when master fails" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Setup master node
     var master_id: [40]u8 = undefined;
     @memset(&master_id, 'm');
     const master_node = try allocator.create(ClusterNode);
-    master_node.* = try ClusterNode.init(allocator, master_id, "127.0.0.1", 7000);
+    master_node.* = try ClusterNode.init(allocator, std.testing.io, master_id, "127.0.0.1", 7000);
     master_node.flags.fail = false; // Initially not failed
     const master_key = try allocator.dupe(u8, &master_id);
     try cluster.nodes.put(master_key, master_node);
@@ -3831,7 +3871,7 @@ test "Failover: replica should start election when master fails" {
     // Setup myself as replica of this master
     const my_id = "0123456789abcdef0123456789abcdef01234567".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_id, "127.0.0.1", 7001);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7001);
     my_node.flags.master = false;
     my_node.flags.slave = true;
     my_node.master_id = master_id;
@@ -3849,14 +3889,20 @@ test "Failover: replica should start election when master fails" {
 
 test "Failover: promote replica to master" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Setup old master node with slots
     var old_master_id: [40]u8 = undefined;
     @memset(&old_master_id, 'o');
     const old_master = try allocator.create(ClusterNode);
-    old_master.* = try ClusterNode.init(allocator, old_master_id, "127.0.0.1", 7000);
+    old_master.* = try ClusterNode.init(
+        allocator,
+        std.testing.io,
+        old_master_id,
+        "127.0.0.1",
+        7000,
+    );
     const old_master_key = try allocator.dupe(u8, &old_master_id);
     try cluster.nodes.put(old_master_key, old_master);
 
@@ -3866,7 +3912,7 @@ test "Failover: promote replica to master" {
     // Setup myself as replica
     const my_id = "0123456789abcdef0123456789abcdef01234567".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_id, "127.0.0.1", 7001);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7001);
     my_node.flags.master = false;
     my_node.flags.slave = true;
     my_node.master_id = old_master_id;
@@ -3893,14 +3939,20 @@ test "Failover: promote replica to master" {
 
 test "Failover: manual failover takeover mode" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Setup old master
     var old_master_id: [40]u8 = undefined;
     @memset(&old_master_id, 'o');
     const old_master = try allocator.create(ClusterNode);
-    old_master.* = try ClusterNode.init(allocator, old_master_id, "127.0.0.1", 7000);
+    old_master.* = try ClusterNode.init(
+        allocator,
+        std.testing.io,
+        old_master_id,
+        "127.0.0.1",
+        7000,
+    );
     const old_master_key = try allocator.dupe(u8, &old_master_id);
     try cluster.nodes.put(old_master_key, old_master);
     try cluster.assignSlots(old_master, 0, 8191);
@@ -3908,7 +3960,7 @@ test "Failover: manual failover takeover mode" {
     // Setup myself as replica
     const my_id = "0123456789abcdef0123456789abcdef01234567".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_id, "127.0.0.1", 7001);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7001);
     my_node.flags.master = false;
     my_node.flags.slave = true;
     my_node.master_id = old_master_id;
@@ -3928,13 +3980,13 @@ test "Failover: manual failover takeover mode" {
 
 test "ClusterState: configureAsReplica - success" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Create master node
     const master_id = "1111111111111111111111111111111111111111".*;
     const master_node = try allocator.create(ClusterNode);
-    master_node.* = try ClusterNode.init(allocator, master_id, "127.0.0.1", 7000);
+    master_node.* = try ClusterNode.init(allocator, std.testing.io, master_id, "127.0.0.1", 7000);
     master_node.flags.master = true;
     master_node.flags.slave = false;
     const master_key = try allocator.dupe(u8, &master_id);
@@ -3943,7 +3995,7 @@ test "ClusterState: configureAsReplica - success" {
     // Setup myself as a master
     const my_id = "2222222222222222222222222222222222222222".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_id, "127.0.0.1", 7001);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7001);
     my_node.flags.master = true;
     my_node.flags.slave = false;
     cluster.myself = my_node;
@@ -3975,13 +4027,13 @@ test "ClusterState: configureAsReplica - success" {
 
 test "ClusterState: configureAsReplica - cannot replicate self" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Setup myself
     const my_id = "1111111111111111111111111111111111111111".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_id, "127.0.0.1", 7000);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7000);
     my_node.flags.master = true;
     cluster.myself = my_node;
     const my_key = try allocator.dupe(u8, &my_id);
@@ -3994,13 +4046,13 @@ test "ClusterState: configureAsReplica - cannot replicate self" {
 
 test "ClusterState: configureAsReplica - unknown master" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Setup myself
     const my_id = "1111111111111111111111111111111111111111".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_id, "127.0.0.1", 7000);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7000);
     cluster.myself = my_node;
     const my_key = try allocator.dupe(u8, &my_id);
     try cluster.nodes.put(my_key, my_node);
@@ -4013,13 +4065,13 @@ test "ClusterState: configureAsReplica - unknown master" {
 
 test "ClusterState: configureAsReplica - cannot replicate a replica" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Create a replica node (not a master)
     const replica_id = "1111111111111111111111111111111111111111".*;
     const replica_node = try allocator.create(ClusterNode);
-    replica_node.* = try ClusterNode.init(allocator, replica_id, "127.0.0.1", 7000);
+    replica_node.* = try ClusterNode.init(allocator, std.testing.io, replica_id, "127.0.0.1", 7000);
     replica_node.flags.master = false;
     replica_node.flags.slave = true;
     const replica_key = try allocator.dupe(u8, &replica_id);
@@ -4028,7 +4080,7 @@ test "ClusterState: configureAsReplica - cannot replicate a replica" {
     // Setup myself
     const my_id = "2222222222222222222222222222222222222222".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_id, "127.0.0.1", 7001);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7001);
     cluster.myself = my_node;
     const my_key = try allocator.dupe(u8, &my_id);
     try cluster.nodes.put(my_key, my_node);
@@ -4040,13 +4092,13 @@ test "ClusterState: configureAsReplica - cannot replicate a replica" {
 
 test "ClusterState: getReplicasOfMaster - multiple replicas" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Create master node
     const master_id = "1111111111111111111111111111111111111111".*;
     const master_node = try allocator.create(ClusterNode);
-    master_node.* = try ClusterNode.init(allocator, master_id, "127.0.0.1", 7000);
+    master_node.* = try ClusterNode.init(allocator, std.testing.io, master_id, "127.0.0.1", 7000);
     master_node.flags.master = true;
     const master_key = try allocator.dupe(u8, &master_id);
     try cluster.nodes.put(master_key, master_node);
@@ -4054,7 +4106,13 @@ test "ClusterState: getReplicasOfMaster - multiple replicas" {
     // Create replica 1
     const replica1_id = "2222222222222222222222222222222222222222".*;
     const replica1_node = try allocator.create(ClusterNode);
-    replica1_node.* = try ClusterNode.init(allocator, replica1_id, "127.0.0.1", 7001);
+    replica1_node.* = try ClusterNode.init(
+        allocator,
+        std.testing.io,
+        replica1_id,
+        "127.0.0.1",
+        7001,
+    );
     replica1_node.flags.master = false;
     replica1_node.flags.slave = true;
     replica1_node.master_id = master_id;
@@ -4064,7 +4122,13 @@ test "ClusterState: getReplicasOfMaster - multiple replicas" {
     // Create replica 2
     const replica2_id = "3333333333333333333333333333333333333333".*;
     const replica2_node = try allocator.create(ClusterNode);
-    replica2_node.* = try ClusterNode.init(allocator, replica2_id, "127.0.0.1", 7002);
+    replica2_node.* = try ClusterNode.init(
+        allocator,
+        std.testing.io,
+        replica2_id,
+        "127.0.0.1",
+        7002,
+    );
     replica2_node.flags.master = false;
     replica2_node.flags.slave = true;
     replica2_node.master_id = master_id;
@@ -4084,13 +4148,13 @@ test "ClusterState: getReplicasOfMaster - multiple replicas" {
 
 test "ClusterState: saveConfig writes nodes.conf with correct format" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Setup myself with some slots
     const my_id = "1111111111111111111111111111111111111111".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_id, "127.0.0.1", 7000);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7000);
     my_node.flags.myself = true;
     my_node.flags.master = true;
     my_node.config_epoch = 5;
@@ -4119,7 +4183,7 @@ test "ClusterState: saveConfig writes nodes.conf with correct format" {
     var tmpdir = std.testing.tmpDir(.{});
     defer tmpdir.cleanup();
 
-    const config_path = try tmpdir.dir.realpathAlloc(allocator, ".");
+    const config_path = try tmpdir.dir.realPathFileAlloc(std.testing.io, ".", allocator);
     defer allocator.free(config_path);
 
     // Call saveConfig
@@ -4127,7 +4191,7 @@ test "ClusterState: saveConfig writes nodes.conf with correct format" {
 
     // Read file back and verify format
     var file = try tmpdir.dir.openFile("nodes.conf", .{});
-    defer file.close();
+    defer file.close(std.testing.io);
 
     const file_content = try file.readToEndAlloc(allocator, 1024 * 1024);
     defer allocator.free(file_content);
@@ -4144,13 +4208,13 @@ test "ClusterState: saveConfig writes nodes.conf with correct format" {
 
 test "ClusterState: saveConfig creates file with fsync" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Setup minimal cluster
     const my_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_id, "127.0.0.1", 7000);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7000);
     my_node.flags.myself = true;
     cluster.myself = my_node;
     cluster.enabled = true;
@@ -4162,7 +4226,7 @@ test "ClusterState: saveConfig creates file with fsync" {
     var tmpdir = std.testing.tmpDir(.{});
     defer tmpdir.cleanup();
 
-    const config_path = try tmpdir.dir.realpathAlloc(allocator, ".");
+    const config_path = try tmpdir.dir.realPathFileAlloc(std.testing.io, ".", allocator);
     defer allocator.free(config_path);
 
     // Call saveConfig
@@ -4170,7 +4234,7 @@ test "ClusterState: saveConfig creates file with fsync" {
 
     // Verify file exists (fsync was called if file can be opened)
     var file = try tmpdir.dir.openFile("nodes.conf", .{});
-    defer file.close();
+    defer file.close(std.testing.io);
 
     const file_size = try file.getEndPos();
     try std.testing.expect(file_size > 0);
@@ -4178,13 +4242,13 @@ test "ClusterState: saveConfig creates file with fsync" {
 
 test "ClusterState: bumpEpoch increments when config_epoch is zero" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Setup myself with config_epoch = 0
     const my_id = "1111111111111111111111111111111111111111".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_id, "127.0.0.1", 7000);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7000);
     my_node.config_epoch = 0;
     cluster.myself = my_node;
     cluster.current_epoch = 5;
@@ -4204,13 +4268,13 @@ test "ClusterState: bumpEpoch increments when config_epoch is zero" {
 
 test "ClusterState: bumpEpoch increments when config_epoch < current_epoch" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Setup myself with config_epoch < current_epoch
     const my_id = "2222222222222222222222222222222222222222".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_id, "127.0.0.1", 7000);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7000);
     my_node.config_epoch = 3;
     cluster.myself = my_node;
     cluster.current_epoch = 8;
@@ -4230,13 +4294,13 @@ test "ClusterState: bumpEpoch increments when config_epoch < current_epoch" {
 
 test "ClusterState: bumpEpoch returns STILL when already at highest" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Setup myself with config_epoch == current_epoch
     const my_id = "3333333333333333333333333333333333333333".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_id, "127.0.0.1", 7000);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7000);
     my_node.config_epoch = 10;
     cluster.myself = my_node;
     cluster.current_epoch = 10;
@@ -4256,13 +4320,13 @@ test "ClusterState: bumpEpoch returns STILL when already at highest" {
 
 test "ClusterState: bumpEpoch returns STILL when config_epoch > current_epoch" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Setup myself with config_epoch > current_epoch
     const my_id = "4444444444444444444444444444444444444444".*;
     const my_node = try allocator.create(ClusterNode);
-    my_node.* = try ClusterNode.init(allocator, my_id, "127.0.0.1", 7000);
+    my_node.* = try ClusterNode.init(allocator, std.testing.io, my_id, "127.0.0.1", 7000);
     my_node.config_epoch = 12;
     cluster.myself = my_node;
     cluster.current_epoch = 10;
@@ -4286,7 +4350,7 @@ test "ClusterState: bumpEpoch returns STILL when config_epoch > current_epoch" {
 
 test "countKeysInSlot - empty data" {
     const allocator = std.testing.allocator;
-    const cluster = ClusterState.init(allocator);
+    const cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     var data = std.StringHashMap(void).init(allocator);
@@ -4299,7 +4363,7 @@ test "countKeysInSlot - empty data" {
 
 test "countKeysInSlot - keys in different slots" {
     const allocator = std.testing.allocator;
-    const cluster = ClusterState.init(allocator);
+    const cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     var data = std.StringHashMap(void).init(allocator);
@@ -4331,7 +4395,7 @@ test "countKeysInSlot - keys in different slots" {
 
 test "countKeysInSlot - hash tag co-location" {
     const allocator = std.testing.allocator;
-    const cluster = ClusterState.init(allocator);
+    const cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     var data = std.StringHashMap(void).init(allocator);
@@ -4350,7 +4414,7 @@ test "countKeysInSlot - hash tag co-location" {
 
 test "countKeysInSlot - invalid slot returns 0" {
     const allocator = std.testing.allocator;
-    const cluster = ClusterState.init(allocator);
+    const cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     var data = std.StringHashMap(void).init(allocator);
@@ -4365,7 +4429,7 @@ test "countKeysInSlot - invalid slot returns 0" {
 
 test "getKeysInSlot - empty data" {
     const allocator = std.testing.allocator;
-    const cluster = ClusterState.init(allocator);
+    const cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     var data = std.StringHashMap(void).init(allocator);
@@ -4383,7 +4447,7 @@ test "getKeysInSlot - empty data" {
 
 test "getKeysInSlot - returns keys in slot" {
     const allocator = std.testing.allocator;
-    const cluster = ClusterState.init(allocator);
+    const cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     var data = std.StringHashMap(void).init(allocator);
@@ -4417,7 +4481,7 @@ test "getKeysInSlot - returns keys in slot" {
 
 test "getKeysInSlot - respects max_count limit" {
     const allocator = std.testing.allocator;
-    const cluster = ClusterState.init(allocator);
+    const cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     var data = std.StringHashMap(void).init(allocator);
@@ -4444,7 +4508,7 @@ test "getKeysInSlot - respects max_count limit" {
 
 test "getKeysInSlot - max_count=0 returns all keys" {
     const allocator = std.testing.allocator;
-    const cluster = ClusterState.init(allocator);
+    const cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     var data = std.StringHashMap(void).init(allocator);
@@ -4472,7 +4536,7 @@ test "getKeysInSlot - max_count=0 returns all keys" {
 
 test "getKeysInSlot - invalid slot returns empty array" {
     const allocator = std.testing.allocator;
-    const cluster = ClusterState.init(allocator);
+    const cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     var data = std.StringHashMap(void).init(allocator);
@@ -4492,7 +4556,7 @@ test "getKeysInSlot - invalid slot returns empty array" {
 
 test "ClusterState: setReadonly/hasReadonly/clearReadonly" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const client_id: u64 = 12345;
@@ -4511,7 +4575,7 @@ test "ClusterState: setReadonly/hasReadonly/clearReadonly" {
 
 test "ClusterState: readonly flag is per-client" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const client1: u64 = 100;
@@ -4533,7 +4597,7 @@ test "ClusterState: readonly flag is per-client" {
 
 test "ClusterState: clearReadonly is idempotent" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const client_id: u64 = 999;
@@ -4552,7 +4616,7 @@ test "ClusterState: clearReadonly is idempotent" {
 test "ClusterNode: getHealth returns online for healthy node" {
     const allocator = std.testing.allocator;
     const node_id = "0123456789abcdef0123456789abcdef01234567".*;
-    var node = try ClusterNode.init(allocator, node_id, "127.0.0.1", 7000);
+    var node = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7000);
     defer node.deinit(allocator);
 
     node.flags.fail = false;
@@ -4565,7 +4629,7 @@ test "ClusterNode: getHealth returns online for healthy node" {
 test "ClusterNode: getHealth returns failed when fail flag set" {
     const allocator = std.testing.allocator;
     const node_id = "0123456789abcdef0123456789abcdef01234567".*;
-    var node = try ClusterNode.init(allocator, node_id, "127.0.0.1", 7000);
+    var node = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7000);
     defer node.deinit(allocator);
 
     node.flags.fail = true;
@@ -4577,7 +4641,7 @@ test "ClusterNode: getHealth returns failed when fail flag set" {
 test "ClusterNode: getHealth returns loading when noaddr flag set" {
     const allocator = std.testing.allocator;
     const node_id = "0123456789abcdef0123456789abcdef01234567".*;
-    var node = try ClusterNode.init(allocator, node_id, "127.0.0.1", 7000);
+    var node = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7000);
     defer node.deinit(allocator);
 
     node.flags.noaddr = true;
@@ -4589,7 +4653,7 @@ test "ClusterNode: getHealth returns loading when noaddr flag set" {
 
 test "ClusterState: collectShards empty cluster" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // No nodes, no shards
@@ -4606,12 +4670,12 @@ test "ClusterState: collectShards empty cluster" {
 
 test "ClusterState: collectShards single-node cluster" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const node = try allocator.create(ClusterNode);
-    node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 7000);
+    node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7000);
     defer {
         node.deinit(allocator);
         allocator.destroy(node);
@@ -4642,13 +4706,13 @@ test "ClusterState: collectShards single-node cluster" {
 
 test "ClusterState: collectShards multi-shard with replicas" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Create master 1
     const master1_id = "1111111111111111111111111111111111111111".*;
     const master1 = try allocator.create(ClusterNode);
-    master1.* = try ClusterNode.init(allocator, master1_id, "127.0.0.1", 7000);
+    master1.* = try ClusterNode.init(allocator, std.testing.io, master1_id, "127.0.0.1", 7000);
     defer {
         master1.deinit(allocator);
         allocator.destroy(master1);
@@ -4659,7 +4723,7 @@ test "ClusterState: collectShards multi-shard with replicas" {
     // Create replica of master1
     const replica1_id = "2222222222222222222222222222222222222222".*;
     const replica1 = try allocator.create(ClusterNode);
-    replica1.* = try ClusterNode.init(allocator, replica1_id, "127.0.0.1", 7001);
+    replica1.* = try ClusterNode.init(allocator, std.testing.io, replica1_id, "127.0.0.1", 7001);
     defer {
         replica1.deinit(allocator);
         allocator.destroy(replica1);
@@ -4671,7 +4735,7 @@ test "ClusterState: collectShards multi-shard with replicas" {
     // Create master 2
     const master2_id = "3333333333333333333333333333333333333333".*;
     const master2 = try allocator.create(ClusterNode);
-    master2.* = try ClusterNode.init(allocator, master2_id, "127.0.0.1", 7002);
+    master2.* = try ClusterNode.init(allocator, std.testing.io, master2_id, "127.0.0.1", 7002);
     defer {
         master2.deinit(allocator);
         allocator.destroy(master2);
@@ -4720,13 +4784,13 @@ test "ClusterState: collectShards multi-shard with replicas" {
 
 test "ClusterState: collectShards excludes failed replicas" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Create master
     const master_id = "0123456789abcdef0123456789abcdef01234567".*;
     const master = try allocator.create(ClusterNode);
-    master.* = try ClusterNode.init(allocator, master_id, "127.0.0.1", 7000);
+    master.* = try ClusterNode.init(allocator, std.testing.io, master_id, "127.0.0.1", 7000);
     defer {
         master.deinit(allocator);
         allocator.destroy(master);
@@ -4737,7 +4801,13 @@ test "ClusterState: collectShards excludes failed replicas" {
     // Create healthy replica
     const healthy_replica_id = "1111111111111111111111111111111111111111".*;
     const healthy_replica = try allocator.create(ClusterNode);
-    healthy_replica.* = try ClusterNode.init(allocator, healthy_replica_id, "127.0.0.1", 7001);
+    healthy_replica.* = try ClusterNode.init(
+        allocator,
+        std.testing.io,
+        healthy_replica_id,
+        "127.0.0.1",
+        7001,
+    );
     defer {
         healthy_replica.deinit(allocator);
         allocator.destroy(healthy_replica);
@@ -4749,7 +4819,13 @@ test "ClusterState: collectShards excludes failed replicas" {
     // Create failed replica
     const failed_replica_id = "2222222222222222222222222222222222222222".*;
     const failed_replica = try allocator.create(ClusterNode);
-    failed_replica.* = try ClusterNode.init(allocator, failed_replica_id, "127.0.0.1", 7002);
+    failed_replica.* = try ClusterNode.init(
+        allocator,
+        std.testing.io,
+        failed_replica_id,
+        "127.0.0.1",
+        7002,
+    );
     defer {
         failed_replica.deinit(allocator);
         allocator.destroy(failed_replica);
@@ -4790,12 +4866,12 @@ test "ClusterState: collectShards excludes failed replicas" {
 
 test "ClusterState: collectShards slot ranges compression" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const node = try allocator.create(ClusterNode);
-    node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 7000);
+    node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7000);
     defer {
         node.deinit(allocator);
         allocator.destroy(node);
@@ -4842,7 +4918,7 @@ test "ClusterNode: shard_id generation on creation" {
 
     const node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const node = try allocator.create(ClusterNode);
-    node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 7000);
+    node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7000);
     defer {
         node.deinit(allocator);
         allocator.destroy(node);
@@ -4867,7 +4943,7 @@ test "ClusterNode: shard_id uniqueness across nodes" {
     // Create 3 independent nodes
     const node1_id = "1111111111111111111111111111111111111111".*;
     const node1 = try allocator.create(ClusterNode);
-    node1.* = try ClusterNode.init(allocator, node1_id, "127.0.0.1", 7000);
+    node1.* = try ClusterNode.init(allocator, std.testing.io, node1_id, "127.0.0.1", 7000);
     defer {
         node1.deinit(allocator);
         allocator.destroy(node1);
@@ -4875,7 +4951,7 @@ test "ClusterNode: shard_id uniqueness across nodes" {
 
     const node2_id = "2222222222222222222222222222222222222222".*;
     const node2 = try allocator.create(ClusterNode);
-    node2.* = try ClusterNode.init(allocator, node2_id, "127.0.0.1", 7001);
+    node2.* = try ClusterNode.init(allocator, std.testing.io, node2_id, "127.0.0.1", 7001);
     defer {
         node2.deinit(allocator);
         allocator.destroy(node2);
@@ -4883,7 +4959,7 @@ test "ClusterNode: shard_id uniqueness across nodes" {
 
     const node3_id = "3333333333333333333333333333333333333333".*;
     const node3 = try allocator.create(ClusterNode);
-    node3.* = try ClusterNode.init(allocator, node3_id, "127.0.0.1", 7002);
+    node3.* = try ClusterNode.init(allocator, std.testing.io, node3_id, "127.0.0.1", 7002);
     defer {
         node3.deinit(allocator);
         allocator.destroy(node3);
@@ -4898,13 +4974,13 @@ test "ClusterNode: shard_id uniqueness across nodes" {
 
 test "ClusterState: replica inherits master shard_id" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Create master node
     const master_id = "1111111111111111111111111111111111111111".*;
     const master = try allocator.create(ClusterNode);
-    master.* = try ClusterNode.init(allocator, master_id, "127.0.0.1", 7000);
+    master.* = try ClusterNode.init(allocator, std.testing.io, master_id, "127.0.0.1", 7000);
     defer {
         master.deinit(allocator);
         allocator.destroy(master);
@@ -4919,7 +4995,7 @@ test "ClusterState: replica inherits master shard_id" {
     // Create replica node
     const replica_id = "2222222222222222222222222222222222222222".*;
     const replica = try allocator.create(ClusterNode);
-    replica.* = try ClusterNode.init(allocator, replica_id, "127.0.0.1", 7001);
+    replica.* = try ClusterNode.init(allocator, std.testing.io, replica_id, "127.0.0.1", 7001);
     defer {
         replica.deinit(allocator);
         allocator.destroy(replica);
@@ -4950,7 +5026,7 @@ test "ClusterNode: shard_id format validation" {
 
     const node_id = "abcdef0123456789abcdef0123456789abcdef01".*;
     const node = try allocator.create(ClusterNode);
-    node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 7000);
+    node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7000);
     defer {
         node.deinit(allocator);
         allocator.destroy(node);
@@ -4979,13 +5055,13 @@ test "ClusterNode: shard_id format validation" {
 
 test "ClusterState: multiple replicas inherit same shard_id" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Create master node
     const master_id = "1111111111111111111111111111111111111111".*;
     const master = try allocator.create(ClusterNode);
-    master.* = try ClusterNode.init(allocator, master_id, "127.0.0.1", 7000);
+    master.* = try ClusterNode.init(allocator, std.testing.io, master_id, "127.0.0.1", 7000);
     defer {
         master.deinit(allocator);
         allocator.destroy(master);
@@ -4999,7 +5075,7 @@ test "ClusterState: multiple replicas inherit same shard_id" {
     // Create first replica
     const replica1_id = "2222222222222222222222222222222222222222".*;
     const replica1 = try allocator.create(ClusterNode);
-    replica1.* = try ClusterNode.init(allocator, replica1_id, "127.0.0.1", 7001);
+    replica1.* = try ClusterNode.init(allocator, std.testing.io, replica1_id, "127.0.0.1", 7001);
     defer {
         replica1.deinit(allocator);
         allocator.destroy(replica1);
@@ -5011,7 +5087,7 @@ test "ClusterState: multiple replicas inherit same shard_id" {
     // Create second replica
     const replica2_id = "3333333333333333333333333333333333333333".*;
     const replica2 = try allocator.create(ClusterNode);
-    replica2.* = try ClusterNode.init(allocator, replica2_id, "127.0.0.1", 7002);
+    replica2.* = try ClusterNode.init(allocator, std.testing.io, replica2_id, "127.0.0.1", 7002);
     defer {
         replica2.deinit(allocator);
         allocator.destroy(replica2);
@@ -5037,7 +5113,7 @@ test "ClusterState: multiple replicas inherit same shard_id" {
 
 test "ClusterLink: struct initialization with all fields" {
     const peer_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".*;
-    const now = std.time.milliTimestamp();
+    const now = clock.unix_ms(std.testing.io);
 
     const link = ClusterLink{
         .direction = "to",
@@ -5058,7 +5134,7 @@ test "ClusterLink: struct initialization with all fields" {
 
 test "ClusterLink: direction validation for 'from' link" {
     const peer_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".*;
-    const now = std.time.milliTimestamp();
+    const now = clock.unix_ms(std.testing.io);
 
     const link = ClusterLink{
         .direction = "from",
@@ -5090,12 +5166,12 @@ test "ClusterLink: buffer size constraints" {
 
 test "ClusterState.collectLinks: empty cluster (single node)" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const myself_id = "ffffffffffffffffffffffffffffffffffffffff".*;
     const myself = try allocator.create(ClusterNode);
-    myself.* = try ClusterNode.init(allocator, myself_id, "127.0.0.1", 7000);
+    myself.* = try ClusterNode.init(allocator, std.testing.io, myself_id, "127.0.0.1", 7000);
     defer {
         myself.deinit(allocator);
         allocator.destroy(myself);
@@ -5114,12 +5190,12 @@ test "ClusterState.collectLinks: empty cluster (single node)" {
 
 test "ClusterState.collectLinks: one peer node (2 links)" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const myself_id = "1111111111111111111111111111111111111111".*;
     const myself = try allocator.create(ClusterNode);
-    myself.* = try ClusterNode.init(allocator, myself_id, "127.0.0.1", 7000);
+    myself.* = try ClusterNode.init(allocator, std.testing.io, myself_id, "127.0.0.1", 7000);
     defer {
         myself.deinit(allocator);
         allocator.destroy(myself);
@@ -5127,7 +5203,7 @@ test "ClusterState.collectLinks: one peer node (2 links)" {
 
     const peer_id = "2222222222222222222222222222222222222222".*;
     const peer = try allocator.create(ClusterNode);
-    peer.* = try ClusterNode.init(allocator, peer_id, "127.0.0.1", 7001);
+    peer.* = try ClusterNode.init(allocator, std.testing.io, peer_id, "127.0.0.1", 7001);
     defer {
         peer.deinit(allocator);
         allocator.destroy(peer);
@@ -5165,12 +5241,12 @@ test "ClusterState.collectLinks: one peer node (2 links)" {
 
 test "ClusterState.collectLinks: three peers (6 links)" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const myself_id = "1111111111111111111111111111111111111111".*;
     const myself = try allocator.create(ClusterNode);
-    myself.* = try ClusterNode.init(allocator, myself_id, "127.0.0.1", 7000);
+    myself.* = try ClusterNode.init(allocator, std.testing.io, myself_id, "127.0.0.1", 7000);
     defer {
         myself.deinit(allocator);
         allocator.destroy(myself);
@@ -5192,7 +5268,13 @@ test "ClusterState.collectLinks: three peers (6 links)" {
         @memcpy(&peer_ids[i], id_str);
 
         const peer = try allocator.create(ClusterNode);
-        peer.* = try ClusterNode.init(allocator, peer_ids[i], "127.0.0.1", @intCast(7001 + i));
+        peer.* = try ClusterNode.init(
+            allocator,
+            std.testing.io,
+            peer_ids[i],
+            "127.0.0.1",
+            @intCast(7001 + i),
+        );
 
         const key = try allocator.dupe(u8, &peer_ids[i]);
         try cluster.nodes.put(key, peer);
@@ -5232,12 +5314,12 @@ test "ClusterState.collectLinks: three peers (6 links)" {
 
 test "ClusterState.collectLinks: link field validation" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const myself_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".*;
     const myself = try allocator.create(ClusterNode);
-    myself.* = try ClusterNode.init(allocator, myself_id, "127.0.0.1", 7000);
+    myself.* = try ClusterNode.init(allocator, std.testing.io, myself_id, "127.0.0.1", 7000);
     defer {
         myself.deinit(allocator);
         allocator.destroy(myself);
@@ -5245,7 +5327,7 @@ test "ClusterState.collectLinks: link field validation" {
 
     const peer_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".*;
     const peer = try allocator.create(ClusterNode);
-    peer.* = try ClusterNode.init(allocator, peer_id, "127.0.0.1", 7001);
+    peer.* = try ClusterNode.init(allocator, std.testing.io, peer_id, "127.0.0.1", 7001);
     peer.to_send_buf_used = 1024;
     peer.from_send_buf_used = 512;
     defer {
@@ -5278,7 +5360,7 @@ test "ClusterState.collectLinks: link field validation" {
 
 test "ClusterState.collectLinks: no myself (returns empty)" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     // Don't set myself
@@ -5297,7 +5379,7 @@ test "ClusterState.collectLinks: no myself (returns empty)" {
 
 test "addFailureReport: single report" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const reported_node = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".*;
@@ -5311,7 +5393,7 @@ test "addFailureReport: single report" {
 
 test "addFailureReport: multiple reporters" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const reported_node = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".*;
@@ -5329,7 +5411,7 @@ test "addFailureReport: multiple reporters" {
 
 test "addFailureReport: duplicate reporter (idempotent)" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const reported_node = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".*;
@@ -5346,7 +5428,7 @@ test "addFailureReport: duplicate reporter (idempotent)" {
 
 test "getFailureReportCount: no reports" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const node_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".*;
@@ -5356,7 +5438,7 @@ test "getFailureReportCount: no reports" {
 
 test "clearFailureReports: removes all reports" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const reported_node = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".*;
@@ -5377,7 +5459,7 @@ test "clearFailureReports: removes all reports" {
 
 test "expireOldFailureReports: removes stale reports" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const reported_node = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".*;
@@ -5388,7 +5470,7 @@ test "expireOldFailureReports: removes stale reports" {
 
     // Manually set timestamp to 61 seconds ago
     const reports = cluster.failure_reports.getPtr(reported_node[0..]).?;
-    reports.items[0].timestamp = std.time.milliTimestamp() - 61_000;
+    reports.items[0].timestamp = clock.unix_ms(std.testing.io) - 61_000;
 
     var count = cluster.getFailureReportCount(reported_node);
     try std.testing.expectEqual(@as(usize, 1), count);
@@ -5402,7 +5484,7 @@ test "expireOldFailureReports: removes stale reports" {
 
 test "expireOldFailureReports: keeps recent reports" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     const reported_node = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".*;
@@ -5423,7 +5505,7 @@ test "expireOldFailureReports: keeps recent reports" {
 
 test "resetSoft: clears slots and preserves node ID" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     cluster.enabled = true;
@@ -5431,7 +5513,7 @@ test "resetSoft: clears slots and preserves node ID" {
     // Initialize myself node
     const node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const node = try allocator.create(ClusterNode);
-    node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 6379);
+    node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 6379);
     cluster.myself = node;
 
     const node_key = try allocator.dupe(u8, &node_id);
@@ -5460,7 +5542,7 @@ test "resetSoft: clears slots and preserves node ID" {
 
 test "resetHard: generates new node ID and resets epochs" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     cluster.enabled = true;
@@ -5468,7 +5550,7 @@ test "resetHard: generates new node ID and resets epochs" {
     // Initialize myself node
     const node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const node = try allocator.create(ClusterNode);
-    node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 6379);
+    node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 6379);
     cluster.myself = node;
 
     const node_key = try allocator.dupe(u8, &node_id);
@@ -5498,7 +5580,7 @@ test "resetHard: generates new node ID and resets epochs" {
 
 test "resetSoft: converts replica to master" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     cluster.enabled = true;
@@ -5506,7 +5588,7 @@ test "resetSoft: converts replica to master" {
     // Initialize myself node as replica
     const node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const node = try allocator.create(ClusterNode);
-    node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 6379);
+    node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 6379);
     cluster.myself = node;
 
     const node_key = try allocator.dupe(u8, &node_id);
@@ -5531,7 +5613,7 @@ test "resetSoft: converts replica to master" {
 
 test "resetSoft: rejects master with keys" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     cluster.enabled = true;
@@ -5539,7 +5621,7 @@ test "resetSoft: rejects master with keys" {
     // Initialize myself node (master by default)
     const node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const node = try allocator.create(ClusterNode);
-    node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 6379);
+    node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 6379);
     cluster.myself = node;
 
     const node_key = try allocator.dupe(u8, &node_id);
@@ -5552,7 +5634,7 @@ test "resetSoft: rejects master with keys" {
 
 test "resetSoft: clears migration states" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     cluster.enabled = true;
@@ -5560,7 +5642,7 @@ test "resetSoft: clears migration states" {
     // Initialize myself node
     const node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const node = try allocator.create(ClusterNode);
-    node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 6379);
+    node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 6379);
     cluster.myself = node;
 
     const node_key = try allocator.dupe(u8, &node_id);
@@ -5581,7 +5663,7 @@ test "resetSoft: clears migration states" {
 
 test "resetSoft: clears client flags" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     cluster.enabled = true;
@@ -5589,7 +5671,7 @@ test "resetSoft: clears client flags" {
     // Initialize myself node
     const node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const node = try allocator.create(ClusterNode);
-    node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 6379);
+    node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 6379);
     cluster.myself = node;
 
     const node_key = try allocator.dupe(u8, &node_id);
@@ -5612,7 +5694,7 @@ test "resetSoft: clears client flags" {
 
 test "setConfigEpoch: valid epoch with no slots" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     cluster.enabled = true;
@@ -5620,7 +5702,7 @@ test "setConfigEpoch: valid epoch with no slots" {
     // Initialize myself node
     const node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const node = try allocator.create(ClusterNode);
-    node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 6379);
+    node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 6379);
     cluster.myself = node;
 
     const node_key = try allocator.dupe(u8, &node_id);
@@ -5640,7 +5722,7 @@ test "setConfigEpoch: valid epoch with no slots" {
 
 test "setConfigEpoch: current_epoch increases if needed" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     cluster.enabled = true;
@@ -5648,7 +5730,7 @@ test "setConfigEpoch: current_epoch increases if needed" {
     // Initialize myself node
     const node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const node = try allocator.create(ClusterNode);
-    node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 6379);
+    node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 6379);
     cluster.myself = node;
 
     const node_key = try allocator.dupe(u8, &node_id);
@@ -5668,7 +5750,7 @@ test "setConfigEpoch: current_epoch increases if needed" {
 
 test "setConfigEpoch: current_epoch stays if higher" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     cluster.enabled = true;
@@ -5676,7 +5758,7 @@ test "setConfigEpoch: current_epoch stays if higher" {
     // Initialize myself node
     const node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const node = try allocator.create(ClusterNode);
-    node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 6379);
+    node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 6379);
     cluster.myself = node;
 
     const node_key = try allocator.dupe(u8, &node_id);
@@ -5696,7 +5778,7 @@ test "setConfigEpoch: current_epoch stays if higher" {
 
 test "setConfigEpoch: error if node has assigned slots" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     cluster.enabled = true;
@@ -5704,7 +5786,7 @@ test "setConfigEpoch: error if node has assigned slots" {
     // Initialize myself node
     const node_id = "0123456789abcdef0123456789abcdef01234567".*;
     const node = try allocator.create(ClusterNode);
-    node.* = try ClusterNode.init(allocator, node_id, "127.0.0.1", 6379);
+    node.* = try ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 6379);
     cluster.myself = node;
 
     const node_key = try allocator.dupe(u8, &node_id);
@@ -5720,7 +5802,7 @@ test "setConfigEpoch: error if node has assigned slots" {
 
 test "setConfigEpoch: error if cluster not initialized" {
     const allocator = std.testing.allocator;
-    var cluster = ClusterState.init(allocator);
+    var cluster = ClusterState.init(allocator, std.testing.io);
     defer cluster.deinit();
 
     cluster.enabled = true;

@@ -1,20 +1,21 @@
 const std = @import("std");
-const net = std.net;
+const streams = @import("stream_helpers.zig");
+const net = std.Io.net;
 const testing = std.testing;
 
 // Helper to connect to server
 fn connectToServer() !net.Stream {
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    return try net.tcpConnectToAddress(address);
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    return try streams.connect(address);
 }
 
 // Helper to send command and read response
 fn sendCommand(stream: net.Stream, command: []const u8) ![]u8 {
-    _ = try stream.write(command);
+    try streams.write_all(stream, command);
 
     // Read response
     var buf: [16384]u8 = undefined;
-    const n = try stream.read(&buf);
+    const n = try streams.read_some(stream, &buf);
 
     const allocator = testing.allocator;
     return try allocator.dupe(u8, buf[0..n]);
@@ -27,7 +28,7 @@ fn freeResponse(response: []u8) void {
 
 test "JSON.CLEAR - clear non-empty object" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a JSON object with fields
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\nclear1\r\n$1\r\n$\r\n$18\r\n{\"a\":1,\"b\":2,\"c\":3}\r\n";
@@ -52,7 +53,7 @@ test "JSON.CLEAR - clear non-empty object" {
 
 test "JSON.CLEAR - clear non-empty array" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a JSON array with elements
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\nclear2\r\n$1\r\n$\r\n$9\r\n[1,2,3,4]\r\n";
@@ -77,7 +78,7 @@ test "JSON.CLEAR - clear non-empty array" {
 
 test "JSON.CLEAR - clear non-zero number" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a JSON object with a number
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\nclear3\r\n$1\r\n$\r\n$10\r\n{\"n\":42}\r\n";
@@ -102,7 +103,7 @@ test "JSON.CLEAR - clear non-zero number" {
 
 test "JSON.CLEAR - string remains unchanged" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a JSON object with a string
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\nclear4\r\n$1\r\n$\r\n$16\r\n{\"name\":\"test\"}\r\n";
@@ -127,7 +128,7 @@ test "JSON.CLEAR - string remains unchanged" {
 
 test "JSON.CLEAR - boolean remains unchanged" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a JSON object with a boolean
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\nclear5\r\n$1\r\n$\r\n$15\r\n{\"flag\":true}\r\n";
@@ -152,7 +153,7 @@ test "JSON.CLEAR - boolean remains unchanged" {
 
 test "JSON.CLEAR - null remains unchanged" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a JSON object with null
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\nclear6\r\n$1\r\n$\r\n$11\r\n{\"x\":null}\r\n";
@@ -177,7 +178,7 @@ test "JSON.CLEAR - null remains unchanged" {
 
 test "JSON.CLEAR - already empty object returns 0" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an empty object
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\nclear7\r\n$1\r\n$\r\n$2\r\n{}\r\n";
@@ -196,7 +197,7 @@ test "JSON.CLEAR - already empty object returns 0" {
 
 test "JSON.CLEAR - already empty array returns 0" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an empty array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\nclear8\r\n$1\r\n$\r\n$2\r\n[]\r\n";
@@ -215,7 +216,7 @@ test "JSON.CLEAR - already empty array returns 0" {
 
 test "JSON.CLEAR - already zero number returns 0" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a JSON object with zero
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\nclear9\r\n$1\r\n$\r\n$9\r\n{\"n\":0}\r\n";
@@ -234,7 +235,7 @@ test "JSON.CLEAR - already zero number returns 0" {
 
 test "JSON.CLEAR - root path clears entire document" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a JSON object as root
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$6\r\nclear10\r\n$1\r\n$\r\n$18\r\n{\"a\":1,\"b\":2,\"c\":3}\r\n";
@@ -259,7 +260,7 @@ test "JSON.CLEAR - root path clears entire document" {
 
 test "JSON.CLEAR - wildcard path clears multiple values" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a JSON object with multiple fields
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$6\r\nclear11\r\n$1\r\n$\r\n$42\r\n{\"items\":[1,2,3],\"name\":\"test\",\"count\":5}\r\n";
@@ -286,7 +287,7 @@ test "JSON.CLEAR - wildcard path clears multiple values" {
 
 test "JSON.CLEAR - nonexistent key returns null" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Try to clear a key that doesn't exist
     const cmd = "*3\r\n$10\r\nJSON.CLEAR\r\n$11\r\nnonexistent\r\n$1\r\n$\r\n";
@@ -299,7 +300,7 @@ test "JSON.CLEAR - nonexistent key returns null" {
 
 test "JSON.CLEAR - wrongtype error for non-JSON key" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a string key
     const set_cmd = "*3\r\n$3\r\nSET\r\n$6\r\nclear12\r\n$5\r\nvalue\r\n";
@@ -318,7 +319,7 @@ test "JSON.CLEAR - wrongtype error for non-JSON key" {
 
 test "JSON.CLEAR - nonexistent path returns 0" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a JSON object
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$6\r\nclear13\r\n$1\r\n$\r\n$10\r\n{\"a\":1}\r\n";
@@ -337,7 +338,7 @@ test "JSON.CLEAR - nonexistent path returns 0" {
 
 test "JSON.CLEAR - default path (no path parameter) clears root" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a JSON object
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$6\r\nclear14\r\n$1\r\n$\r\n$18\r\n{\"a\":1,\"b\":2,\"c\":3}\r\n";
@@ -362,7 +363,7 @@ test "JSON.CLEAR - default path (no path parameter) clears root" {
 
 test "JSON.CLEAR - nested object cleared" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a JSON object with nested structure
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$6\r\nclear15\r\n$1\r\n$\r\n$32\r\n{\"user\":{\"name\":\"test\",\"id\":1}}\r\n";
@@ -387,7 +388,7 @@ test "JSON.CLEAR - nested object cleared" {
 
 test "JSON.CLEAR - nested array cleared" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a JSON object with nested array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$6\r\nclear16\r\n$1\r\n$\r\n$25\r\n{\"items\":[1,2,3,4,5]}\r\n";
@@ -412,7 +413,7 @@ test "JSON.CLEAR - nested array cleared" {
 
 test "JSON.CLEAR - array root with multiple numbers" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array with numbers
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$6\r\nclear17\r\n$1\r\n$\r\n$15\r\n[10,20,30,40]\r\n";
@@ -437,7 +438,7 @@ test "JSON.CLEAR - array root with multiple numbers" {
 
 test "JSON.CLEAR - mixed array types (only containers and numbers cleared)" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array with mixed types
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$6\r\nclear18\r\n$1\r\n$\r\n$33\r\n[1,\"text\",true,[1,2],{\"a\":1}]\r\n";
@@ -462,7 +463,7 @@ test "JSON.CLEAR - mixed array types (only containers and numbers cleared)" {
 
 test "JSON.CLEAR - negative number cleared to zero" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a JSON object with negative number
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$6\r\nclear19\r\n$1\r\n$\r\n$11\r\n{\"n\":-42}\r\n";
@@ -487,7 +488,7 @@ test "JSON.CLEAR - negative number cleared to zero" {
 
 test "JSON.CLEAR - floating point number cleared to zero" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a JSON object with float
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$6\r\nclear20\r\n$1\r\n$\r\n$12\r\n{\"f\":3.14}\r\n";
@@ -512,7 +513,7 @@ test "JSON.CLEAR - floating point number cleared to zero" {
 
 test "JSON.CLEAR - wrong arity with too many args" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Command with too many arguments
     const cmd = "*4\r\n$10\r\nJSON.CLEAR\r\n$6\r\nclear21\r\n$1\r\n$\r\n$5\r\nextra\r\n";
@@ -525,7 +526,7 @@ test "JSON.CLEAR - wrong arity with too many args" {
 
 test "JSON.CLEAR - complex nested structure sum" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a complex nested structure
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$6\r\nclear22\r\n$1\r\n$\r\n$58\r\n{\"data\":{\"items\":[1,2,3],\"stats\":{\"count\":5},\"name\":\"x\"}}\r\n";

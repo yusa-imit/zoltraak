@@ -223,7 +223,7 @@ pub fn cmdVrandmember(allocator: Allocator, storage: *Storage, args: []const []c
     const vs = &value.vector_set;
 
     if (args.len == 2) {
-        const id = vs.randomMember() orelse return RespValue{ .null_bulk_string = {} };
+        const id = vs.randomMember(storage.io) orelse return RespValue{ .null_bulk_string = {} };
         return RespValue{ .bulk_string = try allocator.dupe(u8, id) };
     }
 
@@ -241,7 +241,7 @@ pub fn cmdVrandmember(allocator: Allocator, storage: *Storage, args: []const []c
 
     if (allow_dups) {
         for (0..count_abs) |i| {
-            const id = vs.randomMember() orelse {
+            const id = vs.randomMember(storage.io) orelse {
                 allocator.free(results);
                 return RespValue{ .array = try allocator.alloc(RespValue, 0) };
             };
@@ -257,10 +257,12 @@ pub fn cmdVrandmember(allocator: Allocator, storage: *Storage, args: []const []c
             i += 1;
         }
         // Fisher-Yates shuffle
+        const random_source: std.Random.IoSource = .{ .io = storage.io };
+        const random = random_source.interface();
         var j = all_ids.len;
         while (j > 1) {
             j -= 1;
-            const r = @rem(std.crypto.random.int(usize), j + 1);
+            const r = @rem(random.int(usize), j + 1);
             const tmp = all_ids[j];
             all_ids[j] = all_ids[r];
             all_ids[r] = tmp;
@@ -574,7 +576,7 @@ pub fn deinitRespValue(allocator: Allocator, rv: RespValue) void {
 
 test "cmdVadd: basic add returns 1" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_][]const u8{ "VADD", "myvec", "VALUES", "3", "1.0", "2.0", "3.0", "vec1" };
@@ -585,7 +587,7 @@ test "cmdVadd: basic add returns 1" {
 
 test "cmdVadd: update existing returns 0" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args1 = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "2.0", "v1" };
@@ -601,7 +603,7 @@ test "cmdVadd: update existing returns 0" {
 
 test "cmdVadd: dimensionality mismatch on second add" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args1 = [_][]const u8{ "VADD", "myvec", "VALUES", "3", "1.0", "2.0", "3.0", "v1" };
@@ -616,7 +618,7 @@ test "cmdVadd: dimensionality mismatch on second add" {
 
 test "cmdVadd: invalid float value" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "notafloat", "2.0", "v1" };
@@ -627,7 +629,7 @@ test "cmdVadd: invalid float value" {
 
 test "cmdVadd: zero VALUES count rejected" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_][]const u8{ "VADD", "myvec", "VALUES", "0", "v1" };
@@ -638,7 +640,7 @@ test "cmdVadd: zero VALUES count rejected" {
 
 test "cmdVadd: wrong type key" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     _ = try storage.set("mykey", .{ .string = try allocator.dupe(u8, "value") });
@@ -651,7 +653,7 @@ test "cmdVadd: wrong type key" {
 
 test "cmdVadd: SETATTR option stores blob" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "2.0", "v1", "SETATTR", "{\"label\":\"test\"}" };
@@ -669,7 +671,7 @@ test "cmdVadd: SETATTR option stores blob" {
 
 test "cmdVadd: REDUCE option accepted" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_][]const u8{ "VADD", "myvec", "REDUCE", "2", "VALUES", "3", "1.0", "2.0", "3.0", "v1" };
@@ -684,7 +686,7 @@ test "cmdVadd: REDUCE option accepted" {
 
 test "cmdVadd: default (no flag) quantizes as Q8/INT8" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "2.0", "v1" };
@@ -698,7 +700,7 @@ test "cmdVadd: default (no flag) quantizes as Q8/INT8" {
 
 test "cmdVadd: NOQUANT stores as FP32" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "2.0", "v1", "NOQUANT" };
@@ -712,7 +714,7 @@ test "cmdVadd: NOQUANT stores as FP32" {
 
 test "cmdVadd: Q8 flag explicitly stores as INT8" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "2.0", "v1", "Q8" };
@@ -726,7 +728,7 @@ test "cmdVadd: Q8 flag explicitly stores as INT8" {
 
 test "cmdVadd: BIN flag stores as BIN" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "2.0", "v1", "BIN" };
@@ -740,7 +742,7 @@ test "cmdVadd: BIN flag stores as BIN" {
 
 test "cmdVadd: conflicting quantization flags in one call is a syntax error" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "2.0", "v1", "Q8", "NOQUANT" };
@@ -751,7 +753,7 @@ test "cmdVadd: conflicting quantization flags in one call is a syntax error" {
 
 test "cmdVadd: quantization mismatch against existing vector set is rejected" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const a1 = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "2.0", "v1" }; // defaults to INT8
@@ -777,7 +779,7 @@ test "cmdVadd: quantization mismatch against existing vector set is rejected" {
 
 test "cmdVcard: basic" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const a1 = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "2.0", "v1" };
@@ -795,7 +797,7 @@ test "cmdVcard: basic" {
 
 test "cmdVcard: nonexistent key" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_][]const u8{ "VCARD", "nonexistent" };
@@ -806,7 +808,7 @@ test "cmdVcard: nonexistent key" {
 
 test "cmdVcard: wrong type" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     _ = try storage.set("mykey", .{ .string = try allocator.dupe(u8, "value") });
@@ -822,7 +824,7 @@ test "cmdVcard: wrong type" {
 
 test "cmdVdim: basic" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const a1 = [_][]const u8{ "VADD", "myvec", "VALUES", "3", "1.0", "2.0", "3.0", "v1" };
@@ -837,7 +839,7 @@ test "cmdVdim: basic" {
 
 test "cmdVdim: nonexistent key" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_][]const u8{ "VDIM", "nonexistent" };
@@ -848,7 +850,7 @@ test "cmdVdim: nonexistent key" {
 
 test "cmdVdim: wrong type" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     _ = try storage.set("mykey", .{ .string = try allocator.dupe(u8, "value") });
@@ -864,7 +866,7 @@ test "cmdVdim: wrong type" {
 
 test "cmdVemb: basic" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const a1 = [_][]const u8{ "VADD", "myvec", "VALUES", "3", "1.5", "2.5", "3.5", "v1" };
@@ -880,7 +882,7 @@ test "cmdVemb: basic" {
 
 test "cmdVemb: nonexistent vector" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const a1 = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "2.0", "v1" };
@@ -895,7 +897,7 @@ test "cmdVemb: nonexistent vector" {
 
 test "cmdVemb: nonexistent key" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_][]const u8{ "VEMB", "nonexistent", "v1" };
@@ -906,7 +908,7 @@ test "cmdVemb: nonexistent key" {
 
 test "cmdVemb: wrong type" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     _ = try storage.set("mykey", .{ .string = try allocator.dupe(u8, "value") });
@@ -922,7 +924,7 @@ test "cmdVemb: wrong type" {
 
 test "cmdVrem: basic remove" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const a1 = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "2.0", "v1" };
@@ -948,7 +950,7 @@ test "cmdVrem: basic remove" {
 
 test "cmdVrem: multiple removes" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const a1 = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "2.0", "v1" };
@@ -974,7 +976,7 @@ test "cmdVrem: multiple removes" {
 
 test "cmdVrem: nonexistent vector" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const a1 = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "2.0", "v1" };
@@ -989,7 +991,7 @@ test "cmdVrem: nonexistent vector" {
 
 test "cmdVrem: nonexistent key" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_][]const u8{ "VREM", "nonexistent", "v1" };
@@ -1000,7 +1002,7 @@ test "cmdVrem: nonexistent key" {
 
 test "cmdVrem: wrong type" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     _ = try storage.set("mykey", .{ .string = try allocator.dupe(u8, "value") });
@@ -1016,7 +1018,7 @@ test "cmdVrem: wrong type" {
 
 test "cmdVismember: exists" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const a1 = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "2.0", "v1" };
@@ -1031,7 +1033,7 @@ test "cmdVismember: exists" {
 
 test "cmdVismember: not exists" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const a1 = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "2.0", "v1" };
@@ -1046,7 +1048,7 @@ test "cmdVismember: not exists" {
 
 test "cmdVismember: nonexistent key" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_][]const u8{ "VISMEMBER", "nonexistent", "v1" };
@@ -1057,7 +1059,7 @@ test "cmdVismember: nonexistent key" {
 
 test "cmdVismember: wrong type" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     _ = try storage.set("mykey", .{ .string = try allocator.dupe(u8, "value") });
@@ -1073,7 +1075,7 @@ test "cmdVismember: wrong type" {
 
 test "cmdVrandmember: single random" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const a1 = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "2.0", "v1" };
@@ -1093,7 +1095,7 @@ test "cmdVrandmember: single random" {
 
 test "cmdVrandmember: with positive count" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const a1 = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "2.0", "v1" };
@@ -1115,7 +1117,7 @@ test "cmdVrandmember: with positive count" {
 
 test "cmdVrandmember: with negative count allows duplicates" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const a1 = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "2.0", "v1" };
@@ -1134,7 +1136,7 @@ test "cmdVrandmember: with negative count allows duplicates" {
 
 test "cmdVrandmember: count exceeds size" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const a1 = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "2.0", "v1" };
@@ -1153,7 +1155,7 @@ test "cmdVrandmember: count exceeds size" {
 
 test "cmdVrandmember: count zero" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const a1 = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "2.0", "v1" };
@@ -1169,7 +1171,7 @@ test "cmdVrandmember: count zero" {
 
 test "cmdVrandmember: nonexistent key without count" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_][]const u8{ "VRANDMEMBER", "nonexistent" };
@@ -1180,7 +1182,7 @@ test "cmdVrandmember: nonexistent key without count" {
 
 test "cmdVrandmember: nonexistent key with count" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_][]const u8{ "VRANDMEMBER", "nonexistent", "5" };
@@ -1192,7 +1194,7 @@ test "cmdVrandmember: nonexistent key with count" {
 
 test "cmdVrandmember: wrong type" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     _ = try storage.set("mykey", .{ .string = try allocator.dupe(u8, "value") });
@@ -1208,7 +1210,7 @@ test "cmdVrandmember: wrong type" {
 
 test "cmdVgetattr: returns stored blob" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const a1 = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "2.0", "v1" };
@@ -1228,7 +1230,7 @@ test "cmdVgetattr: returns stored blob" {
 
 test "cmdVgetattr: no attribute returns nil" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const a1 = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "2.0", "v1" };
@@ -1243,7 +1245,7 @@ test "cmdVgetattr: no attribute returns nil" {
 
 test "cmdVgetattr: nonexistent member returns nil" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const a1 = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "2.0", "v1" };
@@ -1258,7 +1260,7 @@ test "cmdVgetattr: nonexistent member returns nil" {
 
 test "cmdVgetattr: nonexistent key returns nil" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const ga = [_][]const u8{ "VGETATTR", "nonexistent", "v1" };
@@ -1269,7 +1271,7 @@ test "cmdVgetattr: nonexistent key returns nil" {
 
 test "cmdVgetattr: wrong type" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     _ = try storage.set("mykey", .{ .string = try allocator.dupe(u8, "value") });
@@ -1281,7 +1283,7 @@ test "cmdVgetattr: wrong type" {
 
 test "cmdVgetattr: wrong arity" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const ga = [_][]const u8{ "VGETATTR", "myvec" };
@@ -1296,7 +1298,7 @@ test "cmdVgetattr: wrong arity" {
 
 test "cmdVsetattr: set blob returns 1" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const a1 = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "2.0", "v1" };
@@ -1311,7 +1313,7 @@ test "cmdVsetattr: set blob returns 1" {
 
 test "cmdVsetattr: replace blob" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const a1 = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "2.0", "v1" };
@@ -1333,7 +1335,7 @@ test "cmdVsetattr: replace blob" {
 
 test "cmdVsetattr: nonexistent member returns 0" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const a1 = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "2.0", "v1" };
@@ -1348,7 +1350,7 @@ test "cmdVsetattr: nonexistent member returns 0" {
 
 test "cmdVsetattr: nonexistent key returns error" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const sa = [_][]const u8{ "VSETATTR", "nonexistent", "v1", "blob" };
@@ -1359,7 +1361,7 @@ test "cmdVsetattr: nonexistent key returns error" {
 
 test "cmdVsetattr: wrong type" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     _ = try storage.set("mykey", .{ .string = try allocator.dupe(u8, "value") });
@@ -1371,7 +1373,7 @@ test "cmdVsetattr: wrong type" {
 
 test "cmdVsetattr: wrong arity" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const sa = [_][]const u8{ "VSETATTR", "myvec", "v1" };
@@ -1386,7 +1388,7 @@ test "cmdVsetattr: wrong arity" {
 
 test "cmdVinfo: basic metadata" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const a1 = [_][]const u8{ "VADD", "myvec", "VALUES", "3", "1.0", "2.0", "3.0", "v1" };
@@ -1413,7 +1415,7 @@ test "cmdVinfo: basic metadata" {
 
 test "cmdVinfo: metric is COSINE (default)" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const a1 = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "2.0", "v1" };
@@ -1428,7 +1430,7 @@ test "cmdVinfo: metric is COSINE (default)" {
 
 test "cmdVinfo: empty vector set shows dim and count=0" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const a1 = [_][]const u8{ "VADD", "myvec", "VALUES", "4", "1.0", "2.0", "3.0", "4.0", "v1" };
@@ -1447,7 +1449,7 @@ test "cmdVinfo: empty vector set shows dim and count=0" {
 
 test "cmdVinfo: nonexistent key" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_][]const u8{ "VINFO", "nonexistent" };
@@ -1458,7 +1460,7 @@ test "cmdVinfo: nonexistent key" {
 
 test "cmdVinfo: wrong type" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     _ = try storage.set("mykey", .{ .string = try allocator.dupe(u8, "value") });
@@ -1474,7 +1476,7 @@ test "cmdVinfo: wrong type" {
 
 test "cmdVsim: ELE basic search" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // v1 at origin, v2 close, v3 far
@@ -1499,7 +1501,7 @@ test "cmdVsim: ELE basic search" {
 
 test "cmdVsim: ELE with WITHSCORES returns flat array" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const a1 = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "0.0", "v1" };
@@ -1522,7 +1524,7 @@ test "cmdVsim: ELE with WITHSCORES returns flat array" {
 
 test "cmdVsim: VALUES query" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const a1 = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "0.0", "v1" };
@@ -1544,7 +1546,7 @@ test "cmdVsim: VALUES query" {
 
 test "cmdVsim: nonexistent key returns empty array" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_][]const u8{ "VSIM", "nonexistent", "ELE", "v1" };
@@ -1556,7 +1558,7 @@ test "cmdVsim: nonexistent key returns empty array" {
 
 test "cmdVsim: ELE nonexistent member returns error" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const a1 = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "2.0", "v1" };
@@ -1571,7 +1573,7 @@ test "cmdVsim: ELE nonexistent member returns error" {
 
 test "cmdVsim: COUNT limits results" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const a1 = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "0.0", "v1" };
@@ -1593,7 +1595,7 @@ test "cmdVsim: COUNT limits results" {
 
 test "cmdVsim: WITHATTRIBS returns attribute blobs" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const a1 = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "0.0", "v1", "SETATTR", "meta1" };
@@ -1616,7 +1618,7 @@ test "cmdVsim: WITHATTRIBS returns attribute blobs" {
 
 test "cmdVrange: basic range" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const a1 = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "2.0", "v1" };
@@ -1638,7 +1640,7 @@ test "cmdVrange: basic range" {
 
 test "cmdVrange: with WITHEMBEDDINGS flag" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const a1 = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "2.0", "v1" };
@@ -1660,7 +1662,7 @@ test "cmdVrange: with WITHEMBEDDINGS flag" {
 
 test "cmdVlinks: stub returns empty array" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const a1 = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "2.0", "v1" };
@@ -1676,7 +1678,7 @@ test "cmdVlinks: stub returns empty array" {
 
 test "cmdVlinks: nonexistent member" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const a1 = [_][]const u8{ "VADD", "myvec", "VALUES", "2", "1.0", "2.0", "v1" };

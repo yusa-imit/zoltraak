@@ -15,13 +15,13 @@ const ClientRegistry = @import("../src/commands/client.zig").ClientRegistry;
 test "FT.DICTADD: creates dictionary and adds single term" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -30,7 +30,7 @@ test "FT.DICTADD: creates dictionary and adds single term" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Add single term to new dictionary
@@ -51,13 +51,13 @@ test "FT.DICTADD: creates dictionary and adds single term" {
 test "FT.DICTADD: adds multiple terms at once" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -66,7 +66,7 @@ test "FT.DICTADD: adds multiple terms at once" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Add 3 terms
@@ -87,13 +87,13 @@ test "FT.DICTADD: adds multiple terms at once" {
 test "FT.DICTADD: ignores duplicate terms (same call)" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -102,7 +102,7 @@ test "FT.DICTADD: ignores duplicate terms (same call)" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Add "the" twice in same command
@@ -123,13 +123,13 @@ test "FT.DICTADD: ignores duplicate terms (same call)" {
 test "FT.DICTADD: ignores duplicate terms (across calls)" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -138,7 +138,7 @@ test "FT.DICTADD: ignores duplicate terms (across calls)" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // First call: add "the" and "a"
@@ -176,13 +176,13 @@ test "FT.DICTADD: ignores duplicate terms (across calls)" {
 test "FT.DICTADD: terms are case-sensitive" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -191,7 +191,7 @@ test "FT.DICTADD: terms are case-sensitive" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Add "The" and "the" (different case)
@@ -212,13 +212,13 @@ test "FT.DICTADD: terms are case-sensitive" {
 test "FT.DICTADD: arity validation (requires at least one term)" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -227,7 +227,7 @@ test "FT.DICTADD: arity validation (requires at least one term)" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // No terms provided
@@ -252,13 +252,13 @@ test "FT.DICTADD: arity validation (requires at least one term)" {
 test "FT.DICTDEL: removes existing terms" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -267,7 +267,7 @@ test "FT.DICTDEL: removes existing terms" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Add terms
@@ -303,13 +303,13 @@ test "FT.DICTDEL: removes existing terms" {
 test "FT.DICTDEL: returns 0 for non-existing terms" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -318,7 +318,7 @@ test "FT.DICTDEL: returns 0 for non-existing terms" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Add terms
@@ -354,13 +354,13 @@ test "FT.DICTDEL: returns 0 for non-existing terms" {
 test "FT.DICTDEL: returns 0 for non-existing dictionary" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -369,7 +369,7 @@ test "FT.DICTDEL: returns 0 for non-existing dictionary" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Delete from non-existing dictionary
@@ -390,13 +390,13 @@ test "FT.DICTDEL: returns 0 for non-existing dictionary" {
 test "FT.DICTDEL: partial deletion counts only removed terms" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -405,7 +405,7 @@ test "FT.DICTDEL: partial deletion counts only removed terms" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Add terms
@@ -441,13 +441,13 @@ test "FT.DICTDEL: partial deletion counts only removed terms" {
 test "FT.DICTDEL: arity validation (requires at least one term)" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -456,7 +456,7 @@ test "FT.DICTDEL: arity validation (requires at least one term)" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // No terms provided
@@ -481,13 +481,13 @@ test "FT.DICTDEL: arity validation (requires at least one term)" {
 test "FT.DICTDUMP: returns all terms in dictionary" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -496,7 +496,7 @@ test "FT.DICTDUMP: returns all terms in dictionary" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Add terms
@@ -536,13 +536,13 @@ test "FT.DICTDUMP: returns all terms in dictionary" {
 test "FT.DICTDUMP: returns empty array for non-existing dictionary" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -551,7 +551,7 @@ test "FT.DICTDUMP: returns empty array for non-existing dictionary" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Dump non-existing dictionary
@@ -572,13 +572,13 @@ test "FT.DICTDUMP: returns empty array for non-existing dictionary" {
 test "FT.DICTDUMP: returns empty array for empty dictionary" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -587,7 +587,7 @@ test "FT.DICTDUMP: returns empty array for empty dictionary" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create dictionary with terms then delete all
@@ -635,13 +635,13 @@ test "FT.DICTDUMP: returns empty array for empty dictionary" {
 test "FT.DICTDUMP: terms are returned in insertion order" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -650,7 +650,7 @@ test "FT.DICTDUMP: terms are returned in insertion order" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Add terms in specific order
@@ -691,13 +691,13 @@ test "FT.DICTDUMP: terms are returned in insertion order" {
 test "FT.DICTDUMP: arity validation (requires exactly 2 args)" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -706,7 +706,7 @@ test "FT.DICTDUMP: arity validation (requires exactly 2 args)" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Too few args
@@ -749,13 +749,13 @@ test "FT.DICTDUMP: arity validation (requires exactly 2 args)" {
 test "FT.DICT: full lifecycle (add, dump, delete, dump)" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -764,7 +764,7 @@ test "FT.DICT: full lifecycle (add, dump, delete, dump)" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // 1. Add terms
@@ -836,13 +836,13 @@ test "FT.DICT: full lifecycle (add, dump, delete, dump)" {
 test "FT.DICT: multiple dictionaries are independent" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -851,7 +851,7 @@ test "FT.DICT: multiple dictionaries are independent" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Add to dict1
@@ -920,13 +920,13 @@ test "FT.DICT: multiple dictionaries are independent" {
 test "FT.DICT: stress test with many terms" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -935,7 +935,7 @@ test "FT.DICT: stress test with many terms" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Add 100 unique terms

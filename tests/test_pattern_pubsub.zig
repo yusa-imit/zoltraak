@@ -15,7 +15,7 @@ fn parseResp(allocator: std.mem.Allocator, data: []const u8) !RespValue {
 
 test "PSUBSCRIBE - single pattern subscription" {
     const allocator = std.testing.allocator;
-    const server = try Server.init(allocator, .{});
+    const server = try Server.init(allocator, std.testing.io, .{});
     defer server.deinit();
 
     const commands = @import("../src/commands/strings.zig");
@@ -50,7 +50,7 @@ test "PSUBSCRIBE - single pattern subscription" {
 
 test "PSUBSCRIBE - multiple patterns" {
     const allocator = std.testing.allocator;
-    const server = try Server.init(allocator, .{});
+    const server = try Server.init(allocator, std.testing.io, .{});
     defer server.deinit();
 
     const commands = @import("../src/commands/strings.zig");
@@ -85,7 +85,7 @@ test "PSUBSCRIBE - multiple patterns" {
 
 test "PUNSUBSCRIBE - single pattern" {
     const allocator = std.testing.allocator;
-    const server = try Server.init(allocator, .{});
+    const server = try Server.init(allocator, std.testing.io, .{});
     defer server.deinit();
 
     const commands = @import("../src/commands/strings.zig");
@@ -140,7 +140,7 @@ test "PUNSUBSCRIBE - single pattern" {
 
 test "PUNSUBSCRIBE - all patterns" {
     const allocator = std.testing.allocator;
-    const server = try Server.init(allocator, .{});
+    const server = try Server.init(allocator, std.testing.io, .{});
     defer server.deinit();
 
     const commands = @import("../src/commands/strings.zig");
@@ -195,7 +195,7 @@ test "PUNSUBSCRIBE - all patterns" {
 
 test "PUBLISH - delivers to pattern subscribers" {
     const allocator = std.testing.allocator;
-    const server = try Server.init(allocator, .{});
+    const server = try Server.init(allocator, std.testing.io, .{});
     defer server.deinit();
 
     const commands = @import("../src/commands/strings.zig");
@@ -258,7 +258,7 @@ test "PUBLISH - delivers to pattern subscribers" {
 
 test "PUBLISH - delivers to both exact and pattern subscribers" {
     const allocator = std.testing.allocator;
-    const server = try Server.init(allocator, .{});
+    const server = try Server.init(allocator, std.testing.io, .{});
     defer server.deinit();
 
     const commands = @import("../src/commands/strings.zig");
@@ -346,7 +346,7 @@ test "PUBLISH - delivers to both exact and pattern subscribers" {
 
 test "PUBSUB NUMPAT - returns pattern count" {
     const allocator = std.testing.allocator;
-    const server = try Server.init(allocator, .{});
+    const server = try Server.init(allocator, std.testing.io, .{});
     defer server.deinit();
 
     const commands = @import("../src/commands/strings.zig");
@@ -421,7 +421,7 @@ test "PUBSUB NUMPAT - returns pattern count" {
 
 test "PUBSUB HELP - returns help text" {
     const allocator = std.testing.allocator;
-    const server = try Server.init(allocator, .{});
+    const server = try Server.init(allocator, std.testing.io, .{});
     defer server.deinit();
 
     const commands = @import("../src/commands/strings.zig");
@@ -455,7 +455,7 @@ test "PUBSUB HELP - returns help text" {
 
 test "Pattern matching - question mark wildcard" {
     const allocator = std.testing.allocator;
-    const server = try Server.init(allocator, .{});
+    const server = try Server.init(allocator, std.testing.io, .{});
     defer server.deinit();
 
     const commands = @import("../src/commands/strings.zig");

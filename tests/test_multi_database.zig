@@ -22,7 +22,7 @@ fn createTestServer(allocator: std.mem.Allocator) !*Server {
         .port = 6380,
     };
 
-    return try Server.init(allocator, config);
+    return try Server.init(allocator, std.testing.io, config);
 }
 
 /// Helper to execute a command with string args

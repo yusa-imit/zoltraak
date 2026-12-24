@@ -1,5 +1,6 @@
 const std = @import("std");
 const memory_mod = @import("../storage/memory.zig");
+const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 const Storage = memory_mod.Storage;
 const Writer = @import("../protocol/writer.zig").Writer;
 const LatencyMonitor = @import("../storage/latency.zig").LatencyMonitor;
@@ -18,7 +19,7 @@ pub fn cmdMemoryStats(
     var buf = std.ArrayList(u8).empty;
     errdefer buf.deinit(allocator);
 
-    const w = buf.writer(allocator);
+    const w = ListWriter.init(&buf, allocator);
     const tracker = &storage.memory_tracker;
 
     const keys_count = storage.dbSize();
@@ -195,7 +196,7 @@ pub fn cmdMemoryDoctor(allocator: std.mem.Allocator, storage: *Storage) ![]const
     var advice = std.ArrayList(u8).empty;
     errdefer advice.deinit(allocator);
 
-    const w = advice.writer(allocator);
+    const w = ListWriter.init(&advice, allocator);
     const tracker = &storage.memory_tracker;
     const frag_ratio = tracker.fragmentationRatio();
     const keys_count = storage.dbSize();
@@ -286,12 +287,12 @@ pub fn cmdMemoryHelp(allocator: std.mem.Allocator) ![]const u8 {
     };
 
     try buf.appendSlice(allocator, "*");
-    try std.fmt.format(buf.writer(allocator), "{d}", .{help.len});
+    try buf.print(allocator, "{d}", .{help.len});
     try buf.appendSlice(allocator, "\r\n");
 
     for (help) |line| {
         try buf.appendSlice(allocator, "$");
-        try std.fmt.format(buf.writer(allocator), "{d}", .{line.len});
+        try buf.print(allocator, "{d}", .{line.len});
         try buf.appendSlice(allocator, "\r\n");
         try buf.appendSlice(allocator, line);
         try buf.appendSlice(allocator, "\r\n");
@@ -347,7 +348,7 @@ pub fn cmdSlowlogGet(allocator: std.mem.Allocator, storage: *Storage, count: ?us
     var buf = std.ArrayList(u8).empty;
     errdefer buf.deinit(allocator);
 
-    const w = buf.writer(allocator);
+    const w = ListWriter.init(&buf, allocator);
 
     // Redis returns entries in reverse chronological order (most recent first)
     try w.print("*{d}\r\n", .{entries.len});
@@ -424,12 +425,12 @@ pub fn cmdSlowlogHelp(allocator: std.mem.Allocator) ![]const u8 {
     };
 
     try buf.appendSlice(allocator, "*");
-    try std.fmt.format(buf.writer(allocator), "{d}", .{help.len});
+    try buf.print(allocator, "{d}", .{help.len});
     try buf.appendSlice(allocator, "\r\n");
 
     for (help) |line| {
         try buf.appendSlice(allocator, "$");
-        try std.fmt.format(buf.writer(allocator), "{d}", .{line.len});
+        try buf.print(allocator, "{d}", .{line.len});
         try buf.appendSlice(allocator, "\r\n");
         try buf.appendSlice(allocator, line);
         try buf.appendSlice(allocator, "\r\n");
@@ -473,7 +474,7 @@ pub fn cmdSlowlog(
 // Unit tests
 test "MEMORY STATS returns flat RESP array not bulk string" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const result = try cmdMemoryStats(allocator, &storage, .RESP2);
@@ -488,24 +489,24 @@ test "MEMORY STATS returns flat RESP array not bulk string" {
 
 test "MEMORY STATS contains expected keys as RESP bulk strings" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const result = try cmdMemoryStats(allocator, &storage, .RESP2);
     defer allocator.free(result);
 
     // All keys appear as bulk strings in the flat array
-    try std.testing.expect(std.mem.indexOf(u8, result, "keys.count") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "peak.allocated") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "total.allocated") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "dataset.bytes") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "fragmentation") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "active.defrag.running") != null);
+    try std.testing.expect(std.mem.find(u8, result, "keys.count") != null);
+    try std.testing.expect(std.mem.find(u8, result, "peak.allocated") != null);
+    try std.testing.expect(std.mem.find(u8, result, "total.allocated") != null);
+    try std.testing.expect(std.mem.find(u8, result, "dataset.bytes") != null);
+    try std.testing.expect(std.mem.find(u8, result, "fragmentation") != null);
+    try std.testing.expect(std.mem.find(u8, result, "active.defrag.running") != null);
 }
 
 test "MEMORY STATS keys.count reflects actual key count" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // 0 keys initially — keys.count should be 0
@@ -513,7 +514,7 @@ test "MEMORY STATS keys.count reflects actual key count" {
     defer allocator.free(result0);
     // The value after "keys.count" key entry should be :0
     // Find the key entry "$10\r\nkeys.count\r\n" and check value is ":0\r\n"
-    try std.testing.expect(std.mem.indexOf(u8, result0, "keys.count") != null);
+    try std.testing.expect(std.mem.find(u8, result0, "keys.count") != null);
 
     // Add 3 keys
     _ = try storage.set("k1", "v1", null);
@@ -522,14 +523,14 @@ test "MEMORY STATS keys.count reflects actual key count" {
 
     const result3 = try cmdMemoryStats(allocator, &storage, .RESP2);
     defer allocator.free(result3);
-    try std.testing.expect(std.mem.indexOf(u8, result3, "keys.count") != null);
+    try std.testing.expect(std.mem.find(u8, result3, "keys.count") != null);
     // With 3 keys, "keys.count\r\n:3\r\n" should be present
-    try std.testing.expect(std.mem.indexOf(u8, result3, ":3\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result3, ":3\r\n") != null);
 }
 
 test "MEMORY STATS has 26 key-value pairs (52 elements total)" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const result = try cmdMemoryStats(allocator, &storage, .RESP2);
@@ -541,7 +542,7 @@ test "MEMORY STATS has 26 key-value pairs (52 elements total)" {
 
 test "MEMORY USAGE" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Set a value first
@@ -556,7 +557,7 @@ test "MEMORY USAGE" {
 
 test "SLOWLOG GET empty" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const result = try cmdSlowlogGet(allocator, storage, null, .RESP2);
@@ -566,7 +567,7 @@ test "SLOWLOG GET empty" {
 
 test "SLOWLOG LEN" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const result = try cmdSlowlogLen(allocator, storage);
@@ -576,7 +577,7 @@ test "SLOWLOG LEN" {
 
 test "SLOWLOG RESET" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const result = try cmdSlowlogReset(allocator, storage);
@@ -586,7 +587,7 @@ test "SLOWLOG RESET" {
 
 test "SLOWLOG integration" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Add slow entries directly
@@ -601,13 +602,13 @@ test "SLOWLOG integration" {
     // Test GET
     const get_result = try cmdSlowlogGet(allocator, storage, null, .RESP2);
     defer allocator.free(get_result);
-    try std.testing.expect(std.mem.indexOf(u8, get_result, "GET key1") != null);
-    try std.testing.expect(std.mem.indexOf(u8, get_result, "SET key2 value2") != null);
+    try std.testing.expect(std.mem.find(u8, get_result, "GET key1") != null);
+    try std.testing.expect(std.mem.find(u8, get_result, "SET key2 value2") != null);
 
     // Test GET with count
     const get_one = try cmdSlowlogGet(allocator, storage, 1, .RESP2);
     defer allocator.free(get_one);
-    try std.testing.expect(std.mem.indexOf(u8, get_one, "*1\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, get_one, "*1\r\n") != null);
 
     // Test RESET
     const reset_result = try cmdSlowlogReset(allocator, storage);
@@ -636,7 +637,7 @@ pub fn cmdLatencyLatest(
     var buf = std.ArrayList(u8).empty;
     errdefer buf.deinit(allocator);
 
-    const w = buf.writer(allocator);
+    const w = ListWriter.init(&buf, allocator);
     const resp3 = protocol_version == .RESP3;
 
     try w.print("*{d}\r\n", .{latest.len});
@@ -689,7 +690,7 @@ pub fn cmdLatencyHistory(
     var buf = std.ArrayList(u8).empty;
     errdefer buf.deinit(allocator);
 
-    const w = buf.writer(allocator);
+    const w = ListWriter.init(&buf, allocator);
 
     if (history) |h| {
         try w.print("*{d}\r\n", .{h.len});
@@ -751,7 +752,7 @@ pub fn cmdLatencyGraph(
     var buf = std.ArrayList(u8).empty;
     errdefer buf.deinit(allocator);
 
-    const w = buf.writer(allocator);
+    const w = ListWriter.init(&buf, allocator);
 
     if (history == null or history.?.len == 0) {
         const msg = "No latency data available for this event";
@@ -773,7 +774,7 @@ pub fn cmdLatencyGraph(
     var graph = std.ArrayList(u8).empty;
     defer graph.deinit(allocator);
 
-    const graph_w = graph.writer(allocator);
+    const graph_w = ListWriter.init(&graph, allocator);
     try graph_w.print("{s}\n", .{event_name});
     try graph_w.print("Max latency: {d} us\n", .{max_latency});
     try graph_w.print("Samples: {d}\n\n", .{h.len});
@@ -805,7 +806,7 @@ pub fn cmdLatencyHistogram(
     var buf = std.ArrayList(u8).empty;
     errdefer buf.deinit(allocator);
 
-    const w = buf.writer(allocator);
+    const w = ListWriter.init(&buf, allocator);
 
     if (command_names.len == 0) {
         // Return all command histograms
@@ -869,7 +870,7 @@ pub fn cmdLatencyDoctor(
     var buf = std.ArrayList(u8).empty;
     errdefer buf.deinit(allocator);
 
-    const w = buf.writer(allocator);
+    const w = ListWriter.init(&buf, allocator);
 
     try w.writeAll("Latency Analysis Report:\n\n");
 
@@ -921,12 +922,12 @@ pub fn cmdLatencyHelp(allocator: std.mem.Allocator) ![]const u8 {
     };
 
     try buf.appendSlice(allocator, "*");
-    try std.fmt.format(buf.writer(allocator), "{d}", .{help.len});
+    try buf.print(allocator, "{d}", .{help.len});
     try buf.appendSlice(allocator, "\r\n");
 
     for (help) |line| {
         try buf.appendSlice(allocator, "$");
-        try std.fmt.format(buf.writer(allocator), "{d}", .{line.len});
+        try buf.print(allocator, "{d}", .{line.len});
         try buf.appendSlice(allocator, "\r\n");
         try buf.appendSlice(allocator, line);
         try buf.appendSlice(allocator, "\r\n");
@@ -983,17 +984,17 @@ pub fn cmdLatency(
 
 // Unit tests for LATENCY commands
 test "cmdLatencyLatest with no events" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     const result = try cmdLatencyLatest(std.testing.allocator, &storage, .RESP2);
     defer std.testing.allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "*0\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "*0\r\n") != null);
 }
 
 test "cmdLatencyLatest with events" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     // Record 1ms (1000us) for command and 5ms (5000us) for fork
@@ -1004,19 +1005,19 @@ test "cmdLatencyLatest with events" {
     defer std.testing.allocator.free(result);
 
     // Should start with *2 (2 event entries)
-    try std.testing.expect(std.mem.indexOf(u8, result, "*2\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "*2\r\n") != null);
     // Each entry should be *4 (name, timestamp_sec, latest_ms, max_ms)
-    try std.testing.expect(std.mem.indexOf(u8, result, "*4\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "*4\r\n") != null);
     // Event names present
-    try std.testing.expect(std.mem.indexOf(u8, result, "command") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "fork") != null);
+    try std.testing.expect(std.mem.find(u8, result, "command") != null);
+    try std.testing.expect(std.mem.find(u8, result, "fork") != null);
     // Latencies in milliseconds: 1000us → 1ms, 5000us → 5ms
-    try std.testing.expect(std.mem.indexOf(u8, result, ":1\r\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, ":5\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, ":1\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, ":5\r\n") != null);
 }
 
 test "cmdLatencyLatest max_latency tracking" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     // Record multiple events - max should be 10000us = 10ms
@@ -1028,12 +1029,12 @@ test "cmdLatencyLatest max_latency tracking" {
     defer std.testing.allocator.free(result);
 
     // Latest latency: 3ms (3000us), max latency: 10ms (10000us)
-    try std.testing.expect(std.mem.indexOf(u8, result, ":10\r\n") != null); // max_ms
-    try std.testing.expect(std.mem.indexOf(u8, result, ":3\r\n") != null); // latest_ms
+    try std.testing.expect(std.mem.find(u8, result, ":10\r\n") != null); // max_ms
+    try std.testing.expect(std.mem.find(u8, result, ":3\r\n") != null); // latest_ms
 }
 
 test "cmdLatencyHistory" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     // Record 500us and 1500us events
@@ -1044,17 +1045,17 @@ test "cmdLatencyHistory" {
     defer std.testing.allocator.free(result);
 
     // Should have 2 entries
-    try std.testing.expect(std.mem.indexOf(u8, result, "*2\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "*2\r\n") != null);
     // Each entry should be [timestamp_sec, latency_ms]
     // 500us → 0ms, 1500us → 1ms
-    try std.testing.expect(std.mem.indexOf(u8, result, ":0\r\n") != null); // 500us → 0ms
-    try std.testing.expect(std.mem.indexOf(u8, result, ":1\r\n") != null); // 1500us → 1ms
+    try std.testing.expect(std.mem.find(u8, result, ":0\r\n") != null); // 500us → 0ms
+    try std.testing.expect(std.mem.find(u8, result, ":1\r\n") != null); // 1500us → 1ms
 }
 
 test "cmdLatencyHistory unknown event returns empty array" {
     // Regression test: unknown event types were returning ERR instead of empty array.
     // Redis behavior: LATENCY HISTORY <unknown> returns *0\r\n (empty array).
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     const result = try cmdLatencyHistory(std.testing.allocator, &storage, "not-a-real-event");
@@ -1065,7 +1066,7 @@ test "cmdLatencyHistory unknown event returns empty array" {
 }
 
 test "cmdLatencyHistory returns correct Redis format" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     // Record 5ms (5000us) event
@@ -1076,12 +1077,12 @@ test "cmdLatencyHistory returns correct Redis format" {
 
     // Should have 1 entry: *1 then *2 [timestamp_sec, 5ms]
     try std.testing.expect(std.mem.startsWith(u8, result, "*1\r\n"));
-    try std.testing.expect(std.mem.indexOf(u8, result, "*2\r\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, ":5\r\n") != null); // 5ms
+    try std.testing.expect(std.mem.find(u8, result, "*2\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, ":5\r\n") != null); // 5ms
 }
 
 test "cmdLatencyReset specific event" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     try storage.latency_monitor.recordEvent(.command, 1000);
@@ -1095,11 +1096,11 @@ test "cmdLatencyReset specific event" {
     // Verify reset
     const latest = try cmdLatencyLatest(std.testing.allocator, &storage, .RESP2);
     defer std.testing.allocator.free(latest);
-    try std.testing.expect(std.mem.indexOf(u8, latest, "*0\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, latest, "*0\r\n") != null);
 }
 
 test "cmdLatencyReset all events" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     try storage.latency_monitor.recordEvent(.command, 1000);
@@ -1112,7 +1113,7 @@ test "cmdLatencyReset all events" {
 }
 
 test "cmdLatencyGraph" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     try storage.latency_monitor.recordEvent(.fork, 5000);
@@ -1120,12 +1121,12 @@ test "cmdLatencyGraph" {
     const result = try cmdLatencyGraph(std.testing.allocator, &storage, "fork");
     defer std.testing.allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "fork") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "5000us") != null);
+    try std.testing.expect(std.mem.find(u8, result, "fork") != null);
+    try std.testing.expect(std.mem.find(u8, result, "5000us") != null);
 }
 
 test "cmdLatencyHistogram" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     try storage.latency_monitor.recordCommandLatency("GET", 100);
@@ -1134,30 +1135,30 @@ test "cmdLatencyHistogram" {
     const result = try cmdLatencyHistogram(std.testing.allocator, &storage, &[_][]const u8{});
     defer std.testing.allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "GET") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "SET") != null);
+    try std.testing.expect(std.mem.find(u8, result, "GET") != null);
+    try std.testing.expect(std.mem.find(u8, result, "SET") != null);
 }
 
 test "cmdLatencyDoctor" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     const result = try cmdLatencyDoctor(std.testing.allocator, &storage);
     defer std.testing.allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "Latency Analysis") != null);
+    try std.testing.expect(std.mem.find(u8, result, "Latency Analysis") != null);
 }
 
 test "cmdLatencyHelp" {
     const result = try cmdLatencyHelp(std.testing.allocator);
     defer std.testing.allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "LATENCY LATEST") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "LATENCY HELP") != null);
+    try std.testing.expect(std.mem.find(u8, result, "LATENCY LATEST") != null);
+    try std.testing.expect(std.mem.find(u8, result, "LATENCY HELP") != null);
 }
 
 test "cmdMemoryStats" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     // Add some keys to populate memory
@@ -1167,13 +1168,13 @@ test "cmdMemoryStats" {
     const result = try cmdMemoryStats(std.testing.allocator, &storage, .RESP2);
     defer std.testing.allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "peak.allocated:") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "dataset.bytes:") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "keys.count:") != null);
+    try std.testing.expect(std.mem.find(u8, result, "peak.allocated:") != null);
+    try std.testing.expect(std.mem.find(u8, result, "dataset.bytes:") != null);
+    try std.testing.expect(std.mem.find(u8, result, "keys.count:") != null);
 }
 
 test "cmdMemoryUsage existing key" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     _ = try storage.set("testkey", "testvalue", null);
@@ -1186,7 +1187,7 @@ test "cmdMemoryUsage existing key" {
 }
 
 test "cmdMemoryUsage missing key" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     const result = try cmdMemoryUsage(std.testing.allocator, &storage, "nonexistent", 5);
@@ -1196,13 +1197,13 @@ test "cmdMemoryUsage missing key" {
 }
 
 test "cmdMemoryDoctor no issues" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     const result = try cmdMemoryDoctor(std.testing.allocator, &storage);
     defer std.testing.allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "Hi Sam") != null);
+    try std.testing.expect(std.mem.find(u8, result, "Hi Sam") != null);
 }
 
 test "cmdMemoryPurge" {
@@ -1216,36 +1217,36 @@ test "cmdMemoryMallocStats" {
     const result = try cmdMemoryMallocStats(std.testing.allocator);
     defer std.testing.allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "Allocator:") != null);
+    try std.testing.expect(std.mem.find(u8, result, "Allocator:") != null);
 }
 
 test "cmdMemoryHelp" {
     const result = try cmdMemoryHelp(std.testing.allocator);
     defer std.testing.allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "MEMORY STATS") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "MEMORY DOCTOR") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "MEMORY PURGE") != null);
+    try std.testing.expect(std.mem.find(u8, result, "MEMORY STATS") != null);
+    try std.testing.expect(std.mem.find(u8, result, "MEMORY DOCTOR") != null);
+    try std.testing.expect(std.mem.find(u8, result, "MEMORY PURGE") != null);
 }
 
 test "cmdMemory dispatcher" {
-    var storage = try Storage.init(std.testing.allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
     const stats_args = [_][]const u8{"stats"};
     const stats_result = try cmdMemory(std.testing.allocator, &storage, &stats_args, .RESP2);
     defer std.testing.allocator.free(stats_result);
-    try std.testing.expect(std.mem.indexOf(u8, stats_result, "peak.allocated:") != null);
+    try std.testing.expect(std.mem.find(u8, stats_result, "peak.allocated:") != null);
 
     const help_args = [_][]const u8{"help"};
     const help_result = try cmdMemory(std.testing.allocator, &storage, &help_args, .RESP2);
     defer std.testing.allocator.free(help_result);
-    try std.testing.expect(std.mem.indexOf(u8, help_result, "MEMORY STATS") != null);
+    try std.testing.expect(std.mem.find(u8, help_result, "MEMORY STATS") != null);
 }
 
 test "SLOWLOG GET RESP2 returns flat arrays" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     _ = try storage.slowlog.logCommand(15000, "GET mykey", "127.0.0.1:12345", "myapp");
@@ -1255,18 +1256,18 @@ test "SLOWLOG GET RESP2 returns flat arrays" {
 
     // RESP2: outer array with 1 entry, each entry is *6 array
     try std.testing.expect(std.mem.startsWith(u8, result, "*1\r\n"));
-    try std.testing.expect(std.mem.indexOf(u8, result, "*6\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "*6\r\n") != null);
     // Should NOT contain map marker
-    try std.testing.expect(std.mem.indexOf(u8, result, "%6\r\n") == null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "GET") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "mykey") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "127.0.0.1:12345") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "myapp") != null);
+    try std.testing.expect(std.mem.find(u8, result, "%6\r\n") == null);
+    try std.testing.expect(std.mem.find(u8, result, "GET") != null);
+    try std.testing.expect(std.mem.find(u8, result, "mykey") != null);
+    try std.testing.expect(std.mem.find(u8, result, "127.0.0.1:12345") != null);
+    try std.testing.expect(std.mem.find(u8, result, "myapp") != null);
 }
 
 test "SLOWLOG GET RESP3 returns maps" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     _ = try storage.slowlog.logCommand(20000, "SET foo bar", "127.0.0.1:9999", "client1");
@@ -1276,25 +1277,25 @@ test "SLOWLOG GET RESP3 returns maps" {
 
     // RESP3: outer array with 1 entry, each entry is %6 map
     try std.testing.expect(std.mem.startsWith(u8, result, "*1\r\n"));
-    try std.testing.expect(std.mem.indexOf(u8, result, "%6\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "%6\r\n") != null);
     // Should NOT contain RESP2 array-per-entry marker
-    try std.testing.expect(std.mem.indexOf(u8, result, "*6\r\n") == null);
+    try std.testing.expect(std.mem.find(u8, result, "*6\r\n") == null);
     // Map keys present
-    try std.testing.expect(std.mem.indexOf(u8, result, "id") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "timestamp") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "duration") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "args") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "client-addr") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "client-name") != null);
+    try std.testing.expect(std.mem.find(u8, result, "id") != null);
+    try std.testing.expect(std.mem.find(u8, result, "timestamp") != null);
+    try std.testing.expect(std.mem.find(u8, result, "duration") != null);
+    try std.testing.expect(std.mem.find(u8, result, "args") != null);
+    try std.testing.expect(std.mem.find(u8, result, "client-addr") != null);
+    try std.testing.expect(std.mem.find(u8, result, "client-name") != null);
     // Values present
-    try std.testing.expect(std.mem.indexOf(u8, result, "SET") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "foo") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "127.0.0.1:9999") != null);
+    try std.testing.expect(std.mem.find(u8, result, "SET") != null);
+    try std.testing.expect(std.mem.find(u8, result, "foo") != null);
+    try std.testing.expect(std.mem.find(u8, result, "127.0.0.1:9999") != null);
 }
 
 test "SLOWLOG GET RESP3 empty returns empty outer array" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const result = try cmdSlowlogGet(allocator, storage, null, .RESP3);
@@ -1305,7 +1306,7 @@ test "SLOWLOG GET RESP3 empty returns empty outer array" {
 
 test "SLOWLOG GET RESP3 duration field reflects microseconds" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     _ = try storage.slowlog.logCommand(12345, "HSET myhash f1 v1", "127.0.0.1:1111", "");
@@ -1314,6 +1315,6 @@ test "SLOWLOG GET RESP3 duration field reflects microseconds" {
     defer allocator.free(result);
 
     // Duration 12345 µs should appear as integer after "duration" key
-    try std.testing.expect(std.mem.indexOf(u8, result, "duration") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, ":12345\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "duration") != null);
+    try std.testing.expect(std.mem.find(u8, result, ":12345\r\n") != null);
 }

@@ -1,19 +1,20 @@
 const std = @import("std");
-const net = std.net;
+const streams = @import("stream_helpers.zig");
+const net = std.Io.net;
 const testing = std.testing;
 
 // Helper function to connect to Zoltraak server
 fn connectToServer() !net.Stream {
-    const addr = try net.Address.parseIp("127.0.0.1", 6379);
-    return try net.tcpConnectToAddress(addr);
+    const addr = try net.IpAddress.parse("127.0.0.1", 6379);
+    return try streams.connect(addr);
 }
 
 // Helper function to send command and receive response
 fn sendCommand(stream: net.Stream, command: []const u8) ![]u8 {
-    _ = try stream.write(command);
+    try streams.write_all(stream, command);
 
     var buf: [4096]u8 = undefined;
-    const bytes_read = try stream.read(&buf);
+    const bytes_read = try streams.read_some(stream, &buf);
     if (bytes_read == 0) return error.ConnectionClosed;
 
     const allocator = testing.allocator;
@@ -26,7 +27,7 @@ fn sendCommand(stream: net.Stream, command: []const u8) ![]u8 {
 
 test "SENTINEL RESET: resets master by exact name" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const allocator = testing.allocator;
 
@@ -48,7 +49,7 @@ test "SENTINEL RESET: resets master by exact name" {
 
 test "SENTINEL RESET: resets multiple masters with glob pattern" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const allocator = testing.allocator;
 
@@ -76,7 +77,7 @@ test "SENTINEL RESET: resets multiple masters with glob pattern" {
 
 test "SENTINEL RESET: resets all masters with wildcard" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const allocator = testing.allocator;
 
@@ -104,7 +105,7 @@ test "SENTINEL RESET: resets all masters with wildcard" {
 
 test "SENTINEL RESET: returns 0 for no matches" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const allocator = testing.allocator;
 
@@ -126,7 +127,7 @@ test "SENTINEL RESET: returns 0 for no matches" {
 
 test "SENTINEL RESET: arity error with missing pattern" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const allocator = testing.allocator;
 
@@ -149,7 +150,7 @@ test "SENTINEL RESET: arity error with missing pattern" {
 
 test "SENTINEL FAILOVER: forces failover for existing master" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const allocator = testing.allocator;
 
@@ -171,7 +172,7 @@ test "SENTINEL FAILOVER: forces failover for existing master" {
 
 test "SENTINEL FAILOVER: returns error for unknown master" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const allocator = testing.allocator;
 
@@ -190,7 +191,7 @@ test "SENTINEL FAILOVER: returns error for unknown master" {
 
 test "SENTINEL FAILOVER: can be called multiple times" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const allocator = testing.allocator;
 
@@ -218,7 +219,7 @@ test "SENTINEL FAILOVER: can be called multiple times" {
 
 test "SENTINEL FAILOVER: arity error with missing master name" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const allocator = testing.allocator;
 
@@ -237,7 +238,7 @@ test "SENTINEL FAILOVER: arity error with missing master name" {
 
 test "SENTINEL FAILOVER: arity error with extra arguments" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const allocator = testing.allocator;
 

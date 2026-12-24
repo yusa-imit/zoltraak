@@ -160,7 +160,7 @@ test "ACL: Category deny takes precedence over category allow" {
 test "ACL: Default user has all commands allowed" {
     const allocator = std.testing.allocator;
 
-    var store = try acl.ACLStore.init(allocator);
+    var store = try acl.ACLStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     const default_user = store.getUser("default");

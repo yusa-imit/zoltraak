@@ -1,4 +1,5 @@
 const std = @import("std");
+const clock = @import("../utils/clock.zig");
 
 /// Latency event types tracked by the server
 pub const EventType = enum {
@@ -182,13 +183,15 @@ const CommandHistogram = struct {
 /// Latency monitor tracks latency events and command histograms
 pub const LatencyMonitor = struct {
     allocator: std.mem.Allocator,
+    io: std.Io,
     histories: std.AutoHashMap(EventType, HistoryBuffer),
     histograms: std.StringHashMap(CommandHistogram),
     enabled: bool,
 
-    pub fn init(allocator: std.mem.Allocator) !LatencyMonitor {
+    pub fn init(allocator: std.mem.Allocator, io: std.Io) !LatencyMonitor {
         return .{
             .allocator = allocator,
+            .io = io,
             .histories = std.AutoHashMap(EventType, HistoryBuffer).init(allocator),
             .histograms = std.StringHashMap(CommandHistogram).init(allocator),
             .enabled = true,
@@ -209,7 +212,7 @@ pub const LatencyMonitor = struct {
     pub fn recordEvent(self: *LatencyMonitor, event_type: EventType, latency_usec: u32) !void {
         if (!self.enabled) return;
 
-        const timestamp = std.time.milliTimestamp();
+        const timestamp = clock.unix_ms(self.io);
         const sample = LatencySample.init(timestamp, latency_usec);
 
         const gop = try self.histories.getOrPut(event_type);
@@ -301,13 +304,13 @@ pub const LatencyMonitor = struct {
 
 // Unit tests
 test "LatencyMonitor.init and deinit" {
-    var monitor = try LatencyMonitor.init(std.testing.allocator);
+    var monitor = try LatencyMonitor.init(std.testing.allocator, std.testing.io);
     defer monitor.deinit();
     try std.testing.expect(monitor.enabled);
 }
 
 test "LatencyMonitor.recordEvent" {
-    var monitor = try LatencyMonitor.init(std.testing.allocator);
+    var monitor = try LatencyMonitor.init(std.testing.allocator, std.testing.io);
     defer monitor.deinit();
 
     try monitor.recordEvent(.command, 1000);
@@ -318,7 +321,7 @@ test "LatencyMonitor.recordEvent" {
 }
 
 test "LatencyMonitor.getHistory" {
-    var monitor = try LatencyMonitor.init(std.testing.allocator);
+    var monitor = try LatencyMonitor.init(std.testing.allocator, std.testing.io);
     defer monitor.deinit();
 
     try monitor.recordEvent(.fork, 500);
@@ -335,7 +338,7 @@ test "LatencyMonitor.getHistory" {
 }
 
 test "LatencyMonitor.resetEvent" {
-    var monitor = try LatencyMonitor.init(std.testing.allocator);
+    var monitor = try LatencyMonitor.init(std.testing.allocator, std.testing.io);
     defer monitor.deinit();
 
     try monitor.recordEvent(.aof_write, 3000);
@@ -346,7 +349,7 @@ test "LatencyMonitor.resetEvent" {
 }
 
 test "LatencyMonitor.recordCommandLatency" {
-    var monitor = try LatencyMonitor.init(std.testing.allocator);
+    var monitor = try LatencyMonitor.init(std.testing.allocator, std.testing.io);
     defer monitor.deinit();
 
     try monitor.recordCommandLatency("GET", 100);
@@ -402,7 +405,7 @@ test "EventType.fromString" {
 }
 
 test "LatencyMonitor.getAllLatest" {
-    var monitor = try LatencyMonitor.init(std.testing.allocator);
+    var monitor = try LatencyMonitor.init(std.testing.allocator, std.testing.io);
     defer monitor.deinit();
 
     try monitor.recordEvent(.command, 1000);
@@ -437,7 +440,7 @@ test "HistoryBuffer.max_latency tracking" {
 }
 
 test "LatencyMonitor.getAllLatest includes max_latency" {
-    var monitor = try LatencyMonitor.init(std.testing.allocator);
+    var monitor = try LatencyMonitor.init(std.testing.allocator, std.testing.io);
     defer monitor.deinit();
 
     // Record 3 events for command: max should be 10000

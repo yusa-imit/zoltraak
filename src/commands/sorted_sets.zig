@@ -5,6 +5,7 @@ const storage_mod = @import("../storage/memory.zig");
 const client_mod = @import("./client.zig");
 const notifications_mod = @import("../storage/notifications.zig");
 const pubsub_mod = @import("../storage/pubsub.zig");
+const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
 const RespValue = protocol.RespValue;
 const Writer = writer_mod.Writer;
@@ -281,7 +282,6 @@ pub fn cmdZrem(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
     const removed_count = storage.zrem(key, members.items) catch |err| {
         switch (err) {
             error.WrongType => return w.writeError(wrongtype_message),
-            else => return err,
         }
     };
 
@@ -1216,7 +1216,7 @@ pub fn cmdZmscore(allocator: std.mem.Allocator, storage: *Storage, args: []const
         // RESP3: return array of doubles (or null bulk string for missing members)
         var buf = std.ArrayList(u8).empty;
         errdefer buf.deinit(allocator);
-        try std.fmt.format(buf.writer(allocator), "*{d}\r\n", .{scores.len});
+        try buf.print(allocator, "*{d}\r\n", .{scores.len});
         for (scores) |maybe_score| {
             if (maybe_score) |score| {
                 if (std.math.isPositiveInf(score)) {
@@ -1224,7 +1224,7 @@ pub fn cmdZmscore(allocator: std.mem.Allocator, storage: *Storage, args: []const
                 } else if (std.math.isNegativeInf(score)) {
                     try buf.appendSlice(allocator, ",-inf\r\n");
                 } else {
-                    try std.fmt.format(buf.writer(allocator), ",{d}\r\n", .{score});
+                    try buf.print(allocator, ",{d}\r\n", .{score});
                 }
             } else {
                 try buf.appendSlice(allocator, "$-1\r\n");
@@ -1701,7 +1701,6 @@ pub fn cmdZintercard(allocator: std.mem.Allocator, storage: *Storage, args: []co
 
     const count = storage.zintercard(allocator, keys.items, limit) catch |err| switch (err) {
         error.WrongType => return w.writeError(wrongtype_message),
-        else => return err,
     };
 
     return w.writeInteger(@intCast(count));
@@ -1711,7 +1710,7 @@ pub fn cmdZintercard(allocator: std.mem.Allocator, storage: *Storage, args: []co
 
 test "cmdZadd - basic add" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1729,7 +1728,7 @@ test "cmdZadd - basic add" {
 
 test "cmdZadd - multiple members" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1751,7 +1750,7 @@ test "cmdZadd - multiple members" {
 
 test "cmdZadd - with NX option" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Add initial member
@@ -1779,7 +1778,7 @@ test "cmdZadd - with NX option" {
 
 test "cmdZadd - with CH option" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Add initial member
@@ -1809,7 +1808,7 @@ test "cmdZadd - with CH option" {
 
 test "cmdZadd - invalid score returns error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1827,7 +1826,7 @@ test "cmdZadd - invalid score returns error" {
 
 test "cmdZadd - WRONGTYPE error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("mykey", "string", null);
@@ -1847,7 +1846,7 @@ test "cmdZadd - WRONGTYPE error" {
 
 test "cmdZadd - GT option updates only when new score is greater" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const ps = try @import("../storage/pubsub.zig").PubSub.init(allocator);
@@ -1889,7 +1888,7 @@ test "cmdZadd - GT option updates only when new score is greater" {
 
 test "cmdZadd - LT option updates only when new score is less" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const ps = try @import("../storage/pubsub.zig").PubSub.init(allocator);
@@ -1931,7 +1930,7 @@ test "cmdZadd - LT option updates only when new score is less" {
 
 test "cmdZadd - GT adds new members regardless" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const ps = try @import("../storage/pubsub.zig").PubSub.init(allocator);
@@ -1952,7 +1951,7 @@ test "cmdZadd - GT adds new members regardless" {
 
 test "cmdZadd - INCR mode works like ZINCRBY" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const ps = try @import("../storage/pubsub.zig").PubSub.init(allocator);
@@ -1979,7 +1978,7 @@ test "cmdZadd - INCR mode works like ZINCRBY" {
 
 test "cmdZadd - INCR with NX returns null if member exists" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const ps = try @import("../storage/pubsub.zig").PubSub.init(allocator);
@@ -2005,7 +2004,7 @@ test "cmdZadd - INCR with NX returns null if member exists" {
 
 test "cmdZadd - INCR with XX returns null if member does not exist" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const ps = try @import("../storage/pubsub.zig").PubSub.init(allocator);
@@ -2024,7 +2023,7 @@ test "cmdZadd - INCR with XX returns null if member does not exist" {
 
 test "cmdZadd - GT and LT are incompatible" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const ps = try @import("../storage/pubsub.zig").PubSub.init(allocator);
@@ -2042,7 +2041,7 @@ test "cmdZadd - GT and LT are incompatible" {
 
 test "cmdZadd - NX and GT are incompatible" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const ps = try @import("../storage/pubsub.zig").PubSub.init(allocator);
@@ -2060,7 +2059,7 @@ test "cmdZadd - NX and GT are incompatible" {
 
 test "cmdZadd - INCR with multiple pairs returns error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const ps = try @import("../storage/pubsub.zig").PubSub.init(allocator);
@@ -2078,7 +2077,7 @@ test "cmdZadd - INCR with multiple pairs returns error" {
 
 test "cmdZadd - INCR with GT returns null when condition not met" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const ps = try @import("../storage/pubsub.zig").PubSub.init(allocator);
@@ -2109,7 +2108,7 @@ test "cmdZadd - INCR with GT returns null when condition not met" {
 
 test "cmdZadd - INCR with LT returns null when condition not met" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const ps = try @import("../storage/pubsub.zig").PubSub.init(allocator);
@@ -2140,7 +2139,7 @@ test "cmdZadd - INCR with LT returns null when condition not met" {
 
 test "cmdZrem - remove members" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Add members
@@ -2168,7 +2167,7 @@ test "cmdZrem - remove members" {
 
 test "cmdZrange - basic range" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Add members
@@ -2199,7 +2198,7 @@ test "cmdZrange - basic range" {
 
 test "cmdZrange - with WITHSCORES" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const zadd_args = [_]RespValue{
@@ -2226,7 +2225,7 @@ test "cmdZrange - with WITHSCORES" {
 
 test "cmdZrangebyscore - score range" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const zadd_args = [_]RespValue{
@@ -2255,7 +2254,7 @@ test "cmdZrangebyscore - score range" {
 
 test "cmdZrangebyscore - with -inf and +inf" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const zadd_args = [_]RespValue{
@@ -2282,7 +2281,7 @@ test "cmdZrangebyscore - with -inf and +inf" {
 
 test "cmdZscore - get score" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const zadd_args = [_]RespValue{
@@ -2302,12 +2301,12 @@ test "cmdZscore - get score" {
     defer allocator.free(response);
 
     try std.testing.expect(std.mem.startsWith(u8, response, "$"));
-    try std.testing.expect(std.mem.indexOf(u8, response, "1.5") != null);
+    try std.testing.expect(std.mem.find(u8, response, "1.5") != null);
 }
 
 test "cmdZscore - non-existent member returns null" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -2323,7 +2322,7 @@ test "cmdZscore - non-existent member returns null" {
 
 test "cmdZcard - get count" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const zadd_args = [_]RespValue{
@@ -2348,7 +2347,7 @@ test "cmdZcard - get count" {
 
 test "cmdZcard - non-existent key returns 0" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -2363,7 +2362,7 @@ test "cmdZcard - non-existent key returns 0" {
 
 test "cmdZrank - get rank ascending" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const zadd_args = [_]RespValue{
@@ -2391,7 +2390,7 @@ test "cmdZrank - get rank ascending" {
 
 test "cmdZrank - non-existent member returns null" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -2407,7 +2406,7 @@ test "cmdZrank - non-existent member returns null" {
 
 test "cmdZrevrank - get rank descending" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const zadd_args = [_]RespValue{
@@ -2436,7 +2435,7 @@ test "cmdZrevrank - get rank descending" {
 
 test "cmdZincrby - increment new member" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -2449,12 +2448,12 @@ test "cmdZincrby - increment new member" {
     defer allocator.free(response);
 
     try std.testing.expect(std.mem.startsWith(u8, response, "$"));
-    try std.testing.expect(std.mem.indexOf(u8, response, "2.5") != null);
+    try std.testing.expect(std.mem.find(u8, response, "2.5") != null);
 }
 
 test "cmdZincrby - increment existing member" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const zadd_args = [_]RespValue{
@@ -2474,12 +2473,12 @@ test "cmdZincrby - increment existing member" {
     const response = try cmdZincrby(allocator, storage, &args);
     defer allocator.free(response);
 
-    try std.testing.expect(std.mem.indexOf(u8, response, "5") != null);
+    try std.testing.expect(std.mem.find(u8, response, "5") != null);
 }
 
 test "cmdZcount - count members in range" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const zadd_args = [_]RespValue{
@@ -2508,7 +2507,7 @@ test "cmdZcount - count members in range" {
 
 test "cmdZcount - with -inf and +inf" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const zadd_args = [_]RespValue{
@@ -2535,7 +2534,7 @@ test "cmdZcount - with -inf and +inf" {
 
 test "cmdZcount - exclusive bounds" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const zadd_args = [_]RespValue{
@@ -2669,7 +2668,7 @@ pub fn cmdZmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const R
             // Build member-score array; RESP3: scores as double (,val\r\n), RESP2: bulk strings
             var member_score_buf = std.ArrayList(u8).empty;
             defer member_score_buf.deinit(allocator);
-            const ms_writer = member_score_buf.writer(allocator);
+            const ms_writer = ListWriter.init(&member_score_buf, allocator);
 
             // Array of member-score pairs
             try ms_writer.print("*{d}\r\n", .{members.len * 2});
@@ -2697,7 +2696,7 @@ pub fn cmdZmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const R
             // Build final response: *2\r\n$<keylen>\r\n<key>\r\n<member_score_array>
             var final_buf = std.ArrayList(u8).empty;
             defer final_buf.deinit(allocator);
-            const final_writer = final_buf.writer(allocator);
+            const final_writer = ListWriter.init(&final_buf, allocator);
             try final_writer.print("*2\r\n${d}\r\n{s}\r\n{s}", .{ key.len, key, ms_str });
 
             return try final_buf.toOwnedSlice(allocator);
@@ -2845,7 +2844,7 @@ pub fn cmdBzmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const 
                 // Build member-score array; RESP3: scores as double (,val\r\n), RESP2: bulk strings
                 var member_score_buf = std.ArrayList(u8).empty;
                 defer member_score_buf.deinit(allocator);
-                const ms_writer = member_score_buf.writer(allocator);
+                const ms_writer = ListWriter.init(&member_score_buf, allocator);
 
                 // Array of member-score pairs
                 try ms_writer.print("*{d}\r\n", .{members.len * 2});
@@ -2873,7 +2872,7 @@ pub fn cmdBzmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const 
                 // Build final response: *2\r\n$<keylen>\r\n<key>\r\n<member_score_array>
                 var final_buf = std.ArrayList(u8).empty;
                 defer final_buf.deinit(allocator);
-                const final_writer = final_buf.writer(allocator);
+                const final_writer = ListWriter.init(&final_buf, allocator);
                 try final_writer.print("*2\r\n${d}\r\n{s}\r\n{s}", .{ key.len, key, ms_str });
 
                 return try final_buf.toOwnedSlice(allocator);
@@ -2882,7 +2881,7 @@ pub fn cmdBzmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const 
 
         // All sorted sets empty - sleep and retry
         if (elapsed_ms + poll_interval_ms >= timeout_ms) break;
-        std.Thread.sleep(poll_interval_ms * std.time.ns_per_ms);
+        try storage.io.sleep(.fromMilliseconds(poll_interval_ms), .awake);
         elapsed_ms += poll_interval_ms;
     }
 
@@ -2981,7 +2980,7 @@ pub fn cmdBzpopmin(allocator: std.mem.Allocator, storage: *Storage, args: []cons
 
         // All sorted sets empty - sleep and retry
         if (elapsed_ms + poll_interval_ms >= timeout_ms) break;
-        std.Thread.sleep(poll_interval_ms * std.time.ns_per_ms);
+        try storage.io.sleep(.fromMilliseconds(poll_interval_ms), .awake);
         elapsed_ms += poll_interval_ms;
     }
 
@@ -3080,7 +3079,7 @@ pub fn cmdBzpopmax(allocator: std.mem.Allocator, storage: *Storage, args: []cons
 
         // All sorted sets empty - sleep and retry
         if (elapsed_ms + poll_interval_ms >= timeout_ms) break;
-        std.Thread.sleep(poll_interval_ms * std.time.ns_per_ms);
+        try storage.io.sleep(.fromMilliseconds(poll_interval_ms), .awake);
         elapsed_ms += poll_interval_ms;
     }
 
@@ -3092,7 +3091,7 @@ pub fn cmdBzpopmax(allocator: std.mem.Allocator, storage: *Storage, args: []cons
 
 test "sorted_sets - ZMPOP pops min from first non-empty sorted set" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -3123,14 +3122,14 @@ test "sorted_sets - ZMPOP pops min from first non-empty sorted set" {
     defer allocator.free(result);
 
     // Should return [myzset, [one, 1]]
-    try std.testing.expect(std.mem.indexOf(u8, result, "myzset") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "one") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "1") != null);
+    try std.testing.expect(std.mem.find(u8, result, "myzset") != null);
+    try std.testing.expect(std.mem.find(u8, result, "one") != null);
+    try std.testing.expect(std.mem.find(u8, result, "1") != null);
 }
 
 test "sorted_sets - ZMPOP pops max with COUNT" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -3165,14 +3164,14 @@ test "sorted_sets - ZMPOP pops max with COUNT" {
     defer allocator.free(result);
 
     // Should return [myzset, [d, 4, c, 3]]
-    try std.testing.expect(std.mem.indexOf(u8, result, "myzset") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "d") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "c") != null);
+    try std.testing.expect(std.mem.find(u8, result, "myzset") != null);
+    try std.testing.expect(std.mem.find(u8, result, "d") != null);
+    try std.testing.expect(std.mem.find(u8, result, "c") != null);
 }
 
 test "sorted_sets - ZMPOP on all empty sorted sets returns null" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -3193,7 +3192,7 @@ test "sorted_sets - ZMPOP on all empty sorted sets returns null" {
 
 test "sorted_sets - BZMPOP pops min from first non-empty sorted set" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -3224,13 +3223,13 @@ test "sorted_sets - BZMPOP pops min from first non-empty sorted set" {
     defer allocator.free(result);
 
     // Should return [zset2, [ten, 10]]
-    try std.testing.expect(std.mem.indexOf(u8, result, "zset2") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "ten") != null);
+    try std.testing.expect(std.mem.find(u8, result, "zset2") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ten") != null);
 }
 
 test "sorted_sets - BZMPOP with MAX and COUNT" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -3264,16 +3263,16 @@ test "sorted_sets - BZMPOP with MAX and COUNT" {
     defer allocator.free(result);
 
     // Should return [myzset, [c, 3, b, 2]]
-    try std.testing.expect(std.mem.indexOf(u8, result, "myzset") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$1\r\nc\r\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$1\r\nb\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "myzset") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$1\r\nc\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$1\r\nb\r\n") != null);
 }
 
 // ── Unit tests for blocking sorted set commands ──────────────────────────────
 
 test "sorted_sets - BZPOPMIN returns from first non-empty sorted set" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -3300,16 +3299,16 @@ test "sorted_sets - BZPOPMIN returns from first non-empty sorted set" {
     defer allocator.free(result);
 
     // Should return [zset2, a, 1]
-    try std.testing.expect(std.mem.indexOf(u8, result, "*3\r\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "zset2") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$1\r\na") != null);
+    try std.testing.expect(std.mem.find(u8, result, "*3\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "zset2") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$1\r\na") != null);
 }
 
 // ── Unit tests for ZRANGESTORE and ZINTERCARD ────────────────────────────────
 
 test "sorted_sets - ZRANGESTORE basic range" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Setup: Add sorted set
@@ -3348,13 +3347,13 @@ test "sorted_sets - ZRANGESTORE basic range" {
     };
     const check_result = try cmdZrange(allocator, storage, &check_args, .RESP2);
     defer allocator.free(check_result);
-    try std.testing.expect(std.mem.indexOf(u8, check_result, "$1\r\na") != null);
-    try std.testing.expect(std.mem.indexOf(u8, check_result, "$1\r\nb") != null);
+    try std.testing.expect(std.mem.find(u8, check_result, "$1\r\na") != null);
+    try std.testing.expect(std.mem.find(u8, check_result, "$1\r\nb") != null);
 }
 
 test "sorted_sets - ZRANGESTORE empty range deletes destination" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Setup: Add sorted set and destination
@@ -3400,7 +3399,7 @@ test "sorted_sets - ZRANGESTORE empty range deletes destination" {
 
 test "sorted_sets - ZINTERCARD basic intersection" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Setup: Add two sorted sets
@@ -3444,7 +3443,7 @@ test "sorted_sets - ZINTERCARD basic intersection" {
 
 test "sorted_sets - ZINTERCARD with LIMIT" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Setup: Add two sorted sets with 3 common members
@@ -3490,7 +3489,7 @@ test "sorted_sets - ZINTERCARD with LIMIT" {
 
 test "sorted_sets - ZINTERCARD no intersection" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Setup: Add two sorted sets with no common members
@@ -4343,7 +4342,6 @@ pub fn cmdZlexcount(allocator: std.mem.Allocator, storage: *Storage, args: []con
         switch (err) {
             error.WrongType => return w.writeError(wrongtype_message),
             error.InvalidLexRange => return w.writeError("ERR min or max not valid string range item"),
-            else => return err,
         }
     };
 
@@ -4352,7 +4350,7 @@ pub fn cmdZlexcount(allocator: std.mem.Allocator, storage: *Storage, args: []con
 
 test "sorted_sets - BZPOPMAX returns from first non-empty sorted set" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -4379,14 +4377,14 @@ test "sorted_sets - BZPOPMAX returns from first non-empty sorted set" {
     defer allocator.free(result);
 
     // Should return [zset2, b, 2]
-    try std.testing.expect(std.mem.indexOf(u8, result, "*3\r\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "zset2") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$1\r\nb") != null);
+    try std.testing.expect(std.mem.find(u8, result, "*3\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "zset2") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$1\r\nb") != null);
 }
 
 test "sorted_sets - BZPOPMIN on all empty sorted sets returns null" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -4409,7 +4407,7 @@ test "sorted_sets - BZPOPMIN on all empty sorted sets returns null" {
 
 test "ZRANGE unified - BYSCORE basic range query" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Setup: add members with scores
@@ -4437,14 +4435,14 @@ test "ZRANGE unified - BYSCORE basic range query" {
     defer allocator.free(result);
 
     // Expected: members "one" and "two" (scores 1.0 and 2.0)
-    try std.testing.expect(std.mem.indexOf(u8, result, "$3\r\none") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$3\r\ntwo") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "three") == null);
+    try std.testing.expect(std.mem.find(u8, result, "$3\r\none") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$3\r\ntwo") != null);
+    try std.testing.expect(std.mem.find(u8, result, "three") == null);
 }
 
 test "ZRANGE unified - BYSCORE with exclusive bounds" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const zadd_args = [_]RespValue{
@@ -4471,14 +4469,14 @@ test "ZRANGE unified - BYSCORE with exclusive bounds" {
     defer allocator.free(result);
 
     // Expected: only "two" (score 2.0), excluding 1.0 and 3.0
-    try std.testing.expect(std.mem.indexOf(u8, result, "$3\r\ntwo") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "one") == null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "three") == null);
+    try std.testing.expect(std.mem.find(u8, result, "$3\r\ntwo") != null);
+    try std.testing.expect(std.mem.find(u8, result, "one") == null);
+    try std.testing.expect(std.mem.find(u8, result, "three") == null);
 }
 
 test "ZRANGE unified - BYSCORE with WITHSCORES" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const zadd_args = [_]RespValue{
@@ -4504,15 +4502,15 @@ test "ZRANGE unified - BYSCORE with WITHSCORES" {
     defer allocator.free(result);
 
     // Expected: array with [member, score, member, score]
-    try std.testing.expect(std.mem.indexOf(u8, result, "$3\r\none") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$3\r\n1.5") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$3\r\ntwo") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$3\r\n2.5") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$3\r\none") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$3\r\n1.5") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$3\r\ntwo") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$3\r\n2.5") != null);
 }
 
 test "ZRANGE unified - BYSCORE with LIMIT" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const zadd_args = [_]RespValue{
@@ -4544,15 +4542,15 @@ test "ZRANGE unified - BYSCORE with LIMIT" {
     defer allocator.free(result);
 
     // Expected: "two" and "three" (skip "one", take 2)
-    try std.testing.expect(std.mem.indexOf(u8, result, "$3\r\ntwo") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$5\r\nthree") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "one") == null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "four") == null);
+    try std.testing.expect(std.mem.find(u8, result, "$3\r\ntwo") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$5\r\nthree") != null);
+    try std.testing.expect(std.mem.find(u8, result, "one") == null);
+    try std.testing.expect(std.mem.find(u8, result, "four") == null);
 }
 
 test "ZRANGE unified - BYSCORE with REV" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const zadd_args = [_]RespValue{
@@ -4580,16 +4578,16 @@ test "ZRANGE unified - BYSCORE with REV" {
     defer allocator.free(result);
 
     // Expected: members in reverse order: "three", "two", "one"
-    const three_pos = std.mem.indexOf(u8, result, "three").?;
-    const two_pos = std.mem.indexOf(u8, result, "two").?;
-    const one_pos = std.mem.indexOf(u8, result, "one").?;
+    const three_pos = std.mem.find(u8, result, "three").?;
+    const two_pos = std.mem.find(u8, result, "two").?;
+    const one_pos = std.mem.find(u8, result, "one").?;
     try std.testing.expect(three_pos < two_pos);
     try std.testing.expect(two_pos < one_pos);
 }
 
 test "ZRANGE unified - BYLEX basic range query" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Setup: add members with same score for lexicographical ordering
@@ -4619,14 +4617,14 @@ test "ZRANGE unified - BYLEX basic range query" {
     defer allocator.free(result);
 
     // Expected: "alpha", "beta", "delta" (inclusive range)
-    try std.testing.expect(std.mem.indexOf(u8, result, "$5\r\nalpha") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$4\r\nbeta") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$5\r\ndelta") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$5\r\nalpha") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$4\r\nbeta") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$5\r\ndelta") != null);
 }
 
 test "ZRANGE unified - BYLEX with unbounded range (-/+)" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const zadd_args = [_]RespValue{
@@ -4653,14 +4651,14 @@ test "ZRANGE unified - BYLEX with unbounded range (-/+)" {
     defer allocator.free(result);
 
     // Expected: all members
-    try std.testing.expect(std.mem.indexOf(u8, result, "$1\r\na") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$1\r\nb") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$1\r\nc") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$1\r\na") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$1\r\nb") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$1\r\nc") != null);
 }
 
 test "ZRANGE unified - BYLEX with exclusive bounds" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const zadd_args = [_]RespValue{
@@ -4687,14 +4685,14 @@ test "ZRANGE unified - BYLEX with exclusive bounds" {
     defer allocator.free(result);
 
     // Expected: "b" and "c" (excluding "a")
-    try std.testing.expect(std.mem.indexOf(u8, result, "$1\r\nb") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$1\r\nc") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$1\r\na") == null);
+    try std.testing.expect(std.mem.find(u8, result, "$1\r\nb") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$1\r\nc") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$1\r\na") == null);
 }
 
 test "ZRANGE unified - BYLEX with LIMIT" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const zadd_args = [_]RespValue{
@@ -4726,15 +4724,15 @@ test "ZRANGE unified - BYLEX with LIMIT" {
     defer allocator.free(result);
 
     // Expected: "b" and "c" (skip "a", take 2)
-    try std.testing.expect(std.mem.indexOf(u8, result, "$1\r\nb") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$1\r\nc") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$1\r\na") == null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$1\r\nd") == null);
+    try std.testing.expect(std.mem.find(u8, result, "$1\r\nb") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$1\r\nc") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$1\r\na") == null);
+    try std.testing.expect(std.mem.find(u8, result, "$1\r\nd") == null);
 }
 
 test "ZRANGE unified - BYLEX with REV" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const zadd_args = [_]RespValue{
@@ -4762,16 +4760,16 @@ test "ZRANGE unified - BYLEX with REV" {
     defer allocator.free(result);
 
     // Expected: members in reverse order: "c", "b", "a"
-    const c_pos = std.mem.indexOf(u8, result, "$1\r\nc").?;
-    const b_pos = std.mem.indexOf(u8, result, "$1\r\nb").?;
-    const a_pos = std.mem.indexOf(u8, result, "$1\r\na").?;
+    const c_pos = std.mem.find(u8, result, "$1\r\nc").?;
+    const b_pos = std.mem.find(u8, result, "$1\r\nb").?;
+    const a_pos = std.mem.find(u8, result, "$1\r\na").?;
     try std.testing.expect(c_pos < b_pos);
     try std.testing.expect(b_pos < a_pos);
 }
 
 test "ZRANGE unified - combined options (REV + BYSCORE + LIMIT + WITHSCORES)" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const zadd_args = [_]RespValue{
@@ -4805,17 +4803,17 @@ test "ZRANGE unified - combined options (REV + BYSCORE + LIMIT + WITHSCORES)" {
     defer allocator.free(result);
 
     // Expected: "three" and "two" (reverse order, skip "four", take 2, with scores)
-    try std.testing.expect(std.mem.indexOf(u8, result, "$5\r\nthree") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$1\r\n3") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$3\r\ntwo") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$1\r\n2") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "four") == null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "one") == null);
+    try std.testing.expect(std.mem.find(u8, result, "$5\r\nthree") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$1\r\n3") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$3\r\ntwo") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$1\r\n2") != null);
+    try std.testing.expect(std.mem.find(u8, result, "four") == null);
+    try std.testing.expect(std.mem.find(u8, result, "one") == null);
 }
 
 test "ZRANGE unified - RESP3 map with BYSCORE + WITHSCORES" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const zadd_args = [_]RespValue{
@@ -4842,13 +4840,13 @@ test "ZRANGE unified - RESP3 map with BYSCORE + WITHSCORES" {
 
     // Expected: RESP3 map (%) with member->score pairs
     try std.testing.expect(std.mem.startsWith(u8, result, "%"));
-    try std.testing.expect(std.mem.indexOf(u8, result, "$3\r\none") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$3\r\n1.5") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$3\r\none") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$3\r\n1.5") != null);
 }
 
 test "ZRANGE unified - error on wrong syntax" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Test: ZRANGE myzset 1 2 INVALID
@@ -4863,13 +4861,13 @@ test "ZRANGE unified - error on wrong syntax" {
     defer allocator.free(result);
 
     // Expected: syntax error
-    try std.testing.expect(std.mem.indexOf(u8, result, "-ERR") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "syntax") != null);
+    try std.testing.expect(std.mem.find(u8, result, "-ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result, "syntax") != null);
 }
 
 test "ZRANGE unified - empty range returns empty array" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const zadd_args = [_]RespValue{
@@ -4897,7 +4895,7 @@ test "ZRANGE unified - empty range returns empty array" {
 
 test "ZRANGE unified - non-existent key returns empty array" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Test: ZRANGE nonexistent 0 10 BYSCORE
@@ -4917,7 +4915,7 @@ test "ZRANGE unified - non-existent key returns empty array" {
 
 test "ZRANGE unified - BYLEX error on mixed-score sorted set" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Setup: add members with different scores
@@ -4950,7 +4948,7 @@ test "ZRANGE unified - BYLEX error on mixed-score sorted set" {
 
 test "sorted_sets - ZMPOP accepts lowercase modifier" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -4978,13 +4976,13 @@ test "sorted_sets - ZMPOP accepts lowercase modifier" {
     defer allocator.free(result);
 
     // Should return the key and the popped member
-    try std.testing.expect(std.mem.indexOf(u8, result, "myzset") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$1\r\na\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "myzset") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$1\r\na\r\n") != null);
 }
 
 test "sorted_sets - ZMPOP accepts lowercase COUNT keyword" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -5014,16 +5012,16 @@ test "sorted_sets - ZMPOP accepts lowercase COUNT keyword" {
     const result = try cmdZmpop(allocator, storage, &args, &ps, 0, .RESP2);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "myzset") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$1\r\nc\r\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "$1\r\nb\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "myzset") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$1\r\nc\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$1\r\nb\r\n") != null);
 }
 
 // ── Iteration 340: NaN score validation tests ─────────────────────────────────
 
 test "ZADD - rejects NaN score" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var pubsub = try PubSub.init(allocator);
@@ -5042,7 +5040,7 @@ test "ZADD - rejects NaN score" {
 
 test "ZADD - rejects NaN score uppercase" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var pubsub = try PubSub.init(allocator);
@@ -5061,7 +5059,7 @@ test "ZADD - rejects NaN score uppercase" {
 
 test "ZADD - accepts +inf and -inf scores" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var pubsub = try PubSub.init(allocator);
@@ -5090,7 +5088,7 @@ test "ZADD - accepts +inf and -inf scores" {
 
 test "ZADD INCR - rejects NaN result from pos-inf incremented by neg-inf" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var pubsub = try PubSub.init(allocator);
@@ -5121,7 +5119,7 @@ test "ZADD INCR - rejects NaN result from pos-inf incremented by neg-inf" {
 
 test "ZINCRBY - rejects NaN increment" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var pubsub = try PubSub.init(allocator);
@@ -5140,7 +5138,7 @@ test "ZINCRBY - rejects NaN increment" {
 
 test "ZINCRBY - rejects NaN result from pos-inf incremented by neg-inf" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var pubsub = try PubSub.init(allocator);
@@ -5170,7 +5168,7 @@ test "ZINCRBY - rejects NaN result from pos-inf incremented by neg-inf" {
 
 test "ZINCRBY - valid pos-inf increment works" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var pubsub = try PubSub.init(allocator);

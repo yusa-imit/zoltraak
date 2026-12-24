@@ -1,20 +1,21 @@
 const std = @import("std");
-const net = std.net;
+const streams = @import("stream_helpers.zig");
+const net = std.Io.net;
 const testing = std.testing;
 
 // Helper to connect to server
 fn connectToServer() !net.Stream {
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    return try net.tcpConnectToAddress(address);
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    return try streams.connect(address);
 }
 
 // Helper to send command and read response
 fn sendCommand(stream: net.Stream, command: []const u8) ![]u8 {
-    _ = try stream.write(command);
+    try streams.write_all(stream, command);
 
     // Read response
     var buf: [16384]u8 = undefined;
-    const n = try stream.read(&buf);
+    const n = try streams.read_some(stream, &buf);
 
     const allocator = testing.allocator;
     return try allocator.dupe(u8, buf[0..n]);
@@ -31,7 +32,7 @@ fn freeResponse(response: []u8) void {
 
 test "JSON.ARRINDEX - find element in array returns index" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\narr01\r\n$1\r\n$\r\n$9\r\n[1,2,3,4]\r\n";
@@ -50,7 +51,7 @@ test "JSON.ARRINDEX - find element in array returns index" {
 
 test "JSON.ARRINDEX - element not found returns -1" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\narr02\r\n$1\r\n$\r\n$9\r\n[1,2,3,4]\r\n";
@@ -69,7 +70,7 @@ test "JSON.ARRINDEX - element not found returns -1" {
 
 test "JSON.ARRINDEX - multiple matches returns first occurrence" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array with duplicate elements
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\narr03\r\n$1\r\n$\r\n$13\r\n[5,3,5,2,5,1]\r\n";
@@ -88,7 +89,7 @@ test "JSON.ARRINDEX - multiple matches returns first occurrence" {
 
 test "JSON.ARRINDEX - find first element in array" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\narr04\r\n$1\r\n$\r\n$9\r\n[1,2,3,4]\r\n";
@@ -107,7 +108,7 @@ test "JSON.ARRINDEX - find first element in array" {
 
 test "JSON.ARRINDEX - find last element in array" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\narr05\r\n$1\r\n$\r\n$9\r\n[1,2,3,4]\r\n";
@@ -130,7 +131,7 @@ test "JSON.ARRINDEX - find last element in array" {
 
 test "JSON.ARRINDEX - non-array path returns null" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a JSON object (not array)
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\narr06\r\n$1\r\n$\r\n$12\r\n{\"x\":1,\"y\":2}\r\n";
@@ -149,7 +150,7 @@ test "JSON.ARRINDEX - non-array path returns null" {
 
 test "JSON.ARRINDEX - type mismatch number vs string returns -1" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array of strings
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\narr07\r\n$1\r\n$\r\n$17\r\n[\"a\",\"b\",\"c\"]\r\n";
@@ -168,7 +169,7 @@ test "JSON.ARRINDEX - type mismatch number vs string returns -1" {
 
 test "JSON.ARRINDEX - search for string in string array" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array of strings
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\narr08\r\n$1\r\n$\r\n$17\r\n[\"a\",\"b\",\"c\"]\r\n";
@@ -187,7 +188,7 @@ test "JSON.ARRINDEX - search for string in string array" {
 
 test "JSON.ARRINDEX - search for null in array" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array with null
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\narr09\r\n$1\r\n$\r\n$13\r\n[1,null,2]\r\n";
@@ -206,7 +207,7 @@ test "JSON.ARRINDEX - search for null in array" {
 
 test "JSON.ARRINDEX - search for boolean in array" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array with booleans
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\narr10\r\n$1\r\n$\r\n$17\r\n[true,false,true]\r\n";
@@ -229,7 +230,7 @@ test "JSON.ARRINDEX - search for boolean in array" {
 
 test "JSON.ARRINDEX - with start index only" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\narr11\r\n$1\r\n$\r\n$11\r\n[1,2,3,2,1]\r\n";
@@ -248,7 +249,7 @@ test "JSON.ARRINDEX - with start index only" {
 
 test "JSON.ARRINDEX - with start and stop indices" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\narr12\r\n$1\r\n$\r\n$13\r\n[1,2,3,2,1,2]\r\n";
@@ -267,7 +268,7 @@ test "JSON.ARRINDEX - with start and stop indices" {
 
 test "JSON.ARRINDEX - negative start index counts from end" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\narr13\r\n$1\r\n$\r\n$13\r\n[1,2,3,2,1,2]\r\n";
@@ -286,7 +287,7 @@ test "JSON.ARRINDEX - negative start index counts from end" {
 
 test "JSON.ARRINDEX - negative stop index counts from end" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\narr14\r\n$1\r\n$\r\n$13\r\n[1,2,3,2,1,2]\r\n";
@@ -305,7 +306,7 @@ test "JSON.ARRINDEX - negative stop index counts from end" {
 
 test "JSON.ARRINDEX - inverse range (start > stop) returns -1" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\narr15\r\n$1\r\n$\r\n$9\r\n[1,2,3,4]\r\n";
@@ -324,7 +325,7 @@ test "JSON.ARRINDEX - inverse range (start > stop) returns -1" {
 
 test "JSON.ARRINDEX - start index out of bounds returns -1" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\narr16\r\n$1\r\n$\r\n$9\r\n[1,2,3,4]\r\n";
@@ -347,7 +348,7 @@ test "JSON.ARRINDEX - start index out of bounds returns -1" {
 
 test "JSON.ARRINDEX - empty array returns -1" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an empty array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\narr17\r\n$1\r\n$\r\n$2\r\n[]\r\n";
@@ -366,7 +367,7 @@ test "JSON.ARRINDEX - empty array returns -1" {
 
 test "JSON.ARRINDEX - single element array" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a single-element array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\narr18\r\n$1\r\n$\r\n$3\r\n[5]\r\n";
@@ -385,7 +386,7 @@ test "JSON.ARRINDEX - single element array" {
 
 test "JSON.ARRINDEX - search with zero start and stop (full range)" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\narr19\r\n$1\r\n$\r\n$9\r\n[1,2,3,4]\r\n";
@@ -404,7 +405,7 @@ test "JSON.ARRINDEX - search with zero start and stop (full range)" {
 
 test "JSON.ARRINDEX - array with nested structures" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array with mixed types including nested structures
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\narr20\r\n$1\r\n$\r\n$35\r\n[1,{\"a\":1},[1,2],\"str\",true]\r\n";
@@ -423,7 +424,7 @@ test "JSON.ARRINDEX - array with nested structures" {
 
 test "JSON.ARRINDEX - floating point numbers" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array with floats
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\narr21\r\n$1\r\n$\r\n$19\r\n[1.5,2.5,3.5,2.5]\r\n";
@@ -446,7 +447,7 @@ test "JSON.ARRINDEX - floating point numbers" {
 
 test "JSON.ARRINDEX - wildcard path matches multiple arrays" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a structure with multiple arrays
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\narr22\r\n$1\r\n$\r\n$41\r\n{\"arr1\":[1,2,3],\"arr2\":[4,5,6]}\r\n";
@@ -465,7 +466,7 @@ test "JSON.ARRINDEX - wildcard path matches multiple arrays" {
 
 test "JSON.ARRINDEX - recursive path searches nested arrays" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a deeply nested structure
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\narr23\r\n$1\r\n$\r\n$45\r\n{\"data\":{\"arr\":[1,2,3]},\"arr\":[4,5,6]}\r\n";
@@ -488,7 +489,7 @@ test "JSON.ARRINDEX - recursive path searches nested arrays" {
 
 test "JSON.ARRINDEX - wrong arity too few args" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Command with too few arguments
     const cmd = "*2\r\n$11\r\nJSON.ARRINDEX\r\n$5\r\narr24\r\n";
@@ -501,7 +502,7 @@ test "JSON.ARRINDEX - wrong arity too few args" {
 
 test "JSON.ARRINDEX - wrong arity too many args" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Command with too many arguments
     const cmd = "*8\r\n$11\r\nJSON.ARRINDEX\r\n$5\r\narr25\r\n$1\r\n$\r\n$1\r\n1\r\n$1\r\n0\r\n$1\r\n5\r\n$5\r\nextra\r\n";
@@ -514,7 +515,7 @@ test "JSON.ARRINDEX - wrong arity too many args" {
 
 test "JSON.ARRINDEX - nonexistent key returns null" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Search in non-existent key
     const cmd = "*4\r\n$11\r\nJSON.ARRINDEX\r\n$11\r\nnonexistent\r\n$1\r\n$\r\n$1\r\n1\r\n";
@@ -527,7 +528,7 @@ test "JSON.ARRINDEX - nonexistent key returns null" {
 
 test "JSON.ARRINDEX - wrongtype error for non-JSON key" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a string key
     const set_cmd = "*3\r\n$3\r\nSET\r\n$5\r\narr26\r\n$5\r\nvalue\r\n";
@@ -546,7 +547,7 @@ test "JSON.ARRINDEX - wrongtype error for non-JSON key" {
 
 test "JSON.ARRINDEX - invalid path syntax" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a valid JSON document
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\narr27\r\n$1\r\n$\r\n$9\r\n[1,2,3,4]\r\n";
@@ -565,7 +566,7 @@ test "JSON.ARRINDEX - invalid path syntax" {
 
 test "JSON.ARRINDEX - invalid start index type" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a valid JSON array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\narr28\r\n$1\r\n$\r\n$9\r\n[1,2,3,4]\r\n";
@@ -584,7 +585,7 @@ test "JSON.ARRINDEX - invalid start index type" {
 
 test "JSON.ARRINDEX - invalid stop index type" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a valid JSON array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\narr29\r\n$1\r\n$\r\n$9\r\n[1,2,3,4]\r\n";
@@ -607,7 +608,7 @@ test "JSON.ARRINDEX - invalid stop index type" {
 
 test "JSON.ARRINDEX - array at root without explicit path" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set array as root document
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\narr30\r\n$1\r\n$\r\n$9\r\n[1,2,3,4]\r\n";
@@ -630,7 +631,7 @@ test "JSON.ARRINDEX - array at root without explicit path" {
 
 test "JSON.ARRINDEX - search in array with mixed numeric types" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array with integers and floats
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\narr31\r\n$1\r\n$\r\n$18\r\n[1,2.0,3,4.5,5]\r\n";
@@ -649,7 +650,7 @@ test "JSON.ARRINDEX - search in array with mixed numeric types" {
 
 test "JSON.ARRINDEX - large array performance" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a large array (1-100)
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\narr32\r\n$1\r\n$\r\n$345\r\n[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100]\r\n";
@@ -668,7 +669,7 @@ test "JSON.ARRINDEX - large array performance" {
 
 test "JSON.ARRINDEX - nested array path search" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a structure with nested array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\narr33\r\n$1\r\n$\r\n$40\r\n{\"user\":{\"tags\":[\"a\",\"b\",\"c\"]}}\r\n";
@@ -687,7 +688,7 @@ test "JSON.ARRINDEX - nested array path search" {
 
 test "JSON.ARRINDEX - search for deeply nested object in array" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array with objects
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\narr34\r\n$1\r\n$\r\n$51\r\n[{\"id\":1,\"name\":\"a\"},{\"id\":2,\"name\":\"b\"}]\r\n";
@@ -706,7 +707,7 @@ test "JSON.ARRINDEX - search for deeply nested object in array" {
 
 test "JSON.ARRINDEX - search with range narrower than array" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\narr35\r\n$1\r\n$\r\n$13\r\n[1,2,3,2,1,2]\r\n";

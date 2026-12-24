@@ -12,13 +12,13 @@ const ClientRegistry = zoltraak.ClientRegistry;
 test "FT.CREATE: basic index creation" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -27,7 +27,7 @@ test "FT.CREATE: basic index creation" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const cmd = "FT.CREATE myindex ON HASH SCHEMA title TEXT price NUMERIC\r\n";
@@ -46,13 +46,13 @@ test "FT.CREATE: basic index creation" {
 test "FT.CREATE: duplicate index error" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -61,7 +61,7 @@ test "FT.CREATE: duplicate index error" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create first index
@@ -92,13 +92,13 @@ test "FT.CREATE: duplicate index error" {
 test "FT.CREATE: with PREFIX" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -107,7 +107,7 @@ test "FT.CREATE: with PREFIX" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const cmd = "FT.CREATE myindex ON HASH PREFIX 1 product: SCHEMA title TEXT\r\n";
@@ -123,8 +123,8 @@ test "FT.CREATE: with PREFIX" {
     try std.testing.expect(std.mem.indexOf(u8, result, "+OK") != null);
 
     // Verify prefix was set
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     const index = storage.search.getIndex("myindex").?;
     try std.testing.expect(index.prefix != null);
@@ -134,13 +134,13 @@ test "FT.CREATE: with PREFIX" {
 test "FT.CREATE: multiple fields with options" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -149,7 +149,7 @@ test "FT.CREATE: multiple fields with options" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const cmd = "FT.CREATE myindex ON HASH SCHEMA title TEXT SORTABLE price NUMERIC SORTABLE\r\n";
@@ -165,8 +165,8 @@ test "FT.CREATE: multiple fields with options" {
     try std.testing.expect(std.mem.indexOf(u8, result, "+OK") != null);
 
     // Verify fields
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     const index = storage.search.getIndex("myindex").?;
     try std.testing.expectEqual(@as(usize, 2), index.fields.items.len);
@@ -179,13 +179,13 @@ test "FT.CREATE: multiple fields with options" {
 test "FT.CREATE: JSON index" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -194,7 +194,7 @@ test "FT.CREATE: JSON index" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const cmd = "FT.CREATE myindex ON JSON SCHEMA $.title TEXT\r\n";
@@ -213,13 +213,13 @@ test "FT.CREATE: JSON index" {
 test "FT._LIST: empty list" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -228,7 +228,7 @@ test "FT._LIST: empty list" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const cmd = "FT._LIST\r\n";
@@ -247,13 +247,13 @@ test "FT._LIST: empty list" {
 test "FT._LIST: list indices" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -262,7 +262,7 @@ test "FT._LIST: list indices" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create two indices
@@ -305,13 +305,13 @@ test "FT._LIST: list indices" {
 test "FT.DROPINDEX: basic drop" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -320,7 +320,7 @@ test "FT.DROPINDEX: basic drop" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index
@@ -351,13 +351,13 @@ test "FT.DROPINDEX: basic drop" {
 test "FT.DROPINDEX: nonexistent index" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -366,7 +366,7 @@ test "FT.DROPINDEX: nonexistent index" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const cmd = "FT.DROPINDEX nonexistent\r\n";
@@ -385,13 +385,13 @@ test "FT.DROPINDEX: nonexistent index" {
 test "FT.DROPINDEX DD: deletes documents matching index prefix and type" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -400,7 +400,7 @@ test "FT.DROPINDEX DD: deletes documents matching index prefix and type" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const commands = [_][]const u8{
@@ -448,13 +448,13 @@ test "FT.DROPINDEX DD: deletes documents matching index prefix and type" {
 test "FT.DROPINDEX without DD: leaves documents intact" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -463,7 +463,7 @@ test "FT.DROPINDEX without DD: leaves documents intact" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const commands = [_][]const u8{
@@ -498,13 +498,13 @@ test "FT.DROPINDEX without DD: leaves documents intact" {
 test "FT.INFO: basic index info" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -513,7 +513,7 @@ test "FT.INFO: basic index info" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index
@@ -550,13 +550,13 @@ test "FT.INFO: basic index info" {
 test "FT.INFO: nonexistent index" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -565,7 +565,7 @@ test "FT.INFO: nonexistent index" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const cmd = "FT.INFO nonexistent\r\n";
@@ -584,13 +584,13 @@ test "FT.INFO: nonexistent index" {
 test "FT.INFO: JSON index with prefix" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -599,7 +599,7 @@ test "FT.INFO: JSON index with prefix" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create JSON index with prefix
@@ -633,13 +633,13 @@ test "FT.INFO: JSON index with prefix" {
 test "FT.INFO: multiple fields with options" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -648,7 +648,7 @@ test "FT.INFO: multiple fields with options" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index with multiple fields and options
@@ -684,13 +684,13 @@ test "FT.INFO: multiple fields with options" {
 test "FT.INFO: arity validation" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -699,7 +699,7 @@ test "FT.INFO: arity validation" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Missing index name
@@ -719,13 +719,13 @@ test "FT.INFO: arity validation" {
 test "FT.ALTER: add field to existing index" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -734,7 +734,7 @@ test "FT.ALTER: add field to existing index" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index first
@@ -765,13 +765,13 @@ test "FT.ALTER: add field to existing index" {
 test "FT.ALTER: add field with SORTABLE" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -780,7 +780,7 @@ test "FT.ALTER: add field with SORTABLE" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const create_cmd = "FT.CREATE idx ON JSON SCHEMA name TEXT\r\n";
@@ -809,13 +809,13 @@ test "FT.ALTER: add field with SORTABLE" {
 test "FT.ALTER: add field with AS alias" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -824,7 +824,7 @@ test "FT.ALTER: add field with AS alias" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const create_cmd = "FT.CREATE idx ON HASH SCHEMA f1 TAG\r\n";
@@ -853,13 +853,13 @@ test "FT.ALTER: add field with AS alias" {
 test "FT.ALTER: error on nonexistent index" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -868,7 +868,7 @@ test "FT.ALTER: error on nonexistent index" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const cmd = "FT.ALTER nonexistent SCHEMA ADD field TEXT\r\n";
@@ -887,13 +887,13 @@ test "FT.ALTER: error on nonexistent index" {
 test "FT.ALTER: error on wrong arity" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -902,7 +902,7 @@ test "FT.ALTER: error on wrong arity" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const cmd = "FT.ALTER idx SCHEMA\r\n";
@@ -921,13 +921,13 @@ test "FT.ALTER: error on wrong arity" {
 test "FT.ALTER: error on missing SCHEMA keyword" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -936,7 +936,7 @@ test "FT.ALTER: error on missing SCHEMA keyword" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const create_cmd = "FT.CREATE idx ON HASH SCHEMA f1 TEXT\r\n";
@@ -965,13 +965,13 @@ test "FT.ALTER: error on missing SCHEMA keyword" {
 test "FT.ALTER: error on missing ADD keyword" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -980,7 +980,7 @@ test "FT.ALTER: error on missing ADD keyword" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const create_cmd = "FT.CREATE idx ON HASH SCHEMA f1 TEXT\r\n";
@@ -1009,13 +1009,13 @@ test "FT.ALTER: error on missing ADD keyword" {
 test "FT.ALTER: error on invalid field type" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -1024,7 +1024,7 @@ test "FT.ALTER: error on invalid field type" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const create_cmd = "FT.CREATE idx ON HASH SCHEMA f1 TEXT\r\n";
@@ -1053,13 +1053,13 @@ test "FT.ALTER: error on invalid field type" {
 test "FT.ALTER: add multiple options" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -1068,7 +1068,7 @@ test "FT.ALTER: add multiple options" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const create_cmd = "FT.CREATE idx ON JSON SCHEMA f1 TEXT\r\n";
@@ -1097,13 +1097,13 @@ test "FT.ALTER: add multiple options" {
 test "FT.SEARCH: basic search empty results" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -1112,7 +1112,7 @@ test "FT.SEARCH: basic search empty results" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index
@@ -1145,13 +1145,13 @@ test "FT.SEARCH: basic search empty results" {
 test "FT.SEARCH: matches indexed HASH documents by text term" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -1160,7 +1160,7 @@ test "FT.SEARCH: matches indexed HASH documents by text term" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const create_cmd = "FT.CREATE books ON HASH PREFIX 1 book: SCHEMA title TEXT author TEXT\r\n";
@@ -1216,13 +1216,13 @@ test "FT.SEARCH: matches indexed HASH documents by text term" {
 test "FT.SEARCH: NUMERIC range filter matches only documents within bounds" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -1231,7 +1231,7 @@ test "FT.SEARCH: NUMERIC range filter matches only documents within bounds" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const create_cmd = "FT.CREATE products ON HASH PREFIX 1 prod: SCHEMA name TEXT price NUMERIC\r\n";
@@ -1270,13 +1270,13 @@ test "FT.SEARCH: NUMERIC range filter matches only documents within bounds" {
 test "FT.AGGREGATE: GROUPBY with REDUCE COUNT and SUM over real HASH documents" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -1285,7 +1285,7 @@ test "FT.AGGREGATE: GROUPBY with REDUCE COUNT and SUM over real HASH documents" 
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const create_cmd = "FT.CREATE sales ON HASH PREFIX 1 sale: SCHEMA category TAG price NUMERIC\r\n";
@@ -1341,13 +1341,13 @@ test "Document.setField: overwriting an existing field frees the old value witho
 test "FT.SEARCH: error on nonexistent index" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -1356,7 +1356,7 @@ test "FT.SEARCH: error on nonexistent index" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Search on non-existent index
@@ -1376,13 +1376,13 @@ test "FT.SEARCH: error on nonexistent index" {
 test "FT.SEARCH: error on wrong arity" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -1391,7 +1391,7 @@ test "FT.SEARCH: error on wrong arity" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Search with missing query
@@ -1412,13 +1412,13 @@ test "FT.SEARCH: error on wrong arity" {
 test "FT.EXPLAIN: basic query explanation" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -1427,7 +1427,7 @@ test "FT.EXPLAIN: basic query explanation" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index
@@ -1459,13 +1459,13 @@ test "FT.EXPLAIN: basic query explanation" {
 test "FT.EXPLAIN: multi-word query" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -1474,7 +1474,7 @@ test "FT.EXPLAIN: multi-word query" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index
@@ -1505,13 +1505,13 @@ test "FT.EXPLAIN: multi-word query" {
 test "FT.EXPLAIN: with DIALECT argument" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -1520,7 +1520,7 @@ test "FT.EXPLAIN: with DIALECT argument" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index
@@ -1552,13 +1552,13 @@ test "FT.EXPLAIN: with DIALECT argument" {
 test "FT.EXPLAIN: error on nonexistent index" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -1567,7 +1567,7 @@ test "FT.EXPLAIN: error on nonexistent index" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Explain on nonexistent index
@@ -1587,13 +1587,13 @@ test "FT.EXPLAIN: error on nonexistent index" {
 test "FT.EXPLAIN: error on missing query" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -1602,7 +1602,7 @@ test "FT.EXPLAIN: error on missing query" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Explain with missing query argument
@@ -1622,13 +1622,13 @@ test "FT.EXPLAIN: error on missing query" {
 test "FT.EXPLAIN: error on invalid DIALECT" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -1637,7 +1637,7 @@ test "FT.EXPLAIN: error on invalid DIALECT" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index
@@ -1668,13 +1668,13 @@ test "FT.EXPLAIN: error on invalid DIALECT" {
 test "FT.EXPLAIN: error on too many arguments" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -1683,7 +1683,7 @@ test "FT.EXPLAIN: error on too many arguments" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index
@@ -1714,13 +1714,13 @@ test "FT.EXPLAIN: error on too many arguments" {
 test "FT.EXPLAIN: error on missing DIALECT value" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
-    var repl = ReplicationState.init(allocator);
+    var repl = ReplicationState.init(allocator, std.testing.io);
     defer repl.deinit();
 
     var script_store = ScriptStore.init(allocator);
@@ -1729,7 +1729,7 @@ test "FT.EXPLAIN: error on missing DIALECT value" {
     var ps = PubSubState.init(allocator);
     defer ps.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Create index

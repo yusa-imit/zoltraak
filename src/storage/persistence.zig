@@ -1,5 +1,6 @@
 const std = @import("std");
 const memory = @import("memory.zig");
+const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
 const Storage = memory.Storage;
 const Value = memory.Value;
@@ -21,6 +22,19 @@ const RDB_TYPE_HYPERLOGLOG: u8 = 6;
 const RDB_TYPE_JSON: u8 = 0x0F;
 const RDB_TYPE_EOF: u8 = 0xFF;
 const RDB_DB_SELECTOR: u8 = 0xFE;
+
+/// Largest RDB file `load` reads into memory.
+const rdb_size_max = std.Io.Limit.limited(512 * 1024 * 1024);
+
+/// Replace the file at `path` with `bytes`: write `<path>.tmp`, then rename it into place, so a
+/// reader sees either the old or the new content.
+pub fn replaceFile(io: std.Io, path: []const u8, bytes: []const u8) !void {
+    var tmp_buf: [512]u8 = undefined;
+    const tmp_path = try std.fmt.bufPrint(&tmp_buf, "{s}.tmp", .{path});
+    const cwd = std.Io.Dir.cwd();
+    try cwd.writeFile(io, .{ .sub_path = tmp_path, .data = bytes });
+    try cwd.rename(tmp_path, cwd, path, io);
+}
 
 /// Redis length encoding format (used for database selector):
 /// - 0-63: Single byte with value (top 2 bits = 00)
@@ -45,24 +59,29 @@ pub const Persistence = struct {
     /// Save all databases to RDB file.
     /// The file is written atomically: first to a temp file, then renamed.
     /// Accepts array of Storage pointers (one per database).
-    pub fn save(databases: []Storage, path: []const u8, allocator: std.mem.Allocator) !void {
+    pub fn save(
+        io: std.Io,
+        databases: []Storage,
+        path: []const u8,
+        allocator: std.mem.Allocator,
+    ) !void {
         // Build data in memory first
         var buf = std.ArrayList(u8).empty;
         defer buf.deinit(allocator);
 
-        const w = buf.writer(allocator);
+        const w = ListWriter.init(&buf, allocator);
 
         // Magic + version
         try w.writeAll(RDB_MAGIC);
         try w.writeByte(RDB_VERSION);
 
-        const now = Storage.getCurrentTimestamp();
+        const now = Storage.getCurrentTimestamp(io);
 
         // Iterate all databases
         for (databases, 0..) |*storage, db_idx| {
             // Lock storage and check if it has keys
-            storage.mutex.lock();
-            defer storage.mutex.unlock();
+            storage.mutex.lockUncancelable(storage.io);
+            defer storage.mutex.unlock(storage.io);
 
             var it = storage.data.iterator();
             var has_keys = false;
@@ -235,12 +254,7 @@ pub const Persistence = struct {
         std.mem.writeInt(u32, &crc_bytes, crc, .little);
         try buf.appendSlice(allocator, &crc_bytes);
 
-        // Write to tmp file then rename atomically
-        var tmp_buf: [512]u8 = undefined;
-        const tmp_path = try std.fmt.bufPrint(&tmp_buf, "{s}.tmp", .{path});
-
-        try std.fs.cwd().writeFile(.{ .sub_path = tmp_path, .data = buf.items });
-        try std.fs.cwd().rename(tmp_path, path);
+        try replaceFile(io, path, buf.items);
 
         // Update last save time on successful save for all databases
         for (databases) |*storage| {
@@ -251,14 +265,17 @@ pub const Persistence = struct {
     /// Load a snapshot from the given file path into all databases.
     /// Accepts array of Storage pointers (one per database).
     /// Returns total number of keys loaded. Returns 0 if file not found.
-    pub fn load(databases: []Storage, path: []const u8, allocator: std.mem.Allocator) !usize {
-        const file = std.fs.cwd().openFile(path, .{}) catch |err| {
-            if (err == error.FileNotFound) return 0;
-            return err;
+    pub fn load(
+        io: std.Io,
+        databases: []Storage,
+        path: []const u8,
+        allocator: std.mem.Allocator,
+    ) !usize {
+        const cwd = std.Io.Dir.cwd();
+        const data = cwd.readFileAlloc(io, path, allocator, rdb_size_max) catch |err| switch (err) {
+            error.FileNotFound => return 0,
+            else => return err,
         };
-        defer file.close();
-
-        const data = try file.readToEndAlloc(allocator, 512 * 1024 * 1024); // 512MB max
         defer allocator.free(data);
 
         if (data.len < RDB_MAGIC.len + 1 + 4) return error.InvalidRdbFile;
@@ -282,7 +299,7 @@ pub const Persistence = struct {
         pos += 1;
         if (version != RDB_VERSION) return error.UnsupportedRdbVersion;
 
-        const now = Storage.getCurrentTimestamp();
+        const now = Storage.getCurrentTimestamp(io);
         var keys_loaded: usize = 0;
         var current_db: usize = 0; // Default to database 0 for backward compatibility
 
@@ -400,8 +417,8 @@ pub const Persistence = struct {
                     var stream_value = try readStreamValue(payload, &pos, storage.allocator, expires_at);
                     errdefer stream_value.deinit(storage.allocator);
 
-                    storage.mutex.lock();
-                    defer storage.mutex.unlock();
+                    storage.mutex.lockUncancelable(storage.io);
+                    defer storage.mutex.unlock(storage.io);
 
                     const key_copy = try storage.allocator.dupe(u8, key);
                     errdefer storage.allocator.free(key_copy);
@@ -419,8 +436,8 @@ pub const Persistence = struct {
                     hll.expires_at = expires_at;
                     @memcpy(&hll.registers, registers_data);
 
-                    storage.mutex.lock();
-                    defer storage.mutex.unlock();
+                    storage.mutex.lockUncancelable(storage.io);
+                    defer storage.mutex.unlock(storage.io);
 
                     const key_copy = try storage.allocator.dupe(u8, key);
                     errdefer storage.allocator.free(key_copy);
@@ -444,8 +461,8 @@ pub const Persistence = struct {
                         },
                     };
 
-                    storage.mutex.lock();
-                    defer storage.mutex.unlock();
+                    storage.mutex.lockUncancelable(storage.io);
+                    defer storage.mutex.unlock(storage.io);
 
                     const owned_key = try storage.allocator.dupe(u8, key);
                     errdefer storage.allocator.free(owned_key);
@@ -459,8 +476,8 @@ pub const Persistence = struct {
                     var bf = try memory.BloomFilterValue.rdbDeserialize(storage.allocator, raw, expires_at);
                     errdefer bf.deinit();
 
-                    storage.mutex.lock();
-                    defer storage.mutex.unlock();
+                    storage.mutex.lockUncancelable(storage.io);
+                    defer storage.mutex.unlock(storage.io);
 
                     const key_copy = try storage.allocator.dupe(u8, key);
                     errdefer storage.allocator.free(key_copy);
@@ -474,8 +491,8 @@ pub const Persistence = struct {
                     var cf = try memory.CuckooFilterValue.rdbDeserialize(storage.allocator, raw, expires_at);
                     errdefer cf.deinit();
 
-                    storage.mutex.lock();
-                    defer storage.mutex.unlock();
+                    storage.mutex.lockUncancelable(storage.io);
+                    defer storage.mutex.unlock(storage.io);
 
                     const key_copy = try storage.allocator.dupe(u8, key);
                     errdefer storage.allocator.free(key_copy);
@@ -489,8 +506,8 @@ pub const Persistence = struct {
                     var cms = try memory.CountMinSketchValue.rdbDeserialize(storage.allocator, raw);
                     errdefer cms.deinit();
 
-                    storage.mutex.lock();
-                    defer storage.mutex.unlock();
+                    storage.mutex.lockUncancelable(storage.io);
+                    defer storage.mutex.unlock(storage.io);
 
                     const key_copy = try storage.allocator.dupe(u8, key);
                     errdefer storage.allocator.free(key_copy);
@@ -504,8 +521,8 @@ pub const Persistence = struct {
                     var tk = try memory.TopKValue.rdbDeserialize(storage.allocator, raw, expires_at);
                     errdefer tk.deinit();
 
-                    storage.mutex.lock();
-                    defer storage.mutex.unlock();
+                    storage.mutex.lockUncancelable(storage.io);
+                    defer storage.mutex.unlock(storage.io);
 
                     const key_copy = try storage.allocator.dupe(u8, key);
                     errdefer storage.allocator.free(key_copy);
@@ -519,8 +536,8 @@ pub const Persistence = struct {
                     var td = try memory.TDigestValue.rdbDeserialize(storage.allocator, raw);
                     errdefer td.deinit();
 
-                    storage.mutex.lock();
-                    defer storage.mutex.unlock();
+                    storage.mutex.lockUncancelable(storage.io);
+                    defer storage.mutex.unlock(storage.io);
 
                     const key_copy = try storage.allocator.dupe(u8, key);
                     errdefer storage.allocator.free(key_copy);
@@ -534,8 +551,8 @@ pub const Persistence = struct {
                     var ts = try memory.TimeSeriesValue.rdbDeserialize(storage.allocator, raw, expires_at);
                     errdefer ts.deinit();
 
-                    storage.mutex.lock();
-                    defer storage.mutex.unlock();
+                    storage.mutex.lockUncancelable(storage.io);
+                    defer storage.mutex.unlock(storage.io);
 
                     const key_copy = try storage.allocator.dupe(u8, key);
                     errdefer storage.allocator.free(key_copy);
@@ -549,8 +566,8 @@ pub const Persistence = struct {
                     var vs = try memory.VectorSetValue.rdbDeserialize(storage.allocator, raw);
                     errdefer vs.deinit();
 
-                    storage.mutex.lock();
-                    defer storage.mutex.unlock();
+                    storage.mutex.lockUncancelable(storage.io);
+                    defer storage.mutex.unlock(storage.io);
 
                     const key_copy = try storage.allocator.dupe(u8, key);
                     errdefer storage.allocator.free(key_copy);
@@ -570,28 +587,28 @@ pub const Persistence = struct {
     pub fn saveSingleDb(storage: *Storage, path: []const u8, allocator: std.mem.Allocator) !void {
         var databases: [1]Storage = undefined;
         databases[0] = storage.*;
-        try save(&databases, path, allocator);
+        try save(storage.io, &databases, path, allocator);
     }
 
     /// Backward-compatible load for single database (wraps multi-DB version).
     pub fn loadSingleDb(storage: *Storage, path: []const u8, allocator: std.mem.Allocator) !usize {
         var databases: [1]Storage = undefined;
         databases[0] = storage.*;
-        return load(&databases, path, allocator);
+        return load(storage.io, &databases, path, allocator);
     }
 
     /// Backward-compatible saveToBytes for single database (wraps multi-DB version).
     pub fn saveToBytesSingleDb(storage: *Storage, allocator: std.mem.Allocator) ![]u8 {
         var databases: [1]Storage = undefined;
         databases[0] = storage.*;
-        return saveToBytes(&databases, allocator);
+        return saveToBytes(storage.io, &databases, allocator);
     }
 
     /// Backward-compatible loadFromBytes for single database (wraps multi-DB version).
     pub fn loadFromBytesSingleDb(storage: *Storage, data: []const u8, allocator: std.mem.Allocator) !usize {
         var databases: [1]Storage = undefined;
         databases[0] = storage.*;
-        return loadFromBytes(&databases, data, allocator);
+        return loadFromBytes(storage.io, &databases, data, allocator);
     }
 
     /// Write a Redis-compatible length-encoded value.
@@ -843,21 +860,21 @@ pub const Persistence = struct {
 
     /// Save all databases to an in-memory byte buffer.
     /// The caller owns the returned slice and must free it with `allocator`.
-    pub fn saveToBytes(databases: []Storage, allocator: std.mem.Allocator) ![]u8 {
+    pub fn saveToBytes(io: std.Io, databases: []Storage, allocator: std.mem.Allocator) ![]u8 {
         var buf = std.ArrayList(u8).empty;
         errdefer buf.deinit(allocator);
 
-        const w = buf.writer(allocator);
+        const w = ListWriter.init(&buf, allocator);
 
         try w.writeAll(RDB_MAGIC);
         try w.writeByte(RDB_VERSION);
 
-        const now = Storage.getCurrentTimestamp();
+        const now = Storage.getCurrentTimestamp(io);
 
         // Iterate all databases
         for (databases, 0..) |*storage, db_idx| {
-            storage.mutex.lock();
-            defer storage.mutex.unlock();
+            storage.mutex.lockUncancelable(storage.io);
+            defer storage.mutex.unlock(storage.io);
 
             var it = storage.data.iterator();
             var has_keys = false;
@@ -1023,7 +1040,12 @@ pub const Persistence = struct {
 
     /// Load a snapshot from raw bytes into all databases.
     /// Returns number of keys loaded.
-    pub fn loadFromBytes(databases: []Storage, data: []const u8, allocator: std.mem.Allocator) !usize {
+    pub fn loadFromBytes(
+        io: std.Io,
+        databases: []Storage,
+        data: []const u8,
+        allocator: std.mem.Allocator,
+    ) !usize {
         if (data.len < RDB_MAGIC.len + 1 + 4) return error.InvalidRdbFile;
 
         // Verify checksum (last 4 bytes)
@@ -1043,7 +1065,7 @@ pub const Persistence = struct {
         pos += 1;
         if (version != RDB_VERSION) return error.UnsupportedRdbVersion;
 
-        const now = Storage.getCurrentTimestamp();
+        const now = Storage.getCurrentTimestamp(io);
         var keys_loaded: usize = 0;
         var current_db: usize = 0;
 
@@ -1156,8 +1178,8 @@ pub const Persistence = struct {
                     var stream_value = try readStreamValue(payload, &pos, storage.allocator, expires_at);
                     errdefer stream_value.deinit(storage.allocator);
 
-                    storage.mutex.lock();
-                    defer storage.mutex.unlock();
+                    storage.mutex.lockUncancelable(storage.io);
+                    defer storage.mutex.unlock(storage.io);
 
                     const key_copy = try storage.allocator.dupe(u8, key);
                     errdefer storage.allocator.free(key_copy);
@@ -1174,8 +1196,8 @@ pub const Persistence = struct {
                     hll.expires_at = expires_at;
                     @memcpy(&hll.registers, registers_data);
 
-                    storage.mutex.lock();
-                    defer storage.mutex.unlock();
+                    storage.mutex.lockUncancelable(storage.io);
+                    defer storage.mutex.unlock(storage.io);
 
                     const key_copy = try storage.allocator.dupe(u8, key);
                     errdefer storage.allocator.free(key_copy);
@@ -1197,8 +1219,8 @@ pub const Persistence = struct {
                         },
                     };
 
-                    storage.mutex.lock();
-                    defer storage.mutex.unlock();
+                    storage.mutex.lockUncancelable(storage.io);
+                    defer storage.mutex.unlock(storage.io);
 
                     const owned_key = try storage.allocator.dupe(u8, key);
                     errdefer storage.allocator.free(owned_key);
@@ -1212,8 +1234,8 @@ pub const Persistence = struct {
                     var bf = try memory.BloomFilterValue.rdbDeserialize(storage.allocator, raw, expires_at);
                     errdefer bf.deinit();
 
-                    storage.mutex.lock();
-                    defer storage.mutex.unlock();
+                    storage.mutex.lockUncancelable(storage.io);
+                    defer storage.mutex.unlock(storage.io);
 
                     const key_copy = try storage.allocator.dupe(u8, key);
                     errdefer storage.allocator.free(key_copy);
@@ -1227,8 +1249,8 @@ pub const Persistence = struct {
                     var cf = try memory.CuckooFilterValue.rdbDeserialize(storage.allocator, raw, expires_at);
                     errdefer cf.deinit();
 
-                    storage.mutex.lock();
-                    defer storage.mutex.unlock();
+                    storage.mutex.lockUncancelable(storage.io);
+                    defer storage.mutex.unlock(storage.io);
 
                     const key_copy = try storage.allocator.dupe(u8, key);
                     errdefer storage.allocator.free(key_copy);
@@ -1242,8 +1264,8 @@ pub const Persistence = struct {
                     var cms = try memory.CountMinSketchValue.rdbDeserialize(storage.allocator, raw);
                     errdefer cms.deinit();
 
-                    storage.mutex.lock();
-                    defer storage.mutex.unlock();
+                    storage.mutex.lockUncancelable(storage.io);
+                    defer storage.mutex.unlock(storage.io);
 
                     const key_copy = try storage.allocator.dupe(u8, key);
                     errdefer storage.allocator.free(key_copy);
@@ -1257,8 +1279,8 @@ pub const Persistence = struct {
                     var tk = try memory.TopKValue.rdbDeserialize(storage.allocator, raw, expires_at);
                     errdefer tk.deinit();
 
-                    storage.mutex.lock();
-                    defer storage.mutex.unlock();
+                    storage.mutex.lockUncancelable(storage.io);
+                    defer storage.mutex.unlock(storage.io);
 
                     const key_copy = try storage.allocator.dupe(u8, key);
                     errdefer storage.allocator.free(key_copy);
@@ -1272,8 +1294,8 @@ pub const Persistence = struct {
                     var td = try memory.TDigestValue.rdbDeserialize(storage.allocator, raw);
                     errdefer td.deinit();
 
-                    storage.mutex.lock();
-                    defer storage.mutex.unlock();
+                    storage.mutex.lockUncancelable(storage.io);
+                    defer storage.mutex.unlock(storage.io);
 
                     const key_copy = try storage.allocator.dupe(u8, key);
                     errdefer storage.allocator.free(key_copy);
@@ -1287,8 +1309,8 @@ pub const Persistence = struct {
                     var ts = try memory.TimeSeriesValue.rdbDeserialize(storage.allocator, raw, expires_at);
                     errdefer ts.deinit();
 
-                    storage.mutex.lock();
-                    defer storage.mutex.unlock();
+                    storage.mutex.lockUncancelable(storage.io);
+                    defer storage.mutex.unlock(storage.io);
 
                     const key_copy = try storage.allocator.dupe(u8, key);
                     errdefer storage.allocator.free(key_copy);
@@ -1302,8 +1324,8 @@ pub const Persistence = struct {
                     var vs = try memory.VectorSetValue.rdbDeserialize(storage.allocator, raw);
                     errdefer vs.deinit();
 
-                    storage.mutex.lock();
-                    defer storage.mutex.unlock();
+                    storage.mutex.lockUncancelable(storage.io);
+                    defer storage.mutex.unlock(storage.io);
 
                     const key_copy = try storage.allocator.dupe(u8, key);
                     errdefer storage.allocator.free(key_copy);
@@ -1327,7 +1349,7 @@ pub const Persistence = struct {
 test "persistence - save and load strings" {
     const allocator = std.testing.allocator;
 
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("hello", "world", null);
@@ -1336,7 +1358,7 @@ test "persistence - save and load strings" {
     const tmp_path = "/tmp/zoltraak_test_rdb.rdb";
     try Persistence.saveSingleDb(storage, tmp_path, allocator);
 
-    const storage2 = try Storage.init(allocator);
+    const storage2 = try Storage.init(allocator, std.testing.io);
     defer storage2.deinit();
 
     const count = try Persistence.loadSingleDb(storage2, tmp_path, allocator);
@@ -1344,27 +1366,27 @@ test "persistence - save and load strings" {
     try std.testing.expectEqualStrings("world", storage2.get("hello").?);
     try std.testing.expectEqualStrings("bar", storage2.get("foo").?);
 
-    std.fs.cwd().deleteFile(tmp_path) catch {};
+    std.Io.Dir.cwd().deleteFile(std.testing.io, tmp_path) catch {};
 }
 
 test "persistence - save and load with expiration" {
     const allocator = std.testing.allocator;
 
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Key with future expiration
-    const future_exp = Storage.getCurrentTimestamp() + 60000; // 60s from now
+    const future_exp = Storage.getCurrentTimestamp(std.testing.io) + 60000; // 60s from now
     try storage.set("expiring", "value", future_exp);
 
     // Key already expired (should be skipped on save)
-    const past_exp = Storage.getCurrentTimestamp() - 1000;
+    const past_exp = Storage.getCurrentTimestamp(std.testing.io) - 1000;
     try storage.set("expired", "gone", past_exp);
 
     const tmp_path = "/tmp/zoltraak_test_rdb_exp.rdb";
     try Persistence.saveSingleDb(storage, tmp_path, allocator);
 
-    const storage2 = try Storage.init(allocator);
+    const storage2 = try Storage.init(allocator, std.testing.io);
     defer storage2.deinit();
 
     const count = try Persistence.loadSingleDb(storage2, tmp_path, allocator);
@@ -1372,13 +1394,13 @@ test "persistence - save and load with expiration" {
     try std.testing.expectEqualStrings("value", storage2.get("expiring").?);
     try std.testing.expect(storage2.get("expired") == null);
 
-    std.fs.cwd().deleteFile(tmp_path) catch {};
+    std.Io.Dir.cwd().deleteFile(std.testing.io, tmp_path) catch {};
 }
 
 test "persistence - load nonexistent file returns 0" {
     const allocator = std.testing.allocator;
 
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const count = try Persistence.loadSingleDb(storage, "/tmp/does_not_exist_zoltraak.rdb", allocator);
@@ -1388,7 +1410,7 @@ test "persistence - load nonexistent file returns 0" {
 test "persistence - save and load list" {
     const allocator = std.testing.allocator;
 
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const elems = [_][]const u8{ "a", "b", "c" };
@@ -1397,20 +1419,20 @@ test "persistence - save and load list" {
     const tmp_path = "/tmp/zoltraak_test_rdb_list.rdb";
     try Persistence.saveSingleDb(storage, tmp_path, allocator);
 
-    const storage2 = try Storage.init(allocator);
+    const storage2 = try Storage.init(allocator, std.testing.io);
     defer storage2.deinit();
 
     const count = try Persistence.loadSingleDb(storage2, tmp_path, allocator);
     try std.testing.expectEqual(@as(usize, 1), count);
     try std.testing.expectEqual(@as(usize, 3), storage2.llen("mylist").?);
 
-    std.fs.cwd().deleteFile(tmp_path) catch {};
+    std.Io.Dir.cwd().deleteFile(std.testing.io, tmp_path) catch {};
 }
 
 test "persistence - save and load hash" {
     const allocator = std.testing.allocator;
 
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var fields = [_][]const u8{"name"};
@@ -1420,7 +1442,7 @@ test "persistence - save and load hash" {
     const tmp_path = "/tmp/zoltraak_test_rdb_hash.rdb";
     try Persistence.saveSingleDb(storage, tmp_path, allocator);
 
-    const storage2 = try Storage.init(allocator);
+    const storage2 = try Storage.init(allocator, std.testing.io);
     defer storage2.deinit();
 
     const count = try Persistence.loadSingleDb(storage2, tmp_path, allocator);
@@ -1429,13 +1451,13 @@ test "persistence - save and load hash" {
     try std.testing.expect(loaded_val != null);
     try std.testing.expectEqualStrings("Alice", loaded_val.?);
 
-    std.fs.cwd().deleteFile(tmp_path) catch {};
+    std.Io.Dir.cwd().deleteFile(std.testing.io, tmp_path) catch {};
 }
 
 test "persistence - save and load set" {
     const allocator = std.testing.allocator;
 
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var members = [_][]const u8{ "x", "y", "z" };
@@ -1444,20 +1466,20 @@ test "persistence - save and load set" {
     const tmp_path = "/tmp/zoltraak_test_rdb_set.rdb";
     try Persistence.saveSingleDb(storage, tmp_path, allocator);
 
-    const storage2 = try Storage.init(allocator);
+    const storage2 = try Storage.init(allocator, std.testing.io);
     defer storage2.deinit();
 
     const count = try Persistence.loadSingleDb(storage2, tmp_path, allocator);
     try std.testing.expectEqual(@as(usize, 1), count);
     try std.testing.expectEqual(@as(usize, 3), storage2.scard("myset").?);
 
-    std.fs.cwd().deleteFile(tmp_path) catch {};
+    std.Io.Dir.cwd().deleteFile(std.testing.io, tmp_path) catch {};
 }
 
 test "persistence - save and load sorted set" {
     const allocator = std.testing.allocator;
 
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var scores = [_]f64{ 1.0, 2.0, 3.0 };
@@ -1467,7 +1489,7 @@ test "persistence - save and load sorted set" {
     const tmp_path = "/tmp/zoltraak_test_rdb_zset.rdb";
     try Persistence.saveSingleDb(storage, tmp_path, allocator);
 
-    const storage2 = try Storage.init(allocator);
+    const storage2 = try Storage.init(allocator, std.testing.io);
     defer storage2.deinit();
 
     const count = try Persistence.loadSingleDb(storage2, tmp_path, allocator);
@@ -1476,13 +1498,13 @@ test "persistence - save and load sorted set" {
     try std.testing.expect(storage2.zscore("myzset", "two") != null);
     try std.testing.expectEqual(@as(f64, 2.0), storage2.zscore("myzset", "two").?);
 
-    std.fs.cwd().deleteFile(tmp_path) catch {};
+    std.Io.Dir.cwd().deleteFile(std.testing.io, tmp_path) catch {};
 }
 
 test "persistence - save and load bloom filter" {
     const allocator = std.testing.allocator;
 
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var bf = try memory.BloomFilterValue.init(allocator, 0.01, 100, 2, false);
@@ -1494,7 +1516,7 @@ test "persistence - save and load bloom filter" {
     const tmp_path = "/tmp/zoltraak_test_rdb_bloom.rdb";
     try Persistence.saveSingleDb(storage, tmp_path, allocator);
 
-    const storage2 = try Storage.init(allocator);
+    const storage2 = try Storage.init(allocator, std.testing.io);
     defer storage2.deinit();
 
     const count = try Persistence.loadSingleDb(storage2, tmp_path, allocator);
@@ -1506,24 +1528,24 @@ test "persistence - save and load bloom filter" {
     try std.testing.expect(!loaded.bloom.exists("nope"));
     try std.testing.expectEqual(@as(u64, 2), loaded.bloom.total_items_added);
 
-    std.fs.cwd().deleteFile(tmp_path) catch {};
+    std.Io.Dir.cwd().deleteFile(std.testing.io, tmp_path) catch {};
 }
 
 test "persistence - save and load cuckoo filter" {
     const allocator = std.testing.allocator;
 
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var cf = try memory.CuckooFilterValue.init(allocator, 100, 4, 500, 2);
-    try cf.add("hello");
+    try cf.add(std.testing.io, "hello");
     const key_copy = try allocator.dupe(u8, "mycuckoo");
     try storage.data.put(key_copy, Value{ .cuckoo = cf });
 
     const tmp_path = "/tmp/zoltraak_test_rdb_cuckoo.rdb";
     try Persistence.saveSingleDb(storage, tmp_path, allocator);
 
-    const storage2 = try Storage.init(allocator);
+    const storage2 = try Storage.init(allocator, std.testing.io);
     defer storage2.deinit();
 
     const count = try Persistence.loadSingleDb(storage2, tmp_path, allocator);
@@ -1533,13 +1555,13 @@ test "persistence - save and load cuckoo filter" {
     try std.testing.expect(loaded.cuckoo.exists("hello"));
     try std.testing.expect(!loaded.cuckoo.exists("nope"));
 
-    std.fs.cwd().deleteFile(tmp_path) catch {};
+    std.Io.Dir.cwd().deleteFile(std.testing.io, tmp_path) catch {};
 }
 
 test "persistence - save and load count-min sketch" {
     const allocator = std.testing.allocator;
 
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var cms = try memory.CountMinSketchValue.initByDim(allocator, 100, 5);
@@ -1550,7 +1572,7 @@ test "persistence - save and load count-min sketch" {
     const tmp_path = "/tmp/zoltraak_test_rdb_cms.rdb";
     try Persistence.saveSingleDb(storage, tmp_path, allocator);
 
-    const storage2 = try Storage.init(allocator);
+    const storage2 = try Storage.init(allocator, std.testing.io);
     defer storage2.deinit();
 
     const count = try Persistence.loadSingleDb(storage2, tmp_path, allocator);
@@ -1561,13 +1583,13 @@ test "persistence - save and load count-min sketch" {
     try std.testing.expectEqual(@as(u32, 100), loaded.count_min_sketch.width);
     try std.testing.expectEqual(@as(u32, 5), loaded.count_min_sketch.depth);
 
-    std.fs.cwd().deleteFile(tmp_path) catch {};
+    std.Io.Dir.cwd().deleteFile(std.testing.io, tmp_path) catch {};
 }
 
 test "persistence - save and load top-k" {
     const allocator = std.testing.allocator;
 
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var tk = try memory.TopKValue.init(allocator, 3, 8, 7, 0.9);
@@ -1580,7 +1602,7 @@ test "persistence - save and load top-k" {
     const tmp_path = "/tmp/zoltraak_test_rdb_topk.rdb";
     try Persistence.saveSingleDb(storage, tmp_path, allocator);
 
-    const storage2 = try Storage.init(allocator);
+    const storage2 = try Storage.init(allocator, std.testing.io);
     defer storage2.deinit();
 
     const count = try Persistence.loadSingleDb(storage2, tmp_path, allocator);
@@ -1590,13 +1612,13 @@ test "persistence - save and load top-k" {
     try std.testing.expectEqual(@as(usize, 2), loaded.top_k.heap.items.len);
     try std.testing.expectEqual(@as(u32, 3), loaded.top_k.k);
 
-    std.fs.cwd().deleteFile(tmp_path) catch {};
+    std.Io.Dir.cwd().deleteFile(std.testing.io, tmp_path) catch {};
 }
 
 test "persistence - save and load t-digest" {
     const allocator = std.testing.allocator;
 
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var td = try memory.TDigestValue.init(allocator, 100);
@@ -1609,7 +1631,7 @@ test "persistence - save and load t-digest" {
     const tmp_path = "/tmp/zoltraak_test_rdb_tdigest.rdb";
     try Persistence.saveSingleDb(storage, tmp_path, allocator);
 
-    const storage2 = try Storage.init(allocator);
+    const storage2 = try Storage.init(allocator, std.testing.io);
     defer storage2.deinit();
 
     const count = try Persistence.loadSingleDb(storage2, tmp_path, allocator);
@@ -1621,7 +1643,7 @@ test "persistence - save and load t-digest" {
     try std.testing.expectEqual(@as(f64, 1.0), loaded.t_digest.min);
     try std.testing.expectEqual(@as(f64, 3.0), loaded.t_digest.max);
 
-    std.fs.cwd().deleteFile(tmp_path) catch {};
+    std.Io.Dir.cwd().deleteFile(std.testing.io, tmp_path) catch {};
 }
 
 test "persistence - probabilistic type alongside other keys doesn't poison whole-file load" {
@@ -1631,7 +1653,7 @@ test "persistence - probabilistic type alongside other keys doesn't poison whole
     // RDB file caused the ENTIRE database load to fail, not just that key.
     const allocator = std.testing.allocator;
 
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("plain_key", "plain_value", null);
@@ -1649,7 +1671,7 @@ test "persistence - probabilistic type alongside other keys doesn't poison whole
     const tmp_path = "/tmp/zoltraak_test_rdb_mixed_probabilistic.rdb";
     try Persistence.saveSingleDb(storage, tmp_path, allocator);
 
-    const storage2 = try Storage.init(allocator);
+    const storage2 = try Storage.init(allocator, std.testing.io);
     defer storage2.deinit();
 
     const count = try Persistence.loadSingleDb(storage2, tmp_path, allocator);
@@ -1658,5 +1680,5 @@ test "persistence - probabilistic type alongside other keys doesn't poison whole
     try std.testing.expect(storage2.data.get("bf_key").?.bloom.exists("x"));
     try std.testing.expectEqual(@as(usize, 1), storage2.data.get("td_key").?.t_digest.centroids.items.len);
 
-    std.fs.cwd().deleteFile(tmp_path) catch {};
+    std.Io.Dir.cwd().deleteFile(std.testing.io, tmp_path) catch {};
 }

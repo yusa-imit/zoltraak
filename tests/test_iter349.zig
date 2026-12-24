@@ -63,7 +63,7 @@ fn execCmd(
 
 test "iter349 - isAuthenticated returns false for new client" {
     const allocator = testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9999", 10, "127.0.0.1:6379");
     try testing.expect(!registry.isAuthenticated(client_id));
@@ -71,7 +71,7 @@ test "iter349 - isAuthenticated returns false for new client" {
 
 test "iter349 - isAuthenticated returns true after setAuthenticatedUser" {
     const allocator = testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9999", 10, "127.0.0.1:6379");
     try registry.setAuthenticatedUser(client_id, "default");
@@ -80,7 +80,7 @@ test "iter349 - isAuthenticated returns true after setAuthenticatedUser" {
 
 test "iter349 - updateDefaultUserPassword sets password on default user" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const acl_store = storage.acl.?;
@@ -107,7 +107,7 @@ test "iter349 - updateDefaultUserPassword sets password on default user" {
 
 test "iter349 - updateRequirepass sets default user password in ACL" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.updateRequirepass("secretpass");
@@ -117,7 +117,7 @@ test "iter349 - updateRequirepass sets default user password in ACL" {
 
 test "iter349 - updateRequirepass with empty clears password" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.updateRequirepass("secretpass");
@@ -128,13 +128,13 @@ test "iter349 - updateRequirepass with empty clears password" {
 
 test "iter349 - AUTH with requirepass correct password succeeds and authenticates" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Set requirepass
     storage.updateRequirepass("correctpass");
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9999", 10, "127.0.0.1:6379");
 
@@ -155,12 +155,12 @@ test "iter349 - AUTH with requirepass correct password succeeds and authenticate
 
 test "iter349 - AUTH with requirepass wrong password returns WRONGPASS" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.updateRequirepass("correctpass");
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9999", 10, "127.0.0.1:6379");
 
@@ -177,14 +177,14 @@ test "iter349 - AUTH with requirepass wrong password returns WRONGPASS" {
 
 test "iter349 - NOAUTH returned for unauthenticated client when requirepass set" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Set requirepass via config
     try storage.config.set("requirepass", @as([]const u8, "mypassword"));
     storage.updateRequirepass("mypassword");
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9999", 10, "127.0.0.1:6379");
 
@@ -200,13 +200,13 @@ test "iter349 - NOAUTH returned for unauthenticated client when requirepass set"
 
 test "iter349 - PING allowed without auth even when requirepass set" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     try storage.config.set("requirepass", @as([]const u8, "mypassword"));
     storage.updateRequirepass("mypassword");
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9999", 10, "127.0.0.1:6379");
 
@@ -223,11 +223,11 @@ test "iter349 - PING allowed without auth even when requirepass set" {
 
 test "iter349 - no NOAUTH when requirepass is empty" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // requirepass is empty by default (no auth required)
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9999", 10, "127.0.0.1:6379");
 
@@ -244,14 +244,14 @@ test "iter349 - no NOAUTH when requirepass is empty" {
 
 test "iter349 - after successful AUTH, commands work normally" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const password = "mypassword";
     try storage.config.set("requirepass", @as([]const u8, password));
     storage.updateRequirepass(password);
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9999", 10, "127.0.0.1:6379");
 

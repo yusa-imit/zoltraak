@@ -4,7 +4,7 @@ const cluster_cmds = @import("../src/commands/cluster.zig");
 
 test "CLUSTER RESET - soft reset with no keys" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = true;
@@ -30,7 +30,7 @@ test "CLUSTER RESET - soft reset with no keys" {
 
 test "CLUSTER RESET - soft reset default mode" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = true;
@@ -45,7 +45,7 @@ test "CLUSTER RESET - soft reset default mode" {
 
 test "CLUSTER RESET - hard reset with no keys" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = true;
@@ -77,7 +77,7 @@ test "CLUSTER RESET - hard reset with no keys" {
 
 test "CLUSTER RESET - fails when master has keys" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = true;
@@ -96,7 +96,7 @@ test "CLUSTER RESET - fails when master has keys" {
 
 test "CLUSTER RESET - cluster disabled" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = false;
@@ -112,7 +112,7 @@ test "CLUSTER RESET - cluster disabled" {
 
 test "CLUSTER RESET - invalid mode" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = true;
@@ -128,7 +128,7 @@ test "CLUSTER RESET - invalid mode" {
 
 test "CLUSTER RESET - arity error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = true;
@@ -144,7 +144,7 @@ test "CLUSTER RESET - arity error" {
 
 test "CLUSTER RESET - case insensitive mode" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = true;

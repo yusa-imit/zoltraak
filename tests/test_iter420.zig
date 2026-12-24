@@ -72,8 +72,8 @@ fn setup(allocator: std.mem.Allocator, port_str: []const u8) !struct {
     ps: PubSub,
     client_id: u64,
 } {
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
-    var registry = ClientRegistry.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     const client_id = try registry.registerClient(port_str, 10, "127.0.0.1:6379");
     const ps = PubSub.init(allocator);
     return .{ .storage = storage, .registry = registry, .ps = ps, .client_id = client_id };
@@ -129,7 +129,7 @@ test "iter420 - IcicleChart.withRoot sets root and nodeCount counts tree" {
 
 test "iter420 - IcicleChart.nodeCount caps children at MAX_CHILDREN_PER_NODE" {
     const sailor = @import("sailor");
-    const children = [_]sailor.tui.widgets.IcicleNode{.{ .value = 1.0 }} ** 20;
+    const children: [20]sailor.tui.widgets.IcicleNode = @splat(.{ .value = 1.0 });
     const root = sailor.tui.widgets.IcicleNode{ .label = "Root", .value = 20.0, .children = &children };
     const chart = sailor.tui.widgets.IcicleChart.init().withRoot(root);
     try testing.expectEqual(@as(usize, 1 + 8), chart.nodeCount());

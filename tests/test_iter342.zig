@@ -16,7 +16,7 @@ const ss_cmds = zoltraak.sorted_sets;
 
 test "ZSCORE returns +inf for positive infinity score" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var pubsub = PubSub.init(allocator);
@@ -46,7 +46,7 @@ test "ZSCORE returns +inf for positive infinity score" {
 
 test "ZSCORE returns -inf for negative infinity score" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var pubsub = PubSub.init(allocator);
@@ -74,7 +74,7 @@ test "ZSCORE returns -inf for negative infinity score" {
 
 test "ZINCRBY returns +inf when incrementing by +inf" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var pubsub = PubSub.init(allocator);
@@ -105,7 +105,7 @@ test "ZINCRBY returns +inf when incrementing by +inf" {
 
 test "ZPOPMIN returns +inf score formatted as +inf" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var pubsub = PubSub.init(allocator);
@@ -134,7 +134,7 @@ test "ZPOPMIN returns +inf score formatted as +inf" {
 
 test "ZADD INCR with +inf returns +inf" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var pubsub = PubSub.init(allocator);
@@ -156,7 +156,7 @@ test "ZADD INCR with +inf returns +inf" {
 
 test "ZRANGE WITHSCORES returns +inf for infinity scores" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var pubsub = PubSub.init(allocator);
@@ -190,7 +190,7 @@ test "ZRANGE WITHSCORES returns +inf for infinity scores" {
 
 test "ZRANGEBYSCORE WITHSCORES returns correct score for +inf member" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var pubsub = PubSub.init(allocator);

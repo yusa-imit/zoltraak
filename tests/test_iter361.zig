@@ -24,7 +24,7 @@ const commands = zoltraak.commands;
 
 test "GETDEL returns value and fires del notification when key exists" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -49,7 +49,7 @@ test "GETDEL returns value and fires del notification when key exists" {
 
 test "GETDEL returns nil and fires NO notification when key does not exist" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -71,7 +71,7 @@ test "GETDEL returns nil and fires NO notification when key does not exist" {
 
 test "GETDEL fires no notification when keyspace events are disabled" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -97,7 +97,7 @@ test "GETDEL fires no notification when keyspace events are disabled" {
 
 test "GETSET returns old value, sets new value, fires set notification" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -122,7 +122,7 @@ test "GETSET returns old value, sets new value, fires set notification" {
 
 test "GETSET fires set notification even when key did not exist (returns nil)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -149,7 +149,7 @@ test "GETSET fires set notification even when key did not exist (returns nil)" {
 
 test "SETNX returns 1 and fires set notification when key is new" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -171,7 +171,7 @@ test "SETNX returns 1 and fires set notification when key is new" {
 
 test "SETNX returns 0 and fires NO notification when key already exists" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -197,7 +197,7 @@ test "SETNX returns 0 and fires NO notification when key already exists" {
 
 test "SETNX correct idempotent behavior: 1 then 0" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();

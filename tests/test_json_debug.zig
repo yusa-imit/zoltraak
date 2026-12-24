@@ -25,7 +25,7 @@ fn deinitRespValue(value: *const RespValue, allocator: std.mem.Allocator) void {
 
 test "JSON.DEBUG MEMORY - basic string" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set a JSON string
@@ -59,7 +59,7 @@ test "JSON.DEBUG MEMORY - basic string" {
 
 test "JSON.DEBUG MEMORY - object" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set a JSON object
@@ -89,7 +89,7 @@ test "JSON.DEBUG MEMORY - object" {
 
 test "JSON.DEBUG MEMORY - array" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args_set = [_]RespValue{
@@ -118,7 +118,7 @@ test "JSON.DEBUG MEMORY - array" {
 
 test "JSON.DEBUG MEMORY - nested path" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args_set = [_]RespValue{
@@ -147,7 +147,7 @@ test "JSON.DEBUG MEMORY - nested path" {
 
 test "JSON.DEBUG MEMORY - wildcard returns array" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args_set = [_]RespValue{
@@ -178,7 +178,7 @@ test "JSON.DEBUG MEMORY - wildcard returns array" {
 
 test "JSON.DEBUG MEMORY - non-existent key" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args_debug = [_]RespValue{
@@ -199,7 +199,7 @@ test "JSON.DEBUG MEMORY - non-existent key" {
 
 test "JSON.DEBUG MEMORY - wrong type" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set a non-JSON value
@@ -225,7 +225,7 @@ test "JSON.DEBUG MEMORY - wrong type" {
 
 test "JSON.DEBUG MEMORY - wrong arity (too few)" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args_debug = [_]RespValue{
@@ -245,7 +245,7 @@ test "JSON.DEBUG MEMORY - wrong arity (too few)" {
 
 test "JSON.DEBUG MEMORY - invalid path" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args_set = [_]RespValue{
@@ -279,7 +279,7 @@ test "JSON.DEBUG MEMORY - invalid path" {
 
 test "JSON.DEBUG HELP - returns help array" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args_help = [_]RespValue{
@@ -302,7 +302,7 @@ test "JSON.DEBUG HELP - returns help array" {
 
 test "JSON.DEBUG HELP - wrong arity" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args_help = [_]RespValue{

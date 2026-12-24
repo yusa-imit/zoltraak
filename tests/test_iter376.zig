@@ -62,9 +62,9 @@ fn execCmd(
 
 test "iter376 - ZSCORE RESP2 returns bulk string" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9301", 10, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -81,9 +81,9 @@ test "iter376 - ZSCORE RESP2 returns bulk string" {
 
 test "iter376 - ZSCORE RESP3 returns double type" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9302", 10, "127.0.0.1:6379");
     registry.setProtocol(client_id, .RESP3);
@@ -101,9 +101,9 @@ test "iter376 - ZSCORE RESP3 returns double type" {
 
 test "iter376 - ZSCORE RESP3 non-existent member returns null" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9303", 10, "127.0.0.1:6379");
     registry.setProtocol(client_id, .RESP3);
@@ -121,9 +121,9 @@ test "iter376 - ZSCORE RESP3 non-existent member returns null" {
 
 test "iter376 - ZINCRBY RESP2 returns bulk string" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9304", 10, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -140,9 +140,9 @@ test "iter376 - ZINCRBY RESP2 returns bulk string" {
 
 test "iter376 - ZINCRBY RESP3 returns double type" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9305", 10, "127.0.0.1:6379");
     registry.setProtocol(client_id, .RESP3);
@@ -162,9 +162,9 @@ test "iter376 - ZINCRBY RESP3 returns double type" {
 
 test "iter376 - ZADD INCR RESP2 returns bulk string" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9306", 10, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -181,9 +181,9 @@ test "iter376 - ZADD INCR RESP2 returns bulk string" {
 
 test "iter376 - ZADD INCR RESP3 returns double type" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9307", 10, "127.0.0.1:6379");
     registry.setProtocol(client_id, .RESP3);
@@ -203,9 +203,9 @@ test "iter376 - ZADD INCR RESP3 returns double type" {
 
 test "iter376 - ZMSCORE RESP2 returns bulk string array" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9308", 10, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -222,9 +222,9 @@ test "iter376 - ZMSCORE RESP2 returns bulk string array" {
 
 test "iter376 - ZMSCORE RESP3 returns double type array" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9309", 10, "127.0.0.1:6379");
     registry.setProtocol(client_id, .RESP3);
@@ -244,9 +244,9 @@ test "iter376 - ZMSCORE RESP3 returns double type array" {
 
 test "iter376 - HINCRBYFLOAT RESP2 returns bulk string" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9310", 10, "127.0.0.1:6379");
     var ps = PubSub.init(allocator);
@@ -263,9 +263,9 @@ test "iter376 - HINCRBYFLOAT RESP2 returns bulk string" {
 
 test "iter376 - HINCRBYFLOAT RESP3 returns double type" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9311", 10, "127.0.0.1:6379");
     registry.setProtocol(client_id, .RESP3);
@@ -283,9 +283,9 @@ test "iter376 - HINCRBYFLOAT RESP3 returns double type" {
 
 test "iter376 - HINCRBYFLOAT RESP3 whole number result" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
     const client_id = try registry.registerClient("127.0.0.1:9312", 10, "127.0.0.1:6379");
     registry.setProtocol(client_id, .RESP3);

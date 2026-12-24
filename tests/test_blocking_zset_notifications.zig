@@ -8,7 +8,7 @@ const config_mod = @import("storage").config;
 
 test "BZPOPMIN fires zpopmin notification on successful pop" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -52,7 +52,7 @@ test "BZPOPMIN fires zpopmin notification on successful pop" {
 
 test "BZPOPMAX fires zpopmax notification on successful pop" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -92,7 +92,7 @@ test "BZPOPMAX fires zpopmax notification on successful pop" {
 
 test "BZMPOP fires zpopmin notification on successful MIN pop" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -134,7 +134,7 @@ test "BZMPOP fires zpopmin notification on successful MIN pop" {
 
 test "BZMPOP fires zpopmax notification on successful MAX pop" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -176,7 +176,7 @@ test "BZMPOP fires zpopmax notification on successful MAX pop" {
 
 test "BZPOPMIN fires del notification when last member removed" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();
@@ -218,7 +218,7 @@ test "BZPOPMIN fires del notification when last member removed" {
 
 test "BZPOPMIN no notification on timeout" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var ps = PubSub.init(allocator);
     defer ps.deinit();

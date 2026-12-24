@@ -5,6 +5,7 @@ const storage_mod = @import("../storage/memory.zig");
 const client_mod = @import("./client.zig");
 const notifications_mod = @import("../storage/notifications.zig");
 const pubsub_mod = @import("../storage/pubsub.zig");
+const clock = @import("../utils/clock.zig");
 
 const RespValue = protocol.RespValue;
 const Writer = writer_mod.Writer;
@@ -220,7 +221,6 @@ pub fn cmdHdel(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
     const deleted_count = storage.hdel(key, fields.items) catch |err| {
         switch (err) {
             error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
         }
     };
 
@@ -405,7 +405,6 @@ pub fn cmdHexists(allocator: std.mem.Allocator, storage: *Storage, args: []const
     const exists = storage.hexists(key, field) catch |err| {
         switch (err) {
             error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
         }
     };
 
@@ -567,7 +566,7 @@ pub fn cmdHincrbyfloat(allocator: std.mem.Allocator, storage: *Storage, args: []
     var buf: [64]u8 = undefined;
     const raw = std.fmt.bufPrint(&buf, "{d}", .{new_value}) catch "0";
     const result_str = blk: {
-        if (std.mem.indexOf(u8, raw, ".") != null) {
+        if (std.mem.find(u8, raw, ".") != null) {
             var end = raw.len;
             while (end > 0 and raw[end - 1] == '0') end -= 1;
             if (end > 0 and raw[end - 1] == '.') end -= 1;
@@ -621,7 +620,7 @@ pub fn cmdHsetnx(allocator: std.mem.Allocator, storage: *Storage, args: []const 
 
 test "cmdHset - basic set" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -639,7 +638,7 @@ test "cmdHset - basic set" {
 
 test "cmdHset - multiple fields" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -659,7 +658,7 @@ test "cmdHset - multiple fields" {
 
 test "cmdHset - update existing field" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Initial set
@@ -686,7 +685,7 @@ test "cmdHset - update existing field" {
 
 test "cmdHget - get existing field" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set field
@@ -712,7 +711,7 @@ test "cmdHget - get existing field" {
 
 test "cmdHget - non-existent field" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -728,7 +727,7 @@ test "cmdHget - non-existent field" {
 
 test "cmdHdel - delete field" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set fields
@@ -756,7 +755,7 @@ test "cmdHdel - delete field" {
 
 test "cmdHgetall - get all fields and values" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set fields
@@ -784,7 +783,7 @@ test "cmdHgetall - get all fields and values" {
 
 test "cmdHkeys - get all field names" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set fields
@@ -812,7 +811,7 @@ test "cmdHkeys - get all field names" {
 
 test "cmdHvals - get all values" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set fields
@@ -840,7 +839,7 @@ test "cmdHvals - get all values" {
 
 test "cmdHexists - field exists" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set field
@@ -866,7 +865,7 @@ test "cmdHexists - field exists" {
 
 test "cmdHexists - field does not exist" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -882,7 +881,7 @@ test "cmdHexists - field does not exist" {
 
 test "cmdHlen - get hash length" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set fields
@@ -909,7 +908,7 @@ test "cmdHlen - get hash length" {
 
 test "cmdHlen - non-existent key returns 0" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -924,7 +923,7 @@ test "cmdHlen - non-existent key returns 0" {
 
 test "cmdHmget - get multiple fields" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const set_args = [_]RespValue{
@@ -949,14 +948,14 @@ test "cmdHmget - get multiple fields" {
 
     // Should be *3 array with v1, nil, v2
     try std.testing.expect(std.mem.startsWith(u8, response, "*3\r\n"));
-    try std.testing.expect(std.mem.indexOf(u8, response, "$2\r\nv1\r\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "$-1\r\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "$2\r\nv2\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, response, "$2\r\nv1\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, response, "$-1\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, response, "$2\r\nv2\r\n") != null);
 }
 
 test "cmdHincrby - increment new field" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -973,7 +972,7 @@ test "cmdHincrby - increment new field" {
 
 test "cmdHincrby - increment existing field" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const set_args = [_]RespValue{
@@ -998,7 +997,7 @@ test "cmdHincrby - increment existing field" {
 
 test "cmdHincrby - negative increment" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1015,7 +1014,7 @@ test "cmdHincrby - negative increment" {
 
 test "cmdHincrby - zero increment should work" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const set_args = [_]RespValue{
@@ -1040,7 +1039,7 @@ test "cmdHincrby - zero increment should work" {
 
 test "cmdHincrby - large positive within range" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const set_args = [_]RespValue{
@@ -1065,7 +1064,7 @@ test "cmdHincrby - large positive within range" {
 
 test "cmdHincrby - large negative within range" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const set_args = [_]RespValue{
@@ -1090,7 +1089,7 @@ test "cmdHincrby - large negative within range" {
 
 test "cmdHincrby - overflow near i64::MAX should error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set field to a value near i64::MAX
@@ -1115,13 +1114,13 @@ test "cmdHincrby - overflow near i64::MAX should error" {
 
     // Should return an error about overflow
     try std.testing.expect(std.mem.startsWith(u8, response, "-"));
-    try std.testing.expect(std.mem.indexOf(u8, response, "overflow") != null or
-        std.mem.indexOf(u8, response, "out of range") != null);
+    try std.testing.expect(std.mem.find(u8, response, "overflow") != null or
+        std.mem.find(u8, response, "out of range") != null);
 }
 
 test "cmdHincrby - underflow near i64::MIN should error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set field to a value near i64::MIN
@@ -1146,13 +1145,13 @@ test "cmdHincrby - underflow near i64::MIN should error" {
 
     // Should return an error about overflow/underflow
     try std.testing.expect(std.mem.startsWith(u8, response, "-"));
-    try std.testing.expect(std.mem.indexOf(u8, response, "overflow") != null or
-        std.mem.indexOf(u8, response, "out of range") != null);
+    try std.testing.expect(std.mem.find(u8, response, "overflow") != null or
+        std.mem.find(u8, response, "out of range") != null);
 }
 
 test "cmdHincrbyfloat - increment float field" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1165,12 +1164,12 @@ test "cmdHincrbyfloat - increment float field" {
     defer allocator.free(response);
 
     try std.testing.expect(std.mem.startsWith(u8, response, "$"));
-    try std.testing.expect(std.mem.indexOf(u8, response, "1.5") != null);
+    try std.testing.expect(std.mem.find(u8, response, "1.5") != null);
 }
 
 test "cmdHsetnx - set new field" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1187,7 +1186,7 @@ test "cmdHsetnx - set new field" {
 
 test "cmdHsetnx - field already exists returns 0" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const set_args = [_]RespValue{
@@ -1212,7 +1211,7 @@ test "cmdHsetnx - field already exists returns 0" {
 
 test "cmdHgetall - RESP2 returns flat array" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set up hash with two fields
@@ -1240,7 +1239,7 @@ test "cmdHgetall - RESP2 returns flat array" {
 
 test "cmdHgetall - RESP3 returns map" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set up hash with two fields
@@ -1268,7 +1267,7 @@ test "cmdHgetall - RESP3 returns map" {
 
 test "cmdHgetall - RESP3 empty hash returns empty map" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // HGETALL on non-existent key with RESP3
@@ -1307,7 +1306,6 @@ pub fn cmdHstrlen(allocator: std.mem.Allocator, storage: *Storage, args: []const
     const len = storage.hstrlen(key, field) catch |err| {
         switch (err) {
             error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
         }
     };
 
@@ -1316,7 +1314,7 @@ pub fn cmdHstrlen(allocator: std.mem.Allocator, storage: *Storage, args: []const
 
 test "cmdHstrlen - returns length of hash field value" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set a field with a value
@@ -1343,7 +1341,7 @@ test "cmdHstrlen - returns length of hash field value" {
 
 test "cmdHstrlen - returns 0 for non-existent field" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1359,7 +1357,7 @@ test "cmdHstrlen - returns 0 for non-existent field" {
 
 test "cmdHstrlen - returns 0 for non-existent key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1566,14 +1564,13 @@ pub fn cmdHexpire(allocator: std.mem.Allocator, storage: *Storage, args: []const
     }
 
     // Calculate expiration time in milliseconds
-    const now = std.time.milliTimestamp();
+    const now = clock.unix_ms(storage.io);
     const expires_at_ms = now + (seconds * 1000);
 
     // Execute HEXPIRE
     const updated_count = storage.hexpire(key, fields.items, expires_at_ms, options) catch |err| {
         switch (err) {
             error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
         }
     };
 
@@ -1688,14 +1685,13 @@ pub fn cmdHpexpire(allocator: std.mem.Allocator, storage: *Storage, args: []cons
     }
 
     // Calculate expiration time in milliseconds
-    const now = std.time.milliTimestamp();
+    const now = clock.unix_ms(storage.io);
     const expires_at_ms = now + milliseconds;
 
     // Execute HPEXPIRE
     const updated_count = storage.hexpire(key, fields.items, expires_at_ms, options) catch |err| {
         switch (err) {
             error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
         }
     };
 
@@ -1810,7 +1806,6 @@ pub fn cmdHexpireat(allocator: std.mem.Allocator, storage: *Storage, args: []con
     const updated_count = storage.hexpire(key, fields.items, expires_at_ms, options) catch |err| {
         switch (err) {
             error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
         }
     };
 
@@ -1923,7 +1918,6 @@ pub fn cmdHpexpireat(allocator: std.mem.Allocator, storage: *Storage, args: []co
     const updated_count = storage.hexpire(key, fields.items, unix_time_ms, options) catch |err| {
         switch (err) {
             error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
         }
     };
 
@@ -2002,7 +1996,6 @@ pub fn cmdHpersist(allocator: std.mem.Allocator, storage: *Storage, args: []cons
     const removed_count = storage.hpersist(key, fields.items) catch |err| {
         switch (err) {
             error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
         }
     };
 
@@ -2428,9 +2421,9 @@ pub fn cmdHgetex(allocator: std.mem.Allocator, storage: *Storage, args: []const 
                 }
 
                 if (std.ascii.eqlIgnoreCase(arg, "EX")) {
-                    expires_at_ms = Storage.getCurrentTimestamp() + (time_value * 1000);
+                    expires_at_ms = Storage.getCurrentTimestamp(storage.io) + (time_value * 1000);
                 } else if (std.ascii.eqlIgnoreCase(arg, "PX")) {
-                    expires_at_ms = Storage.getCurrentTimestamp() + time_value;
+                    expires_at_ms = Storage.getCurrentTimestamp(storage.io) + time_value;
                 } else if (std.ascii.eqlIgnoreCase(arg, "EXAT")) {
                     expires_at_ms = time_value * 1000;
                 } else if (std.ascii.eqlIgnoreCase(arg, "PXAT")) {
@@ -2604,9 +2597,9 @@ pub fn cmdHsetex(allocator: std.mem.Allocator, storage: *Storage, args: []const 
                 }
 
                 if (std.ascii.eqlIgnoreCase(arg, "EX")) {
-                    expires_at_ms = Storage.getCurrentTimestamp() + (time_value * 1000);
+                    expires_at_ms = Storage.getCurrentTimestamp(storage.io) + (time_value * 1000);
                 } else if (std.ascii.eqlIgnoreCase(arg, "PX")) {
-                    expires_at_ms = Storage.getCurrentTimestamp() + time_value;
+                    expires_at_ms = Storage.getCurrentTimestamp(storage.io) + time_value;
                 } else if (std.ascii.eqlIgnoreCase(arg, "EXAT")) {
                     expires_at_ms = time_value * 1000;
                 } else if (std.ascii.eqlIgnoreCase(arg, "PXAT")) {
@@ -2688,7 +2681,7 @@ pub fn cmdHsetex(allocator: std.mem.Allocator, storage: *Storage, args: []const 
 
 test "cmdHrandfield - returns single random field" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set up hash with fields
@@ -2718,7 +2711,7 @@ test "cmdHrandfield - returns single random field" {
 
 test "cmdHrandfield - returns multiple random fields with count" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set up hash with fields
@@ -2749,7 +2742,7 @@ test "cmdHrandfield - returns multiple random fields with count" {
 
 test "cmdHrandfield - returns null for non-existent key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -2764,7 +2757,7 @@ test "cmdHrandfield - returns null for non-existent key" {
 
 test "cmdHrandfield - returns empty array for non-existent key with count" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // HRANDFIELD nonexistent 3 → empty array *0\r\n (not nil)
@@ -2781,7 +2774,7 @@ test "cmdHrandfield - returns empty array for non-existent key with count" {
 
 test "cmdHrandfield - returns empty array for non-existent key with negative count" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // HRANDFIELD nonexistent -3 → empty array *0\r\n (not nil)
@@ -2798,7 +2791,7 @@ test "cmdHrandfield - returns empty array for non-existent key with negative cou
 
 test "cmdHrandfield - returns empty array for non-existent key with count 0" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // HRANDFIELD nonexistent 0 → empty array *0\r\n (not nil)
@@ -2815,7 +2808,7 @@ test "cmdHrandfield - returns empty array for non-existent key with count 0" {
 
 test "cmdHrandfield - returns empty array for non-existent key with WITHVALUES" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // HRANDFIELD nonexistent 3 WITHVALUES → empty array *0\r\n (not nil)
@@ -2837,7 +2830,7 @@ test "cmdHrandfield - returns empty array for non-existent key with WITHVALUES" 
 
 test "cmdHgetdel - basic operation" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Setup: create hash
@@ -2863,7 +2856,7 @@ test "cmdHgetdel - basic operation" {
     defer allocator.free(response);
 
     // Should return array with value1
-    try std.testing.expect(std.mem.indexOf(u8, response, "value1") != null);
+    try std.testing.expect(std.mem.find(u8, response, "value1") != null);
 
     // Verify field was deleted
     const get_args = [_]RespValue{
@@ -2883,12 +2876,12 @@ test "cmdHgetdel - basic operation" {
     };
     const get2_response = try cmdHget(allocator, storage, &get2_args);
     defer allocator.free(get2_response);
-    try std.testing.expect(std.mem.indexOf(u8, get2_response, "value2") != null);
+    try std.testing.expect(std.mem.find(u8, get2_response, "value2") != null);
 }
 
 test "cmdHgetdel - deletes key when all fields removed" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Setup: create hash with one field
@@ -2923,7 +2916,7 @@ test "cmdHgetdel - deletes key when all fields removed" {
 
 test "cmdHgetex - sets expiration with EX" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Setup: create hash
@@ -2949,7 +2942,7 @@ test "cmdHgetex - sets expiration with EX" {
     defer allocator.free(response);
 
     // Should return value1
-    try std.testing.expect(std.mem.indexOf(u8, response, "value1") != null);
+    try std.testing.expect(std.mem.find(u8, response, "value1") != null);
 
     // Verify field has TTL
     const ttl_args = [_]RespValue{
@@ -2962,12 +2955,12 @@ test "cmdHgetex - sets expiration with EX" {
     const ttl_response = try cmdHpttl(allocator, storage, &ttl_args);
     defer allocator.free(ttl_response);
     // Should have positive TTL (around 60000ms)
-    try std.testing.expect(std.mem.indexOf(u8, ttl_response, ":") != null);
+    try std.testing.expect(std.mem.find(u8, ttl_response, ":") != null);
 }
 
 test "cmdHgetex - PERSIST removes expiration" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Setup: create hash with field expiration
@@ -3012,12 +3005,12 @@ test "cmdHgetex - PERSIST removes expiration" {
     const ttl_response = try cmdHttpl(allocator, storage, &ttl_args);
     defer allocator.free(ttl_response);
     // Should return -1 (no expiry)
-    try std.testing.expect(std.mem.indexOf(u8, ttl_response, ":-1") != null);
+    try std.testing.expect(std.mem.find(u8, ttl_response, ":-1") != null);
 }
 
 test "cmdHsetex - basic operation with EX" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Execute HSETEX
@@ -3047,7 +3040,7 @@ test "cmdHsetex - basic operation with EX" {
     };
     const get_response = try cmdHget(allocator, storage, &get_args);
     defer allocator.free(get_response);
-    try std.testing.expect(std.mem.indexOf(u8, get_response, "value1") != null);
+    try std.testing.expect(std.mem.find(u8, get_response, "value1") != null);
 
     // Verify fields have TTL
     const ttl_args = [_]RespValue{
@@ -3059,12 +3052,12 @@ test "cmdHsetex - basic operation with EX" {
     };
     const ttl_response = try cmdHpttl(allocator, storage, &ttl_args);
     defer allocator.free(ttl_response);
-    try std.testing.expect(std.mem.indexOf(u8, ttl_response, ":") != null);
+    try std.testing.expect(std.mem.find(u8, ttl_response, ":") != null);
 }
 
 test "cmdHsetex - FNX succeeds when fields don't exist" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Execute HSETEX with FNX (field-not-exists)
@@ -3086,7 +3079,7 @@ test "cmdHsetex - FNX succeeds when fields don't exist" {
 
 test "cmdHsetex - FNX fails when field exists" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Setup: create hash with field
@@ -3122,12 +3115,12 @@ test "cmdHsetex - FNX fails when field exists" {
     };
     const get_response = try cmdHget(allocator, storage, &get_args);
     defer allocator.free(get_response);
-    try std.testing.expect(std.mem.indexOf(u8, get_response, "value1") != null);
+    try std.testing.expect(std.mem.find(u8, get_response, "value1") != null);
 }
 
 test "cmdHsetex - FXX succeeds when field exists" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Setup: create hash with field
@@ -3163,12 +3156,12 @@ test "cmdHsetex - FXX succeeds when field exists" {
     };
     const get_response = try cmdHget(allocator, storage, &get_args);
     defer allocator.free(get_response);
-    try std.testing.expect(std.mem.indexOf(u8, get_response, "newvalue") != null);
+    try std.testing.expect(std.mem.find(u8, get_response, "newvalue") != null);
 }
 
 test "cmdHsetex - FXX fails when field doesn't exist" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Execute HSETEX with FXX on non-existent field (should fail)
@@ -3200,7 +3193,7 @@ test "cmdHsetex - FXX fails when field doesn't exist" {
 
 test "cmdHsetex - KEEPTTL preserves existing field TTL" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Setup: create hash with field and expiration
@@ -3257,7 +3250,7 @@ test "cmdHsetex - KEEPTTL preserves existing field TTL" {
     };
     const get_response = try cmdHget(allocator, storage, &get_args);
     defer allocator.free(get_response);
-    try std.testing.expect(std.mem.indexOf(u8, get_response, "newvalue") != null);
+    try std.testing.expect(std.mem.find(u8, get_response, "newvalue") != null);
 
     // Verify TTL was preserved (should still be around 60)
     const ttl_after_args = [_]RespValue{
@@ -3271,14 +3264,14 @@ test "cmdHsetex - KEEPTTL preserves existing field TTL" {
     defer allocator.free(ttl_after);
 
     // Should have positive TTL
-    try std.testing.expect(std.mem.indexOf(u8, ttl_after, ":") != null);
+    try std.testing.expect(std.mem.find(u8, ttl_after, ":") != null);
     try std.testing.expect(!std.mem.eql(u8, ttl_after, ":-1\r\n"));
 }
 // Temporary test file for HMSET - will be appended to hashes.zig
 
 test "HMSET basic" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // HMSET myhash field1 value1 field2 value2
@@ -3304,7 +3297,7 @@ test "HMSET basic" {
     };
     const get1 = try cmdHget(allocator, &storage, &get_args1);
     defer allocator.free(get1);
-    try std.testing.expect(std.mem.indexOf(u8, get1, "value1") != null);
+    try std.testing.expect(std.mem.find(u8, get1, "value1") != null);
 
     const get_args2 = [_]RespValue{
         .{ .bulk_string = "HGET" },
@@ -3313,12 +3306,12 @@ test "HMSET basic" {
     };
     const get2 = try cmdHget(allocator, &storage, &get_args2);
     defer allocator.free(get2);
-    try std.testing.expect(std.mem.indexOf(u8, get2, "value2") != null);
+    try std.testing.expect(std.mem.find(u8, get2, "value2") != null);
 }
 
 test "HMSET wrong type" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set a string key
@@ -3334,5 +3327,5 @@ test "HMSET wrong type" {
     const response = try cmdHmset(allocator, &storage, &args);
     defer allocator.free(response);
 
-    try std.testing.expect(std.mem.indexOf(u8, response, "WRONGTYPE") != null);
+    try std.testing.expect(std.mem.find(u8, response, "WRONGTYPE") != null);
 }

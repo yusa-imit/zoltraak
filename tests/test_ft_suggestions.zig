@@ -5,7 +5,7 @@ const Storage = @import("../src/storage/memory.zig").Storage;
 const search_cmds = @import("../src/commands/search.zig");
 
 test "FT.SUGADD - basic insertion" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -20,7 +20,7 @@ test "FT.SUGADD - basic insertion" {
 }
 
 test "FT.SUGADD - multiple insertions" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -35,7 +35,7 @@ test "FT.SUGADD - multiple insertions" {
 }
 
 test "FT.SUGADD - INCR flag" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -49,7 +49,7 @@ test "FT.SUGADD - INCR flag" {
 }
 
 test "FT.SUGADD - PAYLOAD option" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -61,7 +61,7 @@ test "FT.SUGADD - PAYLOAD option" {
 }
 
 test "FT.SUGADD - invalid score" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -74,7 +74,7 @@ test "FT.SUGADD - invalid score" {
 }
 
 test "FT.SUGADD - wrong arity" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -87,7 +87,7 @@ test "FT.SUGADD - wrong arity" {
 }
 
 test "FT.SUGGET - basic retrieval" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -103,7 +103,7 @@ test "FT.SUGGET - basic retrieval" {
 }
 
 test "FT.SUGGET - empty prefix returns all" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -119,7 +119,7 @@ test "FT.SUGGET - empty prefix returns all" {
 }
 
 test "FT.SUGGET - sorted by score descending" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -138,7 +138,7 @@ test "FT.SUGGET - sorted by score descending" {
 }
 
 test "FT.SUGGET - MAX parameter" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -154,7 +154,7 @@ test "FT.SUGGET - MAX parameter" {
 }
 
 test "FT.SUGGET - WITHSCORES flag" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -170,7 +170,7 @@ test "FT.SUGGET - WITHSCORES flag" {
 }
 
 test "FT.SUGGET - WITHPAYLOADS flag" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -186,7 +186,7 @@ test "FT.SUGGET - WITHPAYLOADS flag" {
 }
 
 test "FT.SUGGET - FUZZY mode" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -202,7 +202,7 @@ test "FT.SUGGET - FUZZY mode" {
 }
 
 test "FT.SUGGET - nonexistent key" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -215,7 +215,7 @@ test "FT.SUGGET - nonexistent key" {
 }
 
 test "FT.SUGGET - wrong arity" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -227,7 +227,7 @@ test "FT.SUGGET - wrong arity" {
 }
 
 test "FT.SUGLEN - basic count" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -242,7 +242,7 @@ test "FT.SUGLEN - basic count" {
 }
 
 test "FT.SUGLEN - nonexistent key" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -254,7 +254,7 @@ test "FT.SUGLEN - nonexistent key" {
 }
 
 test "FT.SUGLEN - wrong arity" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -266,7 +266,7 @@ test "FT.SUGLEN - wrong arity" {
 }
 
 test "FT.SUGDEL - basic deletion" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -283,7 +283,7 @@ test "FT.SUGDEL - basic deletion" {
 }
 
 test "FT.SUGDEL - nonexistent entry" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -297,7 +297,7 @@ test "FT.SUGDEL - nonexistent entry" {
 }
 
 test "FT.SUGDEL - nonexistent key" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -309,7 +309,7 @@ test "FT.SUGDEL - nonexistent key" {
 }
 
 test "FT.SUGDEL - wrong arity" {
-    var storage = try Storage.init(testing.allocator);
+    var storage = try Storage.init(testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);

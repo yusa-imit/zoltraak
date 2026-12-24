@@ -6,6 +6,7 @@ const pubsub_mod = @import("../storage/pubsub.zig");
 const notifications_mod = @import("../storage/notifications.zig");
 const glob = @import("../utils/glob.zig");
 const client_mod = @import("./client.zig");
+const clock = @import("../utils/clock.zig");
 
 const RespValue = protocol.RespValue;
 const MapPair = writer_mod.MapPair;
@@ -114,7 +115,7 @@ pub fn cmdExpiretime(allocator: std.mem.Allocator, storage: *Storage, args: []co
     if (ttl_ms == -2) return w.writeInteger(-2);
     if (ttl_ms == -1) return w.writeInteger(-1);
 
-    const now_ms = Storage.getCurrentTimestamp();
+    const now_ms = Storage.getCurrentTimestamp(storage.io);
     const expire_ms = now_ms + ttl_ms;
     const expire_sec = @divTrunc(expire_ms, 1000);
     return w.writeInteger(expire_sec);
@@ -140,7 +141,7 @@ pub fn cmdPexpiretime(allocator: std.mem.Allocator, storage: *Storage, args: []c
     if (ttl_ms == -2) return w.writeInteger(-2);
     if (ttl_ms == -1) return w.writeInteger(-1);
 
-    const now_ms = Storage.getCurrentTimestamp();
+    const now_ms = Storage.getCurrentTimestamp(storage.io);
     const expire_ms = now_ms + ttl_ms;
     return w.writeInteger(expire_ms);
 }
@@ -264,7 +265,7 @@ pub fn cmdKeys(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
     }
 
     // Filter by pattern
-    var matching: std.ArrayList([]const u8) = .{ .items = &.{}, .capacity = 0 };
+    var matching: std.ArrayList([]const u8) = .empty;
     defer matching.deinit(allocator);
 
     for (all_keys) |k| {
@@ -275,7 +276,7 @@ pub fn cmdKeys(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
 
     // RESP3: keys are unique → use set type (~N). RESP2: plain array (*N).
     if (protocol_version == .RESP3) {
-        var resp_values = std.ArrayList(RespValue){ .items = &.{}, .capacity = 0 };
+        var resp_values = std.ArrayList(RespValue).empty;
         defer resp_values.deinit(allocator);
         for (matching.items) |k| {
             try resp_values.append(allocator, .{ .bulk_string = k });
@@ -284,7 +285,7 @@ pub fn cmdKeys(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
     }
 
     // Build RESP2 array response
-    var buf = std.ArrayList(u8){ .items = &.{}, .capacity = 0 };
+    var buf = std.ArrayList(u8).empty;
     defer buf.deinit(allocator);
 
     const header = try std.fmt.allocPrint(allocator, "*{d}\r\n", .{matching.items.len});
@@ -401,7 +402,7 @@ pub fn cmdRandomkey(allocator: std.mem.Allocator, storage: *Storage, args: []con
     }
 
     // Simple pseudo-random selection using current timestamp as seed
-    const idx = @as(usize, @intCast(@mod(Storage.getCurrentTimestamp(), @as(i64, @intCast(all_keys.len)))));
+    const idx = @as(usize, @intCast(@mod(Storage.getCurrentTimestamp(storage.io), @as(i64, @intCast(all_keys.len)))));
     return w.writeBulkString(all_keys[idx]);
 }
 
@@ -691,7 +692,7 @@ pub fn cmdMove(
 
     // Set in destination database (with TTL if it exists)
     if (ttl_ms > 0) {
-        const expiry_ms = @as(u64, @intCast(std.time.milliTimestamp())) + @as(u64, @intCast(ttl_ms));
+        const expiry_ms = @as(u64, @intCast(clock.unix_ms(storage.io))) + @as(u64, @intCast(ttl_ms));
         try dest_storage.set(key, cloned_value, @as(i64, @intCast(expiry_ms)));
     } else {
         try dest_storage.set(key, cloned_value, null);
@@ -782,7 +783,7 @@ fn cmdExpireImpl(
         return w.writeInteger(if (deleted > 0) 1 else 0);
     }
 
-    const now_ms = Storage.getCurrentTimestamp();
+    const now_ms = Storage.getCurrentTimestamp(storage.io);
     const expires_at_ms: i64 = if (is_ms)
         now_ms + time_val
     else
@@ -954,7 +955,7 @@ pub fn cmdScan(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
     }
 
     // Filter by pattern and type
-    var matching: std.ArrayList([]const u8) = .{ .items = &.{}, .capacity = 0 };
+    var matching: std.ArrayList([]const u8) = .empty;
     defer matching.deinit(allocator);
 
     for (all_keys) |k| {
@@ -996,7 +997,7 @@ pub fn cmdScan(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
     const page = matching.items[start..end];
 
     // Build response: *2 array: cursor (bulk string), then array/set of keys
-    var buf: std.ArrayList(u8) = .{ .items = &.{}, .capacity = 0 };
+    var buf: std.ArrayList(u8) = .empty;
     defer buf.deinit(allocator);
 
     // Write outer array header
@@ -1099,7 +1100,7 @@ pub fn cmdHscan(allocator: std.mem.Allocator, storage: *Storage, args: []const R
     defer allocator.free(all_pairs);
 
     // Filter by pattern: check even-indexed items (fields)
-    var pairs: std.ArrayList([]const u8) = .{ .items = &.{}, .capacity = 0 };
+    var pairs: std.ArrayList([]const u8) = .empty;
     defer pairs.deinit(allocator);
 
     var j: usize = 0;
@@ -1127,7 +1128,7 @@ pub fn cmdHscan(allocator: std.mem.Allocator, storage: *Storage, args: []const R
     else
         pairs.items[start * 2 .. end * 2];
 
-    var buf: std.ArrayList(u8) = .{ .items = &.{}, .capacity = 0 };
+    var buf: std.ArrayList(u8) = .empty;
     defer buf.deinit(allocator);
     try buf.appendSlice(allocator, "*2\r\n");
     const cursor_digits_h = try std.fmt.allocPrint(allocator, "{d}", .{next_cursor});
@@ -1246,7 +1247,7 @@ pub fn cmdSscan(allocator: std.mem.Allocator, storage: *Storage, args: []const R
     const all_members = (try storage.smembers(allocator, key)) orelse &[_][]const u8{};
     defer allocator.free(all_members);
 
-    var matching: std.ArrayList([]const u8) = .{ .items = &.{}, .capacity = 0 };
+    var matching: std.ArrayList([]const u8) = .empty;
     defer matching.deinit(allocator);
 
     for (all_members) |m| {
@@ -1262,7 +1263,7 @@ pub fn cmdSscan(allocator: std.mem.Allocator, storage: *Storage, args: []const R
     const next_cursor: usize = if (end >= matching.items.len) 0 else end;
     const page = matching.items[start..end];
 
-    var buf: std.ArrayList(u8) = .{ .items = &.{}, .capacity = 0 };
+    var buf: std.ArrayList(u8) = .empty;
     defer buf.deinit(allocator);
     try buf.appendSlice(allocator, "*2\r\n");
     const cursor_digits_s = try std.fmt.allocPrint(allocator, "{d}", .{next_cursor});
@@ -1365,7 +1366,7 @@ pub fn cmdZscan(allocator: std.mem.Allocator, storage: *Storage, args: []const R
     }
 
     // Build filtered member-score pairs
-    var pairs: std.ArrayList([]const u8) = .{ .items = &.{}, .capacity = 0 };
+    var pairs: std.ArrayList([]const u8) = .empty;
     defer pairs.deinit(allocator);
 
     var j: usize = 0;
@@ -1386,7 +1387,7 @@ pub fn cmdZscan(allocator: std.mem.Allocator, storage: *Storage, args: []const R
     const next_cursor: usize = if (end >= pair_count) 0 else end;
     const page_pairs = pairs.items[start * 2 .. end * 2];
 
-    var buf: std.ArrayList(u8) = .{ .items = &.{}, .capacity = 0 };
+    var buf: std.ArrayList(u8) = .empty;
     defer buf.deinit(allocator);
     try buf.appendSlice(allocator, "*2\r\n");
     const cursor_digits_z = try std.fmt.allocPrint(allocator, "{d}", .{next_cursor});
@@ -1445,7 +1446,7 @@ pub fn cmdSort(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
 
     // Parse options
     var by_pattern: ?[]const u8 = null;
-    var get_patterns: std.ArrayList([]const u8) = .{ .items = &.{}, .capacity = 0 };
+    var get_patterns: std.ArrayList([]const u8) = .empty;
     defer get_patterns.deinit(allocator);
     var limit_offset: ?usize = null;
     var limit_count: ?usize = null; // null means "no limit"; 0 is valid (return 0 elements)
@@ -1525,7 +1526,7 @@ pub fn cmdSort(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
         return w.writeArray(&[_]RespValue{});
     };
 
-    var elements: std.ArrayList([]const u8) = .{ .items = &.{}, .capacity = 0 };
+    var elements: std.ArrayList([]const u8) = .empty;
     defer {
         for (elements.items) |elem| allocator.free(elem);
         elements.deinit(allocator);
@@ -1562,11 +1563,11 @@ pub fn cmdSort(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
     // Redis skips sorting for any BY pattern lacking a '*' wildcard (not just the
     // literal string "nosort") — without a wildcard there's no per-element lookup
     // key to derive, so SORT falls back to returning elements in native order.
-    const skip_sort = if (by_pattern) |pat| std.mem.indexOf(u8, pat, "*") == null else false;
+    const skip_sort = if (by_pattern) |pat| std.mem.find(u8, pat, "*") == null else false;
 
     if (!skip_sort) {
         // Build sort weights
-        var weights: std.ArrayList(?f64) = .{ .items = &.{}, .capacity = 0 };
+        var weights: std.ArrayList(?f64) = .empty;
         defer weights.deinit(allocator);
 
         for (elements.items) |elem| {
@@ -1614,7 +1615,7 @@ pub fn cmdSort(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
     }
 
     // Build result (either elements themselves or GET results)
-    var result: std.ArrayList([]const u8) = .{ .items = &.{}, .capacity = 0 };
+    var result: std.ArrayList([]const u8) = .empty;
     defer {
         for (result.items) |r| allocator.free(r);
         result.deinit(allocator);
@@ -1655,7 +1656,7 @@ pub fn cmdSort(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
         return w.writeInteger(@as(i64, @intCast(result.items.len)));
     } else {
         // Build RESP array response manually
-        var buf: std.ArrayList(u8) = .{ .items = &.{}, .capacity = 0 };
+        var buf: std.ArrayList(u8) = .empty;
         defer buf.deinit(allocator);
         const header = try std.fmt.allocPrint(allocator, "*{d}\r\n", .{result.items.len});
         defer allocator.free(header);
@@ -1671,8 +1672,8 @@ pub fn cmdSort(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
 
 /// Expand pattern by replacing * with element
 fn expandPattern(allocator: std.mem.Allocator, pattern: []const u8, element: []const u8) ![]const u8 {
-    const star_pos = std.mem.indexOf(u8, pattern, "*") orelse return allocator.dupe(u8, pattern);
-    var result: std.ArrayList(u8) = .{ .items = &.{}, .capacity = 0 };
+    const star_pos = std.mem.find(u8, pattern, "*") orelse return allocator.dupe(u8, pattern);
+    var result: std.ArrayList(u8) = .empty;
     defer result.deinit(allocator);
     try result.appendSlice(allocator, pattern[0..star_pos]);
     try result.appendSlice(allocator, element);
@@ -1684,7 +1685,7 @@ fn expandPattern(allocator: std.mem.Allocator, pattern: []const u8, element: []c
 fn fetchWeight(allocator: std.mem.Allocator, storage: *Storage, lookup_key: []const u8) !?f64 {
     _ = allocator;
     // Check for hash field syntax: key->field
-    if (std.mem.indexOf(u8, lookup_key, "->")) |arrow_pos| {
+    if (std.mem.find(u8, lookup_key, "->")) |arrow_pos| {
         const key = lookup_key[0..arrow_pos];
         const field = lookup_key[arrow_pos + 2 ..];
         const val = storage.hget(key, field);
@@ -1705,7 +1706,7 @@ fn fetchWeight(allocator: std.mem.Allocator, storage: *Storage, lookup_key: []co
 /// Fetch value from external key (or hash field) as string
 fn fetchValue(allocator: std.mem.Allocator, storage: *Storage, lookup_key: []const u8) !?[]const u8 {
     // Check for hash field syntax: key->field
-    if (std.mem.indexOf(u8, lookup_key, "->")) |arrow_pos| {
+    if (std.mem.find(u8, lookup_key, "->")) |arrow_pos| {
         const key = lookup_key[0..arrow_pos];
         const field = lookup_key[arrow_pos + 2 ..];
         const val = storage.hget(key, field);
@@ -2047,7 +2048,7 @@ pub fn cmdObject(allocator: std.mem.Allocator, storage: *Storage, args: []const 
 
 test "keys - TTL on missing key returns -2" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -2061,7 +2062,7 @@ test "keys - TTL on missing key returns -2" {
 
 test "keys - TTL on key with no expiry returns -1" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("mykey", "hello", null);
@@ -2077,11 +2078,11 @@ test "keys - TTL on key with no expiry returns -1" {
 
 test "keys - TTL rounds to nearest second (Redis-compatible)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // TTL with 1499ms remaining → round-to-nearest = 1 (not 2 from ceiling)
-    const expires_at = Storage.getCurrentTimestamp() + 1499;
+    const expires_at = Storage.getCurrentTimestamp(std.testing.io) + 1499;
     try storage.set("mykey", "hello", expires_at);
 
     const args = [_]RespValue{
@@ -2096,11 +2097,11 @@ test "keys - TTL rounds to nearest second (Redis-compatible)" {
 
 test "keys - TTL with 1500ms remaining rounds up" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // TTL with 1500ms remaining → round-to-nearest = 2 (ties go up)
-    const expires_at = Storage.getCurrentTimestamp() + 1500;
+    const expires_at = Storage.getCurrentTimestamp(std.testing.io) + 1500;
     try storage.set("mykey", "hello", expires_at);
 
     const args = [_]RespValue{
@@ -2115,10 +2116,10 @@ test "keys - TTL with 1500ms remaining rounds up" {
 
 test "keys - PTTL on key with expiry" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    const in_5s = Storage.getCurrentTimestamp() + 5000;
+    const in_5s = Storage.getCurrentTimestamp(std.testing.io) + 5000;
     try storage.set("mykey", "hello", in_5s);
 
     const args = [_]RespValue{
@@ -2134,7 +2135,7 @@ test "keys - PTTL on key with expiry" {
 
 test "keys - TYPE returns correct type strings" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("strkey", "val", null);
@@ -2150,7 +2151,7 @@ test "keys - TYPE returns correct type strings" {
 
 test "keys - TYPE on missing key returns none" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -2164,7 +2165,7 @@ test "keys - TYPE on missing key returns none" {
 
 test "keys - KEYS star returns all keys" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("key1", "v1", null);
@@ -2184,7 +2185,7 @@ test "keys - KEYS star returns all keys" {
 
 test "keys - KEYS pattern filters correctly" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("hello", "v1", null);
@@ -2206,7 +2207,7 @@ test "keys - KEYS pattern filters correctly" {
 
 test "keys - RENAME basic" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("src", "value", null);
@@ -2227,7 +2228,7 @@ test "keys - RENAME basic" {
 
 test "keys - RENAME non-existent key returns error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -2242,7 +2243,7 @@ test "keys - RENAME non-existent key returns error" {
 
 test "keys - RENAMENX returns 1 when newkey absent" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("src", "value", null);
@@ -2259,7 +2260,7 @@ test "keys - RENAMENX returns 1 when newkey absent" {
 
 test "keys - RENAMENX returns 0 when newkey exists" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("src", "value", null);
@@ -2277,10 +2278,10 @@ test "keys - RENAMENX returns 0 when newkey exists" {
 
 test "keys - PERSIST removes expiry" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    const in_5s = Storage.getCurrentTimestamp() + 5000;
+    const in_5s = Storage.getCurrentTimestamp(std.testing.io) + 5000;
     try storage.set("mykey", "hello", in_5s);
 
     const args = [_]RespValue{
@@ -2297,7 +2298,7 @@ test "keys - PERSIST removes expiry" {
 
 test "keys - UNLINK deletes keys" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("k1", "v1", null);
@@ -2317,7 +2318,7 @@ test "keys - UNLINK deletes keys" {
 
 test "SORT_RO basic" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create a list with unsorted values
@@ -2332,14 +2333,14 @@ test "SORT_RO basic" {
     defer allocator.free(response);
 
     // Should return sorted array: 1, 2, 3
-    try std.testing.expect(std.mem.indexOf(u8, response, "1") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "2") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "3") != null);
+    try std.testing.expect(std.mem.find(u8, response, "1") != null);
+    try std.testing.expect(std.mem.find(u8, response, "2") != null);
+    try std.testing.expect(std.mem.find(u8, response, "3") != null);
 }
 
 test "SORT_RO with ALPHA" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create a list with strings
@@ -2355,14 +2356,14 @@ test "SORT_RO with ALPHA" {
     defer allocator.free(response);
 
     // Should return alphabetically sorted
-    try std.testing.expect(std.mem.indexOf(u8, response, "apple") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "banana") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "cherry") != null);
+    try std.testing.expect(std.mem.find(u8, response, "apple") != null);
+    try std.testing.expect(std.mem.find(u8, response, "banana") != null);
+    try std.testing.expect(std.mem.find(u8, response, "cherry") != null);
 }
 
 test "SORT_RO rejects STORE option" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     _ = try storage.rpush("mylist", &[_][]const u8{ "3", "1", "2" }, null);
@@ -2378,13 +2379,13 @@ test "SORT_RO rejects STORE option" {
     defer allocator.free(response);
 
     // Should return error
-    try std.testing.expect(std.mem.indexOf(u8, response, "ERR") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "STORE") != null);
+    try std.testing.expect(std.mem.find(u8, response, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, response, "STORE") != null);
 }
 
 test "SORT LIMIT count -1 returns all elements from offset" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     _ = try storage.rpush("mylist", &[_][]const u8{ "3", "1", "4", "1", "5" }, null);
@@ -2402,14 +2403,14 @@ test "SORT LIMIT count -1 returns all elements from offset" {
 
     // Sorted list is: 1, 1, 3, 4, 5 — skip 2 → 3, 4, 5 (3 elements)
     try std.testing.expect(std.mem.startsWith(u8, response, "*3\r\n"));
-    try std.testing.expect(std.mem.indexOf(u8, response, "3") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "4") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "5") != null);
+    try std.testing.expect(std.mem.find(u8, response, "3") != null);
+    try std.testing.expect(std.mem.find(u8, response, "4") != null);
+    try std.testing.expect(std.mem.find(u8, response, "5") != null);
 }
 
 test "SORT LIMIT count 0 returns empty array" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     _ = try storage.rpush("mylist", &[_][]const u8{ "3", "1", "2" }, null);
@@ -2430,7 +2431,7 @@ test "SORT LIMIT count 0 returns empty array" {
 
 test "SORT BY nosort preserves original insertion order" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     _ = try storage.rpush("mylist", &[_][]const u8{ "3", "1", "4", "1", "5" }, null);
@@ -2450,7 +2451,7 @@ test "SORT BY nosort preserves original insertion order" {
 
 test "SORT BY pattern without wildcard skips sort (not just literal nosort)" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     _ = try storage.rpush("mylist", &[_][]const u8{ "3", "1", "4", "1", "5" }, null);
@@ -2470,7 +2471,7 @@ test "SORT BY pattern without wildcard skips sort (not just literal nosort)" {
 
 test "SORT BY pattern with wildcard still sorts via external keys" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     _ = try storage.rpush("mylist", &[_][]const u8{ "a", "b", "c" }, null);
@@ -2493,7 +2494,7 @@ test "SORT BY pattern with wildcard still sorts via external keys" {
 
 test "HSCAN NOVALUES - basic with populated hash" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create hash with 5 fields
@@ -2513,16 +2514,16 @@ test "HSCAN NOVALUES - basic with populated hash" {
     // Parse RESP: *2\r\n$1\r\n0\r\n*<count>\r\n...<fields>...
     try std.testing.expect(std.mem.startsWith(u8, response, "*2"));
     // Second element should be cursor 0 as bulk string
-    try std.testing.expect(std.mem.indexOf(u8, response, "$1\r\n0\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, response, "$1\r\n0\r\n") != null);
     // Should have array with exactly 5 elements (not 10)
-    try std.testing.expect(std.mem.indexOf(u8, response, "*5") != null);
+    try std.testing.expect(std.mem.find(u8, response, "*5") != null);
     // Should NOT contain values
-    try std.testing.expect(std.mem.indexOf(u8, response, "val1") == null);
+    try std.testing.expect(std.mem.find(u8, response, "val1") == null);
 }
 
 test "HSCAN NOVALUES - empty hash" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // HSCAN non_existent 0 NOVALUES
@@ -2537,12 +2538,12 @@ test "HSCAN NOVALUES - empty hash" {
 
     // Should return [0, []]
     try std.testing.expect(std.mem.startsWith(u8, response, "*2"));
-    try std.testing.expect(std.mem.indexOf(u8, response, "*0") != null);
+    try std.testing.expect(std.mem.find(u8, response, "*0") != null);
 }
 
 test "HSCAN NOVALUES - non-existent key" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // HSCAN nonexistent 0 NOVALUES
@@ -2557,12 +2558,12 @@ test "HSCAN NOVALUES - non-existent key" {
 
     // Should return [0, []] - empty result
     try std.testing.expect(std.mem.startsWith(u8, response, "*2"));
-    try std.testing.expect(std.mem.indexOf(u8, response, "*0") != null);
+    try std.testing.expect(std.mem.find(u8, response, "*0") != null);
 }
 
 test "HSCAN NOVALUES - with MATCH pattern" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create hash with pattern-matchable fields
@@ -2581,16 +2582,16 @@ test "HSCAN NOVALUES - with MATCH pattern" {
     defer allocator.free(response);
 
     // Should return only foo1 and foo2 (2 fields)
-    try std.testing.expect(std.mem.indexOf(u8, response, "*2") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "foo") != null);
+    try std.testing.expect(std.mem.find(u8, response, "*2") != null);
+    try std.testing.expect(std.mem.find(u8, response, "foo") != null);
     // Should NOT contain values or non-matching fields
-    try std.testing.expect(std.mem.indexOf(u8, response, "v1") == null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "bar") == null);
+    try std.testing.expect(std.mem.find(u8, response, "v1") == null);
+    try std.testing.expect(std.mem.find(u8, response, "bar") == null);
 }
 
 test "HSCAN NOVALUES - with COUNT" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create hash with 10 fields
@@ -2623,12 +2624,12 @@ test "HSCAN NOVALUES - with COUNT" {
     // The field_count should be <= COUNT (not <= COUNT*2)
     try std.testing.expect(std.mem.startsWith(u8, response, "*2"));
     // Should NOT contain values
-    try std.testing.expect(std.mem.indexOf(u8, response, "v0") == null);
+    try std.testing.expect(std.mem.find(u8, response, "v0") == null);
 }
 
 test "HSCAN NOVALUES - combined MATCH COUNT NOVALUES" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create hash
@@ -2649,15 +2650,15 @@ test "HSCAN NOVALUES - combined MATCH COUNT NOVALUES" {
     defer allocator.free(response);
 
     // Should match pattern AND respect COUNT AND return no values
-    try std.testing.expect(std.mem.indexOf(u8, response, "aaa") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "bbb") == null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "x") == null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "y") == null);
+    try std.testing.expect(std.mem.find(u8, response, "aaa") != null);
+    try std.testing.expect(std.mem.find(u8, response, "bbb") == null);
+    try std.testing.expect(std.mem.find(u8, response, "x") == null);
+    try std.testing.expect(std.mem.find(u8, response, "y") == null);
 }
 
 test "HSCAN NOVALUES - WRONGTYPE error on string key" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create a string key
@@ -2674,12 +2675,12 @@ test "HSCAN NOVALUES - WRONGTYPE error on string key" {
     defer allocator.free(response);
 
     // Should return WRONGTYPE error
-    try std.testing.expect(std.mem.indexOf(u8, response, "WRONGTYPE") != null);
+    try std.testing.expect(std.mem.find(u8, response, "WRONGTYPE") != null);
 }
 
 test "HSCAN NOVALUES - order matters (field-only vs field-value pairs)" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create hash
@@ -2706,13 +2707,13 @@ test "HSCAN NOVALUES - order matters (field-only vs field-value pairs)" {
 
     // WITH: should have "*2" (field + value in nested array)
     // NOVALUES: should have "*1" (field only in nested array)
-    try std.testing.expect(std.mem.indexOf(u8, response_with, "*2\r\n") != null or std.mem.indexOf(u8, response_with, "*2\r\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response_without, "*1\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, response_with, "*2\r\n") != null or std.mem.find(u8, response_with, "*2\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, response_without, "*1\r\n") != null);
 }
 
 test "OBJECT ENCODING - string returns int for integer values" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("myint", "12345", null);
@@ -2729,7 +2730,7 @@ test "OBJECT ENCODING - string returns int for integer values" {
 
 test "OBJECT ENCODING - string returns embstr for short strings" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("mystr", "hello", null);
@@ -2745,7 +2746,7 @@ test "OBJECT ENCODING - string returns embstr for short strings" {
 
 test "OBJECT ENCODING - set uses intset for integer-only small sets" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Add integers to set - should use intset encoding
@@ -2763,7 +2764,7 @@ test "OBJECT ENCODING - set uses intset for integer-only small sets" {
 
 test "OBJECT ENCODING - set uses listpack for small non-integer sets" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Add non-integer members - should use hashmap (reported as listpack for small sets)
@@ -2781,7 +2782,7 @@ test "OBJECT ENCODING - set uses listpack for small non-integer sets" {
 
 test "OBJECT ENCODING - hash returns listpack for small hashes" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     _ = try storage.hset("myhash", &[_][]const u8{ "field1", "field2" }, &[_][]const u8{ "value1", "value2" }, null);
@@ -2798,7 +2799,7 @@ test "OBJECT ENCODING - hash returns listpack for small hashes" {
 
 test "OBJECT ENCODING - missing key returns nil" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -2814,7 +2815,7 @@ test "OBJECT ENCODING - missing key returns nil" {
 
 test "OBJECT ENCODING - list returns listpack for small lists" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     _ = try storage.rpush("mylist", &[_][]const u8{ "a", "b" }, null);
@@ -2831,12 +2832,12 @@ test "OBJECT ENCODING - list returns listpack for small lists" {
 
 test "OBJECT ENCODING - hash switches to hashtable when element length exceeds threshold" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set a value that exceeds hash-max-listpack-value (64 bytes default)
-    const long_value = "x" ** 65;
-    _ = try storage.hset("bighash", &[_][]const u8{"field1"}, &[_][]const u8{long_value}, null);
+    const long_value: [65]u8 = @splat('x');
+    _ = try storage.hset("bighash", &[_][]const u8{"field1"}, &[_][]const u8{&long_value}, null);
 
     const args = [_]RespValue{
         .{ .bulk_string = "OBJECT" },
@@ -2850,12 +2851,12 @@ test "OBJECT ENCODING - hash switches to hashtable when element length exceeds t
 
 test "OBJECT ENCODING - sorted set switches to skiplist when member length exceeds threshold" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Add a member that exceeds zset-max-listpack-value (64 bytes default)
-    const long_member = "m" ** 65;
-    _ = try storage.zadd("bigzset", &[_]f64{1.0}, &[_][]const u8{long_member}, 0, null);
+    const long_member: [65]u8 = @splat('m');
+    _ = try storage.zadd("bigzset", &[_]f64{1.0}, &[_][]const u8{&long_member}, 0, null);
 
     const args = [_]RespValue{
         .{ .bulk_string = "OBJECT" },
@@ -2869,13 +2870,13 @@ test "OBJECT ENCODING - sorted set switches to skiplist when member length excee
 
 test "OBJECT ENCODING - list with 65-byte element uses listpack (byte-limit mode)" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Default list-max-listpack-size=-2 (8192-byte node limit).
     // 65 bytes < 8192 AND 65 < 4096 packed threshold → listpack.
-    const elem = "e" ** 65;
-    _ = try storage.rpush("list65", &[_][]const u8{elem}, null);
+    const elem: [65]u8 = @splat('e');
+    _ = try storage.rpush("list65", &[_][]const u8{&elem}, null);
 
     const args = [_]RespValue{
         .{ .bulk_string = "OBJECT" },
@@ -2889,12 +2890,12 @@ test "OBJECT ENCODING - list with 65-byte element uses listpack (byte-limit mode
 
 test "OBJECT ENCODING - list switches to quicklist when element exceeds packed threshold" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Element of 4097 bytes exceeds debug-quicklist-packed-threshold (default 4096).
-    const long_elem = "e" ** 4097;
-    _ = try storage.rpush("biglist", &[_][]const u8{long_elem}, null);
+    const long_elem: [4097]u8 = @splat('e');
+    _ = try storage.rpush("biglist", &[_][]const u8{&long_elem}, null);
 
     const args = [_]RespValue{
         .{ .bulk_string = "OBJECT" },
@@ -2908,15 +2909,15 @@ test "OBJECT ENCODING - list switches to quicklist when element exceeds packed t
 
 test "OBJECT ENCODING - list switches to quicklist when total bytes exceed byte limit" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Default list-max-listpack-size=-2 → 8192 byte limit.
     // Push 100 elements of 100 bytes each = 10000 total bytes > 8192.
-    const elem = "x" ** 100;
+    const elem: [100]u8 = @splat('x');
     var i: usize = 0;
     while (i < 100) : (i += 1) {
-        _ = try storage.rpush("bytebiglist", &[_][]const u8{elem}, null);
+        _ = try storage.rpush("bytebiglist", &[_][]const u8{&elem}, null);
     }
 
     const args = [_]RespValue{
@@ -2931,7 +2932,7 @@ test "OBJECT ENCODING - list switches to quicklist when total bytes exceed byte 
 
 test "OBJECT ENCODING - list with 200 short elements uses listpack (byte-limit mode)" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // 200 elements of 1 byte each = 200 bytes << 8192 byte limit → listpack.
@@ -2953,7 +2954,7 @@ test "OBJECT ENCODING - list with 200 short elements uses listpack (byte-limit m
 
 test "OBJECT ENCODING - list entry count mode with positive list-max-listpack-size" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set list-max-listpack-size=3: lists with > 3 entries → quicklist.
@@ -2974,7 +2975,7 @@ test "OBJECT ENCODING - list entry count mode with positive list-max-listpack-si
 
 test "OBJECT ENCODING - list uses quicklist when debug-quicklist-packed-threshold is small" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Add a 5-byte element ("hello")
@@ -2995,7 +2996,7 @@ test "OBJECT ENCODING - list uses quicklist when debug-quicklist-packed-threshol
 
 test "OBJECT ENCODING - list uses listpack after debug-quicklist-packed-threshold reset" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     _ = try storage.rpush("resetlist", &[_][]const u8{"hi"}, null);
@@ -3018,12 +3019,12 @@ test "OBJECT ENCODING - list uses listpack after debug-quicklist-packed-threshol
 
 test "OBJECT ENCODING - set switches to hashtable when member length exceeds threshold" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Add a non-integer member that exceeds set-max-listpack-value (64 bytes default)
-    const long_member = "s" ** 65;
-    _ = try storage.sadd("bigset", &[_][]const u8{long_member}, null);
+    const long_member: [65]u8 = @splat('s');
+    _ = try storage.sadd("bigset", &[_][]const u8{&long_member}, null);
 
     const args = [_]RespValue{
         .{ .bulk_string = "OBJECT" },
@@ -3039,7 +3040,7 @@ test "OBJECT ENCODING - hash uses ziplist alias to control encoding threshold" {
     // Regression: setting hash-max-ziplist-entries (old Redis alias) must sync to
     // hash-max-listpack-entries (the canonical name OBJECT ENCODING reads).
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set threshold to 2 entries via the deprecated alias
@@ -3061,7 +3062,7 @@ test "OBJECT ENCODING - hash uses ziplist alias to control encoding threshold" {
 test "OBJECT ENCODING - zset uses ziplist alias to control encoding threshold" {
     // Regression: setting zset-max-ziplist-entries must sync to zset-max-listpack-entries.
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set threshold to 2 entries via the deprecated alias
@@ -3082,7 +3083,7 @@ test "OBJECT ENCODING - zset uses ziplist alias to control encoding threshold" {
 
 test "OBJECT FREQ - returns non-negative integer for existing key with LFU policy" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // OBJECT FREQ requires LFU-based maxmemory-policy
@@ -3102,7 +3103,7 @@ test "OBJECT FREQ - returns non-negative integer for existing key with LFU polic
 
 test "OBJECT FREQ - returns nil for non-existing key with LFU policy" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // OBJECT FREQ requires LFU-based maxmemory-policy
@@ -3120,7 +3121,7 @@ test "OBJECT FREQ - returns nil for non-existing key with LFU policy" {
 
 test "OBJECT FREQ - returns error when maxmemory-policy is not LFU" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Default policy is noeviction — OBJECT FREQ should fail
@@ -3137,7 +3138,7 @@ test "OBJECT FREQ - returns error when maxmemory-policy is not LFU" {
 
 test "OBJECT FREQ - returns error when maxmemory-policy is allkeys-lru (non-LFU)" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.config.set("maxmemory-policy", "allkeys-lru");
@@ -3154,7 +3155,7 @@ test "OBJECT FREQ - returns error when maxmemory-policy is allkeys-lru (non-LFU)
 
 test "OBJECT IDLETIME - returns non-negative integer for existing key with non-LFU policy" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Default policy is noeviction — OBJECT IDLETIME should work
@@ -3173,7 +3174,7 @@ test "OBJECT IDLETIME - returns non-negative integer for existing key with non-L
 
 test "OBJECT IDLETIME - returns nil for non-existing key" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -3189,7 +3190,7 @@ test "OBJECT IDLETIME - returns nil for non-existing key" {
 
 test "OBJECT IDLETIME - returns error when maxmemory-policy is LFU" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Set LFU policy — OBJECT IDLETIME should fail
@@ -3207,7 +3208,7 @@ test "OBJECT IDLETIME - returns error when maxmemory-policy is LFU" {
 
 test "OBJECT IDLETIME - returns error when maxmemory-policy is volatile-lfu" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.config.set("maxmemory-policy", "volatile-lfu");
@@ -3226,7 +3227,7 @@ test "OBJECT IDLETIME - returns error when maxmemory-policy is volatile-lfu" {
 
 test "OBJECT VERSION - returns 1 after first SET" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("mykey", "hello", null);
@@ -3243,7 +3244,7 @@ test "OBJECT VERSION - returns 1 after first SET" {
 
 test "OBJECT VERSION - increments on repeated writes" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("counter", "v1", null);
@@ -3262,7 +3263,7 @@ test "OBJECT VERSION - increments on repeated writes" {
 
 test "OBJECT VERSION - returns nil for non-existing key" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -3278,7 +3279,7 @@ test "OBJECT VERSION - returns nil for non-existing key" {
 
 test "OBJECT VERSION - version removed on DEL" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("delkey", "hello", null);
@@ -3315,7 +3316,7 @@ test "OBJECT VERSION - version removed on DEL" {
 
 test "OBJECT VERSION - tracks HSET modifications" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const fields = [_][]const u8{ "f1", "f2" };
@@ -3335,7 +3336,7 @@ test "OBJECT VERSION - tracks HSET modifications" {
 
 test "OBJECT VERSION - tracks LPUSH modifications" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const elems1 = [_][]const u8{"a"};
@@ -3355,7 +3356,7 @@ test "OBJECT VERSION - tracks LPUSH modifications" {
 
 test "OBJECT VERSION - tracks ZADD modifications" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const scores = [_]f64{1.0};
@@ -3376,7 +3377,7 @@ test "OBJECT VERSION - tracks ZADD modifications" {
 
 test "OBJECT VERSION - HELP includes VERSION" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -3386,16 +3387,16 @@ test "OBJECT VERSION - HELP includes VERSION" {
     const result = try cmdObject(allocator, &storage, &args);
     defer allocator.free(result);
     // HELP returns an array containing "VERSION <key>" entry
-    try std.testing.expect(std.mem.indexOf(u8, result, "VERSION") != null);
+    try std.testing.expect(std.mem.find(u8, result, "VERSION") != null);
 }
 
 test "COPY - basic same-database copy" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var databases = [_]Storage{ storage, storage, storage, storage, storage, storage, storage, storage, storage, storage, storage, storage, storage, storage, storage, storage };
     for (&databases[1..]) |*db| {
-        db.* = try Storage.init(allocator);
+        db.* = try Storage.init(allocator, std.testing.io);
     }
     defer for (&databases[1..]) |*db| db.deinit();
 
@@ -3419,13 +3420,13 @@ test "COPY - basic same-database copy" {
 
 test "COPY - cross-database copy with DB parameter" {
     const allocator = std.testing.allocator;
-    var storage0 = try Storage.init(allocator);
+    var storage0 = try Storage.init(allocator, std.testing.io);
     defer storage0.deinit();
-    var storage1 = try Storage.init(allocator);
+    var storage1 = try Storage.init(allocator, std.testing.io);
     defer storage1.deinit();
     var databases = [_]Storage{ storage0, storage1, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined };
     for (&databases[2..]) |*db| {
-        db.* = try Storage.init(allocator);
+        db.* = try Storage.init(allocator, std.testing.io);
     }
     defer for (&databases[2..]) |*db| db.deinit();
 
@@ -3451,13 +3452,13 @@ test "COPY - cross-database copy with DB parameter" {
 
 test "COPY - cross-database with REPLACE" {
     const allocator = std.testing.allocator;
-    var storage0 = try Storage.init(allocator);
+    var storage0 = try Storage.init(allocator, std.testing.io);
     defer storage0.deinit();
-    var storage1 = try Storage.init(allocator);
+    var storage1 = try Storage.init(allocator, std.testing.io);
     defer storage1.deinit();
     var databases = [_]Storage{ storage0, storage1, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined };
     for (&databases[2..]) |*db| {
-        db.* = try Storage.init(allocator);
+        db.* = try Storage.init(allocator, std.testing.io);
     }
     defer for (&databases[2..]) |*db| db.deinit();
 
@@ -3485,11 +3486,11 @@ test "COPY - cross-database with REPLACE" {
 
 test "COPY - fails if destination exists without REPLACE" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var databases = [_]Storage{ storage, storage, storage, storage, storage, storage, storage, storage, storage, storage, storage, storage, storage, storage, storage, storage };
     for (&databases[1..]) |*db| {
-        db.* = try Storage.init(allocator);
+        db.* = try Storage.init(allocator, std.testing.io);
     }
     defer for (&databases[1..]) |*db| db.deinit();
 
@@ -3514,11 +3515,11 @@ test "COPY - fails if destination exists without REPLACE" {
 
 test "COPY - invalid DB index returns error" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var databases = [_]Storage{ storage, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined };
     for (&databases[1..]) |*db| {
-        db.* = try Storage.init(allocator);
+        db.* = try Storage.init(allocator, std.testing.io);
     }
     defer for (&databases[1..]) |*db| db.deinit();
 
@@ -3542,7 +3543,7 @@ test "COPY - invalid DB index returns error" {
 
 test "EXPIREAT - negative timestamp returns error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("mykey", "hello", null);
@@ -3565,7 +3566,7 @@ test "EXPIREAT - negative timestamp returns error" {
 
 test "EXPIREAT - zero timestamp (epoch) expires key immediately" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("mykey", "hello", null);
@@ -3592,7 +3593,7 @@ test "EXPIREAT - zero timestamp (epoch) expires key immediately" {
 
 test "EXPIREAT - positive past timestamp expires key immediately" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("mykey", "hello", null);
@@ -3619,7 +3620,7 @@ test "EXPIREAT - positive past timestamp expires key immediately" {
 
 test "EXPIRE - zero timeout deletes key immediately (Redis 7.0+ compat)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("expkey", "hello", null);
@@ -3641,7 +3642,7 @@ test "EXPIRE - zero timeout deletes key immediately (Redis 7.0+ compat)" {
 
 test "EXPIRE - negative timeout deletes key immediately (Redis 7.0+ compat)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("negkey", "world", null);
@@ -3663,7 +3664,7 @@ test "EXPIRE - negative timeout deletes key immediately (Redis 7.0+ compat)" {
 
 test "EXPIRE - zero timeout on non-existent key returns 0" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var ps = pubsub_mod.PubSub.init(allocator);
@@ -3682,7 +3683,7 @@ test "EXPIRE - zero timeout on non-existent key returns 0" {
 
 test "EXPIRE - NX combined with XX returns incompatibility error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("nxxxkey", "hello", null);
@@ -3707,7 +3708,7 @@ test "EXPIRE - NX combined with XX returns incompatibility error" {
 
 test "EXPIRE - NX combined with GT returns incompatibility error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("nxgtkey", "hello", null);
@@ -3730,7 +3731,7 @@ test "EXPIRE - NX combined with GT returns incompatibility error" {
 
 test "EXPIRE - GT combined with LT returns incompatibility error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("gtltkey", "hello", null);
@@ -3753,7 +3754,7 @@ test "EXPIRE - GT combined with LT returns incompatibility error" {
 
 test "EXPIREAT - NX combined with XX returns incompatibility error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("eanxxxkey", "hello", null);
@@ -3761,7 +3762,7 @@ test "EXPIREAT - NX combined with XX returns incompatibility error" {
     var ps = pubsub_mod.PubSub.init(allocator);
     defer ps.deinit();
 
-    const future_ts: i64 = @divTrunc(Storage.getCurrentTimestamp(), 1000) + 1000;
+    const future_ts: i64 = @divTrunc(Storage.getCurrentTimestamp(std.testing.io), 1000) + 1000;
     var ts_buf: [32]u8 = undefined;
     const ts_str = try std.fmt.bufPrint(&ts_buf, "{d}", .{future_ts});
 
@@ -3780,7 +3781,7 @@ test "EXPIREAT - NX combined with XX returns incompatibility error" {
 
 test "PEXPIRE - zero timeout deletes key immediately (Redis 7.0+ compat)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("pexpkey", "data", null);
@@ -3802,7 +3803,7 @@ test "PEXPIRE - zero timeout deletes key immediately (Redis 7.0+ compat)" {
 
 test "OBJECT ENCODING - does not update keyspace_hits counter" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("mystr", "hello", null);
@@ -3823,17 +3824,17 @@ test "OBJECT ENCODING - does not update keyspace_hits counter" {
 
 test "peekStringEncoding - raw for strings longer than 44 bytes" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    try storage.set("bigstr", "A" ** 45, null);
+    try storage.set("bigstr", &@as([45]u8, @splat('A')), null);
     const enc = storage.peekStringEncoding("bigstr");
     try std.testing.expectEqualStrings("raw", enc orelse "");
 }
 
 test "peekStringEncoding - int for numeric strings" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("numkey", "-9999", null);
@@ -3843,7 +3844,7 @@ test "peekStringEncoding - int for numeric strings" {
 
 test "peekStringEncoding - null for non-existent key" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const enc = storage.peekStringEncoding("nosuchkey");
@@ -3852,7 +3853,7 @@ test "peekStringEncoding - null for non-existent key" {
 
 test "SCAN COUNT 0 returns all matching keys (no infinite loop)" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("key1", "v1", null);
@@ -3870,14 +3871,14 @@ test "SCAN COUNT 0 returns all matching keys (no infinite loop)" {
 
     // Cursor should be 0 (done) as bulk string and all 3 keys returned
     try std.testing.expect(std.mem.startsWith(u8, response, "*2\r\n$1\r\n0\r\n"));
-    try std.testing.expect(std.mem.indexOf(u8, response, "key1") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "key2") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "key3") != null);
+    try std.testing.expect(std.mem.find(u8, response, "key1") != null);
+    try std.testing.expect(std.mem.find(u8, response, "key2") != null);
+    try std.testing.expect(std.mem.find(u8, response, "key3") != null);
 }
 
 test "SCAN TYPE filter is case-insensitive" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("strkey", "hello", null);
@@ -3893,8 +3894,8 @@ test "SCAN TYPE filter is case-insensitive" {
     const response_upper = try cmdScan(allocator, &storage, &args_upper, .RESP2);
     defer allocator.free(response_upper);
 
-    try std.testing.expect(std.mem.indexOf(u8, response_upper, "strkey") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response_upper, "listkey") == null);
+    try std.testing.expect(std.mem.find(u8, response_upper, "strkey") != null);
+    try std.testing.expect(std.mem.find(u8, response_upper, "listkey") == null);
 
     // TYPE "string" (lowercase) should also match string keys
     const args_lower = [_]RespValue{
@@ -3906,13 +3907,13 @@ test "SCAN TYPE filter is case-insensitive" {
     const response_lower = try cmdScan(allocator, &storage, &args_lower, .RESP2);
     defer allocator.free(response_lower);
 
-    try std.testing.expect(std.mem.indexOf(u8, response_lower, "strkey") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response_lower, "listkey") == null);
+    try std.testing.expect(std.mem.find(u8, response_lower, "strkey") != null);
+    try std.testing.expect(std.mem.find(u8, response_lower, "listkey") == null);
 }
 
 test "SSCAN COUNT 0 returns all matching members" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     _ = try storage.sadd("myset", &[_][]const u8{ "a", "b", "c" }, null);
@@ -3929,14 +3930,14 @@ test "SSCAN COUNT 0 returns all matching members" {
 
     // Cursor should be 0 as bulk string and all members returned
     try std.testing.expect(std.mem.startsWith(u8, response, "*2\r\n$1\r\n0\r\n"));
-    try std.testing.expect(std.mem.indexOf(u8, response, "$1\r\na\r\n") != null or
-        std.mem.indexOf(u8, response, "$1\r\nb\r\n") != null or
-        std.mem.indexOf(u8, response, "$1\r\nc\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, response, "$1\r\na\r\n") != null or
+        std.mem.find(u8, response, "$1\r\nb\r\n") != null or
+        std.mem.find(u8, response, "$1\r\nc\r\n") != null);
 }
 
 test "SCAN cursor is returned as bulk string (Redis protocol compliance)" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.set("scankey", "value", null);
@@ -3956,7 +3957,7 @@ test "SCAN cursor is returned as bulk string (Redis protocol compliance)" {
 
 test "HSCAN cursor is returned as bulk string (Redis protocol compliance)" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     try storage.hset("myhash", "field1", "val1");
@@ -3976,7 +3977,7 @@ test "HSCAN cursor is returned as bulk string (Redis protocol compliance)" {
 
 test "SSCAN cursor is returned as bulk string (Redis protocol compliance)" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     _ = try storage.sadd("myset", &[_][]const u8{"member1"});
@@ -3996,7 +3997,7 @@ test "SSCAN cursor is returned as bulk string (Redis protocol compliance)" {
 
 test "ZSCAN cursor is returned as bulk string (Redis protocol compliance)" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     _ = try storage.zadd("myzset", 1.0, "member1", false, false, false, false);
@@ -4016,7 +4017,7 @@ test "ZSCAN cursor is returned as bulk string (Redis protocol compliance)" {
 
 test "OBJECT ENCODING - small stream returns listpack (Redis 7.0+)" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // 5 entries with short fields — well within 100-entry / 4096-byte defaults.
@@ -4037,7 +4038,7 @@ test "OBJECT ENCODING - small stream returns listpack (Redis 7.0+)" {
 
 test "OBJECT ENCODING - stream exceeding entry count uses stream encoding" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Lower the threshold so we can test without adding 101 entries.
@@ -4061,7 +4062,7 @@ test "OBJECT ENCODING - stream exceeding entry count uses stream encoding" {
 
 test "OBJECT ENCODING - stream exceeding byte limit uses stream encoding" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Lower byte limit so a single large-field entry triggers "stream" encoding.
@@ -4069,7 +4070,8 @@ test "OBJECT ENCODING - stream exceeding byte limit uses stream encoding" {
     defer storage.config.setConfigValue("stream-node-max-bytes", .{ .int = 4096 }) catch {};
 
     // One entry with a 20-byte field value: exceeds 10-byte limit.
-    _ = try storage.xadd("byte_stream", "*", &[_][]const u8{ "field", "v" ** 20 }, null, .{});
+    const value: [20]u8 = @splat('v');
+    _ = try storage.xadd("byte_stream", "*", &[_][]const u8{ "field", &value }, null, .{});
 
     const args = [_]RespValue{
         .{ .bulk_string = "OBJECT" },

@@ -88,7 +88,7 @@ pub const Writer = struct {
         errdefer buffer.deinit(self.allocator);
 
         try buffer.append(self.allocator, ':');
-        try std.fmt.format(buffer.writer(self.allocator), "{d}", .{value});
+        try buffer.print(self.allocator, "{d}", .{value});
         try buffer.appendSlice(self.allocator, "\r\n");
         assert(buffer.items.len >= 4); // ':' + at least one digit + "\r\n".
         const written_len = buffer.items.len;
@@ -105,7 +105,7 @@ pub const Writer = struct {
 
         if (str) |s| {
             try buffer.append(self.allocator, '$');
-            try std.fmt.format(buffer.writer(self.allocator), "{d}", .{s.len});
+            try buffer.print(self.allocator, "{d}", .{s.len});
             try buffer.appendSlice(self.allocator, "\r\n");
             try buffer.appendSlice(self.allocator, s);
             try buffer.appendSlice(self.allocator, "\r\n");
@@ -128,7 +128,7 @@ pub const Writer = struct {
 
         if (values) |vals| {
             try buffer.append(self.allocator, '*');
-            try std.fmt.format(buffer.writer(self.allocator), "{d}", .{vals.len});
+            try buffer.print(self.allocator, "{d}", .{vals.len});
             try buffer.appendSlice(self.allocator, "\r\n");
 
             for (vals) |val| {
@@ -217,7 +217,7 @@ pub const Writer = struct {
                 try buffer.appendSlice(self.allocator, "-inf");
             }
         } else {
-            try std.fmt.format(buffer.writer(self.allocator), "{d}", .{value});
+            try buffer.print(self.allocator, "{d}", .{value});
         }
         try buffer.appendSlice(self.allocator, "\r\n");
         assert(buffer.items.len >= 4); // ',' + >=1 digit + "\r\n".
@@ -249,7 +249,7 @@ pub const Writer = struct {
         errdefer buffer.deinit(self.allocator);
 
         try buffer.append(self.allocator, '!');
-        try std.fmt.format(buffer.writer(self.allocator), "{d}", .{error_msg.len});
+        try buffer.print(self.allocator, "{d}", .{error_msg.len});
         try buffer.appendSlice(self.allocator, "\r\n");
         try buffer.appendSlice(self.allocator, error_msg);
         try buffer.appendSlice(self.allocator, "\r\n");
@@ -269,7 +269,7 @@ pub const Writer = struct {
 
         const total_len = format.len + 1 + data.len; // format + ":" + data
         try buffer.append(self.allocator, '=');
-        try std.fmt.format(buffer.writer(self.allocator), "{d}", .{total_len});
+        try buffer.print(self.allocator, "{d}", .{total_len});
         try buffer.appendSlice(self.allocator, "\r\n");
         try buffer.appendSlice(self.allocator, format);
         try buffer.append(self.allocator, ':');
@@ -288,7 +288,7 @@ pub const Writer = struct {
         errdefer buffer.deinit(self.allocator);
 
         try buffer.append(self.allocator, '%');
-        try std.fmt.format(buffer.writer(self.allocator), "{d}", .{pairs.len});
+        try buffer.print(self.allocator, "{d}", .{pairs.len});
         try buffer.appendSlice(self.allocator, "\r\n");
 
         for (pairs) |pair| {
@@ -310,7 +310,7 @@ pub const Writer = struct {
         errdefer buffer.deinit(self.allocator);
 
         try buffer.append(self.allocator, '~');
-        try std.fmt.format(buffer.writer(self.allocator), "{d}", .{elements.len});
+        try buffer.print(self.allocator, "{d}", .{elements.len});
         try buffer.appendSlice(self.allocator, "\r\n");
 
         for (elements) |elem| {
@@ -331,7 +331,7 @@ pub const Writer = struct {
         errdefer buffer.deinit(self.allocator);
 
         try buffer.append(self.allocator, '>');
-        try std.fmt.format(buffer.writer(self.allocator), "{d}", .{elements.len});
+        try buffer.print(self.allocator, "{d}", .{elements.len});
         try buffer.appendSlice(self.allocator, "\r\n");
 
         for (elements) |elem| {
@@ -361,13 +361,13 @@ pub const Writer = struct {
 
         // Second element: array of keys
         try buffer.append(self.allocator, '*');
-        try std.fmt.format(buffer.writer(self.allocator), "{d}", .{keys.len});
+        try buffer.print(self.allocator, "{d}", .{keys.len});
         try buffer.appendSlice(self.allocator, "\r\n");
 
         for (keys) |key| {
             const len_before = buffer.items.len;
             try buffer.append(self.allocator, '$');
-            try std.fmt.format(buffer.writer(self.allocator), "{d}", .{key.len});
+            try buffer.print(self.allocator, "{d}", .{key.len});
             try buffer.appendSlice(self.allocator, "\r\n");
             try buffer.appendSlice(self.allocator, key);
             try buffer.appendSlice(self.allocator, "\r\n");
@@ -408,12 +408,12 @@ pub const Writer = struct {
             },
             .integer => |i| {
                 try buffer.append(self.allocator, ':');
-                try std.fmt.format(buffer.writer(self.allocator), "{d}", .{i});
+                try buffer.print(self.allocator, "{d}", .{i});
                 try buffer.appendSlice(self.allocator, "\r\n");
             },
             .bulk_string => |s| {
                 try buffer.append(self.allocator, '$');
-                try std.fmt.format(buffer.writer(self.allocator), "{d}", .{s.len});
+                try buffer.print(self.allocator, "{d}", .{s.len});
                 try buffer.appendSlice(self.allocator, "\r\n");
                 try buffer.appendSlice(self.allocator, s);
                 try buffer.appendSlice(self.allocator, "\r\n");
@@ -423,7 +423,7 @@ pub const Writer = struct {
             },
             .array => |arr| {
                 try buffer.append(self.allocator, '*');
-                try std.fmt.format(buffer.writer(self.allocator), "{d}", .{arr.len});
+                try buffer.print(self.allocator, "{d}", .{arr.len});
                 try buffer.appendSlice(self.allocator, "\r\n");
                 for (arr) |item| {
                     try self.writeValue(buffer, item);
@@ -450,7 +450,7 @@ pub const Writer = struct {
                         try buffer.appendSlice(self.allocator, "-inf");
                     }
                 } else {
-                    try std.fmt.format(buffer.writer(self.allocator), "{d}", .{d});
+                    try buffer.print(self.allocator, "{d}", .{d});
                 }
                 try buffer.appendSlice(self.allocator, "\r\n");
             },
@@ -461,7 +461,7 @@ pub const Writer = struct {
             },
             .bulk_error => |err| {
                 try buffer.append(self.allocator, '!');
-                try std.fmt.format(buffer.writer(self.allocator), "{d}", .{err.len});
+                try buffer.print(self.allocator, "{d}", .{err.len});
                 try buffer.appendSlice(self.allocator, "\r\n");
                 try buffer.appendSlice(self.allocator, err);
                 try buffer.appendSlice(self.allocator, "\r\n");
@@ -469,7 +469,7 @@ pub const Writer = struct {
             .verbatim_string => |vs| {
                 const total_len = vs.format.len + 1 + vs.data.len;
                 try buffer.append(self.allocator, '=');
-                try std.fmt.format(buffer.writer(self.allocator), "{d}", .{total_len});
+                try buffer.print(self.allocator, "{d}", .{total_len});
                 try buffer.appendSlice(self.allocator, "\r\n");
                 try buffer.appendSlice(self.allocator, vs.format);
                 try buffer.append(self.allocator, ':');
@@ -478,7 +478,7 @@ pub const Writer = struct {
             },
             .map => |m| {
                 try buffer.append(self.allocator, '%');
-                try std.fmt.format(buffer.writer(self.allocator), "{d}", .{m.len});
+                try buffer.print(self.allocator, "{d}", .{m.len});
                 try buffer.appendSlice(self.allocator, "\r\n");
                 for (m) |kv| {
                     try self.writeValue(buffer, kv.key.*);
@@ -487,7 +487,7 @@ pub const Writer = struct {
             },
             .set => |s| {
                 try buffer.append(self.allocator, '~');
-                try std.fmt.format(buffer.writer(self.allocator), "{d}", .{s.len});
+                try buffer.print(self.allocator, "{d}", .{s.len});
                 try buffer.appendSlice(self.allocator, "\r\n");
                 for (s) |elem| {
                     try self.writeValue(buffer, elem);
@@ -495,7 +495,7 @@ pub const Writer = struct {
             },
             .push => |p| {
                 try buffer.append(self.allocator, '>');
-                try std.fmt.format(buffer.writer(self.allocator), "{d}", .{p.len});
+                try buffer.print(self.allocator, "{d}", .{p.len});
                 try buffer.appendSlice(self.allocator, "\r\n");
                 for (p) |elem| {
                     try self.writeValue(buffer, elem);

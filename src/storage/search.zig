@@ -1,6 +1,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const zuda = @import("zuda");
+const clock = @import("../utils/clock.zig");
 
 /// Field type for search index schema
 pub const FieldType = enum {
@@ -724,7 +725,7 @@ fn matchesNumericRange(fields: *const std.StringHashMap([]const u8), field_name:
 /// `@field:value` / `@field:{tag}` exact-ish matches, and `@field:[min max]` numeric ranges.
 fn matchesTerm(fields: *const std.StringHashMap([]const u8), term: []const u8) bool {
     if (term.len > 1 and term[0] == '@') {
-        const colon_idx = std.mem.indexOfScalar(u8, term, ':') orelse return false;
+        const colon_idx = std.mem.findScalar(u8, term, ':') orelse return false;
         const field_name = term[1..colon_idx];
         var value_part = term[colon_idx + 1 ..];
 
@@ -913,13 +914,18 @@ pub const SearchIndex = struct {
 
     allocator: Allocator,
 
-    pub fn init(allocator: Allocator, name: []const u8, index_on: IndexOn) !SearchIndex {
+    pub fn init(
+        allocator: Allocator,
+        io: std.Io,
+        name: []const u8,
+        index_on: IndexOn,
+    ) !SearchIndex {
         return SearchIndex{
             .name = try allocator.dupe(u8, name),
             .index_on = index_on,
             .prefix = null,
             .fields = try std.ArrayList(FieldSchema).initCapacity(allocator, 0),
-            .created_at = std.time.timestamp(),
+            .created_at = clock.unix_s(io),
             .synonym_groups = std.AutoHashMap(u64, SynonymGroup).init(allocator),
             .tag_inverted_index = std.StringHashMap(std.StringHashMap(std.ArrayList([]const u8))).init(allocator),
             .allocator = allocator,
@@ -1210,7 +1216,7 @@ pub const SearchIndex = struct {
                 else => null,
             };
             if (expires_at) |e| {
-                if (std.time.milliTimestamp() >= e) continue;
+                if (clock.unix_ms(storage.io) >= e) continue;
             }
 
             var fields = try self.extractFields(allocator, entry.value_ptr);
@@ -1483,7 +1489,7 @@ pub const SearchIndex = struct {
                 else => null,
             };
             if (expires_at) |e| {
-                if (std.time.milliTimestamp() >= e) continue;
+                if (clock.unix_ms(storage.io) >= e) continue;
             }
 
             var fields = try self.extractFields(allocator, entry.value_ptr);
@@ -1839,6 +1845,7 @@ pub const SearchCursor = struct {
 
     pub fn init(
         allocator: Allocator,
+        io: std.Io,
         id: u64,
         index_name: []const u8,
         query: []const u8,
@@ -1885,7 +1892,7 @@ pub const SearchCursor = struct {
             .offset = 0,
             .total_count = total_count,
             .default_count = default_count,
-            .last_access = std.time.timestamp(),
+            .last_access = clock.unix_s(io),
             .nocontent = nocontent,
             .return_fields = return_fields_copy,
             .sortby_field = sortby_field_copy,
@@ -2009,8 +2016,9 @@ pub const SearchStore = struct {
     /// Runtime configuration
     config: SearchConfig,
     allocator: Allocator,
+    io: std.Io,
 
-    pub fn init(allocator: Allocator) !SearchStore {
+    pub fn init(allocator: Allocator, io: std.Io) !SearchStore {
         const config = try SearchConfig.init(allocator);
         errdefer {
             var cfg = config;
@@ -2027,6 +2035,7 @@ pub const SearchStore = struct {
             .suggestion_dictionaries = std.StringHashMap(SuggestionDictionary).init(allocator),
             .config = config,
             .allocator = allocator,
+            .io = io,
         };
     }
 
@@ -2080,7 +2089,7 @@ pub const SearchStore = struct {
             return error.IndexAlreadyExists;
         }
 
-        const index = try SearchIndex.init(self.allocator, name, index_on);
+        const index = try SearchIndex.init(self.allocator, self.io, name, index_on);
         errdefer {
             var idx = index;
             idx.deinit();
@@ -2166,6 +2175,7 @@ pub const SearchStore = struct {
 
         const cursor = try SearchCursor.init(
             self.allocator,
+            self.io,
             cursor_id,
             index_name,
             query,
@@ -2192,7 +2202,7 @@ pub const SearchStore = struct {
         const cursor_ptr = self.cursors.getPtr(cursor_id) orelse return null;
 
         // Check if cursor expired
-        const now = std.time.timestamp();
+        const now = clock.unix_s(self.io);
         if (now - cursor_ptr.last_access > self.cursor_max_idle) {
             // Cursor expired, remove it
             var cursor = self.cursors.fetchRemove(cursor_id).?.value;
@@ -2222,7 +2232,7 @@ pub const SearchStore = struct {
     /// Should be called periodically to clean up idle cursors.
     /// Returns number of cursors expired.
     pub fn expireOldCursors(self: *SearchStore) usize {
-        const now = std.time.timestamp();
+        const now = clock.unix_s(self.io);
         var expired_count: usize = 0;
 
         var expired_ids = std.ArrayList(u64).initCapacity(self.allocator, 0) catch return 0;
@@ -2440,7 +2450,7 @@ pub const SearchStore = struct {
 test "SearchStore: create and list indices" {
     const allocator = std.testing.allocator;
 
-    var store = SearchStore.init(allocator);
+    var store = SearchStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     try store.createIndex("idx1", .hash);
@@ -2460,7 +2470,7 @@ test "SearchStore: create and list indices" {
 test "SearchStore: duplicate index error" {
     const allocator = std.testing.allocator;
 
-    var store = SearchStore.init(allocator);
+    var store = SearchStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     try store.createIndex("idx1", .hash);
@@ -2471,7 +2481,7 @@ test "SearchStore: duplicate index error" {
 test "SearchStore: drop index" {
     const allocator = std.testing.allocator;
 
-    var store = SearchStore.init(allocator);
+    var store = SearchStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     try store.createIndex("idx1", .hash);
@@ -2486,7 +2496,7 @@ test "SearchStore: drop index" {
 test "SearchStore: drop nonexistent index" {
     const allocator = std.testing.allocator;
 
-    var store = SearchStore.init(allocator);
+    var store = SearchStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     const result = store.dropIndex("nonexistent");
@@ -2496,7 +2506,7 @@ test "SearchStore: drop nonexistent index" {
 test "SearchIndex: add fields" {
     const allocator = std.testing.allocator;
 
-    var index = try SearchIndex.init(allocator, "myindex", .hash);
+    var index = try SearchIndex.init(allocator, std.testing.io, "myindex", .hash);
     defer index.deinit();
 
     const field1 = try FieldSchema.init(allocator, "title", .text);
@@ -2513,7 +2523,7 @@ test "SearchIndex: add fields" {
 test "SearchIndex: set prefix" {
     const allocator = std.testing.allocator;
 
-    var index = try SearchIndex.init(allocator, "myindex", .hash);
+    var index = try SearchIndex.init(allocator, std.testing.io, "myindex", .hash);
     defer index.deinit();
 
     try index.setPrefix("product:");
@@ -2540,7 +2550,7 @@ test "IndexOn: fromString" {
 test "SearchIndex: basic search returns empty results (stub)" {
     const allocator = std.testing.allocator;
 
-    var index = try SearchIndex.init(allocator, "testIndex", .hash);
+    var index = try SearchIndex.init(allocator, std.testing.io, "testIndex", .hash);
     defer index.deinit();
 
     // Stub search should return empty results
@@ -2554,7 +2564,7 @@ test "SearchIndex: basic search returns empty results (stub)" {
 test "SearchIndex: wildcard search returns empty results (stub)" {
     const allocator = std.testing.allocator;
 
-    var index = try SearchIndex.init(allocator, "testIndex", .hash);
+    var index = try SearchIndex.init(allocator, std.testing.io, "testIndex", .hash);
     defer index.deinit();
 
     // Wildcard search should also return empty (stub)
@@ -2573,7 +2583,12 @@ const spellcheck_test_memory = @import("memory.zig");
 
 test "SearchIndex: spellCheck omits correctly spelled terms" {
     const allocator = std.testing.allocator;
-    var storage = try spellcheck_test_memory.Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try spellcheck_test_memory.Storage.init(
+        allocator,
+        std.testing.io,
+        6379,
+        "127.0.0.1",
+    );
     defer storage.deinit();
 
     try storage.search.createIndex("idx", .hash);
@@ -2592,7 +2607,12 @@ test "SearchIndex: spellCheck omits correctly spelled terms" {
 
 test "SearchIndex: spellCheck suggests indexed terms within distance" {
     const allocator = std.testing.allocator;
-    var storage = try spellcheck_test_memory.Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try spellcheck_test_memory.Storage.init(
+        allocator,
+        std.testing.io,
+        6379,
+        "127.0.0.1",
+    );
     defer storage.deinit();
 
     try storage.search.createIndex("idx", .hash);
@@ -2615,7 +2635,12 @@ test "SearchIndex: spellCheck suggests indexed terms within distance" {
 
 test "SearchIndex: spellCheck returns no suggestions outside distance threshold" {
     const allocator = std.testing.allocator;
-    var storage = try spellcheck_test_memory.Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try spellcheck_test_memory.Storage.init(
+        allocator,
+        std.testing.io,
+        6379,
+        "127.0.0.1",
+    );
     defer storage.deinit();
 
     try storage.search.createIndex("idx", .hash);
@@ -2635,7 +2660,12 @@ test "SearchIndex: spellCheck returns no suggestions outside distance threshold"
 
 test "SearchIndex: spellCheck TERMS EXCLUDE removes a candidate suggestion" {
     const allocator = std.testing.allocator;
-    var storage = try spellcheck_test_memory.Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try spellcheck_test_memory.Storage.init(
+        allocator,
+        std.testing.io,
+        6379,
+        "127.0.0.1",
+    );
     defer storage.deinit();
 
     try storage.search.createIndex("idx", .hash);
@@ -2656,7 +2686,12 @@ test "SearchIndex: spellCheck TERMS EXCLUDE removes a candidate suggestion" {
 
 test "SearchIndex: spellCheck TERMS INCLUDE adds a dictionary candidate" {
     const allocator = std.testing.allocator;
-    var storage = try spellcheck_test_memory.Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try spellcheck_test_memory.Storage.init(
+        allocator,
+        std.testing.io,
+        6379,
+        "127.0.0.1",
+    );
     defer storage.deinit();
 
     try storage.search.createIndex("idx", .hash);
@@ -2709,7 +2744,7 @@ test "Document: setField" {
 test "SearchStore: create cursor" {
     const allocator = std.testing.allocator;
 
-    var store = SearchStore.init(allocator);
+    var store = SearchStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     const cursor_id = try store.createCursor("idx1", "test query", 100, 10, false, null, null, false);
@@ -2726,7 +2761,7 @@ test "SearchStore: create cursor" {
 test "SearchStore: cursor ID increments" {
     const allocator = std.testing.allocator;
 
-    var store = SearchStore.init(allocator);
+    var store = SearchStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     const cursor_id1 = try store.createCursor("idx1", "query1", 50, 5, false, null, null, false);
@@ -2739,7 +2774,7 @@ test "SearchStore: cursor ID increments" {
 test "SearchStore: delete cursor" {
     const allocator = std.testing.allocator;
 
-    var store = SearchStore.init(allocator);
+    var store = SearchStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     const cursor_id = try store.createCursor("idx1", "query", 50, 5, false, null, null, false);
@@ -2752,7 +2787,7 @@ test "SearchStore: delete cursor" {
 test "SearchStore: delete nonexistent cursor" {
     const allocator = std.testing.allocator;
 
-    var store = SearchStore.init(allocator);
+    var store = SearchStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     const result = store.deleteCursor(999);
@@ -2762,7 +2797,7 @@ test "SearchStore: delete nonexistent cursor" {
 test "SearchStore: cursor with return_fields" {
     const allocator = std.testing.allocator;
 
-    var store = SearchStore.init(allocator);
+    var store = SearchStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     var fields = [_][]const u8{ "field1", "field2" };
@@ -2779,7 +2814,7 @@ test "SearchStore: cursor with return_fields" {
 test "SearchStore: cursor offset tracking" {
     const allocator = std.testing.allocator;
 
-    var store = SearchStore.init(allocator);
+    var store = SearchStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     const cursor_id = try store.createCursor("idx1", "query", 100, 10, false, null, null, false);
@@ -2796,7 +2831,7 @@ test "SearchStore: cursor offset tracking" {
 test "SearchStore: expire old cursors" {
     const allocator = std.testing.allocator;
 
-    var store = SearchStore.init(allocator);
+    var store = SearchStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Create cursor and manually set old last_access time
@@ -2806,7 +2841,7 @@ test "SearchStore: expire old cursors" {
     try std.testing.expect(cursor != null);
 
     // Set last_access to 400 seconds ago (beyond 300s timeout)
-    cursor.?.last_access = std.time.timestamp() - 400;
+    cursor.?.last_access = clock.unix_s(std.testing.io) - 400;
 
     // Expire old cursors
     const expired_count = store.expireOldCursors();
@@ -2898,7 +2933,7 @@ test "Dictionary: remove nonexistent term" {
 test "SearchStore: addTermsToDictionary creates dict" {
     const allocator = std.testing.allocator;
 
-    var store = SearchStore.init(allocator);
+    var store = SearchStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     var terms = [_][]const u8{ "hello", "world" };
@@ -2911,7 +2946,7 @@ test "SearchStore: addTermsToDictionary creates dict" {
 test "SearchStore: addTermsToDictionary ignores duplicates" {
     const allocator = std.testing.allocator;
 
-    var store = SearchStore.init(allocator);
+    var store = SearchStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     var terms1 = [_][]const u8{ "hello", "world" };
@@ -2926,7 +2961,7 @@ test "SearchStore: addTermsToDictionary ignores duplicates" {
 test "SearchStore: removeTermsFromDictionary" {
     const allocator = std.testing.allocator;
 
-    var store = SearchStore.init(allocator);
+    var store = SearchStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     var add_terms = [_][]const u8{ "a", "b", "c" };
@@ -2941,7 +2976,7 @@ test "SearchStore: removeTermsFromDictionary" {
 test "SearchStore: removeTermsFromDictionary returns 0 for nonexistent dict" {
     const allocator = std.testing.allocator;
 
-    var store = SearchStore.init(allocator);
+    var store = SearchStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     var terms = [_][]const u8{"hello"};
@@ -2953,7 +2988,7 @@ test "SearchStore: removeTermsFromDictionary returns 0 for nonexistent dict" {
 test "SearchStore: dumpDictionary returns terms in order" {
     const allocator = std.testing.allocator;
 
-    var store = SearchStore.init(allocator);
+    var store = SearchStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     var add_terms = [_][]const u8{ "zebra", "apple", "middle" };
@@ -2976,7 +3011,7 @@ test "SearchStore: dumpDictionary returns terms in order" {
 test "SearchStore: dumpDictionary returns empty for nonexistent dict" {
     const allocator = std.testing.allocator;
 
-    var store = SearchStore.init(allocator);
+    var store = SearchStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     const terms = try store.dumpDictionary(allocator, "nonexistent");
@@ -3679,7 +3714,7 @@ test "SuggestionDictionary: preserves score precision with INCR" {
 
 test "TagIndex: addTagValue stores tag in inverted index" {
     const allocator = std.testing.allocator;
-    var index = try SearchIndex.init(allocator, "idx", .hash);
+    var index = try SearchIndex.init(allocator, std.testing.io, "idx", .hash);
     defer index.deinit();
 
     // Test that addTagValue method exists and properly stores tags
@@ -3699,7 +3734,7 @@ test "TagIndex: addTagValue stores tag in inverted index" {
 
 test "TagIndex: multiple tags from single field" {
     const allocator = std.testing.allocator;
-    var index = try SearchIndex.init(allocator, "idx", .hash);
+    var index = try SearchIndex.init(allocator, std.testing.io, "idx", .hash);
     defer index.deinit();
 
     try index.addTagValue("tags", "apple", "doc1");
@@ -3717,7 +3752,7 @@ test "TagIndex: multiple tags from single field" {
 
 test "TagIndex: deduplication across documents" {
     const allocator = std.testing.allocator;
-    var index = try SearchIndex.init(allocator, "idx", .hash);
+    var index = try SearchIndex.init(allocator, std.testing.io, "idx", .hash);
     defer index.deinit();
 
     // Same tag in multiple documents
@@ -3738,7 +3773,7 @@ test "TagIndex: deduplication across documents" {
 
 test "TagIndex: case normalization (lowercase)" {
     const allocator = std.testing.allocator;
-    var index = try SearchIndex.init(allocator, "idx", .hash);
+    var index = try SearchIndex.init(allocator, std.testing.io, "idx", .hash);
     defer index.deinit();
 
     // Add tags with mixed case
@@ -3763,7 +3798,7 @@ test "TagIndex: case normalization (lowercase)" {
 
 test "TagIndex: whitespace trimming" {
     const allocator = std.testing.allocator;
-    var index = try SearchIndex.init(allocator, "idx", .hash);
+    var index = try SearchIndex.init(allocator, std.testing.io, "idx", .hash);
     defer index.deinit();
 
     try index.addTagValue("tags", "  electronics  ", "doc1");
@@ -3785,7 +3820,7 @@ test "TagIndex: whitespace trimming" {
 
 test "TagIndex: empty field returns empty array" {
     const allocator = std.testing.allocator;
-    var index = try SearchIndex.init(allocator, "idx", .hash);
+    var index = try SearchIndex.init(allocator, std.testing.io, "idx", .hash);
     defer index.deinit();
 
     // Don't add any tags to "category" field
@@ -3801,7 +3836,7 @@ test "TagIndex: empty field returns empty array" {
 
 test "TagIndex: nonexistent field returns empty array" {
     const allocator = std.testing.allocator;
-    var index = try SearchIndex.init(allocator, "idx", .hash);
+    var index = try SearchIndex.init(allocator, std.testing.io, "idx", .hash);
     defer index.deinit();
 
     try index.addTagValue("existing_field", "tag1", "doc1");
@@ -3818,7 +3853,7 @@ test "TagIndex: nonexistent field returns empty array" {
 
 test "TagIndex: complex tag values" {
     const allocator = std.testing.allocator;
-    var index = try SearchIndex.init(allocator, "idx", .hash);
+    var index = try SearchIndex.init(allocator, std.testing.io, "idx", .hash);
     defer index.deinit();
 
     try index.addTagValue("tags", "c++", "doc1");
@@ -3837,7 +3872,7 @@ test "TagIndex: complex tag values" {
 
 test "TagIndex: many documents same tag" {
     const allocator = std.testing.allocator;
-    var index = try SearchIndex.init(allocator, "idx", .hash);
+    var index = try SearchIndex.init(allocator, std.testing.io, "idx", .hash);
     defer index.deinit();
 
     // Add same tag to 100 documents
@@ -3858,7 +3893,7 @@ test "TagIndex: many documents same tag" {
 
 test "TagIndex: multiple fields independent" {
     const allocator = std.testing.allocator;
-    var index = try SearchIndex.init(allocator, "idx", .hash);
+    var index = try SearchIndex.init(allocator, std.testing.io, "idx", .hash);
     defer index.deinit();
 
     try index.addTagValue("category", "electronics", "doc1");
@@ -3884,7 +3919,7 @@ test "TagIndex: multiple fields independent" {
 
 test "TagIndex: unicode tags" {
     const allocator = std.testing.allocator;
-    var index = try SearchIndex.init(allocator, "idx", .hash);
+    var index = try SearchIndex.init(allocator, std.testing.io, "idx", .hash);
     defer index.deinit();
 
     try index.addTagValue("tags", "日本語", "doc1");
@@ -3902,7 +3937,7 @@ test "TagIndex: unicode tags" {
 
 test "TagIndex: very long tag values" {
     const allocator = std.testing.allocator;
-    var index = try SearchIndex.init(allocator, "idx", .hash);
+    var index = try SearchIndex.init(allocator, std.testing.io, "idx", .hash);
     defer index.deinit();
 
     // Create a long tag (1000 chars)
@@ -3926,7 +3961,7 @@ test "TagIndex: very long tag values" {
 
 test "TagIndex: many distinct tags" {
     const allocator = std.testing.allocator;
-    var index = try SearchIndex.init(allocator, "idx", .hash);
+    var index = try SearchIndex.init(allocator, std.testing.io, "idx", .hash);
     defer index.deinit();
 
     // Add 100 distinct tags

@@ -29,11 +29,11 @@ fn makeArgs(comptime parts: []const []const u8) [parts.len]RespValue {
 
 test "iter410 - LPUSH delivers invalidation push to a tracking client" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // Tracking client reads (tracks) "mylist" first.
@@ -72,11 +72,11 @@ test "iter410 - LPUSH delivers invalidation push to a tracking client" {
 
 test "iter410 - LPUSH with NOLOOP does not notify the client that performed the write" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     // NOLOOP=true: this client should not receive invalidations for keys it
@@ -99,11 +99,11 @@ test "iter410 - LPUSH with NOLOOP does not notify the client that performed the 
 
 test "iter410 - SADD delivers invalidation push to a tracking client" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const tracker = try client_registry.registerClient("127.0.0.1:2000", 2000, "127.0.0.1:6379");
@@ -138,11 +138,11 @@ test "iter410 - SADD delivers invalidation push to a tracking client" {
 
 test "iter410 - SADD with no tracking clients does not error and produces no pending messages" {
     const allocator = testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     const writer_client = try client_registry.registerClient("127.0.0.1:2002", 2002, "127.0.0.1:6379");

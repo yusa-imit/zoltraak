@@ -1,20 +1,21 @@
 const std = @import("std");
-const net = std.net;
+const streams = @import("stream_helpers.zig");
+const net = std.Io.net;
 const testing = std.testing;
 
 // Helper to connect to server
 fn connectToServer() !net.Stream {
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    return try net.tcpConnectToAddress(address);
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    return try streams.connect(address);
 }
 
 // Helper to send command and read response
 fn sendCommand(stream: net.Stream, command: []const u8) ![]u8 {
-    _ = try stream.write(command);
+    try streams.write_all(stream, command);
 
     // Read response
     var buf: [16384]u8 = undefined;
-    const n = try stream.read(&buf);
+    const n = try streams.read_some(stream, &buf);
 
     const allocator = testing.allocator;
     return try allocator.dupe(u8, buf[0..n]);
@@ -31,7 +32,7 @@ fn freeResponse(response: []u8) void {
 
 test "JSON.ARRLEN - basic array length at root" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$6\r\narrlen01\r\n$1\r\n$\r\n$9\r\n[1,2,3,4]\r\n";
@@ -50,7 +51,7 @@ test "JSON.ARRLEN - basic array length at root" {
 
 test "JSON.ARRLEN - empty array returns 0" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set empty array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$8\r\narrlen02\r\n$1\r\n$\r\n$2\r\n[]\r\n";
@@ -69,7 +70,7 @@ test "JSON.ARRLEN - empty array returns 0" {
 
 test "JSON.ARRLEN - nested array with path" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set object with nested array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$8\r\narrlen03\r\n$1\r\n$\r\n$25\r\n{\"items\":[10,20,30,40,50]}\r\n";
@@ -88,7 +89,7 @@ test "JSON.ARRLEN - nested array with path" {
 
 test "JSON.ARRLEN - non-array type returns null" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a string (not an array)
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$8\r\narrlen04\r\n$1\r\n$\r\n$7\r\n\"hello\"\r\n";
@@ -107,7 +108,7 @@ test "JSON.ARRLEN - non-array type returns null" {
 
 test "JSON.ARRLEN - non-existent key returns error" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Try to get length of non-existent key
     const cmd = "*2\r\n$10\r\nJSON.ARRLEN\r\n$10\r\nnonexistent\r\n";
@@ -120,7 +121,7 @@ test "JSON.ARRLEN - non-existent key returns error" {
 
 test "JSON.ARRLEN - wildcard path returns array" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set object with multiple arrays
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$8\r\narrlen06\r\n$1\r\n$\r\n$37\r\n{\"a\":[1,2],\"b\":[3,4,5],\"c\":\"text\"}\r\n";
@@ -147,7 +148,7 @@ test "JSON.ARRLEN - wildcard path returns array" {
 
 test "JSON.ARRLEN - too few arguments" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Missing key argument
     const cmd = "*1\r\n$10\r\nJSON.ARRLEN\r\n";
@@ -160,7 +161,7 @@ test "JSON.ARRLEN - too few arguments" {
 
 test "JSON.ARRLEN - too many arguments" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Too many arguments
     const cmd = "*4\r\n$10\r\nJSON.ARRLEN\r\n$3\r\nkey\r\n$1\r\n$\r\n$5\r\nextra\r\n";
@@ -173,7 +174,7 @@ test "JSON.ARRLEN - too many arguments" {
 
 test "JSON.ARRLEN - invalid path syntax" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set valid JSON
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$8\r\narrlen09\r\n$1\r\n$\r\n$9\r\n[1,2,3,4]\r\n";
@@ -192,7 +193,7 @@ test "JSON.ARRLEN - invalid path syntax" {
 
 test "JSON.ARRLEN - path not found returns null" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set valid JSON
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$8\r\narrlen10\r\n$1\r\n$\r\n$17\r\n{\"items\":[1,2,3]}\r\n";
@@ -215,7 +216,7 @@ test "JSON.ARRLEN - path not found returns null" {
 
 test "JSON.ARRLEN - nested arrays" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set nested arrays
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$8\r\narrlen11\r\n$1\r\n$\r\n$17\r\n[[1,2],[3,4,5]]\r\n";
@@ -233,7 +234,7 @@ test "JSON.ARRLEN - nested arrays" {
 
 test "JSON.ARRLEN - array with mixed types" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set array with various types
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$8\r\narrlen12\r\n$1\r\n$\r\n$24\r\n[1,\"two\",true,null,{}]\r\n";
@@ -251,7 +252,7 @@ test "JSON.ARRLEN - array with mixed types" {
 
 test "JSON.ARRLEN - large array" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Build a large array (100 elements)
     var buf: [2048]u8 = undefined;

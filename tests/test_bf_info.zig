@@ -11,7 +11,7 @@ test "BF.INFO - basic filter info" {
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
-    var storage = try Storage.init(allocator, .{ .max_clients = 10 });
+    var storage = try Storage.init(allocator, std.testing.io, .{ .max_clients = 10 });
     defer storage.deinit();
 
     // Create a filter
@@ -65,7 +65,7 @@ test "BF.INFO - specific field (CAPACITY)" {
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
-    var storage = try Storage.init(allocator, .{ .max_clients = 10 });
+    var storage = try Storage.init(allocator, std.testing.io, .{ .max_clients = 10 });
     defer storage.deinit();
 
     // Create a filter
@@ -92,7 +92,7 @@ test "BF.INFO - specific field (SIZE)" {
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
-    var storage = try Storage.init(allocator, .{ .max_clients = 10 });
+    var storage = try Storage.init(allocator, std.testing.io, .{ .max_clients = 10 });
     defer storage.deinit();
 
     // Create a filter
@@ -119,7 +119,7 @@ test "BF.INFO - specific field (FILTERS)" {
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
-    var storage = try Storage.init(allocator, .{ .max_clients = 10 });
+    var storage = try Storage.init(allocator, std.testing.io, .{ .max_clients = 10 });
     defer storage.deinit();
 
     // Create a filter
@@ -146,7 +146,7 @@ test "BF.INFO - specific field (ITEMS)" {
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
-    var storage = try Storage.init(allocator, .{ .max_clients = 10 });
+    var storage = try Storage.init(allocator, std.testing.io, .{ .max_clients = 10 });
     defer storage.deinit();
 
     // Create a filter and add items
@@ -186,7 +186,7 @@ test "BF.INFO - specific field (EXPANSION)" {
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
-    var storage = try Storage.init(allocator, .{ .max_clients = 10 });
+    var storage = try Storage.init(allocator, std.testing.io, .{ .max_clients = 10 });
     defer storage.deinit();
 
     // Create a filter with custom expansion
@@ -215,7 +215,7 @@ test "BF.INFO - NONSCALING filter returns null for EXPANSION" {
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
-    var storage = try Storage.init(allocator, .{ .max_clients = 10 });
+    var storage = try Storage.init(allocator, std.testing.io, .{ .max_clients = 10 });
     defer storage.deinit();
 
     // Create a NONSCALING filter
@@ -242,7 +242,7 @@ test "BF.INFO - nonexistent key" {
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
-    var storage = try Storage.init(allocator, .{ .max_clients = 10 });
+    var storage = try Storage.init(allocator, std.testing.io, .{ .max_clients = 10 });
     defer storage.deinit();
 
     // Try to get info for nonexistent key
@@ -260,7 +260,7 @@ test "BF.INFO - wrong type" {
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
-    var storage = try Storage.init(allocator, .{ .max_clients = 10 });
+    var storage = try Storage.init(allocator, std.testing.io, .{ .max_clients = 10 });
     defer storage.deinit();
 
     // Set a string value
@@ -282,7 +282,7 @@ test "BF.INFO - unknown field" {
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
-    var storage = try Storage.init(allocator, .{ .max_clients = 10 });
+    var storage = try Storage.init(allocator, std.testing.io, .{ .max_clients = 10 });
     defer storage.deinit();
 
     // Create a filter
@@ -309,7 +309,7 @@ test "BF.INFO - case insensitive field names" {
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
-    var storage = try Storage.init(allocator, .{ .max_clients = 10 });
+    var storage = try Storage.init(allocator, std.testing.io, .{ .max_clients = 10 });
     defer storage.deinit();
 
     // Create a filter
@@ -336,7 +336,7 @@ test "BF.INFO - arity errors" {
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
-    var storage = try Storage.init(allocator, .{ .max_clients = 10 });
+    var storage = try Storage.init(allocator, std.testing.io, .{ .max_clients = 10 });
     defer storage.deinit();
 
     // No arguments

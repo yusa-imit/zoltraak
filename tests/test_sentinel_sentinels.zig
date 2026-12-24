@@ -11,7 +11,7 @@ const RespValue = parser_mod.RespValue;
 test "SENTINEL SENTINELS: returns empty array when no sentinels registered" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     storage.sentinel.enabled = true;
 
@@ -29,7 +29,7 @@ test "SENTINEL SENTINELS: returns empty array when no sentinels registered" {
 test "SENTINEL SENTINELS: returns sentinel info after registration" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     storage.sentinel.enabled = true;
 
@@ -56,7 +56,7 @@ test "SENTINEL SENTINELS: returns sentinel info after registration" {
 test "SENTINEL SENTINELS: returns multiple sentinels" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     storage.sentinel.enabled = true;
 
@@ -78,7 +78,7 @@ test "SENTINEL SENTINELS: returns multiple sentinels" {
 test "SENTINEL SENTINELS: returns error for unknown master" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     storage.sentinel.enabled = true;
 
@@ -94,7 +94,7 @@ test "SENTINEL SENTINELS: returns error for unknown master" {
 test "SENTINEL SENTINELS: returns error when sentinel disabled" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     // sentinel.enabled is false by default
 
@@ -110,7 +110,7 @@ test "SENTINEL SENTINELS: returns error when sentinel disabled" {
 test "SENTINEL SENTINELS: validates arity" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     storage.sentinel.enabled = true;
 
@@ -130,7 +130,7 @@ test "SENTINEL SENTINELS: validates arity" {
 test "SENTINEL IS-MASTER-DOWN-BY-ADDR: returns [0, null] for unknown master" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     storage.sentinel.enabled = true;
 
@@ -146,7 +146,7 @@ test "SENTINEL IS-MASTER-DOWN-BY-ADDR: returns [0, null] for unknown master" {
 test "SENTINEL IS-MASTER-DOWN-BY-ADDR: returns [0, null] for healthy master" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     storage.sentinel.enabled = true;
 
@@ -164,7 +164,7 @@ test "SENTINEL IS-MASTER-DOWN-BY-ADDR: returns [0, null] for healthy master" {
 test "SENTINEL IS-MASTER-DOWN-BY-ADDR: returns [1, null] for down master" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     storage.sentinel.enabled = true;
 
@@ -186,7 +186,7 @@ test "SENTINEL IS-MASTER-DOWN-BY-ADDR: returns [1, null] for down master" {
 test "SENTINEL IS-MASTER-DOWN-BY-ADDR: returns error when sentinel disabled" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     // sentinel.enabled is false by default
 
@@ -202,7 +202,7 @@ test "SENTINEL IS-MASTER-DOWN-BY-ADDR: returns error when sentinel disabled" {
 test "SENTINEL IS-MASTER-DOWN-BY-ADDR: real runid vote elects a leader" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     storage.sentinel.enabled = true;
 
@@ -221,7 +221,7 @@ test "SENTINEL IS-MASTER-DOWN-BY-ADDR: real runid vote elects a leader" {
 test "SENTINEL IS-MASTER-DOWN-BY-ADDR: a second vote at a higher epoch re-elects the leader" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     storage.sentinel.enabled = true;
 
@@ -242,7 +242,7 @@ test "SENTINEL IS-MASTER-DOWN-BY-ADDR: a second vote at a higher epoch re-elects
 test "SENTINEL IS-MASTER-DOWN-BY-ADDR: invalid epoch returns error" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     storage.sentinel.enabled = true;
 
@@ -258,7 +258,7 @@ test "SENTINEL IS-MASTER-DOWN-BY-ADDR: invalid epoch returns error" {
 test "SENTINEL IS-MASTER-DOWN-BY-ADDR: validates arity" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     storage.sentinel.enabled = true;
 
@@ -278,7 +278,7 @@ test "SENTINEL IS-MASTER-DOWN-BY-ADDR: validates arity" {
 test "SENTINEL IS-MASTER-DOWN-BY-ADDR: validates port" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     storage.sentinel.enabled = true;
 
@@ -295,7 +295,7 @@ test "SENTINEL IS-MASTER-DOWN-BY-ADDR: validates port" {
 test "SENTINEL IS-MASTER-DOWN-BY-ADDR: matches by IP and port exactly" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     storage.sentinel.enabled = true;
 

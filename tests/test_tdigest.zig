@@ -1,4 +1,5 @@
 const std = @import("std");
+const streams = @import("stream_helpers.zig");
 const testing = std.testing;
 const memory_mod = @import("../src/storage/memory.zig");
 const tdigest_mod = @import("../src/storage/tdigest.zig");
@@ -152,33 +153,32 @@ const test_allocator = testing.allocator;
 
 fn startTestServer(allocator: std.mem.Allocator) !*Server {
     const server = try allocator.create(Server);
-    server.* = try Server.init(allocator, "127.0.0.1", 20059);
+    server.* = try Server.init(allocator, std.testing.io, "127.0.0.1", 20059);
     const thread = try std.Thread.spawn(.{}, Server.start, .{server});
     thread.detach();
-    std.time.sleep(100 * std.time.ns_per_ms);
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
     return server;
 }
 
-fn sendCommand(allocator: std.mem.Allocator, stream: std.net.Stream, parts: []const []const u8) ![]u8 {
-    var cmd_buf = std.ArrayList(u8).init(allocator);
+fn sendCommand(allocator: std.mem.Allocator, stream: std.Io.net.Stream, parts: []const []const u8) ![]u8 {
+    var cmd_buf = std.ArrayList(u8).empty;
     defer cmd_buf.deinit(allocator);
 
-    const writer = cmd_buf.writer(allocator);
-    try writer.print("*{d}\r\n", .{parts.len});
+    try cmd_buf.print(allocator, "*{d}\r\n", .{parts.len});
     for (parts) |part| {
-        try writer.print("${d}\r\n{s}\r\n", .{ part.len, part });
+        try cmd_buf.print(allocator, "${d}\r\n{s}\r\n", .{ part.len, part });
     }
 
     const cmd = try cmd_buf.toOwnedSlice(allocator);
     defer allocator.free(cmd);
 
-    _ = try stream.write(cmd);
+    try streams.write_all(stream, cmd);
 
-    var response = std.ArrayList(u8).init(allocator);
+    var response = std.ArrayList(u8).empty;
     errdefer response.deinit(allocator);
 
     var buf: [4096]u8 = undefined;
-    const n = try stream.read(&buf);
+    const n = try streams.read_some(stream, &buf);
     try response.appendSlice(allocator, buf[0..n]);
 
     return try response.toOwnedSlice(allocator);
@@ -191,8 +191,8 @@ test "TDIGEST.MERGE: basic merge of 2 sketches" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16390);
-    defer stream.close();
+    const stream = try streams.connect_port(16390);
+    defer stream.close(std.testing.io);
 
     // Create source sketch 1
     var resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TDIGEST.CREATE", "src1", "100" });
@@ -224,8 +224,8 @@ test "TDIGEST.MERGE: merge of 3+ sketches" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16390);
-    defer stream.close();
+    const stream = try streams.connect_port(16390);
+    defer stream.close(std.testing.io);
 
     // Create 4 source sketches
     var resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TDIGEST.CREATE", "s1", "100" });
@@ -262,8 +262,8 @@ test "TDIGEST.MERGE: COMPRESSION parameter override" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16390);
-    defer stream.close();
+    const stream = try streams.connect_port(16390);
+    defer stream.close(std.testing.io);
 
     // Create source sketches
     var resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TDIGEST.CREATE", "a1", "50" });
@@ -290,8 +290,8 @@ test "TDIGEST.MERGE: OVERRIDE flag allows overwriting existing key" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16390);
-    defer stream.close();
+    const stream = try streams.connect_port(16390);
+    defer stream.close(std.testing.io);
 
     // Create destination and sources
     var resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TDIGEST.CREATE", "existing", "100" });
@@ -321,8 +321,8 @@ test "TDIGEST.MERGE: error when destination exists without OVERRIDE" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16390);
-    defer stream.close();
+    const stream = try streams.connect_port(16390);
+    defer stream.close(std.testing.io);
 
     // Create destination
     var resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TDIGEST.CREATE", "busy", "100" });
@@ -348,8 +348,8 @@ test "TDIGEST.MERGE: error on numkeys mismatch" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16390);
-    defer stream.close();
+    const stream = try streams.connect_port(16390);
+    defer stream.close(std.testing.io);
 
     // Create sources
     var resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TDIGEST.CREATE", "d1", "100" });
@@ -372,8 +372,8 @@ test "TDIGEST.MERGE: error on zero numkeys" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16390);
-    defer stream.close();
+    const stream = try streams.connect_port(16390);
+    defer stream.close(std.testing.io);
 
     const resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TDIGEST.MERGE", "dest", "0" });
     defer test_allocator.free(resp);
@@ -389,8 +389,8 @@ test "TDIGEST.MERGE: error on invalid numkeys (non-integer)" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16390);
-    defer stream.close();
+    const stream = try streams.connect_port(16390);
+    defer stream.close(std.testing.io);
 
     const resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TDIGEST.MERGE", "dest", "abc" });
     defer test_allocator.free(resp);
@@ -406,8 +406,8 @@ test "TDIGEST.MERGE: error on nonexistent source key" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16390);
-    defer stream.close();
+    const stream = try streams.connect_port(16390);
+    defer stream.close(std.testing.io);
 
     // Create only one source
     var resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TDIGEST.CREATE", "e1", "100" });
@@ -428,8 +428,8 @@ test "TDIGEST.MERGE: WRONGTYPE error when source is not t-digest" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16390);
-    defer stream.close();
+    const stream = try streams.connect_port(16390);
+    defer stream.close(std.testing.io);
 
     // Create one valid source and one string
     var resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TDIGEST.CREATE", "f1", "100" });
@@ -452,8 +452,8 @@ test "TDIGEST.MERGE: error on invalid compression value (zero)" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16390);
-    defer stream.close();
+    const stream = try streams.connect_port(16390);
+    defer stream.close(std.testing.io);
 
     // Create sources
     var resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TDIGEST.CREATE", "g1", "100" });
@@ -476,8 +476,8 @@ test "TDIGEST.MERGE: error on invalid compression value (non-integer)" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16390);
-    defer stream.close();
+    const stream = try streams.connect_port(16390);
+    defer stream.close(std.testing.io);
 
     // Create sources
     var resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TDIGEST.CREATE", "h1", "100" });
@@ -500,8 +500,8 @@ test "TDIGEST.MERGE: merge empty source sketches" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16390);
-    defer stream.close();
+    const stream = try streams.connect_port(16390);
+    defer stream.close(std.testing.io);
 
     // Create empty sources (no ADD calls)
     var resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TDIGEST.CREATE", "empty1", "100" });
@@ -523,8 +523,8 @@ test "TDIGEST.MERGE: large number of sources" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16390);
-    defer stream.close();
+    const stream = try streams.connect_port(16390);
+    defer stream.close(std.testing.io);
 
     // Create 10 source sketches
     var i: u8 = 0;
@@ -569,8 +569,8 @@ test "TDIGEST.MERGE: OVERRIDE with COMPRESSION" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16390);
-    defer stream.close();
+    const stream = try streams.connect_port(16390);
+    defer stream.close(std.testing.io);
 
     // Create existing destination
     var resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TDIGEST.CREATE", "target", "50" });
@@ -601,8 +601,8 @@ test "TDIGEST.MERGE: arity error (too few arguments)" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16390);
-    defer stream.close();
+    const stream = try streams.connect_port(16390);
+    defer stream.close(std.testing.io);
 
     // Missing source keys
     const resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TDIGEST.MERGE", "dest", "1" });
@@ -623,8 +623,8 @@ test "TDIGEST.RANK: single value" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16390);
-    defer stream.close();
+    const stream = try streams.connect_port(16390);
+    defer stream.close(std.testing.io);
 
     // Create and populate
     var resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TDIGEST.CREATE", "mydigest" });
@@ -648,8 +648,8 @@ test "TDIGEST.RANK: multiple values" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16390);
-    defer stream.close();
+    const stream = try streams.connect_port(16390);
+    defer stream.close(std.testing.io);
 
     // Create and populate
     var resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TDIGEST.CREATE", "mydigest" });
@@ -673,8 +673,8 @@ test "TDIGEST.RANK: nonexistent key" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16390);
-    defer stream.close();
+    const stream = try streams.connect_port(16390);
+    defer stream.close(std.testing.io);
 
     const resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TDIGEST.RANK", "nonexistent", "10.0" });
     defer test_allocator.free(resp);
@@ -690,8 +690,8 @@ test "TDIGEST.RANK: wrong type" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16390);
-    defer stream.close();
+    const stream = try streams.connect_port(16390);
+    defer stream.close(std.testing.io);
 
     // Create string
     var resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "SET", "mykey", "hello" });
@@ -710,8 +710,8 @@ test "TDIGEST.RANK: empty sketch" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16390);
-    defer stream.close();
+    const stream = try streams.connect_port(16390);
+    defer stream.close(std.testing.io);
 
     // Create empty digest
     var resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TDIGEST.CREATE", "empty" });
@@ -731,8 +731,8 @@ test "TDIGEST.REVRANK: single value" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16390);
-    defer stream.close();
+    const stream = try streams.connect_port(16390);
+    defer stream.close(std.testing.io);
 
     // Create and populate
     var resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TDIGEST.CREATE", "mydigest" });
@@ -756,8 +756,8 @@ test "TDIGEST.REVRANK: multiple values" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16390);
-    defer stream.close();
+    const stream = try streams.connect_port(16390);
+    defer stream.close(std.testing.io);
 
     // Create and populate
     var resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TDIGEST.CREATE", "mydigest" });
@@ -781,8 +781,8 @@ test "TDIGEST.REVRANK: empty sketch" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16390);
-    defer stream.close();
+    const stream = try streams.connect_port(16390);
+    defer stream.close(std.testing.io);
 
     // Create empty digest
     var resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TDIGEST.CREATE", "empty" });
@@ -801,8 +801,8 @@ test "TDIGEST.BYRANK: single rank" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16390);
-    defer stream.close();
+    const stream = try streams.connect_port(16390);
+    defer stream.close(std.testing.io);
 
     // Create and populate
     var resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TDIGEST.CREATE", "mydigest" });
@@ -827,8 +827,8 @@ test "TDIGEST.BYRANK: multiple ranks" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16390);
-    defer stream.close();
+    const stream = try streams.connect_port(16390);
+    defer stream.close(std.testing.io);
 
     // Create and populate
     var resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TDIGEST.CREATE", "mydigest" });
@@ -852,8 +852,8 @@ test "TDIGEST.BYRANK: rank out of range" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16390);
-    defer stream.close();
+    const stream = try streams.connect_port(16390);
+    defer stream.close(std.testing.io);
 
     // Create and populate
     var resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TDIGEST.CREATE", "mydigest" });
@@ -877,8 +877,8 @@ test "TDIGEST.BYRANK: negative rank out of range" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16390);
-    defer stream.close();
+    const stream = try streams.connect_port(16390);
+    defer stream.close(std.testing.io);
 
     // Create and populate
     var resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TDIGEST.CREATE", "mydigest" });
@@ -901,8 +901,8 @@ test "TDIGEST.BYRANK: empty sketch" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16390);
-    defer stream.close();
+    const stream = try streams.connect_port(16390);
+    defer stream.close(std.testing.io);
 
     // Create empty digest
     var resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TDIGEST.CREATE", "empty" });
@@ -921,8 +921,8 @@ test "TDIGEST.BYREVRANK: single rank" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16390);
-    defer stream.close();
+    const stream = try streams.connect_port(16390);
+    defer stream.close(std.testing.io);
 
     // Create and populate
     var resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TDIGEST.CREATE", "mydigest" });
@@ -947,8 +947,8 @@ test "TDIGEST.BYREVRANK: multiple ranks" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16390);
-    defer stream.close();
+    const stream = try streams.connect_port(16390);
+    defer stream.close(std.testing.io);
 
     // Create and populate
     var resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TDIGEST.CREATE", "mydigest" });
@@ -972,8 +972,8 @@ test "TDIGEST.BYREVRANK: rank out of range" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16390);
-    defer stream.close();
+    const stream = try streams.connect_port(16390);
+    defer stream.close(std.testing.io);
 
     // Create and populate
     var resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TDIGEST.CREATE", "mydigest" });
@@ -996,8 +996,8 @@ test "TDIGEST.BYREVRANK: empty sketch" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16390);
-    defer stream.close();
+    const stream = try streams.connect_port(16390);
+    defer stream.close(std.testing.io);
 
     // Create empty digest
     var resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TDIGEST.CREATE", "empty" });
@@ -1016,8 +1016,8 @@ test "TDIGEST: rank and byrank are inverses" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16390);
-    defer stream.close();
+    const stream = try streams.connect_port(16390);
+    defer stream.close(std.testing.io);
 
     // Create and populate
     var resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TDIGEST.CREATE", "mydigest" });

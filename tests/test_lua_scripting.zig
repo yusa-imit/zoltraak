@@ -167,10 +167,10 @@ const ShutdownState = @import("../src/commands/utility.zig").ShutdownState;
 test "Sandboxing: EVAL blocks os.execute" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     var tx_state = TxState.init(allocator);
@@ -197,10 +197,10 @@ test "Sandboxing: EVAL blocks os.execute" {
 test "Sandboxing: EVAL blocks io.open" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     var tx_state = TxState.init(allocator);
@@ -227,10 +227,10 @@ test "Sandboxing: EVAL blocks io.open" {
 test "Sandboxing: EVAL blocks loadfile" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     var tx_state = TxState.init(allocator);
@@ -257,10 +257,10 @@ test "Sandboxing: EVAL blocks loadfile" {
 test "Sandboxing: EVAL blocks dofile" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     var tx_state = TxState.init(allocator);
@@ -287,10 +287,10 @@ test "Sandboxing: EVAL blocks dofile" {
 test "Sandboxing: EVAL blocks require of dangerous modules" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     var tx_state = TxState.init(allocator);
@@ -317,10 +317,10 @@ test "Sandboxing: EVAL blocks require of dangerous modules" {
 test "Sandboxing: EVAL allows safe libraries" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     var tx_state = TxState.init(allocator);
@@ -348,10 +348,10 @@ test "Sandboxing: EVAL allows safe libraries" {
 test "Sandboxing: EVAL blocks global variable creation" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     var tx_state = TxState.init(allocator);
@@ -378,10 +378,10 @@ test "Sandboxing: EVAL blocks global variable creation" {
 test "Sandboxing: EVAL allows local variables" {
     const allocator = std.testing.allocator;
 
-    var storage = try Storage.init(allocator, "127.0.0.1", 6379);
+    var storage = try Storage.init(allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
 
     var tx_state = TxState.init(allocator);

@@ -12,7 +12,7 @@ const Storage = storage_mod.Storage;
 test "HOTKEYS START and GET with CPU tracking" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // START tracking with CPU metrics
@@ -61,7 +61,7 @@ test "HOTKEYS START and GET with CPU tracking" {
 test "HOTKEYS START with NET tracking" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // START tracking with NET metrics
@@ -99,7 +99,7 @@ test "HOTKEYS START with NET tracking" {
 test "HOTKEYS START with COUNT parameter" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // START tracking with COUNT=5
@@ -123,7 +123,7 @@ test "HOTKEYS START with COUNT parameter" {
 test "HOTKEYS STOP preserves data" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // START tracking
@@ -169,7 +169,7 @@ test "HOTKEYS STOP preserves data" {
 test "HOTKEYS RESET clears all data" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // START tracking
@@ -212,7 +212,7 @@ test "HOTKEYS RESET clears all data" {
 test "HOTKEYS GET returns top-K keys sorted by frequency" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // START tracking with COUNT=3
@@ -262,7 +262,7 @@ test "HOTKEYS GET returns top-K keys sorted by frequency" {
 test "HOTKEYS GET without START returns null" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var parser = Parser.init(allocator);
@@ -283,7 +283,7 @@ test "HOTKEYS GET without START returns null" {
 test "HOTKEYS HELP" {
     const allocator = testing.allocator;
 
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var parser = Parser.init(allocator);

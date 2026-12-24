@@ -1,6 +1,7 @@
 const std = @import("std");
 const persistence_mod = @import("persistence.zig");
 const memory_mod = @import("memory.zig");
+const stream_io = @import("../network/stream_io.zig");
 
 const Persistence = persistence_mod.Persistence;
 const Storage = memory_mod.Storage;
@@ -54,7 +55,7 @@ pub const FailoverState = enum {
 /// Information about a connected replica (primary-side view).
 pub const ReplicaInfo = struct {
     /// TCP stream to the replica
-    stream: std.net.Stream,
+    stream: std.Io.net.Stream,
     /// Port the replica told us via REPLCONF listening-port
     port: u16,
     /// Bytes the replica has acknowledged
@@ -69,6 +70,7 @@ pub const ReplicaInfo = struct {
 /// On the replica: holds the connection back to the primary.
 pub const ReplicationState = struct {
     allocator: std.mem.Allocator,
+    io: std.Io,
 
     /// This instance's role (primary or replica)
     role: Role,
@@ -89,7 +91,7 @@ pub const ReplicationState = struct {
     primary_port: u16,
 
     /// TCP stream to primary (replica-side only)
-    primary_stream: ?std.net.Stream,
+    primary_stream: ?std.Io.net.Stream,
 
     /// Whether the replica-to-primary link is healthy
     primary_link_up: bool,
@@ -110,9 +112,10 @@ pub const ReplicationState = struct {
     // ── Initialisation ────────────────────────────────────────────────────
 
     /// Create a new ReplicationState as a primary (generates a random replid).
-    pub fn initPrimary(allocator: std.mem.Allocator) !ReplicationState {
+    pub fn initPrimary(allocator: std.mem.Allocator, io: std.Io) !ReplicationState {
         var state = ReplicationState{
             .allocator = allocator,
+            .io = io,
             .role = .primary,
             .replid = undefined,
             .repl_offset = 0,
@@ -127,7 +130,7 @@ pub const ReplicationState = struct {
             .failover_timeout_ms = 0,
             .failover_start_ms = 0,
         };
-        generateReplid(&state.replid);
+        generateReplid(io, &state.replid);
         return state;
     }
 
@@ -135,11 +138,13 @@ pub const ReplicationState = struct {
     /// `host` is duplicated into the allocator; caller need not keep the original alive.
     pub fn initReplica(
         allocator: std.mem.Allocator,
+        io: std.Io,
         host: []const u8,
         port: u16,
     ) !ReplicationState {
         var state = ReplicationState{
             .allocator = allocator,
+            .io = io,
             .role = .replica,
             .replid = undefined,
             .repl_offset = -1,
@@ -163,13 +168,13 @@ pub const ReplicationState = struct {
     pub fn deinit(self: *ReplicationState) void {
         // Close replica streams
         for (self.replicas.items) |*r| {
-            r.stream.close();
+            r.stream.close(self.io);
         }
         self.replicas.deinit(self.allocator);
 
         // Close primary stream
         if (self.primary_stream) |s| {
-            s.close();
+            s.close(self.io);
         }
 
         // Free heap strings
@@ -185,7 +190,7 @@ pub const ReplicationState = struct {
 
     /// Register a newly connected replica.
     /// Takes ownership of `stream`; it will be closed in deinit().
-    pub fn addReplica(self: *ReplicationState, stream: std.net.Stream, port: u16) !void {
+    pub fn addReplica(self: *ReplicationState, stream: std.Io.net.Stream, port: u16) !void {
         try self.replicas.append(self.allocator, ReplicaInfo{
             .stream = stream,
             .port = port,
@@ -198,7 +203,7 @@ pub const ReplicationState = struct {
     /// Used by DEBUG CHANGE-REPL-ID to simulate what happens after a failover:
     /// any replica still offering the old replid must perform a full resync.
     pub fn regenerateReplid(self: *ReplicationState) void {
-        generateReplid(&self.replid);
+        generateReplid(self.io, &self.replid);
     }
 
     /// Propagate raw RESP bytes to all online replicas.
@@ -216,10 +221,10 @@ pub const ReplicationState = struct {
                 i += 1;
                 continue;
             }
-            replica.stream.writeAll(data) catch |err| {
+            stream_io.write_all(self.io, replica.stream, data) catch |err| {
                 std.log.warn("Replication: write to replica failed (port={d}): {any}", .{ replica.port, err });
                 // Remove dead replica
-                replica.stream.close();
+                replica.stream.close(self.io);
                 _ = self.replicas.swapRemove(i);
                 continue;
             };
@@ -232,11 +237,9 @@ pub const ReplicationState = struct {
     /// Protocol: `$<len>\r\n<rdb_bytes>` (no trailing \r\n after RDB body).
     pub fn sendRdb(
         self: *ReplicationState,
-        stream: std.net.Stream,
+        stream: std.Io.net.Stream,
         storage: *Storage,
     ) !void {
-        _ = self;
-
         // Build RDB in memory
         var buf = std.ArrayList(u8).empty;
         defer buf.deinit(std.heap.page_allocator);
@@ -247,10 +250,10 @@ pub const ReplicationState = struct {
         // Send RESP bulk-string header: $<len>\r\n
         var header_buf: [32]u8 = undefined;
         const header = try std.fmt.bufPrint(&header_buf, "${d}\r\n", .{buf.items.len});
-        try stream.writeAll(header);
+        try stream_io.write_all(self.io, stream, header);
 
         // Send RDB body (NO trailing \r\n per Redis replication protocol)
-        try stream.writeAll(buf.items);
+        try stream_io.write_all(self.io, stream, buf.items);
     }
 
     // ── Replica helpers ───────────────────────────────────────────────────
@@ -272,17 +275,18 @@ pub const ReplicationState = struct {
         my_port: u16,
     ) !void {
         const host = self.primary_host orelse return error.NoPrimaryConfigured;
+        const io = self.io;
 
         // 1. TCP connect
-        const address = try std.net.Address.parseIp4(host, self.primary_port);
-        const stream = try std.net.tcpConnectToAddress(address);
-        errdefer stream.close();
+        const address = try std.Io.net.IpAddress.parseIp4(host, self.primary_port);
+        const stream = try address.connect(io, .{ .mode = .stream });
+        errdefer stream.close(io);
 
         var read_buf: [4096]u8 = undefined;
 
         // 2. PING
-        try stream.writeAll("*1\r\n$4\r\nPING\r\n");
-        const pong_len = try stream.read(&read_buf);
+        try stream_io.write_all(io, stream, "*1\r\n$4\r\nPING\r\n");
+        const pong_len = try stream_io.read_some(io, stream, &read_buf);
         if (pong_len == 0) return error.PrimaryClosedConnection;
         const pong = read_buf[0..pong_len];
         if (!std.mem.startsWith(u8, pong, "+PONG")) {
@@ -297,8 +301,8 @@ pub const ReplicationState = struct {
             "*3\r\n$8\r\nREPLCONF\r\n$14\r\nlistening-port\r\n${d}\r\n{d}\r\n",
             .{ digitCount(my_port), my_port },
         );
-        try stream.writeAll(replconf_port);
-        const ok1_len = try stream.read(&read_buf);
+        try stream_io.write_all(io, stream, replconf_port);
+        const ok1_len = try stream_io.read_some(io, stream, &read_buf);
         if (ok1_len == 0) return error.PrimaryClosedConnection;
         if (!std.mem.startsWith(u8, read_buf[0..ok1_len], "+OK")) {
             return error.HandshakeFailed;
@@ -307,18 +311,18 @@ pub const ReplicationState = struct {
         // 4. REPLCONF capa eof capa psync2
         const replconf_capa =
             "*5\r\n$8\r\nREPLCONF\r\n$4\r\ncapa\r\n$3\r\neof\r\n$4\r\ncapa\r\n$6\r\npsync2\r\n";
-        try stream.writeAll(replconf_capa);
-        const ok2_len = try stream.read(&read_buf);
+        try stream_io.write_all(io, stream, replconf_capa);
+        const ok2_len = try stream_io.read_some(io, stream, &read_buf);
         if (ok2_len == 0) return error.PrimaryClosedConnection;
         if (!std.mem.startsWith(u8, read_buf[0..ok2_len], "+OK")) {
             return error.HandshakeFailed;
         }
 
         // 5. PSYNC ? -1  (request full sync)
-        try stream.writeAll("*3\r\n$5\r\nPSYNC\r\n$1\r\n?\r\n$2\r\n-1\r\n");
+        try stream_io.write_all(io, stream, "*3\r\n$5\r\nPSYNC\r\n$1\r\n?\r\n$2\r\n-1\r\n");
 
         // Read FULLRESYNC response (may be multi-line; read until we find \r\n)
-        const fr_len = try readLine(stream, &read_buf);
+        const fr_len = try readLine(io, stream, &read_buf);
         const fr = read_buf[0..fr_len];
         if (!std.mem.startsWith(u8, fr, "+FULLRESYNC ")) {
             std.log.warn("Replication: expected +FULLRESYNC, got: {s}", .{fr});
@@ -331,12 +335,12 @@ pub const ReplicationState = struct {
         }
 
         // 6. Receive RDB: $<len>\r\n<body>
-        const rdb_header_len = try readLine(stream, &read_buf);
+        const rdb_header_len = try readLine(io, stream, &read_buf);
         const rdb_header = read_buf[0..rdb_header_len];
         if (rdb_header.len < 2 or rdb_header[0] != '$') {
             return error.HandshakeFailed;
         }
-        const rdb_size_str = std.mem.trimRight(u8, rdb_header[1..], "\r\n");
+        const rdb_size_str = std.mem.trimEnd(u8, rdb_header[1..], "\r\n");
         const rdb_size = try std.fmt.parseInt(usize, rdb_size_str, 10);
 
         // Read exactly rdb_size bytes
@@ -344,7 +348,7 @@ pub const ReplicationState = struct {
         defer std.heap.page_allocator.free(rdb_data);
         var rdb_received: usize = 0;
         while (rdb_received < rdb_size) {
-            const n = try stream.read(rdb_data[rdb_received..]);
+            const n = try stream_io.read_some(io, stream, rdb_data[rdb_received..]);
             if (n == 0) return error.PrimaryClosedConnection;
             rdb_received += n;
         }
@@ -365,9 +369,9 @@ pub const ReplicationState = struct {
 // ── Internal helpers ──────────────────────────────────────────────────────────
 
 /// Generate a 40-character lowercase hex replication ID using random bytes.
-fn generateReplid(out: *[REPLID_LEN]u8) void {
+fn generateReplid(io: std.Io, out: *[REPLID_LEN]u8) void {
     var raw: [20]u8 = undefined;
-    std.crypto.random.bytes(&raw);
+    io.random(&raw);
     const hex_chars = "0123456789abcdef";
     for (raw, 0..) |byte, i| {
         out[i * 2] = hex_chars[byte >> 4];
@@ -386,10 +390,10 @@ fn digitCount(n: u16) usize {
 
 /// Read bytes from `stream` until `\n` is found or `buf` is full.
 /// Returns the number of bytes read (including the newline).
-fn readLine(stream: std.net.Stream, buf: []u8) !usize {
+fn readLine(io: std.Io, stream: std.Io.net.Stream, buf: []u8) !usize {
     var total: usize = 0;
     while (total < buf.len) {
-        const n = try stream.read(buf[total .. total + 1]);
+        const n = try stream_io.read_some(io, stream, buf[total .. total + 1]);
         if (n == 0) return error.EndOfStream;
         total += n;
         if (buf[total - 1] == '\n') break;
@@ -408,7 +412,7 @@ fn buildRdbInMemory(storage: *Storage, buf: *std.ArrayList(u8)) !void {
 
 test "replication - generateReplid produces 40 hex chars" {
     var replid: [REPLID_LEN]u8 = undefined;
-    generateReplid(&replid);
+    generateReplid(std.testing.io, &replid);
 
     try std.testing.expectEqual(@as(usize, 40), replid.len);
     for (replid) |c| {
@@ -420,8 +424,8 @@ test "replication - generateReplid produces 40 hex chars" {
 test "replication - two replids are different" {
     var a: [REPLID_LEN]u8 = undefined;
     var b: [REPLID_LEN]u8 = undefined;
-    generateReplid(&a);
-    generateReplid(&b);
+    generateReplid(std.testing.io, &a);
+    generateReplid(std.testing.io, &b);
     // Extremely unlikely to collide for 40 random hex chars (160 bits)
     try std.testing.expect(!std.mem.eql(u8, &a, &b));
 }
@@ -436,7 +440,7 @@ test "replication - digitCount" {
 
 test "replication - initPrimary sets role and valid replid" {
     const allocator = std.testing.allocator;
-    var state = try ReplicationState.initPrimary(allocator);
+    var state = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer state.deinit();
 
     try std.testing.expectEqual(Role.primary, state.role);
@@ -449,7 +453,7 @@ test "replication - initPrimary sets role and valid replid" {
 
 test "replication - initReplica sets role and host" {
     const allocator = std.testing.allocator;
-    var state = try ReplicationState.initReplica(allocator, "127.0.0.1", 6379);
+    var state = try ReplicationState.initReplica(allocator, std.testing.io, "127.0.0.1", 6379);
     defer state.deinit();
 
     try std.testing.expectEqual(Role.replica, state.role);

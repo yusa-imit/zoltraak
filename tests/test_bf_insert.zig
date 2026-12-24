@@ -16,7 +16,7 @@ fn createBulkString(str: []const u8) RespValue {
 // ============================================================================
 
 test "BF.INSERT auto-creates filter with default parameters" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // BF.INSERT myfilter ITEMS item1 item2 item3
@@ -44,7 +44,7 @@ test "BF.INSERT auto-creates filter with default parameters" {
 }
 
 test "BF.INSERT with custom CAPACITY parameter" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // BF.INSERT myfilter CAPACITY 500 ITEMS item1
@@ -69,7 +69,7 @@ test "BF.INSERT with custom CAPACITY parameter" {
 }
 
 test "BF.INSERT with custom ERROR rate" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // BF.INSERT myfilter ERROR 0.001 ITEMS item1 item2
@@ -96,7 +96,7 @@ test "BF.INSERT with custom ERROR rate" {
 }
 
 test "BF.INSERT with custom EXPANSION parameter" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // BF.INSERT myfilter EXPANSION 4 ITEMS item1
@@ -121,7 +121,7 @@ test "BF.INSERT with custom EXPANSION parameter" {
 }
 
 test "BF.INSERT with NONSCALING flag" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // BF.INSERT myfilter NONSCALING ITEMS item1
@@ -145,7 +145,7 @@ test "BF.INSERT with NONSCALING flag" {
 }
 
 test "BF.INSERT with all custom parameters" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // BF.INSERT myfilter CAPACITY 200 ERROR 0.005 EXPANSION 3 NONSCALING ITEMS item1 item2
@@ -181,7 +181,7 @@ test "BF.INSERT with all custom parameters" {
 // ============================================================================
 
 test "BF.INSERT NOCREATE on nonexistent filter returns error" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // BF.INSERT nonexistent NOCREATE ITEMS item1
@@ -198,7 +198,7 @@ test "BF.INSERT NOCREATE on nonexistent filter returns error" {
 }
 
 test "BF.INSERT NOCREATE on existing filter works" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Create filter first
@@ -232,7 +232,7 @@ test "BF.INSERT NOCREATE on existing filter works" {
 }
 
 test "BF.INSERT NOCREATE with CAPACITY returns error" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // BF.INSERT myfilter NOCREATE CAPACITY 100 ITEMS item1
@@ -251,7 +251,7 @@ test "BF.INSERT NOCREATE with CAPACITY returns error" {
 }
 
 test "BF.INSERT NOCREATE with ERROR returns error" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // BF.INSERT myfilter NOCREATE ERROR 0.01 ITEMS item1
@@ -270,7 +270,7 @@ test "BF.INSERT NOCREATE with ERROR returns error" {
 }
 
 test "BF.INSERT NOCREATE with both CAPACITY and ERROR returns error" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // BF.INSERT myfilter NOCREATE CAPACITY 100 ERROR 0.01 ITEMS item1
@@ -295,7 +295,7 @@ test "BF.INSERT NOCREATE with both CAPACITY and ERROR returns error" {
 // ============================================================================
 
 test "BF.INSERT ignores creation params when filter exists" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Create filter with capacity 100
@@ -328,7 +328,7 @@ test "BF.INSERT ignores creation params when filter exists" {
 }
 
 test "BF.INSERT with duplicate detection on existing filter" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Create and add item
@@ -361,7 +361,7 @@ test "BF.INSERT with duplicate detection on existing filter" {
 }
 
 test "BF.INSERT NONSCALING flag ignored on existing filter" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Create scaling filter (default)
@@ -397,7 +397,7 @@ test "BF.INSERT NONSCALING flag ignored on existing filter" {
 // ============================================================================
 
 test "BF.INSERT returns array of 1s for all new items" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -425,7 +425,7 @@ test "BF.INSERT returns array of 1s for all new items" {
 }
 
 test "BF.INSERT returns mixed 1s and 0s for new and duplicate items" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // First insert
@@ -463,7 +463,7 @@ test "BF.INSERT returns mixed 1s and 0s for new and duplicate items" {
 }
 
 test "BF.INSERT with duplicate items in same call" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Insert same item twice in one call
@@ -490,7 +490,7 @@ test "BF.INSERT with duplicate items in same call" {
 }
 
 test "BF.INSERT single item returns array with one element" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -516,7 +516,7 @@ test "BF.INSERT single item returns array with one element" {
 // ============================================================================
 
 test "BF.INSERT auto-scaling handles capacity overflow" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Create small capacity filter
@@ -560,7 +560,7 @@ test "BF.INSERT auto-scaling handles capacity overflow" {
 }
 
 test "BF.INSERT NONSCALING returns error on capacity overflow" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Create small NONSCALING filter
@@ -609,7 +609,7 @@ test "BF.INSERT NONSCALING returns error on capacity overflow" {
 }
 
 test "BF.INSERT NONSCALING partial success commits early items" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Create NONSCALING filter with capacity 2
@@ -649,7 +649,7 @@ test "BF.INSERT NONSCALING partial success commits early items" {
 }
 
 test "BF.INSERT with EXPANSION affects scaling behavior" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Create filter with low capacity and high expansion
@@ -687,7 +687,7 @@ test "BF.INSERT with EXPANSION affects scaling behavior" {
 // ============================================================================
 
 test "BF.INSERT missing key returns error" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{};
@@ -698,7 +698,7 @@ test "BF.INSERT missing key returns error" {
 }
 
 test "BF.INSERT missing ITEMS keyword returns error" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -712,7 +712,7 @@ test "BF.INSERT missing ITEMS keyword returns error" {
 }
 
 test "BF.INSERT empty ITEMS list returns error" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -726,7 +726,7 @@ test "BF.INSERT empty ITEMS list returns error" {
 }
 
 test "BF.INSERT invalid CAPACITY returns error" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Capacity 0
@@ -744,7 +744,7 @@ test "BF.INSERT invalid CAPACITY returns error" {
 }
 
 test "BF.INSERT invalid ERROR rate too low" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -761,7 +761,7 @@ test "BF.INSERT invalid ERROR rate too low" {
 }
 
 test "BF.INSERT invalid ERROR rate too high" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -778,7 +778,7 @@ test "BF.INSERT invalid ERROR rate too high" {
 }
 
 test "BF.INSERT invalid EXPANSION returns error" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -795,7 +795,7 @@ test "BF.INSERT invalid EXPANSION returns error" {
 }
 
 test "BF.INSERT WRONGTYPE error" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Create a string key
@@ -815,7 +815,7 @@ test "BF.INSERT WRONGTYPE error" {
 }
 
 test "BF.INSERT invalid CAPACITY format returns error" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -836,7 +836,7 @@ test "BF.INSERT invalid CAPACITY format returns error" {
 // ============================================================================
 
 test "BF.INSERT with binary data containing null bytes" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const binary_item = "item\x00with\x00nulls";
@@ -859,7 +859,7 @@ test "BF.INSERT with binary data containing null bytes" {
 }
 
 test "BF.INSERT with empty string item" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -881,7 +881,7 @@ test "BF.INSERT with empty string item" {
 }
 
 test "BF.INSERT with special characters" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -907,7 +907,7 @@ test "BF.INSERT with special characters" {
 }
 
 test "BF.INSERT large number of items" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     var args_list = std.ArrayList(RespValue).init(std.testing.allocator);
@@ -943,7 +943,7 @@ test "BF.INSERT large number of items" {
 }
 
 test "BF.INSERT case sensitivity of ITEMS keyword" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // ITEMS is case-insensitive in Redis
@@ -967,7 +967,7 @@ test "BF.INSERT case sensitivity of ITEMS keyword" {
 }
 
 test "BF.INSERT with very long item value" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Create a long string (1000 bytes)
@@ -998,7 +998,7 @@ test "BF.INSERT with very long item value" {
 // ============================================================================
 
 test "BF.INSERT followed by BF.EXISTS verification" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Insert items
@@ -1027,7 +1027,7 @@ test "BF.INSERT followed by BF.EXISTS verification" {
 }
 
 test "BF.INSERT multiple operations on same filter" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // First insert
@@ -1070,7 +1070,7 @@ test "BF.INSERT multiple operations on same filter" {
 }
 
 test "BF.INSERT with BF.RESERVE equivalent behavior" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // BF.INSERT with custom params (should behave like BF.RESERVE + BF.MADD)
@@ -1107,7 +1107,7 @@ test "BF.INSERT with BF.RESERVE equivalent behavior" {
 }
 
 test "BF.INSERT then BF.INSERT NOCREATE on same key" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // First insert (creates filter)
@@ -1139,7 +1139,7 @@ test "BF.INSERT then BF.INSERT NOCREATE on same key" {
 }
 
 test "BF.INSERT cross-command consistency check" {
-    var storage = try Storage.init(std.testing.allocator);
+    var storage = try Storage.init(std.testing.allocator, std.testing.io);
     defer storage.deinit();
 
     // Insert using BF.INSERT

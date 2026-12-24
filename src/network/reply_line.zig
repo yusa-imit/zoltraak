@@ -11,23 +11,31 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
+const stream_io = @import("stream_io.zig");
+const Stream = std.Io.net.Stream;
 
 /// Upper bound, including the trailing `\r\n`, on one reply line.
 pub const reply_line_max: u32 = 4096;
 
 pub const ReadError = error{ EndOfStream, ReplyTooLong, OutOfMemory } ||
-    std.net.Stream.ReadError;
+    stream_io.ReadTimeoutError;
 
 /// Read one reply line (up to and including `\n`) from `stream`. Caller owns the result.
-/// Fails with `error.ReplyTooLong` when no `\n` arrives within `reply_line_max` bytes and with
-/// `error.EndOfStream` when the peer closes first.
-pub fn read_reply_line(gpa: std.mem.Allocator, stream: std.net.Stream) ReadError![]u8 {
+/// Fails with `error.ReplyTooLong` when no `\n` arrives within `reply_line_max` bytes, with
+/// `error.EndOfStream` when the peer closes first and with `error.Timeout` when a single read
+/// waits longer than `timeout`.
+pub fn read_reply_line(
+    io: std.Io,
+    gpa: std.mem.Allocator,
+    stream: Stream,
+    timeout: std.Io.Timeout,
+) ReadError![]u8 {
     var line = try std.ArrayList(u8).initCapacity(gpa, 64);
     errdefer line.deinit(gpa);
 
     var byte: [1]u8 = undefined;
     for (0..reply_line_max) |_| {
-        const read_count = try stream.read(&byte);
+        const read_count = try stream_io.read_some_timeout(io, stream, &byte, timeout);
         if (read_count == 0) return error.EndOfStream;
 
         try line.append(gpa, byte[0]);
@@ -44,40 +52,46 @@ pub fn read_reply_line(gpa: std.mem.Allocator, stream: std.net.Stream) ReadError
 /// `reply` verbatim, then either closes at once (`hold_open == false`, the client sees end of
 /// stream) or holds the connection open until the client hangs up, so that the client never
 /// observes a premature end of stream.
-fn mock_peer_run(server: *std.net.Server, reply: []const u8, hold_open: bool) void {
-    const conn = server.accept() catch return;
-    defer conn.stream.close();
+fn mock_peer_run(
+    io: std.Io,
+    server: *std.Io.net.Server,
+    reply: []const u8,
+    hold_open: bool,
+) void {
+    const stream = server.accept(io) catch return;
+    defer stream.close(io);
 
     var request: [64]u8 = undefined;
-    const request_count = conn.stream.read(&request) catch return;
+    const request_count = stream_io.read_some(io, stream, &request) catch return;
     if (request_count == 0) return;
-    conn.stream.writeAll(reply) catch return;
+    stream_io.write_all(io, stream, reply) catch return;
     if (!hold_open) return;
 
     for (0..16) |_| {
-        const drained = conn.stream.read(&request) catch return;
+        const drained = stream_io.read_some(io, stream, &request) catch return;
         if (drained == 0) return;
     }
 }
 
 /// Send one request to a mock peer that answers with `reply`, and read its reply line.
 fn exchange(gpa: std.mem.Allocator, reply: []const u8, hold_open: bool) ReadError![]u8 {
-    const bind_address = std.net.Address.parseIp("127.0.0.1", 0) catch unreachable; // literal
-    var server = bind_address.listen(.{ .reuse_address = true }) catch return error.Unexpected;
-    defer server.deinit();
+    const io = std.testing.io;
+    const bind_address: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    var server = bind_address.listen(io, .{ .reuse_address = true }) catch return error.Unexpected;
+    defer server.deinit(io);
 
-    const thread = std.Thread.spawn(.{}, mock_peer_run, .{ &server, reply, hold_open }) catch {
+    const thread = std.Thread.spawn(.{}, mock_peer_run, .{ io, &server, reply, hold_open }) catch {
         return error.Unexpected;
     };
     defer thread.join();
 
-    const stream = std.net.tcpConnectToAddress(server.listen_address) catch {
+    const stream = server.socket.address.connect(io, .{ .mode = .stream }) catch {
         return error.Unexpected;
     };
-    defer stream.close();
+    defer stream.close(io);
 
-    stream.writeAll("PING\r\n") catch return error.Unexpected;
-    return read_reply_line(gpa, stream);
+    stream_io.write_all(io, stream, "PING\r\n") catch return error.Unexpected;
+    return read_reply_line(io, gpa, stream, .none);
 }
 
 fn make_reply_line(gpa: std.mem.Allocator, line_len: u32, terminated: bool) ![]u8 {

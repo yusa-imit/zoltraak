@@ -5,7 +5,7 @@ const topk_cmds = @import("../src/commands/topk.zig");
 
 test "TOPK.INCRBY: basic increment" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create Top-K filter
@@ -41,7 +41,7 @@ test "TOPK.INCRBY: basic increment" {
 
 test "TOPK.INCRBY: auto-create filter" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // INCRBY on nonexistent key auto-creates with defaults
@@ -67,7 +67,7 @@ test "TOPK.INCRBY: auto-create filter" {
 
 test "TOPK.INCRBY: multiple item-increment pairs" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create Top-K
@@ -105,7 +105,7 @@ test "TOPK.INCRBY: multiple item-increment pairs" {
 
 test "TOPK.INCRBY: arity error with odd arguments" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var args = [_]protocol.RespValue{
@@ -120,7 +120,7 @@ test "TOPK.INCRBY: arity error with odd arguments" {
 
 test "TOPK.INCRBY: invalid increment" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var args_reserve = [_]protocol.RespValue{
@@ -142,7 +142,7 @@ test "TOPK.INCRBY: invalid increment" {
 
 test "TOPK.LIST: empty Top-K" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create empty Top-K
@@ -174,7 +174,7 @@ test "TOPK.LIST: empty Top-K" {
 
 test "TOPK.LIST: basic list without count" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create and populate Top-K
@@ -223,7 +223,7 @@ test "TOPK.LIST: basic list without count" {
 
 test "TOPK.LIST: with WITHCOUNT flag" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create and populate
@@ -274,7 +274,7 @@ test "TOPK.LIST: with WITHCOUNT flag" {
 
 test "TOPK.LIST: nonexistent key error" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var args = [_]protocol.RespValue{
@@ -287,7 +287,7 @@ test "TOPK.LIST: nonexistent key error" {
 
 test "TOPK.LIST: invalid flag" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var args_reserve = [_]protocol.RespValue{
@@ -308,7 +308,7 @@ test "TOPK.LIST: invalid flag" {
 
 test "TOPK.INFO: basic metadata" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create Top-K with specific parameters
@@ -358,7 +358,7 @@ test "TOPK.INFO: basic metadata" {
 
 test "TOPK.INFO: nonexistent key error" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var args = [_]protocol.RespValue{
@@ -371,7 +371,7 @@ test "TOPK.INFO: nonexistent key error" {
 
 test "TOPK.INFO: arity error" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator);
+    var storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     var args = [_]protocol.RespValue{

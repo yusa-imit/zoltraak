@@ -2,6 +2,8 @@ const std = @import("std");
 const protocol = @import("../protocol/parser.zig");
 const writer_mod = @import("../protocol/writer.zig");
 const blocking_mod = @import("../storage/blocking.zig");
+const clock = @import("../utils/clock.zig");
+const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
 const RespValue = protocol.RespValue;
 const Writer = writer_mod.Writer;
@@ -142,13 +144,14 @@ const ClientSet = std.AutoHashMap(u64, void);
 /// Thread-safe registry of all active client connections
 pub const ClientRegistry = struct {
     allocator: std.mem.Allocator,
+    io: std.Io,
     /// Map: client_id -> ClientInfo
     clients: std.AutoHashMap(u64, ClientInfo),
     /// Set of client IDs marked for killing
     killed_clients: std.AutoHashMap(u64, void),
     /// Monotonically increasing client ID counter
     next_id: u64,
-    mutex: std.Thread.Mutex,
+    mutex: std.Io.Mutex,
     /// Pause expiration timestamp in milliseconds (0 = not paused)
     pause_until_ms: i64,
     /// Pause mode: true = ALL, false = WRITE only
@@ -159,13 +162,14 @@ pub const ClientRegistry = struct {
     tracking_table_max_keys: usize,
 
     /// Initialize a new client registry
-    pub fn init(allocator: std.mem.Allocator) ClientRegistry {
+    pub fn init(allocator: std.mem.Allocator, io: std.Io) ClientRegistry {
         return ClientRegistry{
             .allocator = allocator,
+            .io = io,
             .clients = std.AutoHashMap(u64, ClientInfo).init(allocator),
             .killed_clients = std.AutoHashMap(u64, void).init(allocator),
             .next_id = 1,
-            .mutex = std.Thread.Mutex{},
+            .mutex = .init,
             .pause_until_ms = 0,
             .pause_all = false,
             .tracking_table = std.StringHashMap(ClientSet).init(allocator),
@@ -175,8 +179,8 @@ pub const ClientRegistry = struct {
 
     /// Deinitialize and free all resources
     pub fn deinit(self: *ClientRegistry) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         var it = self.clients.valueIterator();
         while (it.next()) |client| {
@@ -203,13 +207,13 @@ pub const ClientRegistry = struct {
         fd: i32,
         laddr: []const u8,
     ) !u64 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const client_id = self.next_id;
         self.next_id += 1;
 
-        const now = std.time.milliTimestamp();
+        const now = clock.unix_ms(self.io);
         const addr_copy = try self.allocator.dupe(u8, addr);
         errdefer self.allocator.free(addr_copy);
 
@@ -264,8 +268,8 @@ pub const ClientRegistry = struct {
 
     /// Unregister a client connection
     pub fn unregisterClient(self: *ClientRegistry, client_id: u64) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.fetchRemove(client_id)) |kv| {
             var info = kv.value;
@@ -275,8 +279,8 @@ pub const ClientRegistry = struct {
 
     /// Update the name for a client connection
     pub fn setClientName(self: *ClientRegistry, client_id: u64, name: []const u8) !void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.getPtr(client_id)) |info| {
             if (info.name) |old_name| {
@@ -288,8 +292,8 @@ pub const ClientRegistry = struct {
 
     /// Get the name for a client connection (returns null if not set)
     pub fn getClientName(self: *ClientRegistry, client_id: u64, allocator: std.mem.Allocator) !?[]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.get(client_id)) |info| {
             if (info.name) |name| {
@@ -301,8 +305,8 @@ pub const ClientRegistry = struct {
 
     /// Set the authenticated ACL user for a client connection
     pub fn setAuthenticatedUser(self: *ClientRegistry, client_id: u64, username: []const u8) !void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.getPtr(client_id)) |info| {
             if (info.authenticated_user) |old_user| {
@@ -314,8 +318,8 @@ pub const ClientRegistry = struct {
 
     /// Clear the authenticated ACL user for a client connection (used by RESET)
     pub fn deauthenticate(self: *ClientRegistry, client_id: u64) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.getPtr(client_id)) |info| {
             if (info.authenticated_user) |old_user| {
@@ -327,8 +331,8 @@ pub const ClientRegistry = struct {
 
     /// Check if a client has explicitly authenticated (authenticated_user != null)
     pub fn isAuthenticated(self: *ClientRegistry, client_id: u64) bool {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.get(client_id)) |info| {
             return info.authenticated_user != null;
@@ -338,8 +342,8 @@ pub const ClientRegistry = struct {
 
     /// Get client address string (e.g. "127.0.0.1:12345"). Returns "unknown" if not found.
     pub fn getClientAddr(self: *ClientRegistry, client_id: u64, allocator: std.mem.Allocator) ![]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.get(client_id)) |info| {
             return try allocator.dupe(u8, info.addr);
@@ -349,8 +353,8 @@ pub const ClientRegistry = struct {
 
     /// Get the authenticated ACL user for a client connection (returns "default" if null)
     pub fn getAuthenticatedUser(self: *ClientRegistry, client_id: u64, allocator: std.mem.Allocator) ![]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.get(client_id)) |info| {
             if (info.authenticated_user) |user| {
@@ -363,8 +367,8 @@ pub const ClientRegistry = struct {
 
     /// Update the last command timestamp and name for a client
     pub fn updateLastCommand(self: *ClientRegistry, client_id: u64, cmd_name: []const u8) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.getPtr(client_id)) |info| {
             // Allocate new command string first to avoid use-after-free
@@ -375,14 +379,14 @@ pub const ClientRegistry = struct {
             // Now safe to free old value and update
             self.allocator.free(info.last_cmd);
             info.last_cmd = new_cmd;
-            info.last_cmd_at = std.time.milliTimestamp();
+            info.last_cmd_at = clock.unix_ms(self.io);
         }
     }
 
     /// Set the protocol version for a client connection
     pub fn setProtocol(self: *ClientRegistry, client_id: u64, proto: RespProtocol) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.getPtr(client_id)) |info| {
             info.protocol = proto;
@@ -391,8 +395,8 @@ pub const ClientRegistry = struct {
 
     /// Get the protocol version for a client connection
     pub fn getProtocol(self: *ClientRegistry, client_id: u64) RespProtocol {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.get(client_id)) |info| {
             return info.protocol;
@@ -402,8 +406,8 @@ pub const ClientRegistry = struct {
 
     /// Set the selected database for a client connection (SELECT command)
     pub fn setSelectedDb(self: *ClientRegistry, client_id: u64, db_index: u16) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.getPtr(client_id)) |info| {
             info.selected_db = db_index;
@@ -412,8 +416,8 @@ pub const ClientRegistry = struct {
 
     /// Get the selected database for a client connection
     pub fn getSelectedDb(self: *ClientRegistry, client_id: u64) u16 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.get(client_id)) |info| {
             return info.selected_db;
@@ -423,8 +427,8 @@ pub const ClientRegistry = struct {
 
     /// Set reply mode for a client (CLIENT REPLY)
     pub fn setReplyMode(self: *ClientRegistry, client_id: u64, mode: ReplyMode) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.getPtr(client_id)) |info| {
             info.reply_mode = mode;
@@ -433,8 +437,8 @@ pub const ClientRegistry = struct {
 
     /// Get reply mode for a client
     pub fn getReplyMode(self: *ClientRegistry, client_id: u64) ReplyMode {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.get(client_id)) |info| {
             return info.reply_mode;
@@ -444,8 +448,8 @@ pub const ClientRegistry = struct {
 
     /// Process reply for SKIP mode (converts SKIP to ON after one command)
     pub fn processReplySkip(self: *ClientRegistry, client_id: u64) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.getPtr(client_id)) |info| {
             if (info.reply_mode == .SKIP) {
@@ -456,8 +460,8 @@ pub const ClientRegistry = struct {
 
     /// Set no-evict flag for a client (CLIENT NO-EVICT)
     pub fn setNoEvict(self: *ClientRegistry, client_id: u64, no_evict: bool) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.getPtr(client_id)) |info| {
             info.no_evict = no_evict;
@@ -466,8 +470,8 @@ pub const ClientRegistry = struct {
 
     /// Get no-evict flag for a client
     pub fn getNoEvict(self: *ClientRegistry, client_id: u64) bool {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.get(client_id)) |info| {
             return info.no_evict;
@@ -477,8 +481,8 @@ pub const ClientRegistry = struct {
 
     /// Set no-touch flag for a client (prevents LRU/LFU updates)
     pub fn setNoTouch(self: *ClientRegistry, client_id: u64, no_touch: bool) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.getPtr(client_id)) |info| {
             info.no_touch = no_touch;
@@ -487,8 +491,8 @@ pub const ClientRegistry = struct {
 
     /// Update subscription counts for a client (called after SUBSCRIBE/UNSUBSCRIBE/etc.)
     pub fn updateSubCounts(self: *ClientRegistry, client_id: u64, sub: u32, psub: u32, ssub: u32) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.getPtr(client_id)) |info| {
             info.sub_count = sub;
@@ -499,8 +503,8 @@ pub const ClientRegistry = struct {
 
     /// Update multi/watch counts for a client (called after MULTI/EXEC/DISCARD/WATCH/UNWATCH)
     pub fn updateTxCounts(self: *ClientRegistry, client_id: u64, multi_count: i32, watch_count: u32) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.getPtr(client_id)) |info| {
             info.multi_count = multi_count;
@@ -510,8 +514,8 @@ pub const ClientRegistry = struct {
 
     /// Get no-touch flag for a client
     pub fn getNoTouch(self: *ClientRegistry, client_id: u64) bool {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.get(client_id)) |info| {
             return info.no_touch;
@@ -521,8 +525,8 @@ pub const ClientRegistry = struct {
 
     /// Set library name for a client (CLIENT SETINFO LIB-NAME)
     pub fn setLibName(self: *ClientRegistry, client_id: u64, lib_name: []const u8) !void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.getPtr(client_id)) |info| {
             // Free old value if present
@@ -536,8 +540,8 @@ pub const ClientRegistry = struct {
 
     /// Set library version for a client (CLIENT SETINFO LIB-VER)
     pub fn setLibVer(self: *ClientRegistry, client_id: u64, lib_ver: []const u8) !void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.getPtr(client_id)) |info| {
             // Free old value if present
@@ -555,13 +559,13 @@ pub const ClientRegistry = struct {
         allocator: std.mem.Allocator,
         filter_type: ?[]const u8,
     ) ![]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         var buf = std.ArrayList(u8).empty;
         defer buf.deinit(allocator);
 
-        const now = std.time.milliTimestamp();
+        const now = clock.unix_ms(self.io);
 
         var it = self.clients.valueIterator();
         while (it.next()) |info| {
@@ -598,7 +602,8 @@ pub const ClientRegistry = struct {
                 -1;
 
             // Redis 7.x full CLIENT LIST format
-            try buf.writer(allocator).print(
+            try buf.print(
+                allocator,
                 "id={d} addr={s} laddr={s} fd={d} name={s} age={d} idle={d} flags={s} db={d} sub={d} psub={d} ssub={d} multi={d} watch={d} qbuf=0 qbuf-free=32768 argv-mem=10 multi-mem=0 tot-mem=20512 rbs=16384 rbp=0 obl=0 oll=0 omem=0 events=r cmd={s} user={s} library-name={s} library-ver={s} redir={d} resp={d} type={s}\n",
                 .{
                     info.id,
@@ -620,7 +625,7 @@ pub const ClientRegistry = struct {
                     lib_name_str,
                     lib_ver_str,
                     redir,
-                    @intFromEnum(info.protocol),
+                    @backingInt(info.protocol),
                     client_type,
                 },
             );
@@ -635,13 +640,13 @@ pub const ClientRegistry = struct {
         allocator: std.mem.Allocator,
         ids: []const u64,
     ) ![]const u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         var buf = std.ArrayList(u8).empty;
         defer buf.deinit(allocator);
 
-        const now = std.time.milliTimestamp();
+        const now = clock.unix_ms(self.io);
 
         for (ids) |target_id| {
             const info = self.clients.get(target_id) orelse continue;
@@ -660,7 +665,8 @@ pub const ClientRegistry = struct {
             else
                 -1;
 
-            try buf.writer(allocator).print(
+            try buf.print(
+                allocator,
                 "id={d} addr={s} laddr={s} fd={d} name={s} age={d} idle={d} flags={s} db={d} sub={d} psub={d} ssub={d} multi={d} watch={d} qbuf=0 qbuf-free=32768 argv-mem=10 multi-mem=0 tot-mem=20512 rbs=16384 rbp=0 obl=0 oll=0 omem=0 events=r cmd={s} user={s} library-name={s} library-ver={s} redir={d} resp={d} type={s}\n",
                 .{
                     info.id,
@@ -682,7 +688,7 @@ pub const ClientRegistry = struct {
                     lib_name_str,
                     lib_ver_str,
                     redir,
-                    @intFromEnum(info.protocol),
+                    @backingInt(info.protocol),
                     client_type,
                 },
             );
@@ -694,15 +700,15 @@ pub const ClientRegistry = struct {
     /// Mark a client for killing by ID
     /// Return the number of currently connected clients (thread-safe)
     pub fn count(self: *ClientRegistry) usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
         return self.clients.count();
     }
 
     /// Count clients with CLIENT TRACKING enabled (for INFO clients tracking_clients)
     pub fn countTrackingClients(self: *ClientRegistry) usize {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
         var n: usize = 0;
         var it = self.clients.valueIterator();
         while (it.next()) |info| {
@@ -712,8 +718,8 @@ pub const ClientRegistry = struct {
     }
 
     pub fn markClientForKill(self: *ClientRegistry, client_id: u64) !void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.contains(client_id)) {
             try self.killed_clients.put(client_id, {});
@@ -722,34 +728,34 @@ pub const ClientRegistry = struct {
 
     /// Check if a client is marked for killing
     pub fn isClientKilled(self: *ClientRegistry, client_id: u64) bool {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         return self.killed_clients.contains(client_id);
     }
 
     /// Clear killed status for a client
     pub fn clearKilledStatus(self: *ClientRegistry, client_id: u64) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         _ = self.killed_clients.remove(client_id);
     }
 
     /// Pause clients for specified duration
     pub fn pauseClients(self: *ClientRegistry, timeout_ms: i64, pause_all: bool) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
-        const now = std.time.milliTimestamp();
+        const now = clock.unix_ms(self.io);
         self.pause_until_ms = now + timeout_ms;
         self.pause_all = pause_all;
     }
 
     /// Unpause all clients
     pub fn unpauseClients(self: *ClientRegistry) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         self.pause_until_ms = 0;
         self.pause_all = false;
@@ -758,10 +764,10 @@ pub const ClientRegistry = struct {
     /// Check if clients are currently paused (for a specific command type)
     /// is_write: true if the command is a write command
     pub fn isClientsPaused(self: *ClientRegistry, is_write: bool) bool {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
-        const now = std.time.milliTimestamp();
+        const now = clock.unix_ms(self.io);
         if (self.pause_until_ms > now) {
             // Pause is active
             if (self.pause_all) {
@@ -785,8 +791,8 @@ pub const ClientRegistry = struct {
         noloop: bool,
         prefixes: []const []const u8,
     ) !void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.getPtr(client_id)) |info| {
             // Validate redirect client ID exists if not -1 or 0
@@ -832,8 +838,8 @@ pub const ClientRegistry = struct {
         prefixes: []const []const u8,
         broken_redirect: bool,
     } {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.get(client_id)) |info| {
             // Copy prefixes
@@ -866,8 +872,8 @@ pub const ClientRegistry = struct {
 
     /// Set next command caching flag (for CLIENT CACHING)
     pub fn setTrackingNextCache(self: *ClientRegistry, client_id: u64, cache: bool) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.getPtr(client_id)) |info| {
             info.tracking_next_cache = cache;
@@ -876,8 +882,8 @@ pub const ClientRegistry = struct {
 
     /// Reset next command caching flag (after command execution)
     pub fn resetTrackingNextCache(self: *ClientRegistry, client_id: u64) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.getPtr(client_id)) |info| {
             info.tracking_next_cache = null;
@@ -887,8 +893,8 @@ pub const ClientRegistry = struct {
     /// Track key access for a client (for server-assisted client-side caching)
     /// This records that a client accessed a key, so we can send invalidation messages later.
     pub fn trackKeyAccess(self: *ClientRegistry, client_id: u64, key: []const u8) !void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         // Get client info to check tracking settings
         const info = self.clients.get(client_id) orelse return;
@@ -970,8 +976,8 @@ pub const ClientRegistry = struct {
         modifier_client_id: u64,
         allocator: std.mem.Allocator,
     ) ![]InvalidationMessage {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         // Look up clients tracking this key
         const client_set = self.tracking_table.get(key) orelse return &[_]InvalidationMessage{};
@@ -1021,8 +1027,8 @@ pub const ClientRegistry = struct {
 
     /// Remove key from tracking table (called when key is deleted)
     pub fn removeKeyFromTracking(self: *ClientRegistry, key: []const u8) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.tracking_table.fetchRemove(key)) |kv| {
             self.allocator.free(kv.key);
@@ -1033,8 +1039,8 @@ pub const ClientRegistry = struct {
 
     /// Remove all tracking entries for a client (called when client disconnects or tracking is disabled)
     pub fn removeClientFromTracking(self: *ClientRegistry, client_id: u64) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         var it = self.tracking_table.iterator();
         while (it.next()) |entry| {
@@ -1046,8 +1052,8 @@ pub const ClientRegistry = struct {
     /// The message bytes are owned by the caller and must have been allocated
     /// with the registry's allocator. The registry takes ownership.
     pub fn queuePushMessage(self: *ClientRegistry, client_id: u64, message: []u8) !void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.getPtr(client_id)) |info| {
             try info.pending_invalidations.append(self.allocator, message);
@@ -1063,8 +1069,8 @@ pub const ClientRegistry = struct {
     ///   - free the outer slice with self.allocator.free(slice)
     /// Returns null if client not found or has no pending messages.
     pub fn takePendingInvalidations(self: *ClientRegistry, client_id: u64) ?[][]u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         const info = self.clients.getPtr(client_id) orelse return null;
         if (info.pending_invalidations.items.len == 0) return null;
@@ -1075,8 +1081,8 @@ pub const ClientRegistry = struct {
 
     /// Enable/disable monitor mode for a client
     pub fn setMonitorMode(self: *ClientRegistry, client_id: u64, enabled: bool) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.getPtr(client_id)) |info| {
             info.monitor_mode = enabled;
@@ -1085,8 +1091,8 @@ pub const ClientRegistry = struct {
 
     /// Check if a client is in monitor mode
     pub fn isMonitoring(self: *ClientRegistry, client_id: u64) bool {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.get(client_id)) |info| {
             return info.monitor_mode;
@@ -1096,8 +1102,8 @@ pub const ClientRegistry = struct {
 
     /// Get list of all monitoring client IDs
     pub fn getMonitoringClients(self: *ClientRegistry, allocator: std.mem.Allocator) ![]u64 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         var monitors = std.ArrayList(u64).empty;
         defer monitors.deinit(allocator);
@@ -1138,7 +1144,7 @@ pub const ClientRegistry = struct {
         var buf = std.ArrayList(u8).empty;
         defer buf.deinit(allocator);
 
-        const writer = buf.writer(allocator);
+        const writer = ListWriter.init(&buf, allocator);
         try writer.print("+{d}.{d:0>6} [{d} {s}]", .{ timestamp_sec, timestamp_usec, db, client_addr });
 
         for (command_args) |arg| {
@@ -1169,8 +1175,8 @@ pub const ClientRegistry = struct {
 
     /// Update the client's replication offset (called after write commands)
     pub fn updateClientReplOffset(self: *ClientRegistry, client_id: u64, repl_offset: i64) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.getPtr(client_id)) |info| {
             info.client_repl_offset = repl_offset;
@@ -1179,8 +1185,8 @@ pub const ClientRegistry = struct {
 
     /// Get the client's replication offset
     pub fn getClientReplOffset(self: *ClientRegistry, client_id: u64) i64 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.get(client_id)) |info| {
             return info.client_repl_offset;
@@ -1191,8 +1197,8 @@ pub const ClientRegistry = struct {
     /// Check if a client is using RESP3 protocol
     /// This is needed to determine if invalidation push messages should be sent
     pub fn isResp3Client(self: *ClientRegistry, client_id: u64) bool {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.get(client_id)) |info| {
             return info.protocol == .RESP3;
@@ -1203,8 +1209,8 @@ pub const ClientRegistry = struct {
     /// Check if a client is actively tracking keys
     /// Returns true if tracking is enabled and client is ready to receive invalidations
     pub fn isActivelyTracking(self: *ClientRegistry, client_id: u64) bool {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
 
         if (self.clients.get(client_id)) |info| {
             return info.tracking_enabled;
@@ -1391,7 +1397,7 @@ fn cmdClientList(
                 var w = Writer.init(allocator);
                 defer w.deinit();
                 var buf = std.ArrayList(u8).empty;
-                try buf.writer(allocator).print("ERR Unknown client type '{s}'", .{type_value});
+                try buf.print(allocator, "ERR Unknown client type '{s}'", .{type_value});
                 const msg = try buf.toOwnedSlice(allocator);
                 defer allocator.free(msg);
                 return w.writeError(msg);
@@ -1458,8 +1464,8 @@ fn cmdClientInfo(
         return w.writeError("ERR wrong number of arguments for 'client|info' command");
     }
 
-    registry.mutex.lock();
-    defer registry.mutex.unlock();
+    registry.mutex.lockUncancelable(registry.io);
+    defer registry.mutex.unlock(registry.io);
 
     const maybe_client = registry.clients.get(client_id);
     if (maybe_client == null) {
@@ -1469,7 +1475,7 @@ fn cmdClientInfo(
     }
 
     const info = maybe_client.?;
-    const now = std.time.milliTimestamp();
+    const now = clock.unix_ms(registry.io);
     const age_sec = @divFloor(now - info.connected_at, 1000);
     const idle_sec = @divFloor(now - info.last_cmd_at, 1000);
     const name_str = info.name orelse "";
@@ -1488,7 +1494,7 @@ fn cmdClientInfo(
     const client_type = if (is_pubsub) "pubsub" else "normal";
 
     // Redis 7.x full CLIENT INFO format (same as CLIENT LIST line for this client)
-    try buf.writer(allocator).print("id={d} addr={s} laddr={s} fd={d} name={s} age={d} idle={d} flags={s} db={d} sub={d} psub={d} ssub={d} multi={d} watch={d} qbuf=0 qbuf-free=32768 argv-mem=10 multi-mem=0 tot-mem=20512 rbs=16384 rbp=0 obl=0 oll=0 omem=0 events=r cmd={s} user={s} library-name={s} library-ver={s} redir={d} resp={d} type={s}", .{
+    try buf.print(allocator, "id={d} addr={s} laddr={s} fd={d} name={s} age={d} idle={d} flags={s} db={d} sub={d} psub={d} ssub={d} multi={d} watch={d} qbuf=0 qbuf-free=32768 argv-mem=10 multi-mem=0 tot-mem=20512 rbs=16384 rbp=0 obl=0 oll=0 omem=0 events=r cmd={s} user={s} library-name={s} library-ver={s} redir={d} resp={d} type={s}", .{
         info.id,
         info.addr,
         info.laddr,
@@ -1508,7 +1514,7 @@ fn cmdClientInfo(
         lib_name_str,
         lib_ver_str,
         redir,
-        @intFromEnum(info.protocol),
+        @backingInt(info.protocol),
         client_type,
     });
 
@@ -1553,8 +1559,8 @@ fn cmdClientKill(
         };
 
         // Parse addr:port format
-        registry.mutex.lock();
-        defer registry.mutex.unlock();
+        registry.mutex.lockUncancelable(registry.io);
+        defer registry.mutex.unlock(registry.io);
 
         var killed: bool = false;
         var it = registry.clients.iterator();
@@ -1735,10 +1741,10 @@ fn cmdClientKill(
     }
 
     // Apply filters and count killed clients
-    registry.mutex.lock();
-    defer registry.mutex.unlock();
+    registry.mutex.lockUncancelable(registry.io);
+    defer registry.mutex.unlock(registry.io);
 
-    const now = std.time.milliTimestamp();
+    const now = clock.unix_ms(registry.io);
     var killed_count: u64 = 0;
 
     var it = registry.clients.iterator();
@@ -2247,48 +2253,48 @@ fn cmdClientTrackinginfo(
     const proto = client_registry.getProtocol(client_id);
     if (proto == .RESP3) {
         // RESP3 map format
-        try result.writer(allocator).print("%3\r\n", .{});
+        try result.print(allocator, "%3\r\n", .{});
 
         // flags field
-        try result.writer(allocator).print("$5\r\nflags\r\n", .{});
-        try result.writer(allocator).print("*{d}\r\n", .{flags.items.len});
+        try result.print(allocator, "$5\r\nflags\r\n", .{});
+        try result.print(allocator, "*{d}\r\n", .{flags.items.len});
         for (flags.items) |flag| {
-            try result.writer(allocator).print("${d}\r\n{s}\r\n", .{ flag.len, flag });
+            try result.print(allocator, "${d}\r\n{s}\r\n", .{ flag.len, flag });
         }
 
         // redirect field
-        try result.writer(allocator).print("$8\r\nredirect\r\n", .{});
-        try result.writer(allocator).print(":{d}\r\n", .{tracking_info.redirect});
+        try result.print(allocator, "$8\r\nredirect\r\n", .{});
+        try result.print(allocator, ":{d}\r\n", .{tracking_info.redirect});
 
         // prefixes field
-        try result.writer(allocator).print("$8\r\nprefixes\r\n", .{});
-        try result.writer(allocator).print("*{d}\r\n", .{tracking_info.prefixes.len});
+        try result.print(allocator, "$8\r\nprefixes\r\n", .{});
+        try result.print(allocator, "*{d}\r\n", .{tracking_info.prefixes.len});
         for (tracking_info.prefixes) |prefix| {
-            try result.writer(allocator).print("${d}\r\n{s}\r\n", .{ prefix.len, prefix });
+            try result.print(allocator, "${d}\r\n{s}\r\n", .{ prefix.len, prefix });
         }
     } else {
         // RESP2 array format
-        try result.writer(allocator).print("*6\r\n", .{});
+        try result.print(allocator, "*6\r\n", .{});
 
         // "flags"
-        try result.writer(allocator).print("$5\r\nflags\r\n", .{});
+        try result.print(allocator, "$5\r\nflags\r\n", .{});
         // flags array
-        try result.writer(allocator).print("*{d}\r\n", .{flags.items.len});
+        try result.print(allocator, "*{d}\r\n", .{flags.items.len});
         for (flags.items) |flag| {
-            try result.writer(allocator).print("${d}\r\n{s}\r\n", .{ flag.len, flag });
+            try result.print(allocator, "${d}\r\n{s}\r\n", .{ flag.len, flag });
         }
 
         // "redirect"
-        try result.writer(allocator).print("$8\r\nredirect\r\n", .{});
+        try result.print(allocator, "$8\r\nredirect\r\n", .{});
         // redirect value
-        try result.writer(allocator).print(":{d}\r\n", .{tracking_info.redirect});
+        try result.print(allocator, ":{d}\r\n", .{tracking_info.redirect});
 
         // "prefixes"
-        try result.writer(allocator).print("$8\r\nprefixes\r\n", .{});
+        try result.print(allocator, "$8\r\nprefixes\r\n", .{});
         // prefixes array
-        try result.writer(allocator).print("*{d}\r\n", .{tracking_info.prefixes.len});
+        try result.print(allocator, "*{d}\r\n", .{tracking_info.prefixes.len});
         for (tracking_info.prefixes) |prefix| {
-            try result.writer(allocator).print("${d}\r\n{s}\r\n", .{ prefix.len, prefix });
+            try result.print(allocator, "${d}\r\n{s}\r\n", .{ prefix.len, prefix });
         }
     }
 
@@ -2512,7 +2518,7 @@ pub fn cmdClient(
         defer w.deinit();
         var buf = std.ArrayList(u8).empty;
         // No defer buf.deinit() needed - toOwnedSlice handles it
-        try buf.writer(allocator).print("ERR unknown subcommand '{s}'. Try CLIENT HELP.", .{subcmd});
+        try buf.print(allocator, "ERR unknown subcommand '{s}'. Try CLIENT HELP.", .{subcmd});
         const msg = try buf.toOwnedSlice(allocator);
         defer allocator.free(msg);
         return w.writeError(msg);
@@ -2525,7 +2531,7 @@ pub fn cmdClient(
 
 test "ClientRegistry: register and unregister" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -2543,7 +2549,7 @@ test "ClientRegistry: register and unregister" {
 
 test "ClientRegistry: set and get client name" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -2574,7 +2580,7 @@ test "ClientRegistry: set and get client name" {
 
 test "ClientRegistry: update last command" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -2588,12 +2594,12 @@ test "ClientRegistry: update last command" {
     const list = try registry.formatClientList(allocator, null);
     defer allocator.free(list);
 
-    try std.testing.expect(std.mem.indexOf(u8, list, "cmd=GET") != null);
+    try std.testing.expect(std.mem.find(u8, list, "cmd=GET") != null);
 }
 
 test "ClientRegistry: format client list" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -2608,17 +2614,17 @@ test "ClientRegistry: format client list" {
     defer allocator.free(list);
 
     // Should contain both clients
-    try std.testing.expect(std.mem.indexOf(u8, list, "id=1") != null);
-    try std.testing.expect(std.mem.indexOf(u8, list, "id=2") != null);
-    try std.testing.expect(std.mem.indexOf(u8, list, "name=client-one") != null);
-    try std.testing.expect(std.mem.indexOf(u8, list, "cmd=PING") != null);
-    try std.testing.expect(std.mem.indexOf(u8, list, "127.0.0.1:12345") != null);
+    try std.testing.expect(std.mem.find(u8, list, "id=1") != null);
+    try std.testing.expect(std.mem.find(u8, list, "id=2") != null);
+    try std.testing.expect(std.mem.find(u8, list, "name=client-one") != null);
+    try std.testing.expect(std.mem.find(u8, list, "cmd=PING") != null);
+    try std.testing.expect(std.mem.find(u8, list, "127.0.0.1:12345") != null);
 }
 
 test "CLIENT ID command" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -2644,7 +2650,7 @@ test "CLIENT ID command" {
 test "CLIENT GETNAME command - no name set" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -2669,7 +2675,7 @@ test "CLIENT GETNAME command - no name set" {
 test "CLIENT SETNAME command - success" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -2700,7 +2706,7 @@ test "CLIENT SETNAME command - success" {
 test "CLIENT SETNAME command - rejects spaces" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -2720,13 +2726,13 @@ test "CLIENT SETNAME command - rejects spaces" {
     defer allocator.free(response);
 
     try std.testing.expect(std.mem.startsWith(u8, response, "-ERR"));
-    try std.testing.expect(std.mem.indexOf(u8, response, "spaces") != null);
+    try std.testing.expect(std.mem.find(u8, response, "spaces") != null);
 }
 
 test "CLIENT LIST command - basic" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -2751,17 +2757,17 @@ test "CLIENT LIST command - basic" {
 
     // Should be bulk string containing both clients
     try std.testing.expect(std.mem.startsWith(u8, response, "$"));
-    try std.testing.expect(std.mem.indexOf(u8, response, "id=1") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "id=2") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "name=alice") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "127.0.0.1:12345") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "192.168.1.100:9999") != null);
+    try std.testing.expect(std.mem.find(u8, response, "id=1") != null);
+    try std.testing.expect(std.mem.find(u8, response, "id=2") != null);
+    try std.testing.expect(std.mem.find(u8, response, "name=alice") != null);
+    try std.testing.expect(std.mem.find(u8, response, "127.0.0.1:12345") != null);
+    try std.testing.expect(std.mem.find(u8, response, "192.168.1.100:9999") != null);
 }
 
 test "CLIENT LIST command - with TYPE filter" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -2783,13 +2789,13 @@ test "CLIENT LIST command - with TYPE filter" {
 
     // Should return list with normal clients
     try std.testing.expect(std.mem.startsWith(u8, response, "$"));
-    try std.testing.expect(std.mem.indexOf(u8, response, "id=1") != null);
+    try std.testing.expect(std.mem.find(u8, response, "id=1") != null);
 }
 
 test "CLIENT unknown subcommand" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -2808,13 +2814,13 @@ test "CLIENT unknown subcommand" {
     defer allocator.free(response);
 
     try std.testing.expect(std.mem.startsWith(u8, response, "-ERR"));
-    try std.testing.expect(std.mem.indexOf(u8, response, "unknown subcommand") != null);
+    try std.testing.expect(std.mem.find(u8, response, "unknown subcommand") != null);
 }
 
 test "CLIENT LIST command - invalid TYPE" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -2836,12 +2842,12 @@ test "CLIENT LIST command - invalid TYPE" {
 
     // Should return error for unknown client type
     try std.testing.expect(std.mem.startsWith(u8, response, "-ERR"));
-    try std.testing.expect(std.mem.indexOf(u8, response, "Unknown client type") != null);
+    try std.testing.expect(std.mem.find(u8, response, "Unknown client type") != null);
 }
 
 test "ClientRegistry: set and get protocol version" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -2862,7 +2868,7 @@ test "ClientRegistry: set and get protocol version" {
 
 test "ClientRegistry: get protocol for non-existent client" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -2874,7 +2880,7 @@ test "ClientRegistry: get protocol for non-existent client" {
 test "CLIENT INFO command" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -2894,16 +2900,16 @@ test "CLIENT INFO command" {
 
     // Should return bulk string with client info
     try std.testing.expect(std.mem.startsWith(u8, response, "$"));
-    try std.testing.expect(std.mem.indexOf(u8, response, "id=1") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "addr=127.0.0.1:12345") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "fd=42") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "resp=2") != null);
+    try std.testing.expect(std.mem.find(u8, response, "id=1") != null);
+    try std.testing.expect(std.mem.find(u8, response, "addr=127.0.0.1:12345") != null);
+    try std.testing.expect(std.mem.find(u8, response, "fd=42") != null);
+    try std.testing.expect(std.mem.find(u8, response, "resp=2") != null);
 }
 
 test "CLIENT HELP command" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -2923,16 +2929,16 @@ test "CLIENT HELP command" {
 
     // Should return array of help items
     try std.testing.expect(std.mem.startsWith(u8, response, "*"));
-    try std.testing.expect(std.mem.indexOf(u8, response, "GETNAME") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "SETNAME") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "INFO") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "KILL") != null);
+    try std.testing.expect(std.mem.find(u8, response, "GETNAME") != null);
+    try std.testing.expect(std.mem.find(u8, response, "SETNAME") != null);
+    try std.testing.expect(std.mem.find(u8, response, "INFO") != null);
+    try std.testing.expect(std.mem.find(u8, response, "KILL") != null);
 }
 
 test "CLIENT KILL command - old format" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -2963,7 +2969,7 @@ test "CLIENT KILL command - old format" {
 test "CLIENT KILL command - by ID" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -2995,7 +3001,7 @@ test "CLIENT KILL command - by ID" {
 test "CLIENT KILL command - by ADDR" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3024,7 +3030,7 @@ test "CLIENT KILL command - by ADDR" {
 test "CLIENT KILL command - SKIPME YES" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3054,7 +3060,7 @@ test "CLIENT KILL command - SKIPME YES" {
 test "CLIENT KILL command - SKIPME NO" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3084,7 +3090,7 @@ test "CLIENT KILL command - SKIPME NO" {
 test "CLIENT KILL command - by TYPE" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3116,7 +3122,7 @@ test "CLIENT KILL command - by TYPE" {
 test "CLIENT KILL command - by MAXAGE" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3124,7 +3130,7 @@ test "CLIENT KILL command - by MAXAGE" {
     const client1 = try registry.registerClient("127.0.0.1:12345", 42, "127.0.0.1:6379");
 
     // Sleep to ensure client is older than 0 seconds
-    std.Thread.sleep(1_100_000_000); // 1.1 seconds
+    try std.testing.io.sleep(.fromNanoseconds(1_100_000_000), .awake); // 1.1 seconds
 
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
@@ -3149,7 +3155,7 @@ test "CLIENT KILL command - by MAXAGE" {
 test "CLIENT KILL command - multiple filters" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3182,7 +3188,7 @@ test "CLIENT KILL command - multiple filters" {
 
 test "ClientRegistry: mark and check killed status" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3206,7 +3212,7 @@ test "ClientRegistry: mark and check killed status" {
 
 test "CLIENT PAUSE command - WRITE mode" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3235,7 +3241,7 @@ test "CLIENT PAUSE command - WRITE mode" {
 
 test "CLIENT PAUSE command - ALL mode" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3264,7 +3270,7 @@ test "CLIENT PAUSE command - ALL mode" {
 
 test "CLIENT PAUSE command - default WRITE mode" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3292,7 +3298,7 @@ test "CLIENT PAUSE command - default WRITE mode" {
 
 test "CLIENT PAUSE command - zero timeout" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3319,7 +3325,7 @@ test "CLIENT PAUSE command - zero timeout" {
 
 test "CLIENT PAUSE command - negative timeout rejected" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3339,12 +3345,12 @@ test "CLIENT PAUSE command - negative timeout rejected" {
     defer allocator.free(response);
 
     try std.testing.expect(std.mem.startsWith(u8, response, "-ERR"));
-    try std.testing.expect(std.mem.indexOf(u8, response, "non-negative") != null);
+    try std.testing.expect(std.mem.find(u8, response, "non-negative") != null);
 }
 
 test "CLIENT UNPAUSE command" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3377,7 +3383,7 @@ test "CLIENT UNPAUSE command" {
 
 test "CLIENT PAUSE command - pause expires" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3387,7 +3393,7 @@ test "CLIENT PAUSE command - pause expires" {
     try std.testing.expect(registry.isClientsPaused(true));
 
     // Sleep for 150ms to let pause expire
-    std.Thread.sleep(150_000_000); // 150 milliseconds
+    try std.testing.io.sleep(.fromNanoseconds(150_000_000), .awake); // 150 milliseconds
 
     // Pause should have expired
     try std.testing.expect(!registry.isClientsPaused(true));
@@ -3395,7 +3401,7 @@ test "CLIENT PAUSE command - pause expires" {
 
 test "CLIENT PAUSE command - invalid mode" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3416,12 +3422,12 @@ test "CLIENT PAUSE command - invalid mode" {
     defer allocator.free(response);
 
     try std.testing.expect(std.mem.startsWith(u8, response, "-ERR"));
-    try std.testing.expect(std.mem.indexOf(u8, response, "WRITE or ALL") != null);
+    try std.testing.expect(std.mem.find(u8, response, "WRITE or ALL") != null);
 }
 
 test "CLIENT UNBLOCK command - client not blocked" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3446,7 +3452,7 @@ test "CLIENT UNBLOCK command - client not blocked" {
 
 test "CLIENT UNBLOCK command - default TIMEOUT mode" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3465,7 +3471,7 @@ test "CLIENT UNBLOCK command - default TIMEOUT mode" {
         .start_ids = start_ids,
         .count = null,
         .timeout_ms = 5000,
-        .start_time = std.time.milliTimestamp(),
+        .start_time = clock.unix_ms(std.testing.io),
         .allocator = allocator,
     };
 
@@ -3494,7 +3500,7 @@ test "CLIENT UNBLOCK command - default TIMEOUT mode" {
 
 test "CLIENT UNBLOCK command - ERROR mode" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3513,7 +3519,7 @@ test "CLIENT UNBLOCK command - ERROR mode" {
         .start_ids = start_ids,
         .count = null,
         .timeout_ms = 5000,
-        .start_time = std.time.milliTimestamp(),
+        .start_time = clock.unix_ms(std.testing.io),
         .allocator = allocator,
     };
 
@@ -3543,7 +3549,7 @@ test "CLIENT UNBLOCK command - ERROR mode" {
 
 test "CLIENT UNBLOCK command - invalid mode" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3565,12 +3571,12 @@ test "CLIENT UNBLOCK command - invalid mode" {
 
     // Should return error
     try std.testing.expect(std.mem.startsWith(u8, response, "-ERR"));
-    try std.testing.expect(std.mem.indexOf(u8, response, "TIMEOUT or ERROR") != null);
+    try std.testing.expect(std.mem.find(u8, response, "TIMEOUT or ERROR") != null);
 }
 
 test "CLIENT UNBLOCK command - invalid client ID" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3591,12 +3597,12 @@ test "CLIENT UNBLOCK command - invalid client ID" {
 
     // Should return error
     try std.testing.expect(std.mem.startsWith(u8, response, "-ERR"));
-    try std.testing.expect(std.mem.indexOf(u8, response, "invalid client ID") != null);
+    try std.testing.expect(std.mem.find(u8, response, "invalid client ID") != null);
 }
 
 test "CLIENT NO-EVICT command - enable" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3622,7 +3628,7 @@ test "CLIENT NO-EVICT command - enable" {
 
 test "CLIENT NO-EVICT command - disable" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3651,7 +3657,7 @@ test "CLIENT NO-EVICT command - disable" {
 
 test "CLIENT NO-EVICT command - get status" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3676,7 +3682,7 @@ test "CLIENT NO-EVICT command - get status" {
 
 test "CLIENT REPLY command - ON mode" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3701,7 +3707,7 @@ test "CLIENT REPLY command - ON mode" {
 
 test "CLIENT REPLY command - OFF mode" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3726,7 +3732,7 @@ test "CLIENT REPLY command - OFF mode" {
 
 test "CLIENT REPLY command - SKIP mode" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3755,7 +3761,7 @@ test "CLIENT REPLY command - SKIP mode" {
 
 test "CLIENT REPLY command - invalid mode" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3779,7 +3785,7 @@ test "CLIENT REPLY command - invalid mode" {
 
 test "CLIENT NO-TOUCH command - enable" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3804,7 +3810,7 @@ test "CLIENT NO-TOUCH command - enable" {
 
 test "CLIENT NO-TOUCH command - disable" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3832,7 +3838,7 @@ test "CLIENT NO-TOUCH command - disable" {
 
 test "CLIENT NO-TOUCH command - get status" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3856,7 +3862,7 @@ test "CLIENT NO-TOUCH command - get status" {
 
 test "CLIENT NO-TOUCH command - invalid argument" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3880,7 +3886,7 @@ test "CLIENT NO-TOUCH command - invalid argument" {
 
 test "CLIENT SETINFO command - LIB-NAME" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3905,7 +3911,7 @@ test "CLIENT SETINFO command - LIB-NAME" {
 
 test "CLIENT SETINFO command - LIB-VER" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3930,7 +3936,7 @@ test "CLIENT SETINFO command - LIB-VER" {
 
 test "CLIENT SETINFO command - invalid attribute" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3951,12 +3957,12 @@ test "CLIENT SETINFO command - invalid attribute" {
     defer allocator.free(response);
 
     try std.testing.expect(std.mem.startsWith(u8, response, "-ERR"));
-    try std.testing.expect(std.mem.indexOf(u8, response, "LIB-NAME") != null);
+    try std.testing.expect(std.mem.find(u8, response, "LIB-NAME") != null);
 }
 
 test "CLIENT SETINFO command - value with space (rejected)" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -3977,12 +3983,12 @@ test "CLIENT SETINFO command - value with space (rejected)" {
     defer allocator.free(response);
 
     try std.testing.expect(std.mem.startsWith(u8, response, "-ERR"));
-    try std.testing.expect(std.mem.indexOf(u8, response, "invalid characters") != null);
+    try std.testing.expect(std.mem.find(u8, response, "invalid characters") != null);
 }
 
 test "CLIENT SETINFO command - wrong number of arguments" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -4003,13 +4009,13 @@ test "CLIENT SETINFO command - wrong number of arguments" {
     defer allocator.free(response);
 
     try std.testing.expect(std.mem.startsWith(u8, response, "-ERR"));
-    try std.testing.expect(std.mem.indexOf(u8, response, "wrong number of arguments") != null);
+    try std.testing.expect(std.mem.find(u8, response, "wrong number of arguments") != null);
 }
 
 test "CLIENT TRACKING - enable and disable" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -4050,7 +4056,7 @@ test "CLIENT TRACKING - enable and disable" {
 test "CLIENT TRACKING - with OPTIN and OPTOUT" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -4077,7 +4083,7 @@ test "CLIENT TRACKING - with OPTIN and OPTOUT" {
 test "CLIENT TRACKING - OPTIN and OPTOUT mutually exclusive" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -4100,13 +4106,13 @@ test "CLIENT TRACKING - OPTIN and OPTOUT mutually exclusive" {
     defer allocator.free(response);
 
     try std.testing.expect(std.mem.startsWith(u8, response, "-ERR"));
-    try std.testing.expect(std.mem.indexOf(u8, response, "mutually exclusive") != null);
+    try std.testing.expect(std.mem.find(u8, response, "mutually exclusive") != null);
 }
 
 test "CLIENT TRACKING - with PREFIX in BCAST mode" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -4137,7 +4143,7 @@ test "CLIENT TRACKING - with PREFIX in BCAST mode" {
 test "CLIENT TRACKINGINFO - basic functionality" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -4170,15 +4176,15 @@ test "CLIENT TRACKINGINFO - basic functionality" {
     defer allocator.free(response2);
 
     // Should contain flags, redirect, and prefixes
-    try std.testing.expect(std.mem.indexOf(u8, response2, "flags") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response2, "redirect") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response2, "prefixes") != null);
+    try std.testing.expect(std.mem.find(u8, response2, "flags") != null);
+    try std.testing.expect(std.mem.find(u8, response2, "redirect") != null);
+    try std.testing.expect(std.mem.find(u8, response2, "prefixes") != null);
 }
 
 test "CLIENT TRACKINGINFO - with OPTIN mode" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -4212,13 +4218,13 @@ test "CLIENT TRACKINGINFO - with OPTIN mode" {
     defer allocator.free(response2);
 
     // Should contain "optin" flag
-    try std.testing.expect(std.mem.indexOf(u8, response2, "optin") != null);
+    try std.testing.expect(std.mem.find(u8, response2, "optin") != null);
 }
 
 test "CLIENT TRACKINGINFO - broken_redirect when redirect target disconnects" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -4254,7 +4260,7 @@ test "CLIENT TRACKINGINFO - broken_redirect when redirect target disconnects" {
 
     const response2 = try cmdClient(allocator, &registry, client1, args_slice2, .RESP2, &blocking_queue);
     defer allocator.free(response2);
-    try std.testing.expect(std.mem.indexOf(u8, response2, "broken_redirect") == null);
+    try std.testing.expect(std.mem.find(u8, response2, "broken_redirect") == null);
 
     // Disconnect client2 — the redirect target is now gone
     registry.unregisterClient(client2);
@@ -4269,13 +4275,13 @@ test "CLIENT TRACKINGINFO - broken_redirect when redirect target disconnects" {
 
     const response3 = try cmdClient(allocator, &registry, client1, args_slice3, .RESP2, &blocking_queue);
     defer allocator.free(response3);
-    try std.testing.expect(std.mem.indexOf(u8, response3, "broken_redirect") != null);
+    try std.testing.expect(std.mem.find(u8, response3, "broken_redirect") != null);
 }
 
 test "CLIENT GETREDIR - returns -1 when tracking disabled" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -4300,7 +4306,7 @@ test "CLIENT GETREDIR - returns -1 when tracking disabled" {
 test "CLIENT GETREDIR - returns redirect client ID when enabled" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -4346,7 +4352,7 @@ test "CLIENT GETREDIR - returns redirect client ID when enabled" {
 test "CLIENT GETREDIR - returns -1 when redirect is 0 (self)" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -4385,7 +4391,7 @@ test "CLIENT GETREDIR - returns -1 when redirect is 0 (self)" {
 test "CLIENT CACHING - YES and NO" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -4426,7 +4432,7 @@ test "CLIENT CACHING - YES and NO" {
 test "CLIENT CACHING - invalid argument" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -4447,13 +4453,13 @@ test "CLIENT CACHING - invalid argument" {
     defer allocator.free(response);
 
     try std.testing.expect(std.mem.startsWith(u8, response, "-ERR"));
-    try std.testing.expect(std.mem.indexOf(u8, response, "syntax error") != null);
+    try std.testing.expect(std.mem.find(u8, response, "syntax error") != null);
 }
 
 test "CLIENT TRACKING - invalid redirect client" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -4476,13 +4482,13 @@ test "CLIENT TRACKING - invalid redirect client" {
     defer allocator.free(response);
 
     try std.testing.expect(std.mem.startsWith(u8, response, "-ERR"));
-    try std.testing.expect(std.mem.indexOf(u8, response, "invalid redirect") != null);
+    try std.testing.expect(std.mem.find(u8, response, "invalid redirect") != null);
 }
 
 test "CLIENT TRACKING - valid redirect to another client" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -4512,7 +4518,7 @@ test "CLIENT TRACKING - valid redirect to another client" {
 test "CLIENT TRACKING - with NOLOOP flag" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -4539,7 +4545,7 @@ test "CLIENT TRACKING - with NOLOOP flag" {
 test "CLIENT TRACKING - missing ON/OFF argument" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -4559,13 +4565,13 @@ test "CLIENT TRACKING - missing ON/OFF argument" {
     defer allocator.free(response);
 
     try std.testing.expect(std.mem.startsWith(u8, response, "-ERR"));
-    try std.testing.expect(std.mem.indexOf(u8, response, "wrong number of arguments") != null);
+    try std.testing.expect(std.mem.find(u8, response, "wrong number of arguments") != null);
 }
 
 test "CLIENT TRACKING - combination BCAST NOLOOP PREFIX" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -4595,7 +4601,7 @@ test "CLIENT TRACKING - combination BCAST NOLOOP PREFIX" {
 test "CLIENT TRACKING - OPTIN with NOLOOP" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -4622,7 +4628,7 @@ test "CLIENT TRACKING - OPTIN with NOLOOP" {
 
 test "ClientRegistry - setMonitorMode and isMonitoring" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_id = try registry.registerClient("127.0.0.1:54321", 10, "127.0.0.1:6379");
@@ -4641,7 +4647,7 @@ test "ClientRegistry - setMonitorMode and isMonitoring" {
 
 test "ClientRegistry - getMonitoringClients" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client1 = try registry.registerClient("127.0.0.1:1", 10, "127.0.0.1:6379");
@@ -4671,7 +4677,7 @@ test "ClientRegistry - getMonitoringClients" {
 
 test "ClientRegistry - broadcastToMonitors" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     _ = try registry.registerClient("127.0.0.1:1", 10, "127.0.0.1:6379");
@@ -4707,7 +4713,7 @@ test "ClientRegistry - broadcastToMonitors" {
 
 test "ClientRegistry - broadcastToMonitors with quote escaping" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client1 = try registry.registerClient("127.0.0.1:1", 10, "127.0.0.1:6379");
@@ -4731,12 +4737,12 @@ test "ClientRegistry - broadcastToMonitors with quote escaping" {
 
     // Check that quotes are escaped
     const msg = messages.items[0].message;
-    try std.testing.expect(std.mem.indexOf(u8, msg, "val\\\"ue") != null);
+    try std.testing.expect(std.mem.find(u8, msg, "val\\\"ue") != null);
 }
 
 test "ClientRegistry - queuePushMessage and takePendingInvalidations" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_id = try registry.registerClient("127.0.0.1:1111", 1, "127.0.0.1:6379");
@@ -4767,7 +4773,7 @@ test "ClientRegistry - queuePushMessage and takePendingInvalidations" {
 
 test "ClientRegistry - queuePushMessage for non-existent client frees message" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     // Queue message for a non-existent client — should free without leak
@@ -4778,7 +4784,7 @@ test "ClientRegistry - queuePushMessage for non-existent client frees message" {
 
 test "ClientRegistry - multiple pending invalidations drained in order" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_id = try registry.registerClient("127.0.0.1:2222", 2, "127.0.0.1:6379");
@@ -4803,7 +4809,7 @@ test "ClientRegistry - multiple pending invalidations drained in order" {
 
 test "CLIENT LIST - includes resp field" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -4821,14 +4827,14 @@ test "CLIENT LIST - includes resp field" {
     const response = try cmdClient(allocator, &registry, client_id, args_slice, .RESP2, &blocking_queue);
     defer allocator.free(response);
 
-    try std.testing.expect(std.mem.indexOf(u8, response, "resp=3") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "ssub=0") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "multi=-1") != null);
+    try std.testing.expect(std.mem.find(u8, response, "resp=3") != null);
+    try std.testing.expect(std.mem.find(u8, response, "ssub=0") != null);
+    try std.testing.expect(std.mem.find(u8, response, "multi=-1") != null);
 }
 
 test "CLIENT LIST - includes user and library fields" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -4847,14 +4853,14 @@ test "CLIENT LIST - includes user and library fields" {
     const response = try cmdClient(allocator, &registry, client_id, args_slice, .RESP2, &blocking_queue);
     defer allocator.free(response);
 
-    try std.testing.expect(std.mem.indexOf(u8, response, "library-name=redis-py") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "library-ver=4.5.1") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "user=default") != null);
+    try std.testing.expect(std.mem.find(u8, response, "library-name=redis-py") != null);
+    try std.testing.expect(std.mem.find(u8, response, "library-ver=4.5.1") != null);
+    try std.testing.expect(std.mem.find(u8, response, "user=default") != null);
 }
 
 test "CLIENT INFO - includes library fields after SETINFO" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -4881,14 +4887,14 @@ test "CLIENT INFO - includes library fields after SETINFO" {
     const response = try cmdClient(allocator, &registry, client_id, info_slice, .RESP2, &blocking_queue);
     defer allocator.free(response);
 
-    try std.testing.expect(std.mem.indexOf(u8, response, "library-name=ioredis") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "library-ver=") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "resp=2") != null);
+    try std.testing.expect(std.mem.find(u8, response, "library-name=ioredis") != null);
+    try std.testing.expect(std.mem.find(u8, response, "library-ver=") != null);
+    try std.testing.expect(std.mem.find(u8, response, "resp=2") != null);
 }
 
 test "CLIENT LIST - redir=-1 when tracking disabled" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -4905,12 +4911,12 @@ test "CLIENT LIST - redir=-1 when tracking disabled" {
     const response = try cmdClient(allocator, &registry, client_id, args_slice, .RESP2, &blocking_queue);
     defer allocator.free(response);
 
-    try std.testing.expect(std.mem.indexOf(u8, response, "redir=-1") != null);
+    try std.testing.expect(std.mem.find(u8, response, "redir=-1") != null);
 }
 
 test "CLIENT LIST ID filter - returns only specified clients" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -4947,14 +4953,14 @@ test "CLIENT LIST ID filter - returns only specified clients" {
     defer allocator.free(response);
 
     // Should include client1 and client2 but NOT client3
-    try std.testing.expect(std.mem.indexOf(u8, response, "127.0.0.1:11111") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "127.0.0.1:22222") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "127.0.0.1:33333") == null);
+    try std.testing.expect(std.mem.find(u8, response, "127.0.0.1:11111") != null);
+    try std.testing.expect(std.mem.find(u8, response, "127.0.0.1:22222") != null);
+    try std.testing.expect(std.mem.find(u8, response, "127.0.0.1:33333") == null);
 }
 
 test "CLIENT LIST - includes watch=0 and type=normal fields (Redis 7.x compat)" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -4971,13 +4977,13 @@ test "CLIENT LIST - includes watch=0 and type=normal fields (Redis 7.x compat)" 
     const response = try cmdClient(allocator, &registry, client_id, args_slice, .RESP2, &blocking_queue);
     defer allocator.free(response);
 
-    try std.testing.expect(std.mem.indexOf(u8, response, "watch=0") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "type=normal") != null);
+    try std.testing.expect(std.mem.find(u8, response, "watch=0") != null);
+    try std.testing.expect(std.mem.find(u8, response, "type=normal") != null);
 }
 
 test "CLIENT INFO - includes watch=0 and type=normal fields (Redis 7.x compat)" {
     const allocator = std.testing.allocator;
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     var blocking_queue = BlockingQueue.init(allocator);
     defer blocking_queue.deinit();
     defer registry.deinit();
@@ -4994,6 +5000,6 @@ test "CLIENT INFO - includes watch=0 and type=normal fields (Redis 7.x compat)" 
     const response = try cmdClient(allocator, &registry, client_id, args_slice, .RESP2, &blocking_queue);
     defer allocator.free(response);
 
-    try std.testing.expect(std.mem.indexOf(u8, response, "watch=0") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "type=normal") != null);
+    try std.testing.expect(std.mem.find(u8, response, "watch=0") != null);
+    try std.testing.expect(std.mem.find(u8, response, "type=normal") != null);
 }

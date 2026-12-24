@@ -83,8 +83,8 @@ pub fn cmdBfReserve(allocator: std.mem.Allocator, storage: *Storage, args: []con
     }
 
     // Check if key already exists
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     if (storage.data.contains(key)) {
         return RespValue{ .error_string = "ERR key already exists" };
@@ -138,8 +138,8 @@ pub fn cmdBfAdd(allocator: std.mem.Allocator, storage: *Storage, args: []const R
         else => return RespValue{ .error_string = "ERR invalid item" },
     };
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Check if key exists
     if (storage.data.getEntry(key)) |entry| {
@@ -193,8 +193,8 @@ pub fn cmdBfExists(allocator: std.mem.Allocator, storage: *Storage, args: []cons
         else => return RespValue{ .error_string = "ERR invalid item" },
     };
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Check if key exists
     if (storage.data.getEntry(key)) |entry| {
@@ -231,8 +231,8 @@ pub fn cmdBfMadd(allocator: std.mem.Allocator, storage: *Storage, args: []const 
     const results = try allocator.alloc(RespValue, num_items);
     errdefer allocator.free(results);
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Check if key exists
     if (storage.data.getEntry(key)) |entry| {
@@ -314,8 +314,8 @@ pub fn cmdBfMexists(allocator: std.mem.Allocator, storage: *Storage, args: []con
     const results = try allocator.alloc(RespValue, num_items);
     errdefer allocator.free(results);
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Check if key exists
     if (storage.data.getEntry(key)) |entry| {
@@ -475,8 +475,8 @@ pub fn cmdBfInsert(allocator: std.mem.Allocator, storage: *Storage, args: []cons
     const results = try allocator.alloc(RespValue, num_items);
     errdefer allocator.free(results);
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Check if key exists
     if (storage.data.getEntry(key)) |entry| {
@@ -575,8 +575,8 @@ pub fn cmdBfInfo(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         break :blk buf[0..len];
     } else null;
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Check if key exists
     const entry = storage.data.getEntry(key) orelse {
@@ -664,8 +664,8 @@ pub fn cmdBfCard(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         else => return RespValue{ .error_string = "ERR invalid key" },
     };
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Get the value
     const value = storage.data.get(key) orelse {
@@ -705,8 +705,8 @@ pub fn cmdBfScandump(allocator: std.mem.Allocator, storage: *Storage, args: []co
         return RespValue{ .error_string = "ERR iterator must be a valid integer" };
     };
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Get the value
     const value = storage.data.get(key) orelse {
@@ -768,8 +768,8 @@ pub fn cmdBfLoadchunk(allocator: std.mem.Allocator, storage: *Storage, args: []c
         else => return RespValue{ .error_string = "ERR invalid data" },
     };
 
-    storage.mutex.lock();
-    defer storage.mutex.unlock();
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
 
     // Get or create filter
     var bf: *BloomFilterValue = undefined;

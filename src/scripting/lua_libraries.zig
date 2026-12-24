@@ -112,9 +112,9 @@ fn encodeValueToBuffer(L: *lua.lua_State, idx: c_int, buf: *std.ArrayList(u8), a
             const is_int = @floor(num) == num and num >= -9007199254740992.0 and num <= 9007199254740992.0;
             if (is_int) {
                 const n: i64 = @intFromFloat(num);
-                try buf.writer(alloc).print("{d}", .{n});
+                try buf.print(alloc, "{d}", .{n});
             } else {
-                try buf.writer(alloc).print("{d}", .{num});
+                try buf.print(alloc, "{d}", .{num});
             }
         },
         lua.LUA_TSTRING => {
@@ -162,7 +162,7 @@ fn encodeValueToBuffer(L: *lua.lua_State, idx: c_int, buf: *std.ArrayList(u8), a
                     } else if (ktype == lua.LUA_TNUMBER) {
                         const knum = lua.lua_tonumber(L, -2);
                         const kn: i64 = @intFromFloat(knum);
-                        try buf.writer(alloc).print("\"{d}\"", .{kn});
+                        try buf.print(alloc, "\"{d}\"", .{kn});
                     } else {
                         try buf.appendSlice(alloc, "\"?\"");
                     }

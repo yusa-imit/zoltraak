@@ -7,7 +7,7 @@ const ClientInfo = client_mod.ClientInfo;
 test "tracking table - basic key tracking" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     // Register two clients
@@ -50,7 +50,7 @@ test "tracking table - basic key tracking" {
 test "tracking table - NOLOOP mode" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client1_id = try registry.registerClient("127.0.0.1:1000", 10, "127.0.0.1:6379");
@@ -82,7 +82,7 @@ test "tracking table - NOLOOP mode" {
 test "tracking table - REDIRECT mode" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client1_id = try registry.registerClient("127.0.0.1:1000", 10, "127.0.0.1:6379");
@@ -123,7 +123,7 @@ test "tracking table - REDIRECT mode" {
 test "tracking table - BCAST mode with PREFIX" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client1_id = try registry.registerClient("127.0.0.1:1000", 10, "127.0.0.1:6379");
@@ -156,7 +156,7 @@ test "tracking table - BCAST mode with PREFIX" {
 test "tracking table - OPTIN mode" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_id = try registry.registerClient("127.0.0.1:1000", 10, "127.0.0.1:6379");
@@ -190,7 +190,7 @@ test "tracking table - OPTIN mode" {
 test "tracking table - OPTOUT mode" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_id = try registry.registerClient("127.0.0.1:1000", 10, "127.0.0.1:6379");
@@ -224,7 +224,7 @@ test "tracking table - OPTOUT mode" {
 test "tracking table - removeKeyFromTracking" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_id = try registry.registerClient("127.0.0.1:1000", 10, "127.0.0.1:6379");
@@ -244,7 +244,7 @@ test "tracking table - removeKeyFromTracking" {
 test "tracking table - removeClientFromTracking" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     const client_id = try registry.registerClient("127.0.0.1:1000", 10, "127.0.0.1:6379");
@@ -269,7 +269,7 @@ test "tracking table - removeClientFromTracking" {
 test "tracking table - max size enforcement" {
     const allocator = std.testing.allocator;
 
-    var registry = ClientRegistry.init(allocator);
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     defer registry.deinit();
 
     // Set very small limit for testing

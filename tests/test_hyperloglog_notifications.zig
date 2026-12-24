@@ -74,10 +74,10 @@ fn checkNotificationFired(
 
 test "PFADD fires notification when registers updated (first add)" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "K$"); // Enable keyspace + string
     storage.config = &config;
@@ -106,10 +106,10 @@ test "PFADD fires notification when registers updated (first add)" {
 
 test "PFADD does NOT fire notification when no update (re-add same elements)" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "K$"); // Enable keyspace + string
     storage.config = &config;
@@ -169,10 +169,10 @@ test "PFADD does NOT fire notification when no update (re-add same elements)" {
 
 test "PFADD fires notification on auto-create (new key)" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "K$"); // Enable keyspace + string
     storage.config = &config;
@@ -200,10 +200,10 @@ test "PFADD fires notification on auto-create (new key)" {
 
 test "PFADD fires both keyspace and keyevent with K$ flags" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "K$"); // Explicitly both K and $
     storage.config = &config;
@@ -245,10 +245,10 @@ test "PFADD fires both keyspace and keyevent with K$ flags" {
 
 test "PFADD respects disabled notifications (config=\"\")" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", ""); // Disabled
     storage.config = &config;
@@ -286,10 +286,10 @@ test "PFADD respects disabled notifications (config=\"\")" {
 
 test "PFADD WRONGTYPE error does not fire notification" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "K$"); // Enable notifications
     storage.config = &config;
@@ -344,10 +344,10 @@ test "PFADD WRONGTYPE error does not fire notification" {
 
 test "PFMERGE fires notification on successful merge" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "K$"); // Enable keyspace + string
     storage.config = &config;
@@ -395,10 +395,10 @@ test "PFMERGE fires notification on successful merge" {
 
 test "PFMERGE fires notification even with empty sources" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "K$"); // Enable keyspace + string
     storage.config = &config;
@@ -427,10 +427,10 @@ test "PFMERGE fires notification even with empty sources" {
 
 test "PFMERGE fires notification when destkey already exists (overwrite)" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "K$"); // Enable keyspace + string
     storage.config = &config;
@@ -485,10 +485,10 @@ test "PFMERGE fires notification when destkey already exists (overwrite)" {
 
 test "PFMERGE respects disabled notifications (config=\"\")" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", ""); // Disabled
     storage.config = &config;
@@ -535,10 +535,10 @@ test "PFMERGE respects disabled notifications (config=\"\")" {
 
 test "PFMERGE WRONGTYPE error does not fire notification" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "K$"); // Enable notifications
     storage.config = &config;
@@ -593,10 +593,10 @@ test "PFMERGE WRONGTYPE error does not fire notification" {
 
 test "Notifications respect database index separation (DB 0 vs DB 1)" {
     const allocator = testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
-    var config = Config.init(allocator);
+    var config = Config.init(allocator, std.testing.io);
     defer config.deinit();
     try config.set("notify-keyspace-events", "K$"); // Enable keyspace + string
     storage.config = &config;

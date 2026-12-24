@@ -1,5 +1,6 @@
 const std = @import("std");
 const Config = @import("config.zig").Config;
+const time_source = @import("../utils/clock.zig");
 
 /// Eviction policy types
 pub const EvictionPolicy = enum {
@@ -112,8 +113,8 @@ pub const LFUCounter = struct {
     prng: std.Random.DefaultPrng,
 
     /// Seeds the PRNG from the wall clock; tests use `initWithSeed` for reproducibility.
-    pub fn init(allocator: std.mem.Allocator) LFUCounter {
-        return initWithSeed(allocator, @bitCast(std.time.timestamp()));
+    pub fn init(allocator: std.mem.Allocator, io: std.Io) LFUCounter {
+        return initWithSeed(allocator, @bitCast(time_source.unix_s(io)));
     }
 
     /// Deterministic variant: the same seed and increment stream give the same counters.

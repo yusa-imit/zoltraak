@@ -5,6 +5,7 @@ const storage_mod = @import("../storage/memory.zig");
 const notifications_mod = @import("../storage/notifications.zig");
 const pubsub_mod = @import("../storage/pubsub.zig");
 const client_cmds = @import("client.zig");
+const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
 const RespValue = protocol.RespValue;
 const Writer = writer_mod.Writer;
@@ -357,7 +358,7 @@ pub fn cmdXrange(allocator: std.mem.Allocator, storage: *Storage, args: []const 
     // In RESP3, the inner fields list uses map type: %<n/2>\r\n instead of *<n>\r\n
     var result_buf = std.ArrayList(u8).empty;
     defer result_buf.deinit(allocator);
-    const result_writer = result_buf.writer(allocator);
+    const result_writer = ListWriter.init(&result_buf, allocator);
 
     try result_writer.print("*{d}\r\n", .{entries.?.len});
 
@@ -453,7 +454,7 @@ pub fn cmdXrevrange(allocator: std.mem.Allocator, storage: *Storage, args: []con
     // In RESP3, the inner fields list uses map type: %<n/2>\r\n instead of *<n>\r\n
     var result_buf = std.ArrayList(u8).empty;
     defer result_buf.deinit(allocator);
-    const result_writer = result_buf.writer(allocator);
+    const result_writer = ListWriter.init(&result_buf, allocator);
 
     try result_writer.print("*{d}\r\n", .{entries.?.len});
 
@@ -595,7 +596,6 @@ pub fn cmdXtrim(allocator: std.mem.Allocator, storage: *Storage, args: []const R
 
         const deleted = storage.xtrimMaxlen(key, maxlen, limit) catch |err| switch (err) {
             error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
         };
 
         // Publish notification if entries were trimmed
@@ -652,7 +652,6 @@ pub fn cmdXtrim(allocator: std.mem.Allocator, storage: *Storage, args: []const R
         const deleted = storage.xtrimMinid(key, minid_str, limit) catch |err| switch (err) {
             error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
             error.InvalidStreamId => return w.writeError("ERR Invalid stream ID specified as stream command argument"),
-            else => return err,
         };
 
         // Publish notification if entries were trimmed
@@ -809,7 +808,6 @@ pub fn cmdXcfgset(allocator: std.mem.Allocator, storage: *Storage, args: []const
         error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
         error.InvalidDuration => return w.writeError("ERR invalid duration"),
         error.InvalidMaxsize => return w.writeError("ERR invalid maxsize"),
-        else => return err,
     };
 
     return w.writeSimpleString("OK");
@@ -819,7 +817,7 @@ pub fn cmdXcfgset(allocator: std.mem.Allocator, storage: *Storage, args: []const
 
 test "streams - XADD with auto ID" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -836,13 +834,13 @@ test "streams - XADD with auto ID" {
     defer allocator.free(result);
 
     // Should return a bulk string with ID format "ms-seq"
-    try std.testing.expect(std.mem.indexOf(u8, result, "$") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "-") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$") != null);
+    try std.testing.expect(std.mem.find(u8, result, "-") != null);
 }
 
 test "streams - XADD with explicit ID" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -856,12 +854,12 @@ test "streams - XADD with explicit ID" {
     const result = try cmdXadd(allocator, storage, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "1234567890-0") != null);
+    try std.testing.expect(std.mem.find(u8, result, "1234567890-0") != null);
 }
 
 test "streams - XADD rejects smaller ID" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args1 = [_]RespValue{
@@ -884,12 +882,12 @@ test "streams - XADD rejects smaller ID" {
     const r2 = try cmdXadd(allocator, storage, &args2);
     defer allocator.free(r2);
 
-    try std.testing.expect(std.mem.indexOf(u8, r2, "smaller") != null);
+    try std.testing.expect(std.mem.find(u8, r2, "smaller") != null);
 }
 
 test "streams - XADD with partial auto-seq ID (ms-*)" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var ps = PubSub.init(allocator);
@@ -907,12 +905,12 @@ test "streams - XADD with partial auto-seq ID (ms-*)" {
     defer allocator.free(result);
 
     // Should return "1700000000-0"
-    try std.testing.expect(std.mem.indexOf(u8, result, "1700000000-0") != null);
+    try std.testing.expect(std.mem.find(u8, result, "1700000000-0") != null);
 }
 
 test "streams - XADD partial auto-seq increments within same ms" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var ps = PubSub.init(allocator);
@@ -939,12 +937,12 @@ test "streams - XADD partial auto-seq increments within same ms" {
     defer allocator.free(r2);
 
     // Should return "5000-3"
-    try std.testing.expect(std.mem.indexOf(u8, r2, "5000-3") != null);
+    try std.testing.expect(std.mem.find(u8, r2, "5000-3") != null);
 }
 
 test "streams - XADD partial auto-seq with new ms resets to 0" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var ps = PubSub.init(allocator);
@@ -971,12 +969,12 @@ test "streams - XADD partial auto-seq with new ms resets to 0" {
     defer allocator.free(r2);
 
     // Should return "6000-0"
-    try std.testing.expect(std.mem.indexOf(u8, r2, "6000-0") != null);
+    try std.testing.expect(std.mem.find(u8, r2, "6000-0") != null);
 }
 
 test "streams - XADD partial auto-seq rejects older ms" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var ps = PubSub.init(allocator);
@@ -1003,12 +1001,12 @@ test "streams - XADD partial auto-seq rejects older ms" {
     defer allocator.free(r2);
 
     // Should return an error about smaller ID
-    try std.testing.expect(std.mem.indexOf(u8, r2, "smaller") != null);
+    try std.testing.expect(std.mem.find(u8, r2, "smaller") != null);
 }
 
 test "streams - XLEN returns count" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Add entries
@@ -1045,7 +1043,7 @@ test "streams - XLEN returns count" {
 
 test "streams - XLEN on non-existent key" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -1060,7 +1058,7 @@ test "streams - XLEN on non-existent key" {
 
 test "streams - XREVRANGE returns entries in reverse" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Add entries
@@ -1093,14 +1091,14 @@ test "streams - XREVRANGE returns entries in reverse" {
     defer allocator.free(result);
 
     // Should contain 2000-0 before 1000-0
-    const idx_2000 = std.mem.indexOf(u8, result, "2000-0").?;
-    const idx_1000 = std.mem.indexOf(u8, result, "1000-0").?;
+    const idx_2000 = std.mem.find(u8, result, "2000-0").?;
+    const idx_1000 = std.mem.find(u8, result, "1000-0").?;
     try std.testing.expect(idx_2000 < idx_1000);
 }
 
 test "streams - XDEL removes entries" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Add entries
@@ -1148,7 +1146,7 @@ test "streams - XDEL removes entries" {
 
 test "streams - XTRIM limits stream length" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Add 5 entries
@@ -1188,7 +1186,7 @@ test "streams - XTRIM limits stream length" {
 
 test "streams - XRANGE returns entries with correct content" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Add entries
@@ -1225,18 +1223,18 @@ test "streams - XRANGE returns entries with correct content" {
     // Should start with *2\r\n (2 entries)
     try std.testing.expect(std.mem.startsWith(u8, result, "*2\r\n"));
     // Should contain entry IDs and field names/values
-    try std.testing.expect(std.mem.indexOf(u8, result, "1000-0") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "2000-0") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "temp") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "20") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "25") != null);
+    try std.testing.expect(std.mem.find(u8, result, "1000-0") != null);
+    try std.testing.expect(std.mem.find(u8, result, "2000-0") != null);
+    try std.testing.expect(std.mem.find(u8, result, "temp") != null);
+    try std.testing.expect(std.mem.find(u8, result, "20") != null);
+    try std.testing.expect(std.mem.find(u8, result, "25") != null);
     // Should NOT contain garbage 0xaa bytes
-    try std.testing.expect(std.mem.indexOf(u8, result, "\xaa") == null);
+    try std.testing.expect(std.mem.find(u8, result, "\xaa") == null);
 }
 
 test "streams - XRANGE with COUNT limit" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Add 3 entries
@@ -1285,15 +1283,15 @@ test "streams - XRANGE with COUNT limit" {
     // Should start with *2\r\n (2 entries, not 3)
     try std.testing.expect(std.mem.startsWith(u8, result, "*2\r\n"));
     // Should contain entry 1 and 2 but not entry 3
-    try std.testing.expect(std.mem.indexOf(u8, result, "1000-0") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "2000-0") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "3000-0") == null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "\xaa") == null);
+    try std.testing.expect(std.mem.find(u8, result, "1000-0") != null);
+    try std.testing.expect(std.mem.find(u8, result, "2000-0") != null);
+    try std.testing.expect(std.mem.find(u8, result, "3000-0") == null);
+    try std.testing.expect(std.mem.find(u8, result, "\xaa") == null);
 }
 
 test "streams - XREVRANGE returns entries in reverse with correct content" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Add entries in order
@@ -1330,16 +1328,16 @@ test "streams - XREVRANGE returns entries in reverse with correct content" {
     // Should start with *2\r\n (2 entries)
     try std.testing.expect(std.mem.startsWith(u8, result, "*2\r\n"));
     // Should contain field names and values
-    try std.testing.expect(std.mem.indexOf(u8, result, "2000-0") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "1000-0") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "name") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "alice") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "bob") != null);
+    try std.testing.expect(std.mem.find(u8, result, "2000-0") != null);
+    try std.testing.expect(std.mem.find(u8, result, "1000-0") != null);
+    try std.testing.expect(std.mem.find(u8, result, "name") != null);
+    try std.testing.expect(std.mem.find(u8, result, "alice") != null);
+    try std.testing.expect(std.mem.find(u8, result, "bob") != null);
     // Should NOT contain garbage 0xaa bytes (regression test for use-after-free bug)
-    try std.testing.expect(std.mem.indexOf(u8, result, "\xaa") == null);
+    try std.testing.expect(std.mem.find(u8, result, "\xaa") == null);
     // 2000-0 should appear BEFORE 1000-0 (reverse order)
-    const pos2000 = std.mem.indexOf(u8, result, "2000-0").?;
-    const pos1000 = std.mem.indexOf(u8, result, "1000-0").?;
+    const pos2000 = std.mem.find(u8, result, "2000-0").?;
+    const pos1000 = std.mem.find(u8, result, "1000-0").?;
     try std.testing.expect(pos2000 < pos1000);
 }
 
@@ -1552,7 +1550,7 @@ pub fn cmdXinfoStream(allocator: std.mem.Allocator, storage: *Storage, args: []c
 
 test "streams - XPENDING summary shows pending count" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create stream
@@ -1585,12 +1583,12 @@ test "streams - XPENDING summary shows pending count" {
     defer allocator.free(result);
 
     // Should show 1 pending message
-    try std.testing.expect(std.mem.indexOf(u8, result, ":1\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, ":1\r\n") != null);
 }
 
 test "streams - XINFO STREAM shows basic metadata" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Add entry
@@ -1616,19 +1614,19 @@ test "streams - XINFO STREAM shows basic metadata" {
     // Redis 7.x format: 20-element flat array
     try std.testing.expect(std.mem.startsWith(u8, result, "*20\r\n"));
     // Verify Redis 7.x field names
-    try std.testing.expect(std.mem.indexOf(u8, result, "length") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "last-generated-id") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "max-deleted-entry-id") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "entries-added") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "recorded-first-entry-id") != null);
+    try std.testing.expect(std.mem.find(u8, result, "length") != null);
+    try std.testing.expect(std.mem.find(u8, result, "last-generated-id") != null);
+    try std.testing.expect(std.mem.find(u8, result, "max-deleted-entry-id") != null);
+    try std.testing.expect(std.mem.find(u8, result, "entries-added") != null);
+    try std.testing.expect(std.mem.find(u8, result, "recorded-first-entry-id") != null);
     // Must NOT contain old non-Redis field names
-    try std.testing.expect(std.mem.indexOf(u8, result, "last-entry-id") == null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "idmp-duration") == null);
+    try std.testing.expect(std.mem.find(u8, result, "last-entry-id") == null);
+    try std.testing.expect(std.mem.find(u8, result, "idmp-duration") == null);
 }
 
 test "streams - XINFO STREAM FULL includes entries-added and max-deleted-entry-id" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const xadd_args = [_]RespValue{
@@ -1652,19 +1650,19 @@ test "streams - XINFO STREAM FULL includes entries-added and max-deleted-entry-i
 
     // Full mode: 18-element flat array
     try std.testing.expect(std.mem.startsWith(u8, result, "*18\r\n"));
-    try std.testing.expect(std.mem.indexOf(u8, result, "last-generated-id") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "max-deleted-entry-id") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "entries-added") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "recorded-first-entry-id") != null);
+    try std.testing.expect(std.mem.find(u8, result, "last-generated-id") != null);
+    try std.testing.expect(std.mem.find(u8, result, "max-deleted-entry-id") != null);
+    try std.testing.expect(std.mem.find(u8, result, "entries-added") != null);
+    try std.testing.expect(std.mem.find(u8, result, "recorded-first-entry-id") != null);
     // The entries-added counter should be 1
-    try std.testing.expect(std.mem.indexOf(u8, result, "entries-added\r\n:1\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "entries-added\r\n:1\r\n") != null);
 }
 
 test "streams - XINFO STREAM FULL last-delivered-id has correct bulk string length" {
     // Regression test: $16 was wrong for "last-delivered-id" (17 chars) in FULL group section,
     // causing off-by-one RESP parse error when consumer groups are present.
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const xadd_args = [_]RespValue{
@@ -1689,14 +1687,14 @@ test "streams - XINFO STREAM FULL last-delivered-id has correct bulk string leng
     defer allocator.free(result);
 
     // Must contain correctly-sized bulk string for "last-delivered-id" (17 chars)
-    try std.testing.expect(std.mem.indexOf(u8, result, "$17\r\nlast-delivered-id\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$17\r\nlast-delivered-id\r\n") != null);
     // Must NOT contain the wrong size
-    try std.testing.expect(std.mem.indexOf(u8, result, "$16\r\nlast-delivered-id\r\n") == null);
+    try std.testing.expect(std.mem.find(u8, result, "$16\r\nlast-delivered-id\r\n") == null);
 }
 
 test "streams - XPENDING summary returns raw RESP array not wrapped simple string" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create stream and consumer group
@@ -1726,12 +1724,12 @@ test "streams - XPENDING summary returns raw RESP array not wrapped simple strin
     try std.testing.expect(std.mem.startsWith(u8, result, "*4\r\n"));
     try std.testing.expect(!std.mem.startsWith(u8, result, "+"));
     // Pending count = 1
-    try std.testing.expect(std.mem.indexOf(u8, result, ":1\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, ":1\r\n") != null);
 }
 
 test "streams - XPENDING empty group returns *4 with zero count" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const xadd_args = [_]RespValue{
@@ -1763,7 +1761,7 @@ test "streams - XINFO STREAM radix-tree-nodes has correct bulk string length" {
     // Regression test: $17 was wrong for "radix-tree-nodes" (16 chars), causing
     // redis-cli to see '2' as invalid RESP type byte and fail with protocol error.
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     const xadd_args = [_]RespValue{
@@ -1785,16 +1783,16 @@ test "streams - XINFO STREAM radix-tree-nodes has correct bulk string length" {
     defer allocator.free(result);
 
     // Must contain the correctly-sized bulk string for "radix-tree-nodes" (16 chars)
-    try std.testing.expect(std.mem.indexOf(u8, result, "$16\r\nradix-tree-nodes\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$16\r\nradix-tree-nodes\r\n") != null);
     // Must NOT contain the wrong size
-    try std.testing.expect(std.mem.indexOf(u8, result, "$17\r\nradix-tree-nodes\r\n") == null);
+    try std.testing.expect(std.mem.find(u8, result, "$17\r\nradix-tree-nodes\r\n") == null);
     // "radix-tree-nodes" is followed by integer :2
-    try std.testing.expect(std.mem.indexOf(u8, result, "$16\r\nradix-tree-nodes\r\n:2\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$16\r\nradix-tree-nodes\r\n:2\r\n") != null);
 }
 
 test "streams - XINFO STREAM empty stream shows 0-0 IDs" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create empty stream via XSETID
@@ -1816,14 +1814,14 @@ test "streams - XINFO STREAM empty stream shows 0-0 IDs" {
 
     // 20-element array, length=0, last-generated-id=0-0
     try std.testing.expect(std.mem.startsWith(u8, result, "*20\r\n"));
-    try std.testing.expect(std.mem.indexOf(u8, result, "length\r\n:0\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "length\r\n:0\r\n") != null);
     // first-entry and last-entry should be nil ($-1)
-    try std.testing.expect(std.mem.indexOf(u8, result, "$-1\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$-1\r\n") != null);
 }
 
 test "streams - XSETID creates new stream" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // XSETID on non-existent key should create stream
@@ -1849,7 +1847,7 @@ test "streams - XSETID creates new stream" {
 
 test "streams - XSETID with $ placeholder on empty stream" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // XSETID with $ on non-existent stream should use 0-0
@@ -1875,7 +1873,7 @@ test "streams - XSETID with $ placeholder on empty stream" {
 
 test "streams - XSETID with $ placeholder on existing stream" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Add entry to stream
@@ -1901,7 +1899,7 @@ test "streams - XSETID with $ placeholder on existing stream" {
 
 test "streams - XSETID with ENTRIESADDED parameter" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create stream with ENTRIESADDED
@@ -1920,7 +1918,7 @@ test "streams - XSETID with ENTRIESADDED parameter" {
 
 test "streams - XSETID with MAXDELETEDID parameter" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create stream with MAXDELETEDID
@@ -1939,7 +1937,7 @@ test "streams - XSETID with MAXDELETEDID parameter" {
 
 test "streams - XSETID with all parameters" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create stream with all parameters
@@ -1960,7 +1958,7 @@ test "streams - XSETID with all parameters" {
 
 test "streams - XSETID WRONGTYPE error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create a string key
@@ -1975,12 +1973,12 @@ test "streams - XSETID WRONGTYPE error" {
     const result = try cmdXsetid(allocator, storage, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "WRONGTYPE") != null);
+    try std.testing.expect(std.mem.find(u8, result, "WRONGTYPE") != null);
 }
 
 test "streams - XSETID invalid stream ID" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Invalid ID format
@@ -1992,12 +1990,12 @@ test "streams - XSETID invalid stream ID" {
     const result = try cmdXsetid(allocator, storage, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR Invalid stream ID") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR Invalid stream ID") != null);
 }
 
 test "streams - XSETID invalid ENTRIESADDED value" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Non-integer ENTRIESADDED
@@ -2011,11 +2009,11 @@ test "streams - XSETID invalid ENTRIESADDED value" {
     const result = try cmdXsetid(allocator, storage, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR value is not an integer") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR value is not an integer") != null);
 }
 test "streams - XCFGSET set duration" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create a stream first
@@ -2043,7 +2041,7 @@ test "streams - XCFGSET set duration" {
 
 test "streams - XCFGSET set maxsize" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create a stream first
@@ -2071,7 +2069,7 @@ test "streams - XCFGSET set maxsize" {
 
 test "streams - XCFGSET set both parameters" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create a stream first
@@ -2101,7 +2099,7 @@ test "streams - XCFGSET set both parameters" {
 
 test "streams - XCFGSET on non-existent stream" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // XCFGSET should return "ERR no such key"
@@ -2114,12 +2112,12 @@ test "streams - XCFGSET on non-existent stream" {
     const result = try cmdXcfgset(allocator, storage, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR no such key") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR no such key") != null);
 }
 
 test "streams - XCFGSET on wrong type" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create a string key
@@ -2135,12 +2133,12 @@ test "streams - XCFGSET on wrong type" {
     const result = try cmdXcfgset(allocator, storage, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "WRONGTYPE") != null);
+    try std.testing.expect(std.mem.find(u8, result, "WRONGTYPE") != null);
 }
 
 test "streams - XCFGSET invalid duration range" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create a stream first
@@ -2162,7 +2160,7 @@ test "streams - XCFGSET invalid duration range" {
     };
     const result1 = try cmdXcfgset(allocator, storage, &args1);
     defer allocator.free(result1);
-    try std.testing.expect(std.mem.indexOf(u8, result1, "ERR invalid duration") != null);
+    try std.testing.expect(std.mem.find(u8, result1, "ERR invalid duration") != null);
 
     // Duration > 86400 should fail
     const args2 = [_]RespValue{
@@ -2173,12 +2171,12 @@ test "streams - XCFGSET invalid duration range" {
     };
     const result2 = try cmdXcfgset(allocator, storage, &args2);
     defer allocator.free(result2);
-    try std.testing.expect(std.mem.indexOf(u8, result2, "ERR invalid duration") != null);
+    try std.testing.expect(std.mem.find(u8, result2, "ERR invalid duration") != null);
 }
 
 test "streams - XCFGSET invalid maxsize range" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create a stream first
@@ -2200,7 +2198,7 @@ test "streams - XCFGSET invalid maxsize range" {
     };
     const result1 = try cmdXcfgset(allocator, storage, &args1);
     defer allocator.free(result1);
-    try std.testing.expect(std.mem.indexOf(u8, result1, "ERR invalid maxsize") != null);
+    try std.testing.expect(std.mem.find(u8, result1, "ERR invalid maxsize") != null);
 
     // Maxsize > 10000 should fail
     const args2 = [_]RespValue{
@@ -2211,12 +2209,12 @@ test "streams - XCFGSET invalid maxsize range" {
     };
     const result2 = try cmdXcfgset(allocator, storage, &args2);
     defer allocator.free(result2);
-    try std.testing.expect(std.mem.indexOf(u8, result2, "ERR invalid maxsize") != null);
+    try std.testing.expect(std.mem.find(u8, result2, "ERR invalid maxsize") != null);
 }
 
 test "streams - XCFGSET no parameters" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create a stream first
@@ -2237,12 +2235,12 @@ test "streams - XCFGSET no parameters" {
     const result = try cmdXcfgset(allocator, storage, &args);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR") != null);
 }
 
 test "streams - XADD NOMKSTREAM returns nil when stream doesn't exist" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Try to add to non-existent stream with NOMKSTREAM
@@ -2258,12 +2256,12 @@ test "streams - XADD NOMKSTREAM returns nil when stream doesn't exist" {
     defer allocator.free(result);
 
     // Should return nil (null bulk string)
-    try std.testing.expect(std.mem.indexOf(u8, result, "$-1") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$-1") != null);
 }
 
 test "streams - XADD NOMKSTREAM adds to existing stream" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Create stream first
@@ -2289,13 +2287,13 @@ test "streams - XADD NOMKSTREAM adds to existing stream" {
     defer allocator.free(result);
 
     // Should return ID (not nil)
-    try std.testing.expect(std.mem.indexOf(u8, result, "$") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "2000-0") != null);
+    try std.testing.expect(std.mem.find(u8, result, "$") != null);
+    try std.testing.expect(std.mem.find(u8, result, "2000-0") != null);
 }
 
 test "streams - XADD MAXLEN trims stream after adding" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Add entries without MAXLEN
@@ -2332,12 +2330,12 @@ test "streams - XADD MAXLEN trims stream after adding" {
     const len_result = try cmdXlen(allocator, storage, &len_args);
     defer allocator.free(len_result);
 
-    try std.testing.expect(std.mem.indexOf(u8, len_result, ":3") != null);
+    try std.testing.expect(std.mem.find(u8, len_result, ":3") != null);
 }
 
 test "streams - XADD MINID trims old entries after adding" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Add entries at IDs 1000-0, 2000-0, 3000-0
@@ -2374,12 +2372,12 @@ test "streams - XADD MINID trims old entries after adding" {
     const len_result = try cmdXlen(allocator, storage, &len_args);
     defer allocator.free(len_result);
 
-    try std.testing.expect(std.mem.indexOf(u8, len_result, ":3") != null);
+    try std.testing.expect(std.mem.find(u8, len_result, ":3") != null);
 }
 
 test "streams - XTRIM MINID removes entries with ID less than threshold" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Add entries
@@ -2407,7 +2405,7 @@ test "streams - XTRIM MINID removes entries with ID less than threshold" {
     defer allocator.free(result);
 
     // Should have deleted 2 entries
-    try std.testing.expect(std.mem.indexOf(u8, result, ":2") != null);
+    try std.testing.expect(std.mem.find(u8, result, ":2") != null);
 
     // Verify remaining entries: 3000-0 and 4000-0
     const len_args = [_]RespValue{
@@ -2417,12 +2415,12 @@ test "streams - XTRIM MINID removes entries with ID less than threshold" {
     const len_result = try cmdXlen(allocator, storage, &len_args);
     defer allocator.free(len_result);
 
-    try std.testing.expect(std.mem.indexOf(u8, len_result, ":2") != null);
+    try std.testing.expect(std.mem.find(u8, len_result, ":2") != null);
 }
 
 test "streams - XTRIM MINID keeps entries at and above threshold" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Add entries
@@ -2450,7 +2448,7 @@ test "streams - XTRIM MINID keeps entries at and above threshold" {
     defer allocator.free(result);
 
     // Should have deleted 1 entry
-    try std.testing.expect(std.mem.indexOf(u8, result, ":1") != null);
+    try std.testing.expect(std.mem.find(u8, result, ":1") != null);
 
     // Verify remaining entries count: 2
     const len_args = [_]RespValue{
@@ -2460,12 +2458,12 @@ test "streams - XTRIM MINID keeps entries at and above threshold" {
     const len_result = try cmdXlen(allocator, storage, &len_args);
     defer allocator.free(len_result);
 
-    try std.testing.expect(std.mem.indexOf(u8, len_result, ":2") != null);
+    try std.testing.expect(std.mem.find(u8, len_result, ":2") != null);
 }
 
 test "streams - XTRIM MAXLEN still works correctly" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Add 5 entries
@@ -2494,12 +2492,12 @@ test "streams - XTRIM MAXLEN still works correctly" {
     defer allocator.free(result);
 
     // Should delete 3 entries
-    try std.testing.expect(std.mem.indexOf(u8, result, ":3") != null);
+    try std.testing.expect(std.mem.find(u8, result, ":3") != null);
 }
 
 test "streams - XTRIM with LIMIT parameter" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io);
     defer storage.deinit();
 
     // Add 5 entries
@@ -2530,14 +2528,14 @@ test "streams - XTRIM with LIMIT parameter" {
     defer allocator.free(result);
 
     // Should delete exactly 2 due to LIMIT
-    try std.testing.expect(std.mem.indexOf(u8, result, ":2") != null);
+    try std.testing.expect(std.mem.find(u8, result, ":2") != null);
 }
 
 // ── IDMP (Idempotent Message Processing) tests ─────────────────────────────
 
 test "streams - XADD IDMP deduplicates repeated producer/iid" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var ps = PubSub.init(allocator);
@@ -2579,7 +2577,7 @@ test "streams - XADD IDMP deduplicates repeated producer/iid" {
 
 test "streams - XADD IDMPAUTO deduplicates identical content" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var ps = PubSub.init(allocator);
@@ -2621,7 +2619,7 @@ test "streams - XADD IDMPAUTO deduplicates identical content" {
 
 test "streams - XADD IDMP requires auto-generated ID" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var ps = PubSub.init(allocator);
@@ -2640,12 +2638,12 @@ test "streams - XADD IDMP requires auto-generated ID" {
     const result = try cmdXadd(allocator, storage, &args, &ps, 0);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "ERR syntax error") != null);
+    try std.testing.expect(std.mem.find(u8, result, "ERR syntax error") != null);
 }
 
 test "streams - XADD IDMP isolates duplicate iids across producers" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var ps = PubSub.init(allocator);
@@ -2683,7 +2681,7 @@ test "streams - XADD IDMP isolates duplicate iids across producers" {
 
 test "streams - XADD IDMP-MAXSIZE evicts oldest iid per producer" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var ps = PubSub.init(allocator);
@@ -2747,7 +2745,7 @@ test "streams - XADD IDMP-MAXSIZE evicts oldest iid per producer" {
 
 test "streams - XCFGSET clears IDMP map when duration changes" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     var ps = PubSub.init(allocator);

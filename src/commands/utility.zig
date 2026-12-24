@@ -1,5 +1,7 @@
 const std = @import("std");
 const writer_mod = @import("../protocol/writer.zig");
+const clock = @import("../utils/clock.zig");
+const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 const Writer = writer_mod.Writer;
 const Storage = @import("../storage/memory.zig").Storage;
 const PubSub = @import("../storage/pubsub.zig").PubSub;
@@ -116,7 +118,7 @@ pub fn cmdReset(
 pub fn cmdTime(
     allocator: std.mem.Allocator,
     args: []const []const u8,
-    _: *Storage,
+    storage: *Storage,
     _: *PubSub,
     _: ?*TxState,
     _: *ClientRegistry,
@@ -131,13 +133,13 @@ pub fn cmdTime(
         return try w.writeError("ERR wrong number of arguments for 'time' command");
     }
 
-    const now = std.time.milliTimestamp();
+    const now = clock.unix_ms(storage.io);
     const seconds = @divFloor(now, 1000);
     const microseconds = @mod(now, 1000) * 1000;
 
     var buf = std.ArrayList(u8).empty;
     defer buf.deinit(allocator);
-    const buf_writer = buf.writer(allocator);
+    const buf_writer = ListWriter.init(&buf, allocator);
 
     // Format seconds as string
     var seconds_buf: [32]u8 = undefined;
@@ -229,8 +231,8 @@ pub fn cmdShutdown(
     // ABORT modifier cancels a pending shutdown
     if (abort) {
         if (shutdown_state) |ss| {
-            ss.mutex.lock();
-            defer ss.mutex.unlock();
+            ss.mutex.lockUncancelable(ss.io);
+            defer ss.mutex.unlock(ss.io);
             if (ss.requested.load(.acquire)) {
                 ss.request = null;
                 ss.requested.store(false, .release);
@@ -368,7 +370,7 @@ pub fn cmdDebug(
         if (storage.getType(key)) |value_type| {
             var buf = std.ArrayList(u8).empty;
             defer buf.deinit(allocator);
-            const buf_writer = buf.writer(allocator);
+            const buf_writer = ListWriter.init(&buf, allocator);
 
             // Redis TYPE string (used in type: field — matches TYPE command output)
             const type_str: []const u8 = switch (value_type) {
@@ -438,9 +440,9 @@ pub fn cmdDebug(
             return try w.writeError("ERR value must be 0 or 1");
         }
 
-        storage.mutex.lock();
+        storage.mutex.lockUncancelable(storage.io);
         storage.active_expire_enabled = (value == 1);
-        storage.mutex.unlock();
+        storage.mutex.unlock(storage.io);
 
         return try w.writeInteger(value);
     } else if (std.ascii.eqlIgnoreCase(subcommand, "SLEEP")) {
@@ -458,7 +460,7 @@ pub fn cmdDebug(
         }
 
         const nanoseconds = @as(u64, @intFromFloat(seconds * 1_000_000_000));
-        std.Thread.sleep(nanoseconds);
+        try storage.io.sleep(.fromNanoseconds(nanoseconds), .awake);
 
         return try w.writeSimpleString("OK");
     } else if (std.ascii.eqlIgnoreCase(subcommand, "RELOAD")) {
@@ -490,14 +492,14 @@ pub fn cmdDebug(
         try Persistence.saveSingleDb(storage, full_path, allocator);
 
         // Clear current data
-        storage.mutex.lock();
+        storage.mutex.lockUncancelable(storage.io);
         var it = storage.data.iterator();
         while (it.next()) |entry| {
             const val = entry.value_ptr;
             val.deinit(storage.allocator);
         }
         storage.data.clearRetainingCapacity();
-        storage.mutex.unlock();
+        storage.mutex.unlock(storage.io);
 
         // Reload from disk
         _ = try Persistence.loadSingleDb(storage, full_path, allocator);
@@ -673,11 +675,11 @@ pub fn cmdSwapdb(
 // Unit tests
 test "cmdEcho - basic echo" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     var config = ServerConfig.init();
 
@@ -690,11 +692,11 @@ test "cmdEcho - basic echo" {
 
 test "cmdEcho - wrong number of arguments" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     var config = ServerConfig.init();
 
@@ -707,11 +709,11 @@ test "cmdEcho - wrong number of arguments" {
 
 test "cmdQuit - returns OK" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     var config = ServerConfig.init();
 
@@ -724,11 +726,11 @@ test "cmdQuit - returns OK" {
 
 test "cmdTime - returns array of two elements" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     var config = ServerConfig.init();
 
@@ -742,11 +744,11 @@ test "cmdTime - returns array of two elements" {
 
 test "cmdLastsave - returns integer timestamp" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     var config = ServerConfig.init();
 
@@ -760,11 +762,11 @@ test "cmdLastsave - returns integer timestamp" {
 
 test "cmdShutdown - accepts SAVE and NOSAVE and sets shutdown state" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     var config = ServerConfig.init();
 
@@ -875,11 +877,11 @@ test "cmdShutdown - accepts SAVE and NOSAVE and sets shutdown state" {
 
 test "cmdShutdown - rejects SAVE and NOSAVE together" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     var config = ServerConfig.init();
 
@@ -895,11 +897,11 @@ test "cmdShutdown - rejects SAVE and NOSAVE together" {
 
 test "cmdShutdown - rejects invalid modifier" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     var config = ServerConfig.init();
 
@@ -915,11 +917,11 @@ test "cmdShutdown - rejects invalid modifier" {
 
 test "cmdMonitor - enables monitor mode and returns OK" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     var config = ServerConfig.init();
 
@@ -943,11 +945,11 @@ test "cmdMonitor - enables monitor mode and returns OK" {
 
 test "cmdMonitor - wrong number of arguments" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     var config = ServerConfig.init();
 
@@ -960,11 +962,11 @@ test "cmdMonitor - wrong number of arguments" {
 
 test "cmdDebug - OBJECT subcommand" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const config = storage.config;
 
@@ -976,18 +978,18 @@ test "cmdDebug - OBJECT subcommand" {
     defer allocator.free(result);
 
     // Should contain proper format fields
-    try std.testing.expect(std.mem.indexOf(u8, result, "Value at:0x0") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "type:string") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "encoding:") != null);
+    try std.testing.expect(std.mem.find(u8, result, "Value at:0x0") != null);
+    try std.testing.expect(std.mem.find(u8, result, "type:string") != null);
+    try std.testing.expect(std.mem.find(u8, result, "encoding:") != null);
 }
 
 test "cmdDebug - HELP subcommand" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     var config = ServerConfig.init();
 
@@ -996,16 +998,16 @@ test "cmdDebug - HELP subcommand" {
     defer allocator.free(result);
 
     // Should contain help text
-    try std.testing.expect(std.mem.indexOf(u8, result, "OBJECT") != null);
+    try std.testing.expect(std.mem.find(u8, result, "OBJECT") != null);
 }
 
 test "cmdSelect - database 0 is accepted" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     var config = ServerConfig.init();
 
@@ -1018,11 +1020,11 @@ test "cmdSelect - database 0 is accepted" {
 
 test "cmdSelect - other databases are rejected" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     var config = ServerConfig.init();
 
@@ -1035,11 +1037,11 @@ test "cmdSelect - other databases are rejected" {
 
 test "cmdSelect - negative index rejected" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     var config = ServerConfig.init();
 
@@ -1052,11 +1054,11 @@ test "cmdSelect - negative index rejected" {
 
 test "cmdSelect - invalid argument" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     var config = ServerConfig.init();
 
@@ -1069,11 +1071,11 @@ test "cmdSelect - invalid argument" {
 
 test "cmdSelect - wrong number of arguments" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     var config = ServerConfig.init();
 
@@ -1086,11 +1088,11 @@ test "cmdSelect - wrong number of arguments" {
 
 test "cmdSwapdb - SWAPDB 0 0 returns OK" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     var config = ServerConfig.init();
 
@@ -1103,11 +1105,11 @@ test "cmdSwapdb - SWAPDB 0 0 returns OK" {
 
 test "cmdSwapdb - non-zero database rejected" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     var config = ServerConfig.init();
 
@@ -1138,11 +1140,11 @@ test "cmdSwapdb - non-zero database rejected" {
 
 test "cmdSwapdb - negative index rejected" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     var config = ServerConfig.init();
 
@@ -1155,11 +1157,11 @@ test "cmdSwapdb - negative index rejected" {
 
 test "cmdSwapdb - invalid argument" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     var config = ServerConfig.init();
 
@@ -1182,11 +1184,11 @@ test "cmdSwapdb - invalid argument" {
 
 test "cmdSwapdb - wrong number of arguments" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     var config = ServerConfig.init();
 
@@ -1209,11 +1211,11 @@ test "cmdSwapdb - wrong number of arguments" {
 
 test "cmdReset - basic reset" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     var config = ServerConfig.init();
     var tx_state = TxState.init();
@@ -1248,11 +1250,11 @@ test "cmdReset - basic reset" {
 
 test "cmdReset - wrong number of arguments" {
     const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator);
+    var storage = Storage.init(allocator, std.testing.io);
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     var config = ServerConfig.init();
     var tx_state = TxState.init();
@@ -1267,11 +1269,11 @@ test "cmdReset - wrong number of arguments" {
 
 test "cmdDebug - DEBUG OBJECT shows key info with correct format" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const config = storage.config;
 
@@ -1283,19 +1285,19 @@ test "cmdDebug - DEBUG OBJECT shows key info with correct format" {
     defer allocator.free(result);
 
     // Verify correct Redis-compatible format (type: field, hex address, no type name in addr field)
-    try std.testing.expect(std.mem.indexOf(u8, result, "Value at:0x0") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "type:string") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "encoding:embstr") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "Value at:string") == null);
+    try std.testing.expect(std.mem.find(u8, result, "Value at:0x0") != null);
+    try std.testing.expect(std.mem.find(u8, result, "type:string") != null);
+    try std.testing.expect(std.mem.find(u8, result, "encoding:embstr") != null);
+    try std.testing.expect(std.mem.find(u8, result, "Value at:string") == null);
 }
 
 test "cmdDebug - DEBUG SET-ACTIVE-EXPIRE toggles flag" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const config = storage.config;
 
@@ -1323,19 +1325,19 @@ test "cmdDebug - DEBUG SET-ACTIVE-EXPIRE toggles flag" {
 
 test "cmdDebug - DEBUG SLEEP sleeps for specified time" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const config = storage.config;
 
-    const start = std.time.milliTimestamp();
+    const start = clock.unix_ms(std.testing.io);
     const args = [_][]const u8{ "DEBUG", "SLEEP", "0.1" }; // 100ms
     const result = try cmdDebug(allocator, &args, storage, &pubsub, null, &client_registry, 1, config, 2, null);
     defer allocator.free(result);
-    const elapsed = std.time.milliTimestamp() - start;
+    const elapsed = clock.unix_ms(std.testing.io) - start;
 
     try std.testing.expectEqualStrings("+OK\r\n", result);
     try std.testing.expect(elapsed >= 100); // At least 100ms
@@ -1343,11 +1345,11 @@ test "cmdDebug - DEBUG SLEEP sleeps for specified time" {
 
 test "cmdDebug - DEBUG POPULATE creates keys" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const config = storage.config;
 
@@ -1366,11 +1368,11 @@ test "cmdDebug - DEBUG POPULATE creates keys" {
 
 test "cmdDebug - DEBUG HELP returns help text" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const config = storage.config;
 
@@ -1378,19 +1380,19 @@ test "cmdDebug - DEBUG HELP returns help text" {
     const result = try cmdDebug(allocator, &args, storage, &pubsub, null, &client_registry, 1, config, 2, null);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.indexOf(u8, result, "SET-ACTIVE-EXPIRE") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "SLEEP") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "RELOAD") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "POPULATE") != null);
+    try std.testing.expect(std.mem.find(u8, result, "SET-ACTIVE-EXPIRE") != null);
+    try std.testing.expect(std.mem.find(u8, result, "SLEEP") != null);
+    try std.testing.expect(std.mem.find(u8, result, "RELOAD") != null);
+    try std.testing.expect(std.mem.find(u8, result, "POPULATE") != null);
 }
 
 test "cmdDebug - DEBUG wrong subcommand returns error" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const config = storage.config;
 
@@ -1403,15 +1405,15 @@ test "cmdDebug - DEBUG wrong subcommand returns error" {
 
 test "cmdDebug - DEBUG CHANGE-REPL-ID returns OK and generates a new replid" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const config = storage.config;
 
-    var repl = try ReplicationState.initPrimary(allocator);
+    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
     const original_replid = repl.replid;
 
@@ -1425,11 +1427,11 @@ test "cmdDebug - DEBUG CHANGE-REPL-ID returns OK and generates a new replid" {
 
 test "cmdDebug - DEBUG CHANGE-REPL-ID with no replication state returns OK" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const config = storage.config;
 
@@ -1442,11 +1444,11 @@ test "cmdDebug - DEBUG CHANGE-REPL-ID with no replication state returns OK" {
 
 test "cmdDebug - QUICKLIST-PACKED-THRESHOLD sets threshold" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const config = storage.config;
 
@@ -1464,11 +1466,11 @@ test "cmdDebug - QUICKLIST-PACKED-THRESHOLD sets threshold" {
 
 test "cmdDebug - QUICKLIST-PACKED-THRESHOLD 0 resets to default" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const config = storage.config;
 
@@ -1492,11 +1494,11 @@ test "cmdDebug - QUICKLIST-PACKED-THRESHOLD 0 resets to default" {
 
 test "cmdDebug - JMAP returns OK" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const config = storage.config;
 
@@ -1509,11 +1511,11 @@ test "cmdDebug - JMAP returns OK" {
 
 test "cmdDebug - DISABLE-NEXT-AOF-FSYNC returns OK" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const config = storage.config;
 
@@ -1540,7 +1542,7 @@ pub fn cmdLolwut(
     var w = Writer.init(allocator);
     defer w.deinit();
 
-    const protocol_version: RespProtocol = @enumFromInt(protocol_version_raw);
+    const protocol_version: RespProtocol = @fromBackingInt(@intCast(protocol_version_raw));
 
     // Parse VERSION parameter if provided
     var version: u32 = 0; // 0 = use Zoltraak version (0.1.0 -> version 1)
@@ -1654,7 +1656,7 @@ fn generateGenericArt(allocator: std.mem.Allocator, version: u32) ![]const u8 {
     var buf = try std.ArrayList(u8).initCapacity(allocator, 128);
     defer buf.deinit(allocator);
 
-    const writer = buf.writer(allocator);
+    const writer = ListWriter.init(&buf, allocator);
 
     try writer.writeAll("\n");
     try writer.writeAll("    ┌──────────────────┐\n");
@@ -1670,11 +1672,11 @@ fn generateGenericArt(allocator: std.mem.Allocator, version: u32) ![]const u8 {
 
 test "cmdLolwut - default version shows Zoltraak art" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const config = storage.config;
 
@@ -1683,16 +1685,16 @@ test "cmdLolwut - default version shows Zoltraak art" {
     defer allocator.free(result);
 
     // Should contain Zoltraak version art
-    try std.testing.expect(std.mem.indexOf(u8, result, "Zoltraak") != null);
+    try std.testing.expect(std.mem.find(u8, result, "Zoltraak") != null);
 }
 
 test "cmdLolwut - version 5 shows Redis 5 art" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const config = storage.config;
 
@@ -1701,16 +1703,16 @@ test "cmdLolwut - version 5 shows Redis 5 art" {
     defer allocator.free(result);
 
     // Should contain Redis 5 art
-    try std.testing.expect(std.mem.indexOf(u8, result, "Redis 5") != null);
+    try std.testing.expect(std.mem.find(u8, result, "Redis 5") != null);
 }
 
 test "cmdLolwut - version 7 shows Redis 7 art" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const config = storage.config;
 
@@ -1719,16 +1721,16 @@ test "cmdLolwut - version 7 shows Redis 7 art" {
     defer allocator.free(result);
 
     // Should contain Redis 7 reference
-    try std.testing.expect(std.mem.indexOf(u8, result, "Redis 7") != null);
+    try std.testing.expect(std.mem.find(u8, result, "Redis 7") != null);
 }
 
 test "cmdLolwut - invalid version returns error" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const config = storage.config;
 
@@ -1742,11 +1744,11 @@ test "cmdLolwut - invalid version returns error" {
 
 test "cmdLolwut - unknown version returns generic art" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const config = storage.config;
 
@@ -1755,17 +1757,17 @@ test "cmdLolwut - unknown version returns generic art" {
     defer allocator.free(result);
 
     // Should contain version 99 in generic art
-    try std.testing.expect(std.mem.indexOf(u8, result, "99") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "Unknown ver") != null);
+    try std.testing.expect(std.mem.find(u8, result, "99") != null);
+    try std.testing.expect(std.mem.find(u8, result, "Unknown ver") != null);
 }
 
 test "cmdLolwut - RESP3 returns verbatim string" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const config = storage.config;
 
@@ -1776,17 +1778,17 @@ test "cmdLolwut - RESP3 returns verbatim string" {
 
     // RESP3: verbatim string starts with '=' and contains "txt:"
     try std.testing.expect(result[0] == '=');
-    try std.testing.expect(std.mem.indexOf(u8, result, "txt:") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "Zoltraak") != null);
+    try std.testing.expect(std.mem.find(u8, result, "txt:") != null);
+    try std.testing.expect(std.mem.find(u8, result, "Zoltraak") != null);
 }
 
 test "cmdLolwut - RESP2 returns bulk string" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const config = storage.config;
 
@@ -1797,16 +1799,16 @@ test "cmdLolwut - RESP2 returns bulk string" {
 
     // RESP2: bulk string starts with '$'
     try std.testing.expect(result[0] == '$');
-    try std.testing.expect(std.mem.indexOf(u8, result, "Zoltraak") != null);
+    try std.testing.expect(std.mem.find(u8, result, "Zoltraak") != null);
 }
 
 test "cmdLolwut - RESP3 version 5 returns verbatim string with Redis 5 art" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator);
+    var client_registry = ClientRegistry.init(allocator, std.testing.io);
     defer client_registry.deinit();
     const config = storage.config;
 
@@ -1816,6 +1818,6 @@ test "cmdLolwut - RESP3 version 5 returns verbatim string with Redis 5 art" {
 
     // RESP3 verbatim string with txt encoding
     try std.testing.expect(result[0] == '=');
-    try std.testing.expect(std.mem.indexOf(u8, result, "txt:") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, "Redis 5") != null);
+    try std.testing.expect(std.mem.find(u8, result, "txt:") != null);
+    try std.testing.expect(std.mem.find(u8, result, "Redis 5") != null);
 }

@@ -12,6 +12,8 @@ const client_mod = @import("commands/client.zig");
 const scripting_mod = @import("storage/scripting.zig");
 const cluster_mod = @import("storage/cluster.zig");
 const command_mod = @import("commands/command.zig");
+const stream_io = @import("network/stream_io.zig");
+const clock = @import("utils/clock.zig");
 
 const Parser = protocol.Parser;
 const Writer = writer_mod.Writer;
@@ -42,12 +44,14 @@ pub const ServerStats = struct {
     total_connections_received: std.atomic.Value(u64),
     /// Server start time (Unix timestamp in seconds)
     start_time_seconds: i64,
+    io: std.Io,
 
-    pub fn init() ServerStats {
+    pub fn init(io: std.Io) ServerStats {
         const stats = ServerStats{
             .total_commands_processed = std.atomic.Value(u64).init(0),
             .total_connections_received = std.atomic.Value(u64).init(0),
-            .start_time_seconds = std.time.timestamp(),
+            .start_time_seconds = clock.unix_s(io),
+            .io = io,
         };
         assert(stats.getCommandsProcessed() == 0);
         assert(stats.getConnectionsReceived() == 0);
@@ -75,14 +79,14 @@ pub const ServerStats = struct {
     }
 
     pub fn getUptimeSeconds(self: *const ServerStats) i64 {
-        const uptime = std.time.timestamp() - self.start_time_seconds;
+        const uptime = clock.unix_s(self.io) - self.start_time_seconds;
         assert(uptime >= 0);
         return uptime;
     }
 };
 
 test "ServerStats starts at zero and getters mirror recorders" {
-    var stats = ServerStats.init();
+    var stats = ServerStats.init(std.testing.io);
     try std.testing.expectEqual(@as(u64, 0), stats.getCommandsProcessed());
     try std.testing.expectEqual(@as(u64, 0), stats.getConnectionsReceived());
     try std.testing.expect(stats.getUptimeSeconds() >= 0);
@@ -108,13 +112,15 @@ pub const ShutdownRequest = struct {
 pub const ShutdownState = struct {
     requested: std.atomic.Value(bool),
     request: ?ShutdownRequest,
-    mutex: std.Thread.Mutex,
+    mutex: std.Io.Mutex,
+    io: std.Io,
 
-    pub fn init() ShutdownState {
+    pub fn init(io: std.Io) ShutdownState {
         const state = ShutdownState{
             .requested = std.atomic.Value(bool).init(false),
             .request = null,
-            .mutex = std.Thread.Mutex{},
+            .mutex = .init,
+            .io = io,
         };
         assert(!state.requested.load(.acquire));
         assert(state.request == null);
@@ -122,8 +128,8 @@ pub const ShutdownState = struct {
     }
 
     pub fn requestShutdown(self: *ShutdownState, req: ShutdownRequest) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
         self.request = req;
         self.requested.store(true, .release);
         assert(self.requested.load(.acquire));
@@ -135,8 +141,8 @@ pub const ShutdownState = struct {
     }
 
     pub fn getRequest(self: *ShutdownState) ?ShutdownRequest {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
         // Positive space: a requested shutdown always carries a request.
         if (self.requested.load(.acquire)) assert(self.request != null);
         return self.request;
@@ -144,7 +150,7 @@ pub const ShutdownState = struct {
 };
 
 test "ShutdownState starts idle and records a requested shutdown" {
-    var state = ShutdownState.init();
+    var state = ShutdownState.init(std.testing.io);
     try std.testing.expect(!state.isRequested());
     try std.testing.expectEqual(@as(?ShutdownRequest, null), state.getRequest());
 
@@ -160,6 +166,7 @@ test "ShutdownState starts idle and records a requested shutdown" {
 /// Periodically sends PING messages to random nodes and updates health status
 pub const GossipTask = struct {
     allocator: std.mem.Allocator,
+    io: std.Io,
     /// Pointer to the primary database's cluster state
     cluster: *ClusterState,
     /// Thread handle for the background task
@@ -170,10 +177,16 @@ pub const GossipTask = struct {
     interval_ms: u64,
 
     /// Initialize a new gossip task
-    pub fn init(allocator: std.mem.Allocator, cluster: *ClusterState, interval_ms: u64) GossipTask {
+    pub fn init(
+        allocator: std.mem.Allocator,
+        io: std.Io,
+        cluster: *ClusterState,
+        interval_ms: u64,
+    ) GossipTask {
         assert(interval_ms > 0);
         const task = GossipTask{
             .allocator = allocator,
+            .io = io,
             .cluster = cluster,
             .thread = null,
             .running = std.atomic.Value(bool).init(false),
@@ -233,7 +246,10 @@ pub const GossipTask = struct {
             };
 
             // Sleep for the specified interval
-            std.Thread.sleep(self.interval_ms * std.time.ns_per_ms);
+            const interval: std.Io.Duration = .fromMilliseconds(@intCast(self.interval_ms));
+            self.io.sleep(interval, .awake) catch |err| switch (err) {
+                error.Canceled => return,
+            };
         }
     }
 
@@ -282,6 +298,7 @@ pub const GossipTask = struct {
 /// TCP server for handling Redis-compatible connections
 pub const Server = struct {
     allocator: std.mem.Allocator,
+    io: std.Io,
     config: Config,
     databases: []Storage,
     num_databases: u16,
@@ -305,7 +322,7 @@ pub const Server = struct {
 
     /// Initialize a new server instance.
     /// If `config.replicaof_host` is set, the server starts as a replica.
-    pub fn init(allocator: std.mem.Allocator, config: Config) !*Server {
+    pub fn init(allocator: std.mem.Allocator, io: std.Io, config: Config) !*Server {
         assert(config.host.len > 0);
         assert(config.buffer_size > 0);
 
@@ -329,7 +346,7 @@ pub const Server = struct {
 
         // Initialize each database
         for (0..num_databases) |i| {
-            const db_ptr = try Storage.init(allocator, config.port, config.host);
+            const db_ptr = try Storage.init(allocator, io, config.port, config.host);
             databases[i] = db_ptr.*;
             db_ptr.allocator.destroy(db_ptr); // Free the pointer wrapper, keep the value
             db_idx += 1;
@@ -337,25 +354,26 @@ pub const Server = struct {
 
         // Initialise replication state based on config
         const repl = if (config.replicaof_host != null)
-            try ReplicationState.initReplica(allocator, config.replicaof_host.?, config.replicaof_port)
+            try ReplicationState.initReplica(allocator, io, config.replicaof_host.?, config.replicaof_port)
         else
-            try ReplicationState.initPrimary(allocator);
+            try ReplicationState.initPrimary(allocator, io);
 
         server.* = Server{
             .allocator = allocator,
+            .io = io,
             .config = config,
             .databases = databases,
             .num_databases = num_databases,
             .aof = null,
             .pubsub = PubSub.init(allocator),
             .repl = repl,
-            .client_registry = ClientRegistry.init(allocator),
+            .client_registry = ClientRegistry.init(allocator, io),
             .script_store = ScriptStore.init(allocator),
             .next_subscriber_id = 1,
             .running = std.atomic.Value(bool).init(false),
-            .shutdown_state = ShutdownState.init(),
+            .shutdown_state = ShutdownState.init(io),
             .gossip_task = null,
-            .stats = ServerStats.init(),
+            .stats = ServerStats.init(io),
         };
 
         // Connect storage instances to pubsub for notifications
@@ -368,7 +386,7 @@ pub const Server = struct {
         // The task will be started in start() if cluster is enabled
         const GOSSIP_INTERVAL_MS = 100;
         if (databases.len > 0) {
-            server.gossip_task = GossipTask.init(allocator, &databases[0].cluster, GOSSIP_INTERVAL_MS);
+            server.gossip_task = GossipTask.init(allocator, io, &databases[0].cluster, GOSSIP_INTERVAL_MS);
         }
 
         assert(server.num_databases == num_databases);
@@ -415,13 +433,13 @@ pub const Server = struct {
         }
 
         // Parse address
-        const address = try std.net.Address.parseIp(self.config.host, self.config.port);
+        const address = try std.Io.net.IpAddress.parse(self.config.host, self.config.port);
 
         // Create listener
-        var listener = try address.listen(.{
+        var listener = try address.listen(self.io, .{
             .reuse_address = true,
         });
-        defer listener.deinit();
+        defer listener.deinit(self.io);
 
         self.running.store(true, .monotonic);
 
@@ -458,9 +476,10 @@ pub const Server = struct {
             }
 
             // Accept connection with timeout to allow checking running flag
-            const connection = listener.accept() catch |err| {
+            const stream = listener.accept(self.io) catch |err| {
                 switch (err) {
                     error.WouldBlock => {},
+                    error.Canceled => return error.Canceled,
                     else => std.log.warn("Error accepting connection: {any}", .{err}),
                 }
                 continue;
@@ -471,8 +490,9 @@ pub const Server = struct {
             self.databases[0].incrementConnectionsReceived();
 
             // Handle connection
-            self.handleConnection(connection) catch |err| {
-                std.log.warn("Error handling connection: {any}", .{err});
+            self.handleConnection(stream) catch |err| switch (err) {
+                error.Canceled => return error.Canceled,
+                else => std.log.warn("Error handling connection: {any}", .{err}),
             };
         }
     }
@@ -487,16 +507,16 @@ pub const Server = struct {
         // Save RDB if requested
         if (req.save) {
             std.log.info("Saving RDB snapshot before shutdown...", .{});
-            const persistence = @import("storage/persistence.zig");
-            persistence.Persistence.save(self.databases, "dump.rdb", self.allocator) catch |err| {
+            const Persistence = @import("storage/persistence.zig").Persistence;
+            Persistence.save(self.io, self.databases, "dump.rdb", self.allocator) catch |err| {
                 if (!req.force) {
                     std.log.warn("Error saving RDB: {any}", .{err});
                     std.log.info("Shutdown aborted (use FORCE to override)", .{});
                     // Clear shutdown request
-                    self.shutdown_state.mutex.lock();
+                    self.shutdown_state.mutex.lockUncancelable(self.shutdown_state.io);
                     self.shutdown_state.request = null;
                     self.shutdown_state.requested.store(false, .release);
-                    self.shutdown_state.mutex.unlock();
+                    self.shutdown_state.mutex.unlock(self.shutdown_state.io);
                     return err;
                 }
                 std.log.warn("Warning: RDB save failed: {any} (continuing due to FORCE)", .{err});
@@ -519,26 +539,14 @@ pub const Server = struct {
     /// Detects if the connecting client is a replica performing PSYNC by watching
     /// for the PSYNC command. After PSYNC, the connection transitions to a command
     /// stream receiver and the function returns.
-    fn handleConnection(self: *Server, connection: std.net.Server.Connection) !void {
-        defer connection.stream.close();
+    fn handleConnection(self: *Server, stream: std.Io.net.Stream) !void {
+        const io = self.io;
+        defer stream.close(io);
 
         // Format address for client registry and logging
         var addr_buf: [256]u8 = undefined;
-        const addr_str = blk: {
-            // Extract IP and port from sockaddr_in (network byte order)
-            const in = connection.address.in;
-            // addr is in network byte order (big-endian), convert to bytes
-            const ip_bytes = @as([4]u8, @bitCast(in.sa.addr));
-            const port = @byteSwap(in.sa.port); // port is big-endian, swap to little
-            const formatted = std.fmt.bufPrint(
-                &addr_buf,
-                "{d}.{d}.{d}.{d}:{d}",
-                .{ ip_bytes[0], ip_bytes[1], ip_bytes[2], ip_bytes[3], port },
-            ) catch {
-                break :blk "unknown";
-            };
-            break :blk formatted;
-        };
+        const peer = stream.socket.address;
+        const addr_str = std.fmt.bufPrint(&addr_buf, "{f}", .{peer}) catch "unknown";
 
         std.log.info("Client connected from {s}", .{addr_str});
 
@@ -547,7 +555,7 @@ pub const Server = struct {
         const laddr_str = std.fmt.bufPrint(&laddr_buf, "{s}:{d}", .{ self.config.host, self.config.port }) catch "unknown";
 
         // Register client connection
-        const client_id = try self.client_registry.registerClient(addr_str, connection.stream.handle, laddr_str);
+        const client_id = try self.client_registry.registerClient(addr_str, stream.socket.handle, laddr_str);
         defer self.client_registry.unregisterClient(client_id);
 
         // Assign a unique subscriber ID for this connection
@@ -576,7 +584,8 @@ pub const Server = struct {
         // Connection loop
         while (true) {
             // Read data from socket
-            const bytes_read = connection.stream.read(&read_buffer) catch |err| {
+            const bytes_read = stream_io.read_some(io, stream, &read_buffer) catch |err| {
+                if (err == error.Canceled) return err;
                 // A closed peer is reported as a zero-length read, never as an error.
                 std.log.warn("Read error: {any}", .{err});
                 break;
@@ -591,7 +600,7 @@ pub const Server = struct {
             const cmd = parser.parse(data) catch |err| {
                 std.log.warn("Parse error: {any}", .{err});
                 const error_response = "-ERR Protocol error\r\n";
-                _ = connection.stream.write(error_response) catch break;
+                stream_io.write_all(io, stream, error_response) catch break;
                 continue;
             };
 
@@ -600,7 +609,7 @@ pub const Server = struct {
 
             if (is_psync and this_replica_idx == null) {
                 // Register this connection as a new replica
-                self.repl.addReplica(connection.stream, 0) catch |err| {
+                self.repl.addReplica(stream, 0) catch |err| {
                     std.log.warn("Replication: could not register replica: {any}", .{err});
                 };
                 this_replica_idx = if (self.repl.replicas.items.len > 0)
@@ -624,7 +633,7 @@ pub const Server = struct {
             const storage = &self.databases[@intCast(selected_db)];
 
             // Execute command — capture timing for commandstats
-            const cmd_start_usec = std.time.microTimestamp();
+            const cmd_start_usec = clock.awake_us(io);
             const response = commands.executeCommand(
                 arena_allocator,
                 storage,
@@ -635,7 +644,7 @@ pub const Server = struct {
                 &tx,
                 &self.repl,
                 self.config.port,
-                connection.stream,
+                stream,
                 this_replica_idx,
                 &self.client_registry,
                 client_id,
@@ -644,12 +653,13 @@ pub const Server = struct {
                 self.databases,
                 self.num_databases,
             ) catch |err| {
+                if (err == error.Canceled) return err;
                 std.log.warn("Command execution error: {any}", .{err});
                 const error_response = "-ERR Internal server error\r\n";
-                _ = connection.stream.write(error_response) catch break;
+                stream_io.write_all(io, stream, error_response) catch break;
                 continue;
             };
-            const cmd_elapsed_usec: u64 = @intCast(@max(0, std.time.microTimestamp() - cmd_start_usec));
+            const cmd_elapsed_usec: u64 = @intCast(@max(0, clock.awake_us(io) - cmd_start_usec));
 
             // Record per-command statistics for INFO commandstats
             if (cmd_name.len > 0) {
@@ -682,7 +692,7 @@ pub const Server = struct {
             // Record error type for INFO errorstats if response is a RESP error
             if (response.len > 1 and response[0] == '-') {
                 const after_dash = response[1..];
-                const space_pos = std.mem.indexOfAny(u8, after_dash, " \r\n") orelse after_dash.len;
+                const space_pos = std.mem.findAny(u8, after_dash, " \r\n") orelse after_dash.len;
                 if (space_pos > 0) {
                     storage.recordErrorStat(after_dash[0..space_pos]);
                 }
@@ -698,7 +708,8 @@ pub const Server = struct {
             // Write command response (skip empty responses, e.g. after PSYNC which
             // already wrote directly to the stream)
             if (response.len > 0) {
-                _ = connection.stream.write(response) catch |err| {
+                stream_io.write_all(io, stream, response) catch |err| {
+                    if (err == error.Canceled) return err;
                     std.log.warn("Write error: {any}", .{err});
                     break;
                 };
@@ -723,7 +734,7 @@ pub const Server = struct {
                 defer self.client_registry.allocator.free(inv_msgs);
                 for (inv_msgs) |msg| {
                     defer self.client_registry.allocator.free(msg);
-                    _ = connection.stream.write(msg) catch |err| {
+                    stream_io.write_all(io, stream, msg) catch |err| {
                         std.log.warn("Invalidation push write error: {any}", .{err});
                     };
                 }
@@ -737,7 +748,7 @@ pub const Server = struct {
             if (pending.len > 0) {
                 // Write all pending message frames back-to-back
                 for (pending) |msg_frame| {
-                    _ = connection.stream.write(msg_frame) catch |err| {
+                    stream_io.write_all(io, stream, msg_frame) catch |err| {
                         std.log.warn("Pub/Sub write error: {any}", .{err});
                         break;
                     };
@@ -791,7 +802,7 @@ test "detectPsync matches only a case-insensitive PSYNC array command" {
 }
 
 test "Server.init allocates the configured database count and deinit frees it" {
-    const server = try Server.init(std.testing.allocator, .{});
+    const server = try Server.init(std.testing.allocator, std.testing.io, .{});
     defer server.deinit();
 
     try std.testing.expectEqual(@as(u16, 16), server.num_databases);

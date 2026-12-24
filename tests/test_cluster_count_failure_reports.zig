@@ -7,7 +7,7 @@ const cluster_mod = @import("zoltraak").cluster_mod;
 
 test "CLUSTER COUNT-FAILURE-REPORTS - arity validation" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = true;
@@ -29,7 +29,7 @@ test "CLUSTER COUNT-FAILURE-REPORTS - arity validation" {
 
 test "CLUSTER COUNT-FAILURE-REPORTS - cluster disabled error" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     // Cluster is disabled by default
@@ -46,7 +46,7 @@ test "CLUSTER COUNT-FAILURE-REPORTS - cluster disabled error" {
 
 test "CLUSTER COUNT-FAILURE-REPORTS - invalid node ID length" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = true;
@@ -68,7 +68,7 @@ test "CLUSTER COUNT-FAILURE-REPORTS - invalid node ID length" {
 
 test "CLUSTER COUNT-FAILURE-REPORTS - returns 0 for unknown node" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = true;
@@ -84,7 +84,7 @@ test "CLUSTER COUNT-FAILURE-REPORTS - returns 0 for unknown node" {
 
 test "CLUSTER COUNT-FAILURE-REPORTS - returns 0 for known node with no reports" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = true;
@@ -92,7 +92,7 @@ test "CLUSTER COUNT-FAILURE-REPORTS - returns 0 for known node with no reports" 
     // Create a node
     const node_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".*;
     const node = try allocator.create(cluster_mod.ClusterNode);
-    node.* = try cluster_mod.ClusterNode.init(allocator, node_id, "127.0.0.1", 7000);
+    node.* = try cluster_mod.ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7000);
     defer {
         node.deinit(allocator);
         allocator.destroy(node);
@@ -111,7 +111,7 @@ test "CLUSTER COUNT-FAILURE-REPORTS - returns 0 for known node with no reports" 
 
 test "CLUSTER COUNT-FAILURE-REPORTS - returns correct count with one report" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = true;
@@ -119,7 +119,7 @@ test "CLUSTER COUNT-FAILURE-REPORTS - returns correct count with one report" {
     // Create a node
     const node_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".*;
     const node = try allocator.create(cluster_mod.ClusterNode);
-    node.* = try cluster_mod.ClusterNode.init(allocator, node_id, "127.0.0.1", 7000);
+    node.* = try cluster_mod.ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7000);
     defer {
         node.deinit(allocator);
         allocator.destroy(node);
@@ -142,7 +142,7 @@ test "CLUSTER COUNT-FAILURE-REPORTS - returns correct count with one report" {
 
 test "CLUSTER COUNT-FAILURE-REPORTS - returns correct count with multiple reports" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = true;
@@ -150,7 +150,7 @@ test "CLUSTER COUNT-FAILURE-REPORTS - returns correct count with multiple report
     // Create a node
     const node_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".*;
     const node = try allocator.create(cluster_mod.ClusterNode);
-    node.* = try cluster_mod.ClusterNode.init(allocator, node_id, "127.0.0.1", 7000);
+    node.* = try cluster_mod.ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7000);
     defer {
         node.deinit(allocator);
         allocator.destroy(node);
@@ -177,7 +177,7 @@ test "CLUSTER COUNT-FAILURE-REPORTS - returns correct count with multiple report
 
 test "CLUSTER COUNT-FAILURE-REPORTS - duplicate reports are counted once" {
     const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     storage.cluster.enabled = true;
@@ -185,7 +185,7 @@ test "CLUSTER COUNT-FAILURE-REPORTS - duplicate reports are counted once" {
     // Create a node
     const node_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".*;
     const node = try allocator.create(cluster_mod.ClusterNode);
-    node.* = try cluster_mod.ClusterNode.init(allocator, node_id, "127.0.0.1", 7000);
+    node.* = try cluster_mod.ClusterNode.init(allocator, std.testing.io, node_id, "127.0.0.1", 7000);
     defer {
         node.deinit(allocator);
         allocator.destroy(node);

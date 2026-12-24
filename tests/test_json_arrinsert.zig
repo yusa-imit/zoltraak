@@ -1,20 +1,21 @@
 const std = @import("std");
-const net = std.net;
+const streams = @import("stream_helpers.zig");
+const net = std.Io.net;
 const testing = std.testing;
 
 // Helper to connect to server
 fn connectToServer() !net.Stream {
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    return try net.tcpConnectToAddress(address);
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    return try streams.connect(address);
 }
 
 // Helper to send command and read response
 fn sendCommand(stream: net.Stream, command: []const u8) ![]u8 {
-    _ = try stream.write(command);
+    try streams.write_all(stream, command);
 
     // Read response
     var buf: [16384]u8 = undefined;
-    const n = try stream.read(&buf);
+    const n = try streams.read_some(stream, &buf);
 
     const allocator = testing.allocator;
     return try allocator.dupe(u8, buf[0..n]);
@@ -31,7 +32,7 @@ fn freeResponse(response: []u8) void {
 
 test "JSON.ARRINSERT - insert at beginning (index 0)" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$4\r\nins0\r\n$1\r\n$\r\n$9\r\n[2,3,4]\r\n";
@@ -50,7 +51,7 @@ test "JSON.ARRINSERT - insert at beginning (index 0)" {
 
 test "JSON.ARRINSERT - insert at middle index" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$4\r\nins1\r\n$1\r\n$\r\n$9\r\n[1,2,4]\r\n";
@@ -69,7 +70,7 @@ test "JSON.ARRINSERT - insert at middle index" {
 
 test "JSON.ARRINSERT - insert at end (index == length)" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$4\r\nins2\r\n$1\r\n$\r\n$9\r\n[1,2,3]\r\n";
@@ -88,7 +89,7 @@ test "JSON.ARRINSERT - insert at end (index == length)" {
 
 test "JSON.ARRINSERT - insert with negative index (-1)" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$4\r\nins3\r\n$1\r\n$\r\n$9\r\n[1,2,3]\r\n";
@@ -107,7 +108,7 @@ test "JSON.ARRINSERT - insert with negative index (-1)" {
 
 test "JSON.ARRINSERT - insert with negative index (-2)" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$4\r\nins4\r\n$1\r\n$\r\n$13\r\n[1,2,3,4,5]\r\n";
@@ -130,7 +131,7 @@ test "JSON.ARRINSERT - insert with negative index (-2)" {
 
 test "JSON.ARRINSERT - insert multiple values" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$4\r\nins5\r\n$1\r\n$\r\n$5\r\n[1,5]\r\n";
@@ -149,7 +150,7 @@ test "JSON.ARRINSERT - insert multiple values" {
 
 test "JSON.ARRINSERT - insert many values at start" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$4\r\nins6\r\n$1\r\n$\r\n$3\r\n[5]\r\n";
@@ -172,7 +173,7 @@ test "JSON.ARRINSERT - insert many values at start" {
 
 test "JSON.ARRINSERT - wildcard path matches multiple arrays" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a structure with multiple arrays
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$4\r\nins7\r\n$1\r\n$\r\n$39\r\n{\"arr1\":[1,3],\"arr2\":[4,6]}\r\n";
@@ -195,7 +196,7 @@ test "JSON.ARRINSERT - wildcard path matches multiple arrays" {
 
 test "JSON.ARRINSERT - non-array path returns null" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a JSON object (not array)
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$4\r\nins8\r\n$1\r\n$\r\n$12\r\n{\"x\":1,\"y\":2}\r\n";
@@ -214,7 +215,7 @@ test "JSON.ARRINSERT - non-array path returns null" {
 
 test "JSON.ARRINSERT - insert string values" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array of strings
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$4\r\nins9\r\n$1\r\n$\r\n$17\r\n[\"a\",\"c\"]\r\n";
@@ -233,7 +234,7 @@ test "JSON.ARRINSERT - insert string values" {
 
 test "JSON.ARRINSERT - insert objects into array" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array of objects
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\nins10\r\n$1\r\n$\r\n$31\r\n[{\"id\":1},{\"id\":3}]\r\n";
@@ -256,7 +257,7 @@ test "JSON.ARRINSERT - insert objects into array" {
 
 test "JSON.ARRINSERT - insert into empty array" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an empty array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\nins11\r\n$1\r\n$\r\n$2\r\n[]\r\n";
@@ -275,7 +276,7 @@ test "JSON.ARRINSERT - insert into empty array" {
 
 test "JSON.ARRINSERT - index equals array length (append)" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\nins12\r\n$1\r\n$\r\n$9\r\n[1,2,3]\r\n";
@@ -294,7 +295,7 @@ test "JSON.ARRINSERT - index equals array length (append)" {
 
 test "JSON.ARRINSERT - insert null value" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\nins13\r\n$1\r\n$\r\n$9\r\n[1,2,3]\r\n";
@@ -313,7 +314,7 @@ test "JSON.ARRINSERT - insert null value" {
 
 test "JSON.ARRINSERT - insert boolean values" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\nins14\r\n$1\r\n$\r\n$9\r\n[1,2,3]\r\n";
@@ -336,7 +337,7 @@ test "JSON.ARRINSERT - insert boolean values" {
 
 test "JSON.ARRINSERT - out of bounds positive index" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\nins15\r\n$1\r\n$\r\n$9\r\n[1,2,3]\r\n";
@@ -355,7 +356,7 @@ test "JSON.ARRINSERT - out of bounds positive index" {
 
 test "JSON.ARRINSERT - out of bounds negative index" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\nins16\r\n$1\r\n$\r\n$9\r\n[1,2,3]\r\n";
@@ -378,7 +379,7 @@ test "JSON.ARRINSERT - out of bounds negative index" {
 
 test "JSON.ARRINSERT - wrong arity too few args" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Command with too few arguments
     const cmd = "*3\r\n$13\r\nJSON.ARRINSERT\r\n$4\r\nins0\r\n$1\r\n$\r\n";
@@ -391,7 +392,7 @@ test "JSON.ARRINSERT - wrong arity too few args" {
 
 test "JSON.ARRINSERT - wrong arity no value to insert" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Command with key and path but no values
     const cmd = "*4\r\n$13\r\nJSON.ARRINSERT\r\n$4\r\nins0\r\n$1\r\n$\r\n$1\r\n0\r\n";
@@ -404,7 +405,7 @@ test "JSON.ARRINSERT - wrong arity no value to insert" {
 
 test "JSON.ARRINSERT - nonexistent key" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Try to insert into non-existent key
     const cmd = "*5\r\n$13\r\nJSON.ARRINSERT\r\n$11\r\nnonexistent\r\n$1\r\n$\r\n$1\r\n0\r\n$1\r\n1\r\n";
@@ -417,7 +418,7 @@ test "JSON.ARRINSERT - nonexistent key" {
 
 test "JSON.ARRINSERT - wrongtype error for non-JSON key" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a string key
     const set_cmd = "*3\r\n$3\r\nSET\r\n$5\r\nins17\r\n$5\r\nvalue\r\n";
@@ -436,7 +437,7 @@ test "JSON.ARRINSERT - wrongtype error for non-JSON key" {
 
 test "JSON.ARRINSERT - invalid path syntax" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a valid JSON document
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\nins18\r\n$1\r\n$\r\n$9\r\n[1,2,3]\r\n";
@@ -455,7 +456,7 @@ test "JSON.ARRINSERT - invalid path syntax" {
 
 test "JSON.ARRINSERT - invalid index type" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a valid JSON array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\nins19\r\n$1\r\n$\r\n$9\r\n[1,2,3]\r\n";
@@ -474,7 +475,7 @@ test "JSON.ARRINSERT - invalid index type" {
 
 test "JSON.ARRINSERT - invalid JSON value" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a valid JSON array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\nins20\r\n$1\r\n$\r\n$9\r\n[1,2,3]\r\n";
@@ -497,7 +498,7 @@ test "JSON.ARRINSERT - invalid JSON value" {
 
 test "JSON.ARRINSERT - nested array path" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set a structure with nested array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\nins21\r\n$1\r\n$\r\n$37\r\n{\"user\":{\"tags\":[\"a\",\"c\"]}}\r\n";
@@ -516,7 +517,7 @@ test "JSON.ARRINSERT - nested array path" {
 
 test "JSON.ARRINSERT - insert mixed value types" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array with mixed types
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\nins22\r\n$1\r\n$\r\n$19\r\n[1,\"str\",true]\r\n";
@@ -535,7 +536,7 @@ test "JSON.ARRINSERT - insert mixed value types" {
 
 test "JSON.ARRINSERT - insert array into array" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\nins23\r\n$1\r\n$\r\n$9\r\n[1,2,3]\r\n";
@@ -554,7 +555,7 @@ test "JSON.ARRINSERT - insert array into array" {
 
 test "JSON.ARRINSERT - insert with negative index matching exact position" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set an array [1,2,3,4,5]
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\nins24\r\n$1\r\n$\r\n$13\r\n[1,2,3,4,5]\r\n";

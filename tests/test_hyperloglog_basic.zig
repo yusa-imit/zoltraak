@@ -11,7 +11,7 @@ const hll = zoltraak.hyperloglog_commands;
 // causing EXISTS to return 0 and PFCOUNT to return 0 for the intended key.
 test "PFADD - key stored at correct name (not command name)" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
@@ -35,7 +35,7 @@ test "PFADD - key stored at correct name (not command name)" {
 
 test "PFADD - returns 0 when no registers updated (duplicate elements)" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
@@ -57,7 +57,7 @@ test "PFADD - returns 0 when no registers updated (duplicate elements)" {
 
 test "PFCOUNT - returns non-zero count for populated HLL" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
@@ -84,7 +84,7 @@ test "PFCOUNT - returns non-zero count for populated HLL" {
 
 test "PFCOUNT - returns 0 for nonexistent key" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
     const args = [_]RespValue{
@@ -98,7 +98,7 @@ test "PFCOUNT - returns 0 for nonexistent key" {
 
 test "PFMERGE - merges source HLLs into destination" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();
@@ -144,7 +144,7 @@ test "PFMERGE - merges source HLLs into destination" {
 
 test "PFADD - WRONGTYPE error on non-HLL key" {
     const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, 6379, "127.0.0.1");
+    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var pubsub = PubSub.init(allocator);
     defer pubsub.deinit();

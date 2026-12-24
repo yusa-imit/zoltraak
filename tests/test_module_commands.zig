@@ -27,7 +27,7 @@ fn mockEchoCmdHandler(allocator: std.mem.Allocator, storage: *Storage, args: []c
 
 test "Module command registration: basic registration" {
     const allocator = testing.allocator;
-    var store = modules_mod.ModuleStore.init(allocator);
+    var store = modules_mod.ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Register a command
@@ -49,7 +49,7 @@ test "Module command registration: basic registration" {
 
 test "Module command registration: multiple commands from same module" {
     const allocator = testing.allocator;
-    var store = modules_mod.ModuleStore.init(allocator);
+    var store = modules_mod.ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Register multiple commands
@@ -65,7 +65,7 @@ test "Module command registration: multiple commands from same module" {
 
 test "Module command registration: duplicate command name rejected" {
     const allocator = testing.allocator;
-    var store = modules_mod.ModuleStore.init(allocator);
+    var store = modules_mod.ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Register first command
@@ -78,7 +78,7 @@ test "Module command registration: duplicate command name rejected" {
 
 test "Module command registration: empty command name rejected" {
     const allocator = testing.allocator;
-    var store = modules_mod.ModuleStore.init(allocator);
+    var store = modules_mod.ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     const result = store.registerCommand("mymodule", "", mockCmdHandler, "readonly", 0, 0, 0);
@@ -87,7 +87,7 @@ test "Module command registration: empty command name rejected" {
 
 test "Module command registration: command with key specs" {
     const allocator = testing.allocator;
-    var store = modules_mod.ModuleStore.init(allocator);
+    var store = modules_mod.ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Register command with key specifications
@@ -106,7 +106,7 @@ test "Module command registration: command with key specs" {
 
 test "Module command registration: removeModuleCommands cleanup" {
     const allocator = testing.allocator;
-    var store = modules_mod.ModuleStore.init(allocator);
+    var store = modules_mod.ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Register commands from two modules
@@ -127,7 +127,7 @@ test "Module command registration: removeModuleCommands cleanup" {
 
 test "Module command registration: ModuleCtx.createCommand API" {
     const allocator = testing.allocator;
-    var store = modules_mod.ModuleStore.init(allocator);
+    var store = modules_mod.ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Create module context
@@ -152,10 +152,10 @@ test "Module command registration: ModuleCtx.createCommand API" {
 
 test "Module command registration: command handler invocation" {
     const allocator = testing.allocator;
-    var storage = try Storage.init(allocator, 16);
+    var storage = try Storage.init(allocator, std.testing.io, 16);
     defer storage.deinit();
 
-    var store = modules_mod.ModuleStore.init(allocator);
+    var store = modules_mod.ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Register command
@@ -184,7 +184,7 @@ test "Module command registration: command handler invocation" {
 
 test "Module command registration: flags preserved" {
     const allocator = testing.allocator;
-    var store = modules_mod.ModuleStore.init(allocator);
+    var store = modules_mod.ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Register with complex flags
@@ -201,7 +201,7 @@ test "Module command registration: flags preserved" {
 
 test "Module command registration: case-sensitive command names" {
     const allocator = testing.allocator;
-    var store = modules_mod.ModuleStore.init(allocator);
+    var store = modules_mod.ModuleStore.init(allocator, std.testing.io);
     defer store.deinit();
 
     // Register with uppercase

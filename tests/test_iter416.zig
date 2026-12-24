@@ -71,8 +71,8 @@ fn setup(allocator: std.mem.Allocator, port_str: []const u8) !struct {
     ps: PubSub,
     client_id: u64,
 } {
-    const storage = try Storage.init(allocator, 6379, "127.0.0.1");
-    var registry = ClientRegistry.init(allocator);
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
+    var registry = ClientRegistry.init(allocator, std.testing.io);
     const client_id = try registry.registerClient(port_str, 10, "127.0.0.1:6379");
     const ps = PubSub.init(allocator);
     return .{ .storage = storage, .registry = registry, .ps = ps, .client_id = client_id };
@@ -154,7 +154,7 @@ test "iter416 - RidgelinePlot.withLabelColumnWidth sets label column" {
 test "iter416 - RidgelinePlot.seriesCount caps at MAX_SERIES" {
     const sailor = @import("sailor");
     const RidgelineSeries = sailor.tui.widgets.RidgelineSeries;
-    const series = [_]RidgelineSeries{.{}} ** 10;
+    const series: [10]RidgelineSeries = @splat(.{});
     const plot = sailor.tui.widgets.RidgelinePlot.init().withSeries(&series);
     try testing.expectEqual(@as(usize, 8), plot.seriesCount());
 }
