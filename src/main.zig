@@ -235,31 +235,29 @@ pub fn main(init: std.process.Init) !void {
         std.log.info("replica mode: skipping local RDB/AOF load (will receive from primary)", .{});
     }
 
-    // Set up signal handler for graceful shutdown
-    const sigint_handler = struct {
-        var srv: ?*Server = null;
+    // Stop on SIGINT and SIGTERM. The handler only sets the event: logging or locking there
+    // could deadlock with the code that the signal interrupted.
+    const stop_signal = struct {
+        var event: std.Io.Event = .unset;
+        var handler_io: std.Io = undefined;
 
-        fn handle(sig: std.posix.SIG) callconv(.c) void {
-            _ = sig;
-            if (srv) |s| {
-                std.log.info("received interrupt signal, shutting down", .{});
-                s.stop();
-            }
+        fn handle(_: std.posix.SIG) callconv(.c) void {
+            event.set(handler_io);
         }
     };
-    sigint_handler.srv = server_instance;
+    stop_signal.handler_io = io;
 
-    // Register signal handler (POSIX systems)
+    // One graceful stop per signal: a second one gets the default action and kills the process
     const act = std.posix.Sigaction{
-        .handler = .{ .handler = sigint_handler.handle },
+        .handler = .{ .handler = stop_signal.handle },
         .mask = std.posix.sigemptyset(),
-        .flags = 0,
+        .flags = std.posix.SA.RESETHAND,
     };
     std.posix.sigaction(.INT, &act, null);
     std.posix.sigaction(.TERM, &act, null);
 
-    // Start server (blocks until shutdown)
-    try server_instance.start();
+    // Serve until SHUTDOWN or a signal
+    try server_instance.startUntil(&stop_signal.event);
 }
 
 test "usageText - names every option and substitutes the program name" {

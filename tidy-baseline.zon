@@ -56,7 +56,7 @@
     },
     .{
         .file = "server.zig",
-        .long_lines = 8,
+        .long_lines = 7,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -1014,12 +1014,12 @@
     .{
         .file = "server.zig",
         .name = "handleConnection",
-        .lines = 223,
+        .lines = 216,
     },
     .{
         .file = "main.zig",
         .name = "main",
-        .lines = 78,
+        .lines = 76,
     },
     .{
         .file = "protocol/writer.zig",
@@ -1090,16 +1090,6 @@
         .file = "storage/listpack.zig",
         .name = "decodeEntry",
         .lines = 83,
-    },
-    .{
-        .file = "storage/memory.zig",
-        .name = "init",
-        .lines = 147,
-    },
-    .{
-        .file = "storage/memory.zig",
-        .name = "deinit",
-        .lines = 92,
     },
     .{
         .file = "storage/memory.zig",
