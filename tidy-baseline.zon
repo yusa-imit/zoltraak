@@ -815,7 +815,7 @@
     },
     .{
         .file = "commands/acl.zig",
-        .long_lines = 25,
+        .long_lines = 24,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -1009,12 +1009,12 @@
     .{
         .file = "server.zig",
         .name = "start",
-        .lines = 77,
+        .lines = 78,
     },
     .{
         .file = "server.zig",
         .name = "handleConnection",
-        .lines = 220,
+        .lines = 223,
     },
     .{
         .file = "main.zig",

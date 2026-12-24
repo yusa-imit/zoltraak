@@ -181,17 +181,20 @@ fn sendCommand(io: std.Io, stream: net.Stream, cmd: []const u8) !void {
     // Build RESP array
     var buffer: [4096]u8 = undefined;
     var writer: std.Io.Writer = .fixed(&buffer);
-
-    // Write array header
-    try writer.print("*{d}\r\n", .{parts.items.len});
-
-    // Write each part as bulk string
-    for (parts.items) |part| {
-        try writer.print("${d}\r\n{s}\r\n", .{ part.len, part });
-    }
+    writeCommand(&writer, parts.items) catch |err| switch (err) {
+        error.WriteFailed => return error.NoSpaceLeft, // the command is longer than `buffer`
+    };
 
     // Send to server
     try stream_io.write_all(io, stream, writer.buffered());
+}
+
+/// Writes `parts` as a RESP array of bulk strings.
+fn writeCommand(writer: *std.Io.Writer, parts: []const []const u8) std.Io.Writer.Error!void {
+    try writer.print("*{d}\r\n", .{parts.len});
+    for (parts) |part| {
+        try writer.print("${d}\r\n{s}\r\n", .{ part.len, part });
+    }
 }
 
 fn displayResponse(w: *std.Io.Writer, data: []const u8, format: OutputFormat) !void {
@@ -680,7 +683,13 @@ fn renderKeyDetails(allocator: std.mem.Allocator, io: std.Io, frame: *tui.Frame,
 fn flushBuffer(io: std.Io, buffer: *const tui.Buffer, file: std.Io.File) !void {
     var buf: [8192]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buf);
+    writeBuffer(&w, buffer) catch |err| switch (err) {
+        error.WriteFailed => return error.NoSpaceLeft, // the frame is larger than `buf`
+    };
+    try file.writeStreamingAll(io, w.buffered());
+}
 
+fn writeBuffer(w: *std.Io.Writer, buffer: *const tui.Buffer) std.Io.Writer.Error!void {
     // Move cursor to top-left
     try w.writeAll("\x1b[H");
 
@@ -714,8 +723,6 @@ fn flushBuffer(io: std.Io, buffer: *const tui.Buffer, file: std.Io.File) !void {
             try w.writeAll("\r\n");
         }
     }
-
-    try file.writeStreamingAll(io, w.buffered());
 }
 
 fn readKey(io: std.Io) !u8 {

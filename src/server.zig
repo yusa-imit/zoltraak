@@ -490,8 +490,9 @@ pub const Server = struct {
             self.databases[0].incrementConnectionsReceived();
 
             // Handle connection
-            self.handleConnection(stream) catch |err| {
-                std.log.warn("Error handling connection: {any}", .{err});
+            self.handleConnection(stream) catch |err| switch (err) {
+                error.Canceled => return error.Canceled,
+                else => std.log.warn("Error handling connection: {any}", .{err}),
             };
         }
     }
@@ -584,6 +585,7 @@ pub const Server = struct {
         while (true) {
             // Read data from socket
             const bytes_read = stream_io.read_some(io, stream, &read_buffer) catch |err| {
+                if (err == error.Canceled) return err;
                 // A closed peer is reported as a zero-length read, never as an error.
                 std.log.warn("Read error: {any}", .{err});
                 break;
@@ -651,6 +653,7 @@ pub const Server = struct {
                 self.databases,
                 self.num_databases,
             ) catch |err| {
+                if (err == error.Canceled) return err;
                 std.log.warn("Command execution error: {any}", .{err});
                 const error_response = "-ERR Internal server error\r\n";
                 stream_io.write_all(io, stream, error_response) catch break;
@@ -706,6 +709,7 @@ pub const Server = struct {
             // already wrote directly to the stream)
             if (response.len > 0) {
                 stream_io.write_all(io, stream, response) catch |err| {
+                    if (err == error.Canceled) return err;
                     std.log.warn("Write error: {any}", .{err});
                     break;
                 };
