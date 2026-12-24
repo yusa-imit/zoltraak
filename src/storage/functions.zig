@@ -797,18 +797,19 @@ pub const FunctionRegistrationContext = struct {
         try self.functions.put(metadata.name, metadata);
     }
 
-    /// Transfer all registered functions to a Library
+    /// Copy all registered functions into a Library, with the allocator of the library
     /// Caller owns the Library and must deinit it
     pub fn transferToLibrary(self: *FunctionRegistrationContext, library: *Library) !void {
         var iter = self.functions.iterator();
         while (iter.next()) |entry| {
             const metadata = entry.value_ptr;
-            const func_info = try FunctionInfo.init(
-                self.allocator,
+            var func_info = try FunctionInfo.init(
+                library.allocator,
                 metadata.name,
                 self.library_name,
                 metadata.description,
             );
+            errdefer func_info.deinit();
             try library.addFunction(func_info);
         }
     }

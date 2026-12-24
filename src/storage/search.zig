@@ -2095,7 +2095,8 @@ pub const SearchStore = struct {
             idx.deinit();
         }
 
-        try self.indices.put(name, index);
+        // The key lives as long as the index, unlike `name`
+        try self.indices.put(index.name, index);
     }
 
     /// Get index by name (mutable)

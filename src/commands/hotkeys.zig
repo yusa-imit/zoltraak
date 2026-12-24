@@ -187,7 +187,7 @@ pub fn cmdHotkeysStart(allocator: std.mem.Allocator, storage: *Storage, args: []
         .duration_ms = if (duration) |d| @as(u64, d) * 1000 else null,
     };
 
-    const tracker = try HotkeyTracker.init(allocator, storage.io, config);
+    const tracker = try HotkeyTracker.init(storage.allocator, storage.io, config);
     errdefer tracker.deinit();
 
     // If a tracker already exists, clean it up

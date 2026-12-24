@@ -415,12 +415,12 @@ pub fn parsePermissionRules(
             // Allow all commands
             all_commands_allowed = true;
             // Clear denied to match Redis semantics
-            denied_commands.clearRetainingCapacity();
+            clearCommandNames(allocator, &denied_commands);
             denied_categories.clearRetainingCapacity();
         } else if (std.mem.eql(u8, rule, "nocommands") or std.mem.eql(u8, rule, "-@all")) {
             // Deny all commands (reset to default deny)
             all_commands_allowed = false;
-            allowed_commands.clearRetainingCapacity();
+            clearCommandNames(allocator, &allowed_commands);
             allowed_categories.clearRetainingCapacity();
         } else if (std.mem.startsWith(u8, rule, "+@")) {
             // Allow category
@@ -447,10 +447,7 @@ pub fn parsePermissionRules(
             const cmd_name = rule[1..];
             var buf: [64]u8 = undefined;
             const cmd_upper = std.ascii.upperString(&buf, cmd_name);
-            const cmd_copy = try allocator.dupe(u8, cmd_upper);
-            errdefer allocator.free(cmd_copy);
-
-            try allowed_commands.put(cmd_copy, {});
+            try addCommandName(allocator, &allowed_commands, cmd_upper);
             // Remove from denied commands
             if (denied_commands.fetchRemove(cmd_upper)) |kv| {
                 allocator.free(kv.key);
@@ -460,10 +457,7 @@ pub fn parsePermissionRules(
             const cmd_name = rule[1..];
             var buf: [64]u8 = undefined;
             const cmd_upper = std.ascii.upperString(&buf, cmd_name);
-            const cmd_copy = try allocator.dupe(u8, cmd_upper);
-            errdefer allocator.free(cmd_copy);
-
-            try denied_commands.put(cmd_copy, {});
+            try addCommandName(allocator, &denied_commands, cmd_upper);
             // Remove from allowed commands
             if (allowed_commands.fetchRemove(cmd_upper)) |kv| {
                 allocator.free(kv.key);
@@ -490,6 +484,25 @@ pub fn parsePermissionRules(
         .allowed_categories = allowed_categories,
         .denied_categories = denied_categories,
     };
+}
+
+/// Add a copy of `name` to a set that owns its keys.
+fn addCommandName(
+    allocator: Allocator,
+    names: *std.StringHashMap(void),
+    name: []const u8,
+) !void {
+    if (names.contains(name)) return;
+    const owned_name = try allocator.dupe(u8, name);
+    errdefer allocator.free(owned_name);
+    try names.put(owned_name, {});
+}
+
+/// Empty a set that owns its keys.
+fn clearCommandNames(allocator: Allocator, names: *std.StringHashMap(void)) void {
+    var iter = names.keyIterator();
+    while (iter.next()) |key| allocator.free(key.*);
+    names.clearRetainingCapacity();
 }
 
 /// Convert string to CommandCategory
@@ -540,20 +553,23 @@ fn applyUserRuleTokens(
         }
     }
 
+    // The user outlives this command, so its rules cannot use `allocator`
+    const gpa = storage.allocator;
+
     // Parse permission rules
-    var perm_result = try parsePermissionRules(allocator, permission_rules.items);
+    var perm_result = try parsePermissionRules(gpa, permission_rules.items);
     // errdefer (not defer): ownership transfers to ACL store on success.
     // Only free if createOrUpdateUser fails.
     errdefer {
         var iter = perm_result.allowed_commands.keyIterator();
         while (iter.next()) |key| {
-            allocator.free(key.*);
+            gpa.free(key.*);
         }
         perm_result.allowed_commands.deinit();
 
         iter = perm_result.denied_commands.keyIterator();
         while (iter.next()) |key| {
-            allocator.free(key.*);
+            gpa.free(key.*);
         }
         perm_result.denied_commands.deinit();
 
@@ -562,23 +578,23 @@ fn applyUserRuleTokens(
     }
 
     // Parse key pattern rules
-    var key_result = try parseKeyPatternRules(allocator, key_pattern_rules.items);
+    var key_result = try parseKeyPatternRules(gpa, key_pattern_rules.items);
     // errdefer: ownership transfers to ACL store on success.
     errdefer {
         for (key_result.allowed_key_patterns.items) |pattern| {
-            allocator.free(pattern);
+            gpa.free(pattern);
         }
-        key_result.allowed_key_patterns.deinit(allocator);
+        key_result.allowed_key_patterns.deinit(gpa);
 
         for (key_result.read_only_key_patterns.items) |pattern| {
-            allocator.free(pattern);
+            gpa.free(pattern);
         }
-        key_result.read_only_key_patterns.deinit(allocator);
+        key_result.read_only_key_patterns.deinit(gpa);
 
         for (key_result.write_only_key_patterns.items) |pattern| {
-            allocator.free(pattern);
+            gpa.free(pattern);
         }
-        key_result.write_only_key_patterns.deinit(allocator);
+        key_result.write_only_key_patterns.deinit(gpa);
     }
 
     // Store user in ACL store with all parsed permissions
