@@ -256,3 +256,48 @@ test "iter442 - stream TTL is preserved across rewrite + replay" {
     try testing.expect(!std.mem.eql(u8, ttl_resp, ":-1\r\n"));
     try testing.expect(!std.mem.eql(u8, ttl_resp, ":-2\r\n"));
 }
+
+/// Rewrite a sorted set the way BGREWRITEAOF does and compare what a replay restores.
+fn expect_scores_survive_rewrite(rewrite_allocator: std.mem.Allocator, count: usize) !void {
+    const allocator = testing.allocator;
+    const special = [_]f64{ -2.25, 0.1, 1e300, std.math.inf(f64), -std.math.inf(f64) };
+
+    var members_arena = std.heap.ArenaAllocator.init(allocator);
+    defer members_arena.deinit();
+    const members = try members_arena.allocator().alloc([]const u8, count);
+    const scores = try members_arena.allocator().alloc(f64, count);
+    for (members, scores, 0..) |*member, *score, i| {
+        member.* = try std.fmt.allocPrint(members_arena.allocator(), "member:{d}", .{i});
+        score.* = if (i < special.len) special[i] else @as(f64, @floatFromInt(i)) + 0.5;
+    }
+
+    const storage = try Storage.init(allocator, testing.io, 6379, "127.0.0.1");
+    defer storage.deinit();
+    _ = try storage.zadd("scores", scores, members, 0, null);
+
+    var tmp_dir = testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    const dir_path = try tmp_dir.dir.realPathFileAlloc(testing.io, ".", allocator);
+    defer allocator.free(dir_path);
+    const aof_path = try std.fs.path.join(allocator, &.{ dir_path, "zset.aof" });
+    defer allocator.free(aof_path);
+    try Aof.rewrite(storage, aof_path, rewrite_allocator);
+
+    const fresh = try Storage.init(allocator, testing.io, 6379, "127.0.0.1");
+    defer fresh.deinit();
+    try testing.expectEqual(@as(usize, 1), try Aof.replay(fresh, aof_path, allocator));
+    try testing.expectEqual(@as(?usize, count), fresh.zcard("scores"));
+    for (members, scores) |member, score| {
+        try testing.expectEqual(@as(?f64, score), fresh.zscore("scores", member));
+    }
+}
+
+test "sorted set scores survive a rewrite" {
+    // The server passes the arena of the connection, which frees in another way
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    for ([_]usize{ 1, 3, 1000 }) |count| {
+        try expect_scores_survive_rewrite(testing.allocator, count);
+        try expect_scores_survive_rewrite(arena.allocator(), count);
+    }
+}

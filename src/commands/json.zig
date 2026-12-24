@@ -977,8 +977,9 @@ pub fn cmdJsonMset(
 
     // First pass: validate all arguments and parse all JSON documents
     var parsed_docs = try allocator.alloc(Value.JsonValue, num_sets);
+    var parsed_count: usize = 0;
     defer {
-        for (parsed_docs) |*doc| {
+        for (parsed_docs[0..parsed_count]) |*doc| {
             doc.deinit(allocator);
         }
         allocator.free(parsed_docs);
@@ -1029,38 +1030,33 @@ pub fn cmdJsonMset(
             .expires_at = null,
             .allocator = allocator,
         };
+        parsed_count += 1;
     }
 
     // Second pass: atomically set all values
     for (0..num_sets) |i| {
-        // Clone the parsed document for storage
-        const cloned_root = try parsed_docs[i].root.clone(allocator);
-        const cloned = Value.JsonValue{
-            .root = cloned_root,
-            .expires_at = null,
-            .allocator = allocator,
-        };
-        errdefer {
-            cloned_root.deinit(allocator);
-            allocator.destroy(cloned_root);
-        }
-
-        // Check if key exists
+        // The database keeps a clone in its own allocator
+        const gpa = storage.allocator;
         if (storage.data.getPtr(keys[i])) |entry| {
             // Key exists - replace if it's JSON, error if wrong type
             if (entry.* != .json) {
-                // Clean up the clone before returning error
-                cloned_root.deinit(allocator);
-                allocator.destroy(cloned_root);
                 return RespValue{ .error_string = "WRONGTYPE Operation against a key holding the wrong kind of value" };
             }
-
-            // Free old JSON value
-            entry.json.deinit(allocator);
-            entry.* = .{ .json = cloned };
+            const root = try parsed_docs[i].root.clone(gpa);
+            entry.json.deinit(gpa);
+            entry.* = .{ .json = .{ .root = root, .expires_at = null, .allocator = gpa } };
         } else {
             // Key doesn't exist - create new entry
-            try storage.data.put(try allocator.dupe(u8, keys[i]), .{ .json = cloned });
+            const owned_key = try gpa.dupe(u8, keys[i]);
+            errdefer gpa.free(owned_key);
+            const root = try parsed_docs[i].root.clone(gpa);
+            errdefer {
+                root.deinit(gpa);
+                gpa.destroy(root);
+            }
+            try storage.data.put(owned_key, .{
+                .json = .{ .root = root, .expires_at = null, .allocator = gpa },
+            });
         }
 
         // Publish keyspace notification for each key set
@@ -2465,6 +2461,28 @@ test "JSON.TOGGLE validates arity" {
     try std.testing.expect(std.mem.find(u8, result2.error_string, "wrong number of arguments") != null);
 }
 
+/// Insert a clone of each of `values` into a stored array, starting at `index`. `gpa` is the
+/// allocator of the database, because the document outlives the command. All or nothing.
+fn insertClones(
+    gpa: std.mem.Allocator,
+    array: *std.ArrayList(*JsonNode),
+    index: usize,
+    values: []const *JsonNode,
+) !void {
+    std.debug.assert(index <= array.items.len);
+    try array.ensureUnusedCapacity(gpa, values.len);
+    var inserted: usize = 0;
+    errdefer for (0..inserted) |_| {
+        const node = array.orderedRemove(index);
+        node.deinit(gpa);
+        gpa.destroy(node);
+    };
+    while (inserted < values.len) : (inserted += 1) {
+        const clone = try values[inserted].clone(gpa);
+        array.insertAssumeCapacity(index + inserted, clone);
+    }
+}
+
 /// JSON.ARRAPPEND key [path] value [value ...]
 /// Append JSON values to an array at path
 /// Returns array of integers (new lengths) for each matching array, or null for non-arrays
@@ -2558,15 +2576,7 @@ pub fn cmdJsonArrappend(
         switch (node.*) {
             .array => |*arr| {
                 // Append all values to this array
-                for (values_to_append.items) |value| {
-                    // Clone the value for this array
-                    const cloned = try value.clone(allocator);
-                    errdefer {
-                        cloned.deinit(allocator);
-                        allocator.destroy(cloned);
-                    }
-                    try arr.append(allocator, cloned);
-                }
+                try insertClones(storage.allocator, arr, arr.items.len, values_to_append.items);
 
                 // Return the new length
                 const new_len = arr.items.len;
@@ -2738,21 +2748,7 @@ pub fn cmdJsonArrinsert(
 
                 const uindex = @as(usize, @intCast(normalized_idx));
 
-                // Clone all values for this array
-                var cloned_values = try std.ArrayList(*JsonNode).initCapacity(allocator, values_count);
-                defer cloned_values.deinit(allocator);
-
-                for (values_to_insert.items) |value| {
-                    const cloned = try value.clone(allocator);
-                    errdefer {
-                        cloned.deinit(allocator);
-                        allocator.destroy(cloned);
-                    }
-                    try cloned_values.append(allocator, cloned);
-                }
-
-                // Insert all cloned values at once
-                try arr.insertSlice(allocator, uindex, cloned_values.items);
+                try insertClones(storage.allocator, arr, uindex, values_to_insert.items);
 
                 // Return the new length
                 const new_len = arr.items.len;

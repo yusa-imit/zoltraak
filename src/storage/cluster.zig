@@ -446,15 +446,13 @@ pub const ClusterState = struct {
             self.allocator.destroy(entry.value_ptr.*);
         }
         self.nodes.deinit();
+        self.clearBannedNodes();
         self.banned_nodes.deinit();
         self.asking_clients.deinit();
         self.readonly_clients.deinit();
 
         // Clean up failover votes
-        var vote_it = self.failover_votes.valueIterator();
-        while (vote_it.next()) |vote_map| {
-            vote_map.deinit();
-        }
+        self.clearFailoverVotes();
         self.failover_votes.deinit();
 
         // Clean up failure reports
@@ -648,6 +646,24 @@ pub const ClusterState = struct {
         return node;
     }
 
+    /// Empty the ban-list, which owns its keys.
+    fn clearBannedNodes(self: *ClusterState) void {
+        var it = self.banned_nodes.keyIterator();
+        while (it.next()) |key| self.allocator.free(key.*);
+        self.banned_nodes.clearRetainingCapacity();
+    }
+
+    /// Drop the votes of every epoch. Each map owns its keys.
+    fn clearFailoverVotes(self: *ClusterState) void {
+        var it = self.failover_votes.valueIterator();
+        while (it.next()) |votes| {
+            var key_it = votes.keyIterator();
+            while (key_it.next()) |key| self.allocator.free(key.*);
+            votes.deinit();
+        }
+        self.failover_votes.clearRetainingCapacity();
+    }
+
     /// Remove a node from the cluster (used by CLUSTER FORGET)
     pub fn forgetNode(self: *ClusterState, allocator: std.mem.Allocator, node_id: []const u8, now_ms: i64) ClusterError!void {
         // Check if node exists
@@ -665,8 +681,14 @@ pub const ClusterState = struct {
         }
 
         // Add to ban-list with 60 second expiration
-        const ban_key = try allocator.dupe(u8, node_id);
-        try self.banned_nodes.put(ban_key, now_ms + 60000); // 60 seconds in milliseconds
+        const banned_until_ms = now_ms + 60000; // 60 seconds in milliseconds
+        if (self.banned_nodes.getPtr(node_id)) |until_ms| {
+            until_ms.* = banned_until_ms;
+        } else {
+            const ban_key = try allocator.dupe(u8, node_id);
+            errdefer allocator.free(ban_key);
+            try self.banned_nodes.put(ban_key, banned_until_ms);
+        }
 
         // Clean up the node
         node.deinit(allocator);
@@ -2062,16 +2084,12 @@ pub const ClusterState = struct {
         }
 
         // Clear all other state
-        self.banned_nodes.clearRetainingCapacity();
+        self.clearBannedNodes();
         self.asking_clients.clearRetainingCapacity();
         self.readonly_clients.clearRetainingCapacity();
 
         // Clear failover votes
-        var vote_it = self.failover_votes.valueIterator();
-        while (vote_it.next()) |vote_map| {
-            vote_map.deinit();
-        }
-        self.failover_votes.clearRetainingCapacity();
+        self.clearFailoverVotes();
 
         // Clear failure reports
         var report_it = self.failure_reports.valueIterator();
