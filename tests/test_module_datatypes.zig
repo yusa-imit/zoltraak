@@ -267,7 +267,7 @@ test "ModuleDataType: callbacks are callable" {
 
         // Test RDB load callback (returns allocated data that needs freeing)
         if (d.rdb_load) |load_fn| {
-            var dummy_reader = std.io.fixedBufferStream(&[_]u8{});
+            var dummy_reader = std.Io.Reader.fixed("");
             const loaded = try load_fn(allocator, dummy_reader.reader(), 1);
             defer d.free(allocator, loaded);
 

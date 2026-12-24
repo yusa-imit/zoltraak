@@ -1,6 +1,7 @@
 const std = @import("std");
+const streams = @import("stream_helpers.zig");
 const testing = std.testing;
-const net = std.net;
+const net = std.Io.net;
 
 // RESP Protocol helpers for integration testing
 pub const RespClient = struct {
@@ -8,8 +9,8 @@ pub const RespClient = struct {
     stream: net.Stream,
 
     pub fn init(allocator: std.mem.Allocator, host: []const u8, port: u16) !RespClient {
-        const address = try net.Address.parseIp(host, port);
-        const stream = try net.tcpConnectToAddress(address);
+        const address = try net.IpAddress.parse(host, port);
+        const stream = try streams.connect(address);
 
         return RespClient{
             .allocator = allocator,
@@ -18,7 +19,7 @@ pub const RespClient = struct {
     }
 
     pub fn deinit(self: *RespClient) void {
-        self.stream.close();
+        self.stream.close(std.testing.io);
     }
 
     /// Send a command and receive response
@@ -36,11 +37,11 @@ pub const RespClient = struct {
         }
 
         // Send command
-        try self.stream.writeAll(cmd_buffer[0..cmd_len]);
+        try streams.write_all(self.stream, cmd_buffer[0..cmd_len]);
 
         // Read response
         var read_buffer: [4096]u8 = undefined;
-        const bytes_read = try self.stream.read(&read_buffer);
+        const bytes_read = try streams.read_some(self.stream, &read_buffer);
 
         // Allocate and return response
         const response = try self.allocator.dupe(u8, read_buffer[0..bytes_read]);
@@ -58,11 +59,11 @@ pub const TestServer = struct {
         std.Io.Dir.cwd().deleteFile(std.testing.io, "dump.rdb") catch {};
         std.Io.Dir.cwd().deleteFile(std.testing.io, "appendonly.aof") catch {};
 
-        var process = std.process.Child.init(&[_][]const u8{"./zig-out/bin/zoltraak"}, allocator);
-        process.stdout_behavior = .Ignore;
-        process.stderr_behavior = .Ignore;
-
-        try process.spawn();
+        const process = try std.process.spawn(std.testing.io, .{
+            .argv = &.{"./zig-out/bin/zoltraak"},
+            .stdout = .ignore,
+            .stderr = .ignore,
+        });
 
         // Wait a bit for server to start
         try std.testing.io.sleep(.fromMilliseconds(500), .awake);
@@ -74,8 +75,7 @@ pub const TestServer = struct {
     }
 
     pub fn stop(self: *TestServer) void {
-        _ = self.process.kill() catch {};
-        _ = self.process.wait() catch {};
+        self.process.kill(std.testing.io);
         // Clean up persistence files after test
         std.Io.Dir.cwd().deleteFile(std.testing.io, "dump.rdb") catch {};
         std.Io.Dir.cwd().deleteFile(std.testing.io, "appendonly.aof") catch {};
@@ -4564,9 +4564,9 @@ test "AOF - write commands are logged to appendonly.aof file" {
         std.debug.print("AOF file not found: {any}\n", .{err});
         return error.AofFileNotFound;
     };
-    defer aof_file.close();
+    defer aof_file.close(testing.io);
 
-    const stat = try aof_file.stat();
+    const stat = try aof_file.stat(testing.io);
     try testing.expect(stat.size > 0);
 }
 
@@ -5496,11 +5496,16 @@ test "CONFIG REWRITE - creates config file" {
         return err;
     };
     defer {
-        file.close();
+        file.close(testing.io);
         std.Io.Dir.cwd().deleteFile(std.testing.io, "zoltraak.conf") catch {};
     }
 
-    const content = try file.readToEndAlloc(testing.allocator, 1024 * 1024);
+    const content = try std.Io.Dir.cwd().readFileAlloc(
+        testing.io,
+        "zoltraak.conf",
+        testing.allocator,
+        .limited(1024 * 1024),
+    );
     defer testing.allocator.free(content);
 
     try testing.expect(std.mem.indexOf(u8, content, "maxmemory") != null);

@@ -1,11 +1,12 @@
 const std = @import("std");
-const net = std.net;
+const streams = @import("stream_helpers.zig");
+const net = std.Io.net;
 
 /// Helper to send a RESP command and receive response
 fn sendCommand(allocator: std.mem.Allocator, stream: net.Stream, cmd: []const u8) ![]u8 {
-    _ = try stream.write(cmd);
+    try streams.write_all(stream, cmd);
     var buf: [16384]u8 = undefined;
-    const n = try stream.read(&buf);
+    const n = try streams.read_some(stream, &buf);
     return try allocator.dupe(u8, buf[0..n]);
 }
 
@@ -34,9 +35,9 @@ fn parseBulkStringResponse(allocator: std.mem.Allocator, resp: []const u8) !?[]c
 test "CONFIG GET maxmemory-samples returns default 5" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CONFIG GET maxmemory-samples (maxmemory-samples = 17 bytes)
     const resp = try sendCommand(allocator, stream, "*3\r\n$6\r\nCONFIG\r\n$3\r\nGET\r\n$17\r\nmaxmemory-samples\r\n");
@@ -51,9 +52,9 @@ test "CONFIG GET maxmemory-samples returns default 5" {
 test "CONFIG SET maxmemory-samples to valid value 3" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CONFIG SET maxmemory-samples 3
     const resp = try sendCommand(allocator, stream, "*4\r\n$6\r\nCONFIG\r\n$3\r\nSET\r\n$17\r\nmaxmemory-samples\r\n$1\r\n3\r\n");
@@ -72,9 +73,9 @@ test "CONFIG SET maxmemory-samples to valid value 3" {
 test "CONFIG SET maxmemory-samples rejects value below 1" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CONFIG SET maxmemory-samples 0 (invalid)
     const resp = try sendCommand(allocator, stream, "*4\r\n$6\r\nCONFIG\r\n$3\r\nSET\r\n$17\r\nmaxmemory-samples\r\n$1\r\n0\r\n");
@@ -87,9 +88,9 @@ test "CONFIG SET maxmemory-samples rejects value below 1" {
 test "CONFIG SET maxmemory-samples rejects value above 10" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CONFIG SET maxmemory-samples 11 (invalid)
     const resp = try sendCommand(allocator, stream, "*4\r\n$6\r\nCONFIG\r\n$3\r\nSET\r\n$17\r\nmaxmemory-samples\r\n$2\r\n11\r\n");
@@ -102,9 +103,9 @@ test "CONFIG SET maxmemory-samples rejects value above 10" {
 test "CONFIG SET maxmemory-samples accepts boundary value 1" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CONFIG SET maxmemory-samples 1 (valid boundary)
     const resp = try sendCommand(allocator, stream, "*4\r\n$6\r\nCONFIG\r\n$3\r\nSET\r\n$17\r\nmaxmemory-samples\r\n$1\r\n1\r\n");
@@ -116,9 +117,9 @@ test "CONFIG SET maxmemory-samples accepts boundary value 1" {
 test "CONFIG SET maxmemory-samples accepts boundary value 10" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CONFIG SET maxmemory-samples 10 (valid boundary)
     const resp = try sendCommand(allocator, stream, "*4\r\n$6\r\nCONFIG\r\n$3\r\nSET\r\n$17\r\nmaxmemory-samples\r\n$2\r\n10\r\n");
@@ -130,9 +131,9 @@ test "CONFIG SET maxmemory-samples accepts boundary value 10" {
 test "CONFIG GET lfu-log-factor returns default 10" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CONFIG GET lfu-log-factor (lfu-log-factor = 14 bytes)
     const resp = try sendCommand(allocator, stream, "*3\r\n$6\r\nCONFIG\r\n$3\r\nGET\r\n$14\r\nlfu-log-factor\r\n");
@@ -147,9 +148,9 @@ test "CONFIG GET lfu-log-factor returns default 10" {
 test "CONFIG SET lfu-log-factor to valid value 16" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CONFIG SET lfu-log-factor 16
     const resp = try sendCommand(allocator, stream, "*4\r\n$6\r\nCONFIG\r\n$3\r\nSET\r\n$14\r\nlfu-log-factor\r\n$2\r\n16\r\n");
@@ -167,9 +168,9 @@ test "CONFIG SET lfu-log-factor to valid value 16" {
 test "CONFIG SET lfu-log-factor accepts boundary value 0" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CONFIG SET lfu-log-factor 0 (valid boundary)
     const resp = try sendCommand(allocator, stream, "*4\r\n$6\r\nCONFIG\r\n$3\r\nSET\r\n$14\r\nlfu-log-factor\r\n$1\r\n0\r\n");
@@ -181,9 +182,9 @@ test "CONFIG SET lfu-log-factor accepts boundary value 0" {
 test "CONFIG SET lfu-log-factor accepts boundary value 255" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CONFIG SET lfu-log-factor 255 (valid boundary)
     const resp = try sendCommand(allocator, stream, "*4\r\n$6\r\nCONFIG\r\n$3\r\nSET\r\n$14\r\nlfu-log-factor\r\n$3\r\n255\r\n");
@@ -195,9 +196,9 @@ test "CONFIG SET lfu-log-factor accepts boundary value 255" {
 test "CONFIG SET lfu-log-factor rejects value below 0" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CONFIG SET lfu-log-factor -1 (invalid)
     const resp = try sendCommand(allocator, stream, "*4\r\n$6\r\nCONFIG\r\n$3\r\nSET\r\n$14\r\nlfu-log-factor\r\n$2\r\n-1\r\n");
@@ -209,9 +210,9 @@ test "CONFIG SET lfu-log-factor rejects value below 0" {
 test "CONFIG SET lfu-log-factor rejects value above 255" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CONFIG SET lfu-log-factor 256 (invalid)
     const resp = try sendCommand(allocator, stream, "*4\r\n$6\r\nCONFIG\r\n$3\r\nSET\r\n$14\r\nlfu-log-factor\r\n$3\r\n256\r\n");
@@ -223,9 +224,9 @@ test "CONFIG SET lfu-log-factor rejects value above 255" {
 test "CONFIG GET lfu-decay-time returns default 1" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CONFIG GET lfu-decay-time (lfu-decay-time = 14 bytes)
     const resp = try sendCommand(allocator, stream, "*3\r\n$6\r\nCONFIG\r\n$3\r\nGET\r\n$14\r\nlfu-decay-time\r\n");
@@ -240,9 +241,9 @@ test "CONFIG GET lfu-decay-time returns default 1" {
 test "CONFIG SET lfu-decay-time to valid value 5" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CONFIG SET lfu-decay-time 5
     const resp = try sendCommand(allocator, stream, "*4\r\n$6\r\nCONFIG\r\n$3\r\nSET\r\n$14\r\nlfu-decay-time\r\n$1\r\n5\r\n");
@@ -260,9 +261,9 @@ test "CONFIG SET lfu-decay-time to valid value 5" {
 test "CONFIG SET lfu-decay-time accepts 0" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CONFIG SET lfu-decay-time 0 (valid)
     const resp = try sendCommand(allocator, stream, "*4\r\n$6\r\nCONFIG\r\n$3\r\nSET\r\n$14\r\nlfu-decay-time\r\n$1\r\n0\r\n");
@@ -274,9 +275,9 @@ test "CONFIG SET lfu-decay-time accepts 0" {
 test "CONFIG SET lfu-decay-time rejects negative value" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CONFIG SET lfu-decay-time -1 (invalid)
     const resp = try sendCommand(allocator, stream, "*4\r\n$6\r\nCONFIG\r\n$3\r\nSET\r\n$14\r\nlfu-decay-time\r\n$2\r\n-1\r\n");
@@ -288,9 +289,9 @@ test "CONFIG SET lfu-decay-time rejects negative value" {
 test "CONFIG GET with glob pattern matches eviction parameters" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CONFIG GET *memory* to match maxmemory* parameters
     const resp = try sendCommand(allocator, stream, "*3\r\n$6\r\nCONFIG\r\n$3\r\nGET\r\n$8\r\n*memory*\r\n");
@@ -305,9 +306,9 @@ test "CONFIG GET with glob pattern matches eviction parameters" {
 test "INFO stats shows evicted_keys counter" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // INFO stats
     const resp = try sendCommand(allocator, stream, "*2\r\n$4\r\nINFO\r\n$5\r\nstats\r\n");
@@ -320,9 +321,9 @@ test "INFO stats shows evicted_keys counter" {
 test "evicted_keys counter starts at 0" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // FLUSHALL to reset state
     _ = try sendCommand(allocator, stream, "*1\r\n$8\r\nFLUSHALL\r\n");
@@ -338,9 +339,9 @@ test "evicted_keys counter starts at 0" {
 test "CONFIG SET with invalid parameter name returns error" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CONFIG SET nonexistent-param 123
     const resp = try sendCommand(allocator, stream, "*4\r\n$6\r\nCONFIG\r\n$3\r\nSET\r\n$16\r\nnonexistent-param\r\n$3\r\n123\r\n");
@@ -352,9 +353,9 @@ test "CONFIG SET with invalid parameter name returns error" {
 test "CONFIG SET maxmemory-samples with non-integer value returns error" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CONFIG SET maxmemory-samples "abc" (invalid)
     const resp = try sendCommand(allocator, stream, "*4\r\n$6\r\nCONFIG\r\n$3\r\nSET\r\n$17\r\nmaxmemory-samples\r\n$3\r\nabc\r\n");
@@ -366,9 +367,9 @@ test "CONFIG SET maxmemory-samples with non-integer value returns error" {
 test "CONFIG SET lfu-log-factor with non-integer value returns error" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CONFIG SET lfu-log-factor "xyz" (invalid)
     const resp = try sendCommand(allocator, stream, "*4\r\n$6\r\nCONFIG\r\n$3\r\nSET\r\n$14\r\nlfu-log-factor\r\n$3\r\nxyz\r\n");
@@ -380,9 +381,9 @@ test "CONFIG SET lfu-log-factor with non-integer value returns error" {
 test "CONFIG SET lfu-decay-time with non-integer value returns error" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CONFIG SET lfu-decay-time "not-a-number" (invalid)
     const resp = try sendCommand(allocator, stream, "*4\r\n$6\r\nCONFIG\r\n$3\r\nSET\r\n$14\r\nlfu-decay-time\r\n$11\r\nnot-a-number\r\n");
@@ -394,9 +395,9 @@ test "CONFIG SET lfu-decay-time with non-integer value returns error" {
 test "CONFIG multiple GET patterns returns combined results" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CONFIG GET maxmemory-samples lfu-log-factor (two patterns)
     const resp = try sendCommand(allocator, stream, "*4\r\n$6\r\nCONFIG\r\n$3\r\nGET\r\n$17\r\nmaxmemory-samples\r\n$14\r\nlfu-log-factor\r\n");
@@ -411,9 +412,9 @@ test "CONFIG multiple GET patterns returns combined results" {
 test "CONFIG GET returns parameters in key-value pairs" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CONFIG GET maxmemory-samples
     const resp = try sendCommand(allocator, stream, "*3\r\n$6\r\nCONFIG\r\n$3\r\nGET\r\n$17\r\nmaxmemory-samples\r\n");
@@ -428,9 +429,9 @@ test "CONFIG GET returns parameters in key-value pairs" {
 test "CONFIG SET consecutive updates work correctly" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // Set maxmemory-samples to 7
     {
@@ -457,9 +458,9 @@ test "CONFIG SET consecutive updates work correctly" {
 test "CONFIG SET multiple parameters in one command" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CONFIG SET maxmemory-samples 4 lfu-log-factor 20
     const resp = try sendCommand(allocator, stream, "*6\r\n$6\r\nCONFIG\r\n$3\r\nSET\r\n$17\r\nmaxmemory-samples\r\n$1\r\n4\r\n$14\r\nlfu-log-factor\r\n$2\r\n20\r\n");
@@ -483,9 +484,9 @@ test "CONFIG SET multiple parameters in one command" {
 test "CONFIG GET with lowercase parameter name works" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CONFIG GET maxmemory-samples (lowercase)
     const resp = try sendCommand(allocator, stream, "*3\r\n$6\r\nCONFIG\r\n$3\r\nGET\r\n$17\r\nmaxmemory-samples\r\n");
@@ -499,9 +500,9 @@ test "CONFIG GET with lowercase parameter name works" {
 test "CONFIG SET case-insensitive parameter name" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CONFIG SET LFU-LOG-FACTOR 25 (mixed case)
     const resp = try sendCommand(allocator, stream, "*4\r\n$6\r\nCONFIG\r\n$3\r\nSET\r\n$14\r\nLFU-LOG-FACTOR\r\n$2\r\n25\r\n");
@@ -518,9 +519,9 @@ test "CONFIG SET case-insensitive parameter name" {
 test "maxmemory-samples range test: boundary values" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // Test lower boundary
     {
@@ -547,9 +548,9 @@ test "maxmemory-samples range test: boundary values" {
 test "lfu-log-factor range test: boundary values 0 and 255" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // Test lower boundary (0)
     {
@@ -576,9 +577,9 @@ test "lfu-log-factor range test: boundary values 0 and 255" {
 test "CONFIG GET with wildcard matches all parameters starting with 'lfu'" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CONFIG GET lfu*
     const resp = try sendCommand(allocator, stream, "*3\r\n$6\r\nCONFIG\r\n$3\r\nGET\r\n$4\r\nlfu*\r\n");
@@ -593,9 +594,9 @@ test "CONFIG GET with wildcard matches all parameters starting with 'lfu'" {
 test "CONFIG GET with question mark wildcard" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CONFIG GET maxmemory-sample? (should match maxmemory-samples)
     const resp = try sendCommand(allocator, stream, "*3\r\n$6\r\nCONFIG\r\n$3\r\nGET\r\n$17\r\nmaxmemory-sample?\r\n");
@@ -608,9 +609,9 @@ test "CONFIG GET with question mark wildcard" {
 test "maxmemory-samples affects sampling behavior" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // Set maxmemory-samples to 1 (minimal sampling)
     {
@@ -635,9 +636,9 @@ test "maxmemory-samples affects sampling behavior" {
 test "INFO stats section exists and is non-empty" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // INFO stats
     const resp = try sendCommand(allocator, stream, "*2\r\n$4\r\nINFO\r\n$5\r\nstats\r\n");
@@ -651,9 +652,9 @@ test "INFO stats section exists and is non-empty" {
 test "CONFIG RESETSTAT clears statistics" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CONFIG RESETSTAT
     const resp = try sendCommand(allocator, stream, "*2\r\n$6\r\nCONFIG\r\n$9\r\nRESETSTAT\r\n");
@@ -666,9 +667,9 @@ test "CONFIG RESETSTAT clears statistics" {
 test "invalid maxmemory-samples value with large number" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CONFIG SET maxmemory-samples 1000 (out of range)
     const resp = try sendCommand(allocator, stream, "*4\r\n$6\r\nCONFIG\r\n$3\r\nSET\r\n$17\r\nmaxmemory-samples\r\n$4\r\n1000\r\n");
@@ -680,9 +681,9 @@ test "invalid maxmemory-samples value with large number" {
 test "lfu-decay-time large valid value" {
     const allocator = std.testing.allocator;
 
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    const stream = try net.tcpConnectToAddress(address);
-    defer stream.close();
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    const stream = try streams.connect(address);
+    defer stream.close(std.testing.io);
 
     // CONFIG SET lfu-decay-time 10000 (large but valid)
     const resp = try sendCommand(allocator, stream, "*4\r\n$6\r\nCONFIG\r\n$3\r\nSET\r\n$14\r\nlfu-decay-time\r\n$5\r\n10000\r\n");

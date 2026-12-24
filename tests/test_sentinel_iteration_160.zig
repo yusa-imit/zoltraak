@@ -162,8 +162,13 @@ test "SENTINEL FLUSHCONFIG: writes config to file" {
 
     // Verify file was created
     const file = try std.Io.Dir.cwd().openFile(std.testing.io, "test_flush.conf", .{});
-    defer file.close();
-    const content = try file.readToEndAlloc(allocator, 1024 * 1024);
+    defer file.close(std.testing.io);
+    const content = try std.Io.Dir.cwd().readFileAlloc(
+        std.testing.io,
+        "test_flush.conf",
+        allocator,
+        .limited(1024 * 1024),
+    );
     defer allocator.free(content);
 
     try std.testing.expect(std.mem.indexOf(u8, content, "sentinel monitor mymaster") != null);

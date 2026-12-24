@@ -1,19 +1,20 @@
 const std = @import("std");
+const streams = @import("stream_helpers.zig");
 const Server = @import("../src/server.zig").Server;
 const Parser = @import("../src/protocol/parser.zig").Parser;
 
 /// Helper to send a command and get response
 fn sendCommand(
     allocator: std.mem.Allocator,
-    stream: std.net.Stream,
+    stream: std.Io.net.Stream,
     command: []const u8,
 ) ![]const u8 {
     // Send command
-    _ = try stream.write(command);
+    try streams.write_all(stream, command);
 
     // Read response
     var buf: [8192]u8 = undefined;
-    const n = try stream.read(&buf);
+    const n = try streams.read_some(stream, &buf);
 
     return try allocator.dupe(u8, buf[0..n]);
 }
@@ -44,9 +45,9 @@ test "SLOWLOG basic commands" {
     try std.testing.io.sleep(.fromMilliseconds(100), .awake);
 
     // Connect client
-    const addr = try std.net.Address.parseIp("127.0.0.1", port);
-    const stream = try std.net.tcpConnectToAddress(addr);
-    defer stream.close();
+    const addr = try std.Io.net.IpAddress.parse("127.0.0.1", port);
+    const stream = try streams.connect(addr);
+    defer stream.close(std.testing.io);
 
     // Initial state: SLOWLOG LEN should be 0
     {
@@ -89,9 +90,9 @@ test "SLOWLOG GET with count parameter" {
 
     try std.testing.io.sleep(.fromMilliseconds(100), .awake);
 
-    const addr = try std.net.Address.parseIp("127.0.0.1", port);
-    const stream = try std.net.tcpConnectToAddress(addr);
-    defer stream.close();
+    const addr = try std.Io.net.IpAddress.parse("127.0.0.1", port);
+    const stream = try streams.connect(addr);
+    defer stream.close(std.testing.io);
 
     // SLOWLOG GET 10 should work
     {
@@ -125,9 +126,9 @@ test "SLOWLOG HELP command" {
 
     try std.testing.io.sleep(.fromMilliseconds(100), .awake);
 
-    const addr = try std.net.Address.parseIp("127.0.0.1", port);
-    const stream = try std.net.tcpConnectToAddress(addr);
-    defer stream.close();
+    const addr = try std.Io.net.IpAddress.parse("127.0.0.1", port);
+    const stream = try streams.connect(addr);
+    defer stream.close(std.testing.io);
 
     const response = try sendCommand(allocator, stream, "*2\r\n$7\r\nSLOWLOG\r\n$4\r\nHELP\r\n");
     defer allocator.free(response);
@@ -153,9 +154,9 @@ test "SLOWLOG unknown subcommand" {
 
     try std.testing.io.sleep(.fromMilliseconds(100), .awake);
 
-    const addr = try std.net.Address.parseIp("127.0.0.1", port);
-    const stream = try std.net.tcpConnectToAddress(addr);
-    defer stream.close();
+    const addr = try std.Io.net.IpAddress.parse("127.0.0.1", port);
+    const stream = try streams.connect(addr);
+    defer stream.close(std.testing.io);
 
     const response = try sendCommand(allocator, stream, "*2\r\n$7\r\nSLOWLOG\r\n$7\r\nINVALID\r\n");
     defer allocator.free(response);
@@ -179,9 +180,9 @@ test "SLOWLOG with no arguments" {
 
     try std.testing.io.sleep(.fromMilliseconds(100), .awake);
 
-    const addr = try std.net.Address.parseIp("127.0.0.1", port);
-    const stream = try std.net.tcpConnectToAddress(addr);
-    defer stream.close();
+    const addr = try std.Io.net.IpAddress.parse("127.0.0.1", port);
+    const stream = try streams.connect(addr);
+    defer stream.close(std.testing.io);
 
     const response = try sendCommand(allocator, stream, "*1\r\n$7\r\nSLOWLOG\r\n");
     defer allocator.free(response);

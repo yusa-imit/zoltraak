@@ -1,4 +1,5 @@
 const std = @import("std");
+const streams = @import("stream_helpers.zig");
 const server_mod = @import("../src/server.zig");
 const Server = server_mod.Server;
 
@@ -13,7 +14,7 @@ fn startTestServer(allocator: std.mem.Allocator) !*Server {
     return server;
 }
 
-fn sendCommand(allocator: std.mem.Allocator, stream: std.net.Stream, parts: []const []const u8) ![]u8 {
+fn sendCommand(allocator: std.mem.Allocator, stream: std.Io.net.Stream, parts: []const []const u8) ![]u8 {
     var cmd_buf = std.ArrayList(u8).init(allocator);
     defer cmd_buf.deinit(allocator);
 
@@ -26,13 +27,13 @@ fn sendCommand(allocator: std.mem.Allocator, stream: std.net.Stream, parts: []co
     const cmd = try cmd_buf.toOwnedSlice(allocator);
     defer allocator.free(cmd);
 
-    _ = try stream.write(cmd);
+    try streams.write_all(stream, cmd);
 
     var response = std.ArrayList(u8).init(allocator);
     errdefer response.deinit(allocator);
 
     var buf: [4096]u8 = undefined;
-    const n = try stream.read(&buf);
+    const n = try streams.read_some(stream, &buf);
     try response.appendSlice(allocator, buf[0..n]);
 
     return try response.toOwnedSlice(allocator);
@@ -45,8 +46,8 @@ test "TOPK.RESERVE: create with default parameters" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16385);
-    defer stream.close();
+    const stream = try streams.connect_port(16385);
+    defer stream.close(std.testing.io);
 
     const resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TOPK.RESERVE", "mytopk", "3" });
     defer test_allocator.free(resp);
@@ -61,8 +62,8 @@ test "TOPK.RESERVE: create with custom parameters" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16385);
-    defer stream.close();
+    const stream = try streams.connect_port(16385);
+    defer stream.close(std.testing.io);
 
     const resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TOPK.RESERVE", "mytopk2", "5", "10", "8", "0.95" });
     defer test_allocator.free(resp);
@@ -77,8 +78,8 @@ test "TOPK.RESERVE: rejects zero k" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16385);
-    defer stream.close();
+    const stream = try streams.connect_port(16385);
+    defer stream.close(std.testing.io);
 
     const resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TOPK.RESERVE", "mytopk", "0" });
     defer test_allocator.free(resp);
@@ -93,8 +94,8 @@ test "TOPK.RESERVE: rejects invalid decay (zero)" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16385);
-    defer stream.close();
+    const stream = try streams.connect_port(16385);
+    defer stream.close(std.testing.io);
 
     const resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TOPK.RESERVE", "mytopk", "3", "8", "7", "0.0" });
     defer test_allocator.free(resp);
@@ -109,8 +110,8 @@ test "TOPK.RESERVE: rejects invalid decay (one)" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16385);
-    defer stream.close();
+    const stream = try streams.connect_port(16385);
+    defer stream.close(std.testing.io);
 
     const resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TOPK.RESERVE", "mytopk", "3", "8", "7", "1.0" });
     defer test_allocator.free(resp);
@@ -125,8 +126,8 @@ test "TOPK.RESERVE: rejects existing key" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16385);
-    defer stream.close();
+    const stream = try streams.connect_port(16385);
+    defer stream.close(std.testing.io);
 
     _ = try sendCommand(test_allocator, stream, &[_][]const u8{ "TOPK.RESERVE", "mytopk", "3" });
     const resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TOPK.RESERVE", "mytopk", "3" });
@@ -142,8 +143,8 @@ test "TOPK.ADD: add single item" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16385);
-    defer stream.close();
+    const stream = try streams.connect_port(16385);
+    defer stream.close(std.testing.io);
 
     _ = try sendCommand(test_allocator, stream, &[_][]const u8{ "TOPK.RESERVE", "mytopk", "3" });
     const resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TOPK.ADD", "mytopk", "apple" });
@@ -159,8 +160,8 @@ test "TOPK.ADD: add multiple items" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16385);
-    defer stream.close();
+    const stream = try streams.connect_port(16385);
+    defer stream.close(std.testing.io);
 
     _ = try sendCommand(test_allocator, stream, &[_][]const u8{ "TOPK.RESERVE", "mytopk", "3" });
     const resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TOPK.ADD", "mytopk", "apple", "banana", "cherry" });
@@ -176,8 +177,8 @@ test "TOPK.ADD: nonexistent key returns error" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16385);
-    defer stream.close();
+    const stream = try streams.connect_port(16385);
+    defer stream.close(std.testing.io);
 
     const resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TOPK.ADD", "nonexistent", "apple" });
     defer test_allocator.free(resp);
@@ -192,8 +193,8 @@ test "TOPK.ADD: WRONGTYPE for non-topk key" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16385);
-    defer stream.close();
+    const stream = try streams.connect_port(16385);
+    defer stream.close(std.testing.io);
 
     _ = try sendCommand(test_allocator, stream, &[_][]const u8{ "SET", "mystring", "value" });
     const resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TOPK.ADD", "mystring", "apple" });
@@ -209,8 +210,8 @@ test "TOPK.QUERY: single item in top-k" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16385);
-    defer stream.close();
+    const stream = try streams.connect_port(16385);
+    defer stream.close(std.testing.io);
 
     _ = try sendCommand(test_allocator, stream, &[_][]const u8{ "TOPK.RESERVE", "mytopk", "3" });
     _ = try sendCommand(test_allocator, stream, &[_][]const u8{ "TOPK.ADD", "mytopk", "apple" });
@@ -227,8 +228,8 @@ test "TOPK.QUERY: single item not in top-k" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16385);
-    defer stream.close();
+    const stream = try streams.connect_port(16385);
+    defer stream.close(std.testing.io);
 
     _ = try sendCommand(test_allocator, stream, &[_][]const u8{ "TOPK.RESERVE", "mytopk", "3" });
     _ = try sendCommand(test_allocator, stream, &[_][]const u8{ "TOPK.ADD", "mytopk", "apple" });
@@ -245,8 +246,8 @@ test "TOPK.QUERY: multiple items" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16385);
-    defer stream.close();
+    const stream = try streams.connect_port(16385);
+    defer stream.close(std.testing.io);
 
     _ = try sendCommand(test_allocator, stream, &[_][]const u8{ "TOPK.RESERVE", "mytopk", "3" });
     _ = try sendCommand(test_allocator, stream, &[_][]const u8{ "TOPK.ADD", "mytopk", "apple", "banana" });
@@ -263,8 +264,8 @@ test "TOPK.QUERY: nonexistent key returns error" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16385);
-    defer stream.close();
+    const stream = try streams.connect_port(16385);
+    defer stream.close(std.testing.io);
 
     const resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TOPK.QUERY", "nonexistent", "apple" });
     defer test_allocator.free(resp);
@@ -279,8 +280,8 @@ test "TOPK.COUNT: single item" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16385);
-    defer stream.close();
+    const stream = try streams.connect_port(16385);
+    defer stream.close(std.testing.io);
 
     _ = try sendCommand(test_allocator, stream, &[_][]const u8{ "TOPK.RESERVE", "mytopk", "3" });
     _ = try sendCommand(test_allocator, stream, &[_][]const u8{ "TOPK.ADD", "mytopk", "apple" });
@@ -297,8 +298,8 @@ test "TOPK.COUNT: nonexistent item returns zero" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16385);
-    defer stream.close();
+    const stream = try streams.connect_port(16385);
+    defer stream.close(std.testing.io);
 
     _ = try sendCommand(test_allocator, stream, &[_][]const u8{ "TOPK.RESERVE", "mytopk", "3" });
     const resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TOPK.COUNT", "mytopk", "nonexistent" });
@@ -314,8 +315,8 @@ test "TOPK.COUNT: multiple items" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16385);
-    defer stream.close();
+    const stream = try streams.connect_port(16385);
+    defer stream.close(std.testing.io);
 
     _ = try sendCommand(test_allocator, stream, &[_][]const u8{ "TOPK.RESERVE", "mytopk", "3" });
     _ = try sendCommand(test_allocator, stream, &[_][]const u8{ "TOPK.ADD", "mytopk", "apple", "banana" });
@@ -332,8 +333,8 @@ test "TOPK.COUNT: nonexistent key returns error" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16385);
-    defer stream.close();
+    const stream = try streams.connect_port(16385);
+    defer stream.close(std.testing.io);
 
     const resp = try sendCommand(test_allocator, stream, &[_][]const u8{ "TOPK.COUNT", "nonexistent", "apple" });
     defer test_allocator.free(resp);
@@ -348,8 +349,8 @@ test "TOPK: full workflow with frequent items" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16385);
-    defer stream.close();
+    const stream = try streams.connect_port(16385);
+    defer stream.close(std.testing.io);
 
     _ = try sendCommand(test_allocator, stream, &[_][]const u8{ "TOPK.RESERVE", "mytopk", "2" });
 
@@ -381,8 +382,8 @@ test "TOPK: arity validation" {
         test_allocator.destroy(server);
     }
 
-    const stream = try std.net.tcpConnectToHost(test_allocator, "127.0.0.1", 16385);
-    defer stream.close();
+    const stream = try streams.connect_port(16385);
+    defer stream.close(std.testing.io);
 
     // TOPK.RESERVE missing arguments
     const resp1 = try sendCommand(test_allocator, stream, &[_][]const u8{"TOPK.RESERVE"});

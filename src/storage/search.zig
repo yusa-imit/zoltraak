@@ -2175,6 +2175,7 @@ pub const SearchStore = struct {
 
         const cursor = try SearchCursor.init(
             self.allocator,
+            self.io,
             cursor_id,
             index_name,
             query,

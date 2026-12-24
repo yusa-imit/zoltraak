@@ -1,20 +1,21 @@
 const std = @import("std");
-const net = std.net;
+const streams = @import("stream_helpers.zig");
+const net = std.Io.net;
 const testing = std.testing;
 
 // Helper to connect to server
 fn connectToServer() !net.Stream {
-    const address = try net.Address.parseIp("127.0.0.1", 6379);
-    return try net.tcpConnectToAddress(address);
+    const address = try net.IpAddress.parse("127.0.0.1", 6379);
+    return try streams.connect(address);
 }
 
 // Helper to send command and read response
 fn sendCommand(stream: net.Stream, command: []const u8) ![]u8 {
-    _ = try stream.write(command);
+    try streams.write_all(stream, command);
 
     // Read response
     var buf: [16384]u8 = undefined;
-    const n = try stream.read(&buf);
+    const n = try streams.read_some(stream, &buf);
 
     const allocator = testing.allocator;
     return try allocator.dupe(u8, buf[0..n]);
@@ -27,7 +28,7 @@ fn freeResponse(response: []u8) void {
 
 test "JSON.SET - create key with root path" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // SET a JSON value at root
     const cmd = "*4\r\n$8\r\nJSON.SET\r\n$3\r\ndoc\r\n$1\r\n$\r\n$15\r\n{\"a\":1,\"b\":2}\r\n";
@@ -39,7 +40,7 @@ test "JSON.SET - create key with root path" {
 
 test "JSON.SET - with NX flag (key doesn't exist)" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // SET with NX on non-existent key
     const cmd = "*5\r\n$8\r\nJSON.SET\r\n$4\r\ndoc1\r\n$1\r\n$\r\n$7\r\n{\"x\":1}\r\n$2\r\nNX\r\n";
@@ -51,7 +52,7 @@ test "JSON.SET - with NX flag (key doesn't exist)" {
 
 test "JSON.SET - with NX flag (key exists)" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // First SET
     _ = try sendCommand(stream, "*4\r\n$8\r\nJSON.SET\r\n$4\r\ndoc2\r\n$1\r\n$\r\n$7\r\n{\"x\":1}\r\n");
@@ -66,7 +67,7 @@ test "JSON.SET - with NX flag (key exists)" {
 
 test "JSON.SET - with XX flag (key exists)" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // First SET
     _ = try sendCommand(stream, "*4\r\n$8\r\nJSON.SET\r\n$4\r\ndoc3\r\n$1\r\n$\r\n$7\r\n{\"x\":1}\r\n");
@@ -81,7 +82,7 @@ test "JSON.SET - with XX flag (key exists)" {
 
 test "JSON.SET - with XX flag (key doesn't exist)" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // SET with XX on non-existent key (should return nil)
     const cmd = "*5\r\n$8\r\nJSON.SET\r\n$4\r\ndoc4\r\n$1\r\n$\r\n$7\r\n{\"x\":1}\r\n$2\r\nXX\r\n";
@@ -93,7 +94,7 @@ test "JSON.SET - with XX flag (key doesn't exist)" {
 
 test "JSON.GET - retrieve entire document" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // SET a JSON value
     _ = try sendCommand(stream, "*4\r\n$8\r\nJSON.SET\r\n$4\r\ndoc5\r\n$1\r\n$\r\n$15\r\n{\"a\":1,\"b\":2}\r\n");
@@ -110,7 +111,7 @@ test "JSON.GET - retrieve entire document" {
 
 test "JSON.GET - on non-existent key" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const cmd = "*3\r\n$8\r\nJSON.GET\r\n$11\r\nnonexistent\r\n$1\r\n$\r\n";
     const response = try sendCommand(stream, cmd);
@@ -121,7 +122,7 @@ test "JSON.GET - on non-existent key" {
 
 test "JSON.DEL - delete entire key" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // SET a JSON value
     _ = try sendCommand(stream, "*4\r\n$8\r\nJSON.SET\r\n$4\r\ndoc6\r\n$1\r\n$\r\n$15\r\n{\"a\":1,\"b\":2}\r\n");
@@ -137,7 +138,7 @@ test "JSON.DEL - delete entire key" {
 
 test "JSON.DEL - on non-existent key" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const cmd = "*3\r\n$8\r\nJSON.DEL\r\n$11\r\nnonexistent\r\n$1\r\n$\r\n";
     const response = try sendCommand(stream, cmd);
@@ -149,7 +150,7 @@ test "JSON.DEL - on non-existent key" {
 
 test "JSON.TYPE - returns correct type for object" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // SET a JSON object
     _ = try sendCommand(stream, "*4\r\n$8\r\nJSON.SET\r\n$4\r\ndoc7\r\n$1\r\n$\r\n$15\r\n{\"a\":1,\"b\":2}\r\n");
@@ -164,7 +165,7 @@ test "JSON.TYPE - returns correct type for object" {
 
 test "JSON.TYPE - returns correct type for number" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // SET a JSON number
     _ = try sendCommand(stream, "*4\r\n$8\r\nJSON.SET\r\n$4\r\ndoc8\r\n$1\r\n$\r\n$2\r\n42\r\n");
@@ -179,7 +180,7 @@ test "JSON.TYPE - returns correct type for number" {
 
 test "JSON.TYPE - on non-existent key" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const cmd = "*3\r\n$9\r\nJSON.TYPE\r\n$11\r\nnonexistent\r\n$1\r\n$\r\n";
     const response = try sendCommand(stream, cmd);
@@ -190,7 +191,7 @@ test "JSON.TYPE - on non-existent key" {
 
 test "JSON.SET - wrong arity" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const cmd = "*2\r\n$8\r\nJSON.SET\r\n$3\r\ndoc\r\n";
     const response = try sendCommand(stream, cmd);
@@ -201,7 +202,7 @@ test "JSON.SET - wrong arity" {
 
 test "JSON.GET - wrong arity" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const cmd = "*1\r\n$8\r\nJSON.GET\r\n";
     const response = try sendCommand(stream, cmd);
@@ -212,7 +213,7 @@ test "JSON.GET - wrong arity" {
 
 test "JSON.DEL - wrong arity" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const cmd = "*1\r\n$8\r\nJSON.DEL\r\n";
     const response = try sendCommand(stream, cmd);
@@ -223,7 +224,7 @@ test "JSON.DEL - wrong arity" {
 
 test "JSON.MGET - retrieve from multiple keys" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // SET two JSON values
     _ = try sendCommand(stream, "*4\r\n$8\r\nJSON.SET\r\n$5\r\nmget1\r\n$1\r\n$\r\n$7\r\n{\"a\":1}\r\n");
@@ -242,7 +243,7 @@ test "JSON.MGET - retrieve from multiple keys" {
 
 test "JSON.MGET - with non-existent key returns nil" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // SET one JSON value
     _ = try sendCommand(stream, "*4\r\n$8\r\nJSON.SET\r\n$5\r\nmget3\r\n$1\r\n$\r\n$7\r\n{\"a\":1}\r\n");
@@ -260,7 +261,7 @@ test "JSON.MGET - with non-existent key returns nil" {
 
 test "JSON.MGET - wrong arity" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const cmd = "*2\r\n$9\r\nJSON.MGET\r\n$5\r\nmget4\r\n";
     const response = try sendCommand(stream, cmd);
@@ -271,7 +272,7 @@ test "JSON.MGET - wrong arity" {
 
 test "JSON.NUMINCRBY - increment numeric value" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // SET a JSON document with a number
     _ = try sendCommand(stream, "*4\r\n$8\r\nJSON.SET\r\n$5\r\nincr1\r\n$1\r\n$\r\n$12\r\n{\"count\":10}\r\n");
@@ -287,7 +288,7 @@ test "JSON.NUMINCRBY - increment numeric value" {
 
 test "JSON.NUMINCRBY - with negative increment" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // SET a JSON document
     _ = try sendCommand(stream, "*4\r\n$8\r\nJSON.SET\r\n$5\r\nincr2\r\n$1\r\n$\r\n$12\r\n{\"count\":10}\r\n");
@@ -303,7 +304,7 @@ test "JSON.NUMINCRBY - with negative increment" {
 
 test "JSON.NUMINCRBY - on non-numeric value returns error" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // SET a JSON document with a string
     _ = try sendCommand(stream, "*4\r\n$8\r\nJSON.SET\r\n$5\r\nincr3\r\n$1\r\n$\r\n$14\r\n{\"name\":\"test\"}\r\n");
@@ -319,7 +320,7 @@ test "JSON.NUMINCRBY - on non-numeric value returns error" {
 
 test "JSON.NUMINCRBY - on non-existent key returns error" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const cmd = "*4\r\n$14\r\nJSON.NUMINCRBY\r\n$11\r\nnonexistent\r\n$7\r\n$.count\r\n$1\r\n5\r\n";
     const response = try sendCommand(stream, cmd);
@@ -330,7 +331,7 @@ test "JSON.NUMINCRBY - on non-existent key returns error" {
 
 test "JSON.NUMINCRBY - wrong arity" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const cmd = "*3\r\n$14\r\nJSON.NUMINCRBY\r\n$5\r\nincr4\r\n$7\r\n$.count\r\n";
     const response = try sendCommand(stream, cmd);
@@ -341,7 +342,7 @@ test "JSON.NUMINCRBY - wrong arity" {
 
 test "JSON.NUMMULTBY - multiply numeric value" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set initial document
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\nmult1\r\n$1\r\n$\r\n$11\r\n{\"count\":5}\r\n";
@@ -359,7 +360,7 @@ test "JSON.NUMMULTBY - multiply numeric value" {
 
 test "JSON.NUMMULTBY - multiply by negative number" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set initial document
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\nmult2\r\n$1\r\n$\r\n$12\r\n{\"count\":10}\r\n";
@@ -377,7 +378,7 @@ test "JSON.NUMMULTBY - multiply by negative number" {
 
 test "JSON.NUMMULTBY - on non-numeric value" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set document with string
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\nmult3\r\n$1\r\n$\r\n$13\r\n{\"name\":\"x\"}\r\n";
@@ -393,7 +394,7 @@ test "JSON.NUMMULTBY - on non-numeric value" {
 
 test "JSON.NUMMULTBY - wrong arity" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const cmd = "*3\r\n$14\r\nJSON.NUMMULTBY\r\n$5\r\nmult4\r\n$7\r\n$.count\r\n";
     const response = try sendCommand(stream, cmd);
@@ -404,7 +405,7 @@ test "JSON.NUMMULTBY - wrong arity" {
 
 test "JSON.MSET - set multiple keys atomically" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // MSET three documents
     const cmd = "*10\r\n$9\r\nJSON.MSET\r\n$5\r\nmset1\r\n$1\r\n$\r\n$7\r\n{\"a\":1}\r\n$5\r\nmset2\r\n$1\r\n$\r\n$7\r\n{\"b\":2}\r\n$5\r\nmset3\r\n$1\r\n$\r\n$7\r\n{\"c\":3}\r\n";
@@ -428,7 +429,7 @@ test "JSON.MSET - set multiple keys atomically" {
 
 test "JSON.MSET - wrong arity (not triplets)" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Only 2 args after command (need triplets)
     const cmd = "*3\r\n$9\r\nJSON.MSET\r\n$5\r\nmset4\r\n$1\r\n$\r\n";
@@ -440,7 +441,7 @@ test "JSON.MSET - wrong arity (not triplets)" {
 
 test "JSON.FORGET - alias for JSON.DEL" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set document
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$4\r\nfgt1\r\n$1\r\n$\r\n$7\r\n{\"a\":1}\r\n";
@@ -463,7 +464,7 @@ test "JSON.FORGET - alias for JSON.DEL" {
 
 test "JSON.FORGET - on non-existent key" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const cmd = "*2\r\n$11\r\nJSON.FORGET\r\n$11\r\nnonexistent\r\n";
     const response = try sendCommand(stream, cmd);
@@ -474,7 +475,7 @@ test "JSON.FORGET - on non-existent key" {
 
 test "JSON.STRAPPEND - append to string field" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set document with string field
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\nstr01\r\n$1\r\n$\r\n$17\r\n{\"name\":\"Hello\"}\r\n";
@@ -497,7 +498,7 @@ test "JSON.STRAPPEND - append to string field" {
 
 test "JSON.STRAPPEND - implicit root path" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set root string value
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\nstr02\r\n$1\r\n$\r\n$7\r\n\"test\"\r\n";
@@ -514,7 +515,7 @@ test "JSON.STRAPPEND - implicit root path" {
 
 test "JSON.STRAPPEND - on non-string field returns error" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set document with numeric field
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\nstr03\r\n$1\r\n$\r\n$12\r\n{\"count\":10}\r\n";
@@ -531,7 +532,7 @@ test "JSON.STRAPPEND - on non-string field returns error" {
 
 test "JSON.STRAPPEND - on non-existent key returns error" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const cmd = "*4\r\n$14\r\nJSON.STRAPPEND\r\n$11\r\nnonexistent\r\n$1\r\n$\r\n$4\r\ntest\r\n";
     const response = try sendCommand(stream, cmd);
@@ -542,7 +543,7 @@ test "JSON.STRAPPEND - on non-existent key returns error" {
 
 test "JSON.STRAPPEND - wrong arity" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const cmd = "*2\r\n$14\r\nJSON.STRAPPEND\r\n$5\r\nstr04\r\n";
     const response = try sendCommand(stream, cmd);
@@ -553,7 +554,7 @@ test "JSON.STRAPPEND - wrong arity" {
 
 test "JSON.STRLEN - get string length" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set document with string field
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\nlen01\r\n$1\r\n$\r\n$17\r\n{\"name\":\"Hello\"}\r\n";
@@ -570,7 +571,7 @@ test "JSON.STRLEN - get string length" {
 
 test "JSON.STRLEN - implicit root path" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set root string value
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\nlen02\r\n$1\r\n$\r\n$6\r\n\"abc\"\r\n";
@@ -587,7 +588,7 @@ test "JSON.STRLEN - implicit root path" {
 
 test "JSON.STRLEN - on non-string field returns null" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Set document with numeric field
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$5\r\nlen03\r\n$1\r\n$\r\n$12\r\n{\"count\":10}\r\n";
@@ -604,7 +605,7 @@ test "JSON.STRLEN - on non-string field returns null" {
 
 test "JSON.STRLEN - on non-existent key returns null" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const cmd = "*2\r\n$11\r\nJSON.STRLEN\r\n$11\r\nnonexistent\r\n";
     const response = try sendCommand(stream, cmd);
@@ -615,7 +616,7 @@ test "JSON.STRLEN - on non-existent key returns null" {
 
 test "JSON.STRLEN - wrong arity" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const cmd = "*1\r\n$11\r\nJSON.STRLEN\r\n";
     const response = try sendCommand(stream, cmd);
@@ -626,7 +627,7 @@ test "JSON.STRLEN - wrong arity" {
 
 test "JSON.TOGGLE - single boolean" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // SET document with boolean
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$4\r\ntest\r\n$1\r\n$\r\n$15\r\n{\"active\":true}\r\n";
@@ -649,7 +650,7 @@ test "JSON.TOGGLE - single boolean" {
 
 test "JSON.TOGGLE - multiple booleans with wildcard" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // SET document with multiple booleans
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$4\r\ntest\r\n$1\r\n$\r\n$31\r\n{\"a\":true,\"b\":false,\"c\":true}\r\n";
@@ -667,7 +668,7 @@ test "JSON.TOGGLE - multiple booleans with wildcard" {
 
 test "JSON.TOGGLE - non-boolean returns null" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // SET document with mixed types
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$4\r\ntest\r\n$1\r\n$\r\n$35\r\n{\"a\":true,\"b\":123,\"c\":\"text\"}\r\n";
@@ -685,7 +686,7 @@ test "JSON.TOGGLE - non-boolean returns null" {
 
 test "JSON.TOGGLE - root boolean with implicit path" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // SET root as boolean
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$4\r\ntest\r\n$1\r\n$\r\n$4\r\ntrue\r\n";
@@ -702,7 +703,7 @@ test "JSON.TOGGLE - root boolean with implicit path" {
 
 test "JSON.TOGGLE - non-existent key returns null" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     const cmd = "*3\r\n$11\r\nJSON.TOGGLE\r\n$11\r\nnonexistent\r\n$1\r\n$\r\n";
     const response = try sendCommand(stream, cmd);
@@ -712,7 +713,7 @@ test "JSON.TOGGLE - non-existent key returns null" {
 
 test "JSON.TOGGLE - no matches returns empty array" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // SET document
     const set_cmd = "*4\r\n$8\r\nJSON.SET\r\n$4\r\ntest\r\n$1\r\n$\r\n$7\r\n{\"x\":1}\r\n";
@@ -729,7 +730,7 @@ test "JSON.TOGGLE - no matches returns empty array" {
 
 test "JSON.TOGGLE - wrong type key" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // SET a string key
     const set_cmd = "*3\r\n$3\r\nSET\r\n$4\r\ntest\r\n$5\r\nvalue\r\n";
@@ -746,7 +747,7 @@ test "JSON.TOGGLE - wrong type key" {
 
 test "JSON.TOGGLE - wrong arity" {
     const stream = try connectToServer();
-    defer stream.close();
+    defer stream.close(std.testing.io);
 
     // Too few args
     const cmd = "*1\r\n$11\r\nJSON.TOGGLE\r\n";
