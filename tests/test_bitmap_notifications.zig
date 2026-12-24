@@ -86,7 +86,7 @@ test "SETBIT fires notification when bit changes (0→1)" {
 
     var buf = std.ArrayList(u8).empty;
     defer buf.deinit(allocator);
-    const writer = ListWriter.init(&buf, allocator);
+    const writer = &buf;
 
     // THIS WILL FAIL TO COMPILE - cmdSetbit doesn't have ps/db_index parameters yet
     // zig-implementor needs to update signature to:
@@ -114,7 +114,7 @@ test "SETBIT does NOT fire when bit value unchanged" {
 
     var buf = std.ArrayList(u8).empty;
     defer buf.deinit(allocator);
-    const writer = ListWriter.init(&buf, allocator);
+    const writer = &buf;
 
     // Set bit to 1 first
     try bits_mod.cmdSetbit(&storage, &[_][]const u8{ "SETBIT", "mykey", "7", "1" }, writer, allocator, &pubsub_state, db_index);
@@ -154,7 +154,7 @@ test "SETBIT fires when string grows" {
 
     var buf = std.ArrayList(u8).empty;
     defer buf.deinit(allocator);
-    const writer = ListWriter.init(&buf, allocator);
+    const writer = &buf;
 
     // SETBIT at large offset causes string growth
     try bits_mod.cmdSetbit(&storage, &[_][]const u8{ "SETBIT", "mykey", "1000", "1" }, writer, allocator, &pubsub_state, db_index);
@@ -188,7 +188,7 @@ test "SETBIT does NOT fire on WRONGTYPE error" {
 
     var buf = std.ArrayList(u8).empty;
     defer buf.deinit(allocator);
-    const writer = ListWriter.init(&buf, allocator);
+    const writer = &buf;
 
     // Try SETBIT on list (should error)
     try bits_mod.cmdSetbit(&storage, &[_][]const u8{ "SETBIT", "mylist", "0", "1" }, writer, allocator, &pubsub_state, db_index);
@@ -227,7 +227,7 @@ test "BITOP fires 'set' notification when result has content" {
 
     var buf = std.ArrayList(u8).empty;
     defer buf.deinit(allocator);
-    const writer = ListWriter.init(&buf, allocator);
+    const writer = &buf;
 
     // THIS WILL FAIL TO COMPILE - cmdBitop needs ps/db_index parameters
     try bits_mod.cmdBitop(&storage, &[_][]const u8{ "BITOP", "AND", "dest", "key1", "key2" }, writer, allocator, &pubsub_state, db_index);
@@ -256,7 +256,7 @@ test "BITOP fires 'del' when result empty and destkey existed" {
 
     var buf = std.ArrayList(u8).empty;
     defer buf.deinit(allocator);
-    const writer = ListWriter.init(&buf, allocator);
+    const writer = &buf;
 
     // BITOP with non-existent keys yields empty result
     try bits_mod.cmdBitop(&storage, &[_][]const u8{ "BITOP", "AND", "dest", "nonexist1", "nonexist2" }, writer, allocator, &pubsub_state, db_index);
@@ -287,7 +287,7 @@ test "BITOP does NOT fire when result empty and destkey didn't exist" {
 
     var buf = std.ArrayList(u8).empty;
     defer buf.deinit(allocator);
-    const writer = ListWriter.init(&buf, allocator);
+    const writer = &buf;
 
     // BITOP with empty result, destkey doesn't exist
     try bits_mod.cmdBitop(&storage, &[_][]const u8{ "BITOP", "AND", "newdest", "nonexist1", "nonexist2" }, writer, allocator, &pubsub_state, db_index);

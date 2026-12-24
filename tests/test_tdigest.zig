@@ -161,13 +161,12 @@ fn startTestServer(allocator: std.mem.Allocator) !*Server {
 }
 
 fn sendCommand(allocator: std.mem.Allocator, stream: std.Io.net.Stream, parts: []const []const u8) ![]u8 {
-    var cmd_buf = std.ArrayList(u8).init(allocator);
+    var cmd_buf = std.ArrayList(u8).empty;
     defer cmd_buf.deinit(allocator);
 
-    const writer = ListWriter.init(&cmd_buf, allocator);
-    try writer.print("*{d}\r\n", .{parts.len});
+    try cmd_buf.print(allocator, "*{d}\r\n", .{parts.len});
     for (parts) |part| {
-        try writer.print("${d}\r\n{s}\r\n", .{ part.len, part });
+        try cmd_buf.print(allocator, "${d}\r\n{s}\r\n", .{ part.len, part });
     }
 
     const cmd = try cmd_buf.toOwnedSlice(allocator);
@@ -175,7 +174,7 @@ fn sendCommand(allocator: std.mem.Allocator, stream: std.Io.net.Stream, parts: [
 
     try streams.write_all(stream, cmd);
 
-    var response = std.ArrayList(u8).init(allocator);
+    var response = std.ArrayList(u8).empty;
     errdefer response.deinit(allocator);
 
     var buf: [4096]u8 = undefined;

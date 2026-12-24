@@ -1795,7 +1795,10 @@ test "ACL LOAD rejects a malformed ACL file without mutating existing state" {
     defer allocator.free(aclfile_path);
 
     try storage.config.set("aclfile", aclfile_path);
-    try tmp_dir.dir.writeFile(.{ .sub_path = "bad.acl", .data = "user broken +@not-a-real-category\n" });
+    try tmp_dir.dir.writeFile(std.testing.io, .{
+        .sub_path = "bad.acl",
+        .data = "user broken +@not-a-real-category\n",
+    });
 
     // Seed an in-memory user that should survive the rejected load.
     const setuser_args = [_]RespValue{

@@ -2583,7 +2583,7 @@ fn threadWorker(context: *ThreadTestContext) void {
         context.lock.unlock();
 
         // Small delay to increase contention
-        try std.testing.io.sleep(.fromMicroseconds(1), .awake);
+        std.testing.io.sleep(.fromMicroseconds(1), .awake) catch return;
     }
 }
 
