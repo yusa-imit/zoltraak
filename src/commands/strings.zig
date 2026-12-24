@@ -468,7 +468,8 @@ pub fn executeCommand(
         std.mem.eql(u8, cmd_upper, "QUIT") or
         std.mem.eql(u8, cmd_upper, "RESET");
 
-    if (!always_allowed) {
+    // The link to our primary has no user: the primary has already checked these commands
+    if (!always_allowed and !client_registry.isPrimaryLink(client_id)) {
         // NOAUTH enforcement: if requirepass is configured, clients must authenticate first
         if (!client_registry.isAuthenticated(client_id)) {
             const rp = try storage.config.getAsString("requirepass");
@@ -1454,7 +1455,7 @@ pub fn executeCommand(
             if (repl) |r| {
                 const str_args = try arrayToStrings(allocator, array);
                 defer allocator.free(str_args);
-                break :blk try repl_cmds.cmdReplicaof(allocator, storage, r, str_args, my_port);
+                break :blk try repl_cmds.cmdReplicaof(allocator, databases, r, str_args, my_port);
             }
             var w = Writer.init(allocator);
             defer w.deinit();
@@ -1472,7 +1473,7 @@ pub fn executeCommand(
             if (repl) |r| {
                 if (replica_stream) |rs| {
                     const idx = replica_idx orelse 0;
-                    break :blk try repl_cmds.cmdPsync(allocator, storage, r, idx, rs);
+                    break :blk try repl_cmds.cmdPsync(allocator, databases, r, idx, rs);
                 }
             }
             var w = Writer.init(allocator);
@@ -3307,16 +3308,17 @@ pub fn executeCommand(
             }
         }
 
-        // Propagate write command to all online replicas
+        // Propagate write command to all online replicas, unless it failed
         if (repl) |r| {
-            if (r.role == .primary and r.replicas.items.len > 0) {
+            const failed = response.len > 0 and response[0] == '-';
+            if (r.role == .primary and r.replicas.items.len > 0 and !failed) {
                 // Re-serialize the command as RESP for propagation
                 var w = Writer.init(allocator);
                 defer w.deinit();
                 const resp_bytes = w.serialize(cmd) catch null;
                 if (resp_bytes) |bytes| {
                     defer allocator.free(bytes);
-                    r.propagate(bytes);
+                    r.propagate(client_registry.getSelectedDb(client_id), bytes);
                 }
             }
 

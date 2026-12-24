@@ -323,6 +323,9 @@ pub const Server = struct {
     gossip_task: ?GossipTask,
     /// Server statistics tracking (commands processed, connections, uptime)
     stats: ServerStats,
+    /// Held by whoever runs a command: the connection loop, or on a replica the task that applies
+    /// the commands of the primary.
+    command_mutex: std.Io.Mutex = .init,
 
     /// Initialize a new server instance.
     /// If `config.replicaof_host` is set, the server starts as a replica.
@@ -375,6 +378,7 @@ pub const Server = struct {
         // Connect storage instances to pubsub for notifications
         for (server.databases) |*db| {
             db.pubsub_state = &server.pubsub;
+            db.command_mutex = &server.command_mutex;
         }
 
         // Initialize gossip task if cluster mode is enabled
@@ -421,7 +425,7 @@ pub const Server = struct {
                 self.repl.primary_host orelse "?",
                 self.repl.primary_port,
             });
-            self.repl.connectToPrimary(&self.databases[0], self.config.port) catch |err| {
+            self.repl.connectToPrimary(self.databases, self.config.port) catch |err| {
                 std.log.warn("Replication: handshake failed: {any} — continuing as standalone", .{err});
                 // Demote to primary on failure so clients can still connect
                 self.repl.role = .primary;
@@ -431,13 +435,14 @@ pub const Server = struct {
 
         const address = try std.Io.net.IpAddress.parse(self.config.host, self.config.port);
 
-        // Create listener
         var listener = try address.listen(self.io, .{
             .reuse_address = true,
         });
         defer listener.deinit(self.io);
 
         self.running.store(true, .monotonic);
+        self.followPrimary();
+        defer self.repl.stopFollowing();
 
         // Start gossip task if cluster mode is enabled
         if (self.gossip_task) |*task| {
@@ -471,7 +476,6 @@ pub const Server = struct {
                 break;
             }
 
-            // Accept connection with timeout to allow checking running flag
             const stream = listener.accept(self.io) catch |err| {
                 switch (err) {
                     error.WouldBlock => {},
@@ -497,6 +501,7 @@ pub const Server = struct {
     fn performShutdown(self: *Server) !void {
         assert(self.shutdown_state.isRequested());
         const req = self.shutdown_state.getRequest() orelse return;
+        self.repl.stopFollowing();
 
         std.log.info("Shutdown requested (save={}, now={}, force={})", .{ req.save, req.now, req.force });
 
@@ -555,7 +560,7 @@ pub const Server = struct {
     /// stream receiver and the function returns.
     fn handleConnection(self: *Server, stream: std.Io.net.Stream) !void {
         const io = self.io;
-        defer stream.close(io);
+        defer if (!self.repl.keepsReplica(stream)) stream.close(io);
 
         // Format address for client registry and logging
         var addr_buf: [256]u8 = undefined;
@@ -577,7 +582,7 @@ pub const Server = struct {
         self.next_subscriber_id += 1;
 
         // Ensure subscriber state is cleaned up when client disconnects
-        defer self.pubsub.unsubscribeAll(subscriber_id) catch {};
+        defer self.dropSubscriptions(subscriber_id);
 
         // Per-connection transaction state (MULTI/EXEC/DISCARD/WATCH)
         var tx = commands.TxState.init(self.allocator);
@@ -607,6 +612,9 @@ pub const Server = struct {
 
             if (bytes_read == 0) break;
 
+            try self.command_mutex.lock(io);
+            defer self.command_mutex.unlock(io);
+
             const data = read_buffer[0..bytes_read];
 
             // Parse command
@@ -625,11 +633,9 @@ pub const Server = struct {
                 // Register this connection as a new replica
                 self.repl.addReplica(stream, 0) catch |err| {
                     std.log.warn("Replication: could not register replica: {any}", .{err});
+                    break;
                 };
-                this_replica_idx = if (self.repl.replicas.items.len > 0)
-                    self.repl.replicas.items.len - 1
-                else
-                    null;
+                this_replica_idx = self.repl.replicas.items.len - 1;
             }
 
             // Extract command name for client tracking
@@ -679,6 +685,7 @@ pub const Server = struct {
                 std.log.warn("Command execution error: {any}", .{err});
                 const error_response = "-ERR Internal server error\r\n";
                 stream_io.write_all(io, stream, error_response) catch break;
+                if (is_psync) break;
                 continue;
             };
             const cmd_elapsed_usec: u64 = @intCast(@max(0, clock.awake_us(io) - cmd_start_usec));
@@ -723,45 +730,14 @@ pub const Server = struct {
             if (self.shutdown_state.isRequested()) break;
 
             // After PSYNC, a replica connection enters streaming mode.
-            // We no longer read commands from it; it is driven by propagation.
-            if (is_psync) {
-                std.log.info("Replication: replica synced, connection will remain for propagation", .{});
-                // Keep the stream alive for propagation; the loop below drains any
-                // messages the replica sends (e.g., REPLCONF ACK).
-                // For Iteration 10, we simply exit the handler; the replica stream
-                // is tracked in repl.replicas and written to by propagate().
-                break;
-            }
+            // We no longer read commands from it; it is driven by propagation. The replica keeps
+            // the stream (see `keepsReplica`), so the handler can end here.
+            if (is_psync) break;
 
-            // Deliver any pending RESP3 push invalidation messages that were
-            // queued during this command (e.g., a SET/DEL from another connection
-            // that this tracking client is subscribed to). In our single-threaded
-            // model, pending messages accumulate and are drained here.
-            if (self.client_registry.takePendingInvalidations(client_id)) |inv_msgs| {
-                defer self.client_registry.allocator.free(inv_msgs);
-                for (inv_msgs) |msg| {
-                    defer self.client_registry.allocator.free(msg);
-                    stream_io.write_all(io, stream, msg) catch |err| {
-                        std.log.warn("Invalidation push write error: {any}", .{err});
-                    };
-                }
-            }
+            // REPLICAOF has connected to a primary
+            self.followPrimary();
 
-            // Deliver any pending pub/sub messages that were queued during
-            // this command (e.g., a PUBLISH from another connection's cycle
-            // that this subscriber is waiting for). In our single-threaded
-            // model, pending messages accumulate and are drained here.
-            const pending = self.pubsub.pendingMessages(subscriber_id);
-            if (pending.len > 0) {
-                // Write all pending message frames back-to-back
-                for (pending) |msg_frame| {
-                    stream_io.write_all(io, stream, msg_frame) catch |err| {
-                        std.log.warn("Pub/Sub write error: {any}", .{err});
-                        break;
-                    };
-                }
-                self.pubsub.drainMessages(subscriber_id);
-            }
+            self.deliverPending(stream, client_id, subscriber_id);
 
             // Reset arena for next command
             _ = arena.reset(.retain_capacity);
@@ -818,6 +794,169 @@ pub const Server = struct {
         // Negative space: nothing but an exact case-insensitive "PSYNC" matches.
         if (!std.ascii.eqlIgnoreCase(name, "psync")) assert(!is_psync);
         return is_psync;
+    }
+
+    /// Send a client what other connections have queued for it since its last command. In our
+    /// single-threaded model, these messages accumulate until the client sends a command.
+    fn deliverPending(
+        self: *Server,
+        stream: std.Io.net.Stream,
+        client_id: u64,
+        subscriber_id: u64,
+    ) void {
+        // RESP3 push invalidations: another connection has changed a key that this client tracks
+        if (self.client_registry.takePendingInvalidations(client_id)) |inv_msgs| {
+            defer self.client_registry.allocator.free(inv_msgs);
+            for (inv_msgs) |msg| {
+                defer self.client_registry.allocator.free(msg);
+                stream_io.write_all(self.io, stream, msg) catch |err| {
+                    std.log.warn("Invalidation push write error: {any}", .{err});
+                };
+            }
+        }
+
+        // Pub/sub messages, all frames back-to-back
+        const pending = self.pubsub.pendingMessages(subscriber_id);
+        if (pending.len == 0) return;
+        for (pending) |msg_frame| {
+            stream_io.write_all(self.io, stream, msg_frame) catch |err| {
+                std.log.warn("Pub/Sub write error: {any}", .{err});
+                break;
+            };
+        }
+        self.pubsub.drainMessages(subscriber_id);
+    }
+
+    fn dropSubscriptions(self: *Server, subscriber_id: u64) void {
+        self.command_mutex.lockUncancelable(self.io);
+        defer self.command_mutex.unlock(self.io);
+        self.pubsub.unsubscribeAll(subscriber_id) catch {};
+    }
+
+    /// Smallest free space for one read from the primary.
+    const primary_read_len_min = 64 * 1024;
+
+    /// Subscriber ID of the link to the primary, which never subscribes. Clients count from 1.
+    const primary_subscriber_id = 0;
+
+    /// If a handshake has connected this server to a primary, start to apply its commands.
+    fn followPrimary(self: *Server) void {
+        if (self.repl.follower != null) return;
+        const stream = self.repl.primary_stream orelse return;
+        self.repl.follower = self.io.concurrent(applyPrimaryStream, .{ self, stream }) catch |err| {
+            std.log.warn("Replication: could not start to follow the primary: {any}", .{err});
+            self.repl.disconnectPrimary();
+            return;
+        };
+    }
+
+    /// Apply the commands of the primary until the link ends. Runs beside the connection loop.
+    fn applyPrimaryStream(self: *Server, stream: std.Io.net.Stream) void {
+        self.applyPrimaryCommands(stream) catch |err| {
+            if (err == error.Canceled) return;
+            std.log.warn("Replication: lost the link to the primary: {any}", .{err});
+        };
+        self.command_mutex.lock(self.io) catch return;
+        defer self.command_mutex.unlock(self.io);
+        self.repl.primary_link_up = false;
+    }
+
+    fn applyPrimaryCommands(self: *Server, stream: std.Io.net.Stream) !void {
+        const gpa = self.allocator;
+        var addr_buf: [64]u8 = undefined;
+        const addr = try std.fmt.bufPrint(&addr_buf, "{f}", .{stream.socket.address});
+        const handle = stream.socket.handle;
+        const client_id = try self.client_registry.registerPrimaryLink(addr, handle, "");
+        defer self.client_registry.unregisterClient(client_id);
+        var tx = commands.TxState.init(gpa);
+        defer tx.deinit();
+        var arena = std.heap.ArenaAllocator.init(gpa);
+        defer arena.deinit();
+
+        // The start of the next command, and all that has arrived after it
+        var received = std.ArrayList(u8).empty;
+        defer received.deinit(gpa);
+        while (true) {
+            try received.ensureUnusedCapacity(gpa, primary_read_len_min);
+            const len = try stream_io.read_some(self.io, stream, received.unusedCapacitySlice());
+            if (len == 0) return error.PrimaryClosedConnection;
+            received.items.len += len;
+
+            var applied: usize = 0;
+            while (applied < received.items.len) {
+                defer _ = arena.reset(.retain_capacity);
+                var parser = Parser.init(arena.allocator());
+                const cmd = parser.parse(received.items[applied..]) catch |err| switch (err) {
+                    error.UnexpectedEOF => break,
+                    else => return err,
+                };
+                try self.applyPrimaryCommand(arena.allocator(), cmd, &tx, client_id);
+                applied += parser.pos;
+            }
+            received.replaceRangeAssumeCapacity(0, applied, &.{});
+            try self.command_mutex.lock(self.io);
+            defer self.command_mutex.unlock(self.io);
+            self.repl.repl_offset += @intCast(applied);
+        }
+    }
+
+    fn applyPrimaryCommand(
+        self: *Server,
+        arena: std.mem.Allocator,
+        cmd: protocol.RespValue,
+        tx: *commands.TxState,
+        client_id: u64,
+    ) !void {
+        try self.command_mutex.lock(self.io);
+        defer self.command_mutex.unlock(self.io);
+        // A command that has started is applied as a whole
+        const protection = self.io.swapCancelProtection(.blocked);
+        defer _ = self.io.swapCancelProtection(protection);
+
+        const reply = try commands.executeCommand(
+            arena,
+            &self.databases[self.client_registry.getSelectedDb(client_id)],
+            try withoutWait(arena, cmd),
+            self.aof,
+            &self.pubsub,
+            primary_subscriber_id,
+            tx,
+            null, // Neither read-only nor passed on
+            self.config.port,
+            null,
+            null,
+            &self.client_registry,
+            client_id,
+            &self.script_store,
+            null,
+            self.databases,
+            self.num_databases,
+        );
+        if (reply.len > 0 and reply[0] == '-') {
+            std.log.warn("Replication: a command of the primary failed: {s}", .{reply});
+        }
+    }
+
+    /// The primary passes a blocking command on once it has ended. By then the data that it took
+    /// is here as well, so give it a timeout that ends after the first try.
+    fn withoutWait(arena: std.mem.Allocator, cmd: protocol.RespValue) !protocol.RespValue {
+        const words = switch (cmd) {
+            .array => |array| array,
+            else => return cmd,
+        };
+        if (words.len < 3 or words[0] != .bulk_string) return cmd;
+        const names = [_][]const u8{
+            "BLMPOP", "BZMPOP", "BLPOP", "BRPOP", "BLMOVE", "BRPOPLPUSH", "BZPOPMIN", "BZPOPMAX",
+        };
+        const index = for (names, 0..) |name, i| {
+            if (std.ascii.eqlIgnoreCase(words[0].bulk_string, name)) break i;
+        } else return cmd;
+        // BLMPOP and BZMPOP start with the timeout, the others end with it
+        const timeout_index = if (index < 2) 1 else words.len - 1;
+
+        const words_new = try arena.dupe(protocol.RespValue, words);
+        words_new[timeout_index] = .{ .bulk_string = "0.01" };
+        return .{ .array = words_new };
     }
 };
 

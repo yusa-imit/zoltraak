@@ -1,0 +1,353 @@
+//! Replication between two real servers over TCP: a replica takes over the data of its primary
+//! and then follows it, and the primary keeps the connection of the replica apart from those of
+//! its clients.
+//!
+//! A server serves one connection at a time, so each test hangs up on a server before anyone else
+//! has to reach it: the replica during its handshake, or the next client.
+
+const std = @import("std");
+const testing = std.testing;
+const zoltraak = @import("zoltraak");
+const streams = @import("stream_helpers.zig");
+
+const Io = std.Io;
+const Server = zoltraak.server.Server;
+
+/// Upper bound on 10 ms polls while waiting for a server to listen or for a replica to catch up.
+const poll_count_max = 1000;
+
+/// The cluster bus port is the port plus 10000 and has to fit in a u16.
+const port_max = std.math.maxInt(u16) - 10_000;
+
+test "a new replica holds every database of its primary" {
+    var primary: Node = undefined;
+    try primary.start(null);
+    defer primary.stop();
+    try primary.run(&.{
+        .{ "SET zero a", "+OK\r\n" },
+        .{ "SELECT 3", "+OK\r\n" },
+        .{ "RPUSH three b c", ":2\r\n" },
+    });
+
+    var replica: Node = undefined;
+    try replica.start(primary.port);
+    defer replica.stop();
+    try replica.run(&.{
+        .{ "GET zero", "$1\r\na\r\n" },
+        .{ "GET three", "$-1\r\n" },
+        .{ "SELECT 3", "+OK\r\n" },
+        .{ "LRANGE three 0 -1", "*2\r\n$1\r\nb\r\n$1\r\nc\r\n" },
+    });
+}
+
+test "a replica applies the writes of its primary, and the clients of the primary see none" {
+    var primary: Node = undefined;
+    try primary.start(null);
+    defer primary.stop();
+    var replica: Node = undefined;
+    try replica.start(primary.port);
+    defer replica.stop();
+    // The replica's own password must not lock out its primary
+    try replica.run(&.{.{ "CONFIG SET requirepass secret", "+OK\r\n" }});
+
+    try primary.run(&.{
+        .{ "SET s value", "+OK\r\n" },
+        .{ "SELECT 2", "+OK\r\n" },
+        .{ "SET s other", "+OK\r\n" },
+        .{ "RPUSH l a b c", ":3\r\n" },
+        .{ "INCR l", "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n" },
+        .{ "SELECT 0", "+OK\r\n" },
+        .{ "MULTI", "+OK\r\n" },
+        .{ "INCR n", "+QUEUED\r\n" },
+        .{ "INCR n", "+QUEUED\r\n" },
+        .{ "EXEC", "*2\r\n:1\r\n:2\r\n" },
+        .{ "SET last 1", "+OK\r\n" },
+    });
+
+    try replica.wait_for(&.{ "AUTH secret", "GET last" }, "$1\r\n1\r\n");
+    try replica.run(&.{
+        .{ "AUTH secret", "+OK\r\n" },
+        .{ "GET s", "$5\r\nvalue\r\n" },
+        .{ "GET n", "$1\r\n2\r\n" },
+        .{ "SELECT 2", "+OK\r\n" },
+        .{ "GET s", "$5\r\nother\r\n" },
+        .{ "LRANGE l 0 -1", "*3\r\n$1\r\na\r\n$1\r\nb\r\n$1\r\nc\r\n" },
+        .{ "SET s mine", "-READONLY You can't write against a read only replica.\r\n" },
+    });
+}
+
+test "a blocking command that ran on the primary does not block its replica" {
+    // Not the testing allocator: BLPOP leaks the element that it pops
+    const gpa = std.heap.smp_allocator;
+    var primary: Node = undefined;
+    try primary.start_with(gpa, null);
+    defer primary.stop();
+    var replica: Node = undefined;
+    try replica.start_with(gpa, primary.port);
+    defer replica.stop();
+
+    try primary.run(&.{
+        .{ "RPUSH l a b", ":2\r\n" },
+        .{ "BLPOP l 0", "*2\r\n$1\r\nl\r\n$1\r\na\r\n" },
+        .{ "BLPOP nothing 0.1", "$-1\r\n" },
+        .{ "BLMPOP 0 1 l LEFT", "*2\r\n$1\r\nl\r\n*1\r\n$1\r\nb\r\n" },
+        .{ "SET last 1", "+OK\r\n" },
+    });
+    // The replica has lost an element that its primary had, so BLPOP finds nothing there
+    try primary.run(&.{.{ "RPUSH l c", ":1\r\n" }});
+    try replica.wait_for(&.{"LLEN l"}, ":1\r\n");
+    {
+        replica.server.command_mutex.lockUncancelable(testing.io);
+        defer replica.server.command_mutex.unlock(testing.io);
+        _ = replica.server.databases[0].del(&.{"l"});
+    }
+    try primary.run(&.{
+        .{ "BLPOP l 0", "*2\r\n$1\r\nl\r\n$1\r\nc\r\n" },
+        .{ "SET last 2", "+OK\r\n" },
+    });
+    try replica.wait_for(&.{"GET last"}, "$1\r\n2\r\n");
+    try replica.run(&.{.{ "EXISTS l", ":0\r\n" }});
+}
+
+test "a replica follows a stream that arrives in pieces of any size" {
+    var primary: Node = undefined;
+    try primary.start(null);
+    defer primary.stop();
+    var replica: Node = undefined;
+    try replica.start(primary.port);
+    defer replica.stop();
+
+    // Far more than one read holds, so that some commands arrive in two parts. Meanwhile a
+    // client keeps the replica busy; it can connect once the handshake is over.
+    const reader = try replica.connect();
+    const client = try primary.connect();
+    const value: [3000]u8 = @splat('v');
+    var request_buf: [4096]u8 = undefined;
+    for (0..200) |i| {
+        const key = i % 7;
+        const request = try std.fmt.bufPrint(
+            &request_buf,
+            "*3\r\n$6\r\nAPPEND\r\n$1\r\n{d}\r\n${d}\r\n{s}\r\n",
+            .{ key, value.len, value },
+        );
+        const reply_expected = i / 7 * value.len + value.len;
+        var reply_buf: [32]u8 = undefined;
+        try exchange(client, request, try std.fmt.bufPrint(&reply_buf, ":{d}\r\n", .{reply_expected}));
+        try exchange(reader, try encode(&request_buf, "CONFIG SET maxclients 100"), "+OK\r\n");
+        try exchange(reader, try encode(&request_buf, "SETNAME"), "-ERR unknown command 'SETNAME'\r\n");
+    }
+    reader.close(testing.io);
+    client.close(testing.io);
+
+    // The last command appends to key 3 for the 29th time
+    try replica.wait_for(&.{"STRLEN 3"}, ":87000\r\n");
+    try replica.run(&.{ .{ "STRLEN 0", ":87000\r\n" }, .{ "STRLEN 4", ":84000\r\n" } });
+}
+
+test "a client that blocks on a replica gets what the primary sends" {
+    var primary: Node = undefined;
+    try primary.start(null);
+    defer primary.stop();
+    var replica: Node = undefined;
+    try replica.start(primary.port);
+    defer replica.stop();
+
+    const client = try replica.connect();
+    defer client.close(testing.io);
+    var request_buf: [128]u8 = undefined;
+    try streams.write_all(client, try encode(&request_buf, "XREAD BLOCK 0 STREAMS x 0-0"));
+    try testing.io.sleep(.fromMilliseconds(50), .awake);
+    try primary.run(&.{.{ "XADD x 1-1 field value", "$3\r\n1-1\r\n" }});
+    try expect_reply(client, "*1\r\n*2\r\n$1\r\nx\r\n*1\r\n*2\r\n$3\r\n1-1\r\n" ++
+        "*2\r\n$5\r\nfield\r\n$5\r\nvalue\r\n");
+}
+
+test "REPLICAOF replaces the data, moves to another primary, and NO ONE ends it" {
+    var first: Node = undefined;
+    try first.start(null);
+    defer first.stop();
+    var second: Node = undefined;
+    try second.start(null);
+    defer second.stop();
+    var replica: Node = undefined;
+    try replica.start(null);
+    defer replica.stop();
+    try first.run(&.{.{ "SET from first", "+OK\r\n" }});
+    try second.run(&.{.{ "SET from second", "+OK\r\n" }});
+    try replica.run(&.{ .{ "SET own 1", "+OK\r\n" }, .{ "SELECT 1", "+OK\r\n" }, .{ "SET own 1", "+OK\r\n" } });
+
+    var command_buf: [64]u8 = undefined;
+    for ([_]*Node{ &first, &second }, [_][]const u8{ "first", "second" }) |primary, name| {
+        const replicaof = try std.fmt.bufPrint(&command_buf, "REPLICAOF 127.0.0.1 {d}", .{primary.port});
+        try replica.run(&.{ .{ replicaof, "+OK\r\n" }, .{ "GET own", "$-1\r\n" }, .{ "SELECT 1", "+OK\r\n" }, .{ "GET own", "$-1\r\n" } });
+        var reply_buf: [32]u8 = undefined;
+        const reply = try std.fmt.bufPrint(&reply_buf, "${d}\r\n{s}\r\n", .{ name.len, name });
+        try replica.run(&.{.{ "GET from", reply }});
+        try primary.run(&.{.{ "SET after 1", "+OK\r\n" }});
+        try replica.wait_for(&.{"GET after"}, "$1\r\n1\r\n");
+    }
+
+    // Only the second primary counts now, and after NO ONE not even that
+    try first.run(&.{ .{ "SET from old", "+OK\r\n" }, .{ "SET from old", "+OK\r\n" } });
+    try replica.run(&.{ .{ "GET from", "$6\r\nsecond\r\n" }, .{ "REPLICAOF NO ONE", "+OK\r\n" }, .{ "SET from me", "+OK\r\n" } });
+    try second.run(&.{ .{ "SET from old", "+OK\r\n" }, .{ "SET from old", "+OK\r\n" } });
+    try replica.run(&.{.{ "GET from", "$2\r\nme\r\n" }});
+    try testing.expectEqual(@as(usize, 0), first.server.repl.replicas.items.len);
+    try testing.expectEqual(@as(usize, 0), second.server.repl.replicas.items.len);
+}
+
+test "a client that PSYNC turns away is not registered as a replica" {
+    var primary: Node = undefined;
+    // Not the testing allocator: every command without a login leaks a copy of the password
+    try primary.start_with(std.heap.smp_allocator, null);
+    defer primary.stop();
+    try primary.run(&.{.{ "CONFIG SET requirepass secret", "+OK\r\n" }});
+    try primary.run(&.{.{ "PSYNC ? -1", "-NOAUTH Authentication required.\r\n" }});
+    try primary.run(&.{ .{ "AUTH secret", "+OK\r\n" }, .{ "SET s 1", "+OK\r\n" }, .{ "GET s", "$1\r\n1\r\n" } });
+    try testing.expectEqual(@as(usize, 0), primary.server.repl.replicas.items.len);
+}
+
+test "a replica keeps its data and goes on serving when the primary stops" {
+    var primary: Node = undefined;
+    try primary.start(null);
+    var primary_runs = true;
+    defer if (primary_runs) primary.stop();
+    try primary.run(&.{.{ "SET s 1", "+OK\r\n" }});
+    var replica: Node = undefined;
+    try replica.start(primary.port);
+    defer replica.stop();
+    try replica.run(&.{.{ "GET s", "$1\r\n1\r\n" }});
+
+    primary.stop();
+    primary_runs = false;
+    for (0..poll_count_max) |_| {
+        if (!replica.link_is_up()) break;
+        try testing.io.sleep(.fromMilliseconds(10), .awake);
+    } else return error.LinkStillUp;
+    try replica.run(&.{.{ "GET s", "$1\r\n1\r\n" }});
+}
+
+/// A server that serves on a task of its own, the way `main` runs it.
+const Node = struct {
+    server: *Server,
+    port: u16,
+    stop_event: Io.Event,
+    serving: Io.Future(anyerror!void),
+
+    /// Start a primary, or a replica of the server at `primary_port`. `self` must not move until
+    /// `stop`: the serving task keeps its address.
+    fn start(self: *Node, primary_port: ?u16) !void {
+        return self.start_with(testing.allocator, primary_port);
+    }
+
+    fn start_with(self: *Node, gpa: std.mem.Allocator, primary_port: ?u16) !void {
+        const port = try free_port();
+        const server = try Server.init(gpa, testing.io, .{
+            .port = port,
+            .replicaof_host = if (primary_port != null) "127.0.0.1" else null,
+            .replicaof_port = primary_port orelse 0,
+        });
+        errdefer server.deinit();
+        self.* = .{ .server = server, .port = port, .stop_event = .unset, .serving = undefined };
+        self.serving = try testing.io.concurrent(serve, .{self});
+    }
+
+    fn serve(self: *Node) anyerror!void {
+        return self.server.startUntil(&self.stop_event);
+    }
+
+    fn stop(self: *Node) void {
+        self.stop_event.set(testing.io);
+        self.serving.await(testing.io) catch |err| std.log.err("server ended with {any}", .{err});
+        self.server.deinit();
+    }
+
+    fn link_is_up(self: *Node) bool {
+        self.server.command_mutex.lockUncancelable(testing.io);
+        defer self.server.command_mutex.unlock(testing.io);
+        return self.server.repl.primary_link_up;
+    }
+
+    fn connect(self: *Node) !Io.net.Stream {
+        for (0..poll_count_max) |_| {
+            return streams.connect_port(self.port) catch |err| switch (err) {
+                error.ConnectionRefused => {
+                    try testing.io.sleep(.fromMilliseconds(10), .awake);
+                    continue;
+                },
+                else => return err,
+            };
+        }
+        return error.ServerNotListening;
+    }
+
+    /// Run commands on one connection. Each is a pair: the command, words separated by spaces,
+    /// and the reply it has to get.
+    fn run(self: *Node, commands: []const [2][]const u8) !void {
+        const client = try self.connect();
+        defer client.close(testing.io);
+        for (commands) |command| {
+            var request_buf: [256]u8 = undefined;
+            exchange(client, try encode(&request_buf, command[0]), command[1]) catch |err| {
+                std.debug.print("command: {s}\n", .{command[0]});
+                return err;
+            };
+        }
+    }
+
+    /// Repeat `commands` until the last one gets `reply_expected`.
+    fn wait_for(self: *Node, commands: []const []const u8, reply_expected: []const u8) !void {
+        for (0..poll_count_max) |_| {
+            const client = try self.connect();
+            defer client.close(testing.io);
+            var reply_buf: [256]u8 = undefined;
+            var reply_len: usize = 0;
+            for (commands) |command| {
+                var request_buf: [256]u8 = undefined;
+                try streams.write_all(client, try encode(&request_buf, command));
+                reply_len = try streams.read_some(client, &reply_buf);
+            }
+            if (std.mem.eql(u8, reply_buf[0..reply_len], reply_expected)) return;
+            try testing.io.sleep(.fromMilliseconds(10), .awake);
+        }
+        return error.ReplicaDidNotCatchUp;
+    }
+};
+
+fn free_port() !u16 {
+    for (0..poll_count_max) |_| {
+        const address: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+        var listener = try address.listen(testing.io, .{});
+        defer listener.deinit(testing.io);
+        const port = listener.socket.address.getPort();
+        if (port <= port_max) return port;
+    }
+    return error.NoFreePort;
+}
+
+/// Encode the words of `line` as a RESP array in `buffer`.
+fn encode(buffer: []u8, line: []const u8) ![]const u8 {
+    var writer = Io.Writer.fixed(buffer);
+    try writer.print("*{d}\r\n", .{std.mem.countScalar(u8, line, ' ') + 1});
+    var words = std.mem.splitScalar(u8, line, ' ');
+    while (words.next()) |word| try writer.print("${d}\r\n{s}\r\n", .{ word.len, word });
+    return writer.buffered();
+}
+
+fn exchange(client: Io.net.Stream, request: []const u8, reply_expected: []const u8) !void {
+    try streams.write_all(client, request);
+    try expect_reply(client, reply_expected);
+}
+
+/// Read until the reply is complete, or until it differs from what is expected.
+fn expect_reply(client: Io.net.Stream, reply_expected: []const u8) !void {
+    var reply_buf: [256]u8 = undefined;
+    var reply_len: usize = 0;
+    while (reply_len < reply_expected.len) {
+        const len = try streams.read_some(client, reply_buf[reply_len..]);
+        if (len == 0) break;
+        reply_len += len;
+        if (!std.mem.startsWith(u8, reply_expected, reply_buf[0..reply_len])) break;
+    }
+    try testing.expectEqualStrings(reply_expected, reply_buf[0..reply_len]);
+}

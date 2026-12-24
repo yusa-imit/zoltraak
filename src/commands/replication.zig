@@ -23,7 +23,7 @@ const Persistence = persistence_mod.Persistence;
 /// Returns +OK on success or -ERR on failure.
 pub fn cmdReplicaof(
     allocator: std.mem.Allocator,
-    storage: *Storage,
+    databases: []Storage,
     repl: *ReplicationState,
     args: []const []const u8,
     my_port: u16,
@@ -54,10 +54,7 @@ pub fn cmdReplicaof(
     };
 
     // Tear down existing primary connection if any
-    if (repl.primary_stream) |s| {
-        s.close(repl.io);
-        repl.primary_stream = null;
-    }
+    repl.disconnectPrimary();
     if (repl.primary_host) |h| {
         repl.allocator.free(h);
         repl.primary_host = null;
@@ -66,10 +63,9 @@ pub fn cmdReplicaof(
     repl.role = .replica;
     repl.primary_host = try repl.allocator.dupe(u8, host_arg);
     repl.primary_port = port;
-    repl.primary_link_up = false;
 
     // Perform synchronous handshake + RDB load
-    repl.connectToPrimary(storage, my_port) catch |err| {
+    repl.connectToPrimary(databases, my_port) catch |err| {
         var buf: [256]u8 = undefined;
         const msg = std.fmt.bufPrint(&buf, "ERR replication handshake failed: {any}", .{err}) catch "ERR replication handshake failed";
         return w.writeError(msg);
@@ -84,13 +80,13 @@ pub fn cmdReplicaof(
 /// Make the server a replica or promote to primary
 pub fn cmdSlaveof(
     allocator: std.mem.Allocator,
-    storage: *Storage,
+    databases: []Storage,
     repl: *ReplicationState,
     args: []const []const u8,
     my_port: u16,
 ) ![]const u8 {
     // SLAVEOF is a direct alias to REPLICAOF with identical arguments
-    return cmdReplicaof(allocator, storage, repl, args, my_port);
+    return cmdReplicaof(allocator, databases, repl, args, my_port);
 }
 
 /// Promote this instance to primary and disconnect from the old primary.
@@ -98,16 +94,12 @@ fn cmdReplicaofNoOne(allocator: std.mem.Allocator, repl: *ReplicationState) ![]c
     var w = Writer.init(allocator);
     defer w.deinit();
 
-    if (repl.primary_stream) |s| {
-        s.close(repl.io);
-        repl.primary_stream = null;
-    }
+    repl.disconnectPrimary();
     if (repl.primary_host) |h| {
         repl.allocator.free(h);
         repl.primary_host = null;
     }
     repl.primary_port = 0;
-    repl.primary_link_up = false;
     repl.role = .primary;
     // Keep existing replid and offset so former replicas can do a partial
     // resync (future work). For now we just flip the role.
@@ -206,7 +198,7 @@ pub fn cmdReplconf(
 /// The replica must already be added to `repl.replicas` at index `replica_idx`.
 pub fn cmdPsync(
     allocator: std.mem.Allocator,
-    storage: *Storage,
+    databases: []Storage,
     repl: *ReplicationState,
     replica_idx: usize,
     stream: std.Io.net.Stream,
@@ -225,15 +217,13 @@ pub fn cmdPsync(
     };
 
     // Send the RDB snapshot
-    repl.sendRdb(stream, storage) catch |err| {
+    repl.sendRdb(stream, databases) catch |err| {
         std.log.warn("Replication: RDB send error: {any}", .{err});
         return error.ReplicationError;
     };
 
     // Transition replica to online state
-    if (replica_idx < repl.replicas.items.len) {
-        repl.replicas.items[replica_idx].state = .online;
-    }
+    if (replica_idx < repl.replicas.items.len) repl.setReplicaOnline(replica_idx);
 
     std.log.info("Replication: replica fully synced (index={d})", .{replica_idx});
 
@@ -989,7 +979,7 @@ test "replication commands - REPLICAOF NO ONE" {
     defer repl.deinit();
 
     const args = [_][]const u8{ "REPLICAOF", "NO", "ONE" };
-    const result = try cmdReplicaof(allocator, storage, &repl, &args, 6380);
+    const result = try cmdReplicaof(allocator, storage[0..1], &repl, &args, 6380);
     defer allocator.free(result);
 
     try std.testing.expectEqualStrings("+OK\r\n", result);
