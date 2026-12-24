@@ -261,17 +261,7 @@ pub const Aof = struct {
                     }
                 },
                 .sorted_set => |z| {
-                    var zargs = std.ArrayList([]const u8).empty;
-                    defer zargs.deinit(allocator);
-                    try zargs.append(allocator, "ZADD");
-                    try zargs.append(allocator, key);
-                    for (z.sorted_list.items) |scored| {
-                        const score_str = try std.fmt.allocPrint(allocator, "{d}", .{scored.score});
-                        defer allocator.free(score_str);
-                        try zargs.append(allocator, score_str);
-                        try zargs.append(allocator, scored.member);
-                    }
-                    if (zargs.items.len > 2) try writeRespArgs(w, zargs.items);
+                    try writeZadd(w, key, z.sorted_list.items, allocator);
                     if (expires_at) |exp| {
                         const remaining = exp - now;
                         if (remaining > 0) {
@@ -338,6 +328,22 @@ fn writeRespArgs(w: anytype, args: []const []const u8) !void {
     for (args) |arg| {
         try w.print("${d}\r\n{s}\r\n", .{ arg.len, arg });
     }
+}
+
+/// Write the ZADD that restores a sorted set. `entries` are its scores with their members.
+fn writeZadd(w: anytype, key: []const u8, entries: anytype, allocator: std.mem.Allocator) !void {
+    if (entries.len == 0) return;
+    // `args` points at the score strings, so they are freed only after the write
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const args = try arena.allocator().alloc([]const u8, 2 + 2 * entries.len);
+    args[0] = "ZADD";
+    args[1] = key;
+    for (entries, 0..) |entry, i| {
+        args[2 + 2 * i] = try std.fmt.allocPrint(arena.allocator(), "{d}", .{entry.score});
+        args[3 + 2 * i] = entry.member;
+    }
+    try writeRespArgs(w, args);
 }
 
 /// Execute a parsed command array against storage during AOF replay.
