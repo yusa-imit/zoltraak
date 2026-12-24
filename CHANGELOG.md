@@ -50,6 +50,15 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 
 ### Changed
 
+- **Requires Zig 0.17.1** (was 0.15), with sailor v4.0.0 and zuda v3.0.0. `main` takes its `std.Io`
+  from `std.process.Init` and hands it to `Server`, `Storage` and the other long-lived owners,
+  which cache it; nothing in `src/` constructs one. Files, sockets, clocks, sleeps, locks and
+  randomness go through it. RDB, AOF, `DUMP` payloads and replies are unchanged.
+- `MIGRATE` enforces its timeout with a deadline on each wait instead of `SO_RCVTIMEO` and
+  `SO_SNDTIMEO`, which `std.Io` sockets do not support.
+- `CLIENT LIST`/`CLIENT INFO` show the real address of an IPv6 peer (`[::1]:53211`) instead of
+  `0.0.0.0`.
+- `zig build tidy` also counts `else => unreachable` and any place that constructs an `Io`.
 - Untracked `src/.DS_Store` and dropped stale `.gitignore` entries (`check_existing`, `main`,
   `verify_*`, `/test_*`) left over from the pre-restructure build scripts.
 - `build.zig`: replaced all 105 `Step.Compile.linkSystemLibrary`/`.linkLibC`/`.addIncludePath`/

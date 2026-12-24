@@ -1,6 +1,7 @@
 //! Tiger Style mechanical tidy checks over `src/`: line length, function length (against a
 //! shrink-only baseline), a ban list (`std.debug.print`, `std.time.*`, `catch unreachable`
-//! without a proof comment, `usize` in wire-format files), and module `//!` headers.
+//! without a proof comment, `else => unreachable`, constructing an `Io` instead of taking one,
+//! `usize` in wire-format files), and module `//!` headers.
 //!
 //! Modes: `tidy check <src_dir> <baseline_path>` gates `zig build test`; `tidy record
 //! <src_dir> <baseline_path>` regenerates the baseline from the current tree — a maintainer
@@ -22,6 +23,8 @@ pub const FileMetrics = struct {
     debug_print: u32 = 0,
     time_calls: u32 = 0,
     catch_unreachable: u32 = 0,
+    else_unreachable: u32 = 0,
+    io_constructed: u32 = 0,
     usize_wire: u32 = 0,
     header_missing: bool = false,
 };
@@ -147,6 +150,16 @@ fn findFnName(stripped: []const u8) ?[]const u8 {
     return stripped[start..end];
 }
 
+/// Counts places that build an `Io` implementation or reach for the global one. Only `main` may
+/// pick an `Io`, and it gets one from `std.process.Init`, so the tree needs none of these.
+pub fn countIoConstructed(source: []const u8) u32 {
+    var count: u32 = 0;
+    for ([_][]const u8{ "Io.Threaded", "Io.Evented", "std.Options.debug_io" }) |needle| {
+        count += countSubstring(source, needle);
+    }
+    return count;
+}
+
 const line_buf_max = 4096;
 
 const Pending = struct {
@@ -232,6 +245,8 @@ pub fn scanFile(arena: Allocator, rel_path: []const u8, source: []const u8) !Fil
     metrics.debug_print = countSubstring(source, "std.debug.print(");
     metrics.time_calls = countSubstring(source, "std.time.");
     metrics.catch_unreachable = countUnprovenCatchUnreachable(source);
+    metrics.else_unreachable = countSubstring(source, "else => unreachable");
+    metrics.io_constructed = countIoConstructed(source);
     metrics.header_missing = !hasModuleHeader(source);
     if (isWireFormatFile(rel_path)) metrics.usize_wire = countSubstring(source, ": usize");
 
@@ -282,6 +297,8 @@ pub fn checkReport(report: FileReport, baseline: Baseline, out: *std.Io.Writer) 
         .{ "std.debug.print", report.metrics.debug_print, base.debug_print },
         .{ "std.time.*", report.metrics.time_calls, base.time_calls },
         .{ "unproven catch-unreachable", report.metrics.catch_unreachable, base.catch_unreachable },
+        .{ "else => unreachable", report.metrics.else_unreachable, base.else_unreachable },
+        .{ "Io constructed", report.metrics.io_constructed, base.io_constructed },
         .{ "usize in wire format", report.metrics.usize_wire, base.usize_wire },
     };
     inline for (counters) |c| {
@@ -339,7 +356,7 @@ fn writeBaseline(
     for (reports) |report| {
         const m = report.metrics;
         if (m.long_lines > 0 or m.debug_print > 0 or m.time_calls > 0 or m.catch_unreachable > 0 or
-            m.usize_wire > 0 or m.header_missing)
+            m.else_unreachable > 0 or m.io_constructed > 0 or m.usize_wire > 0 or m.header_missing)
         {
             try files.append(arena, m);
         }
@@ -441,6 +458,31 @@ test "countUnprovenCatchUnreachable: comment on the line proves it" {
     const unproven = "const v = f() catch unreachable;\n";
     try std.testing.expectEqual(@as(u32, 0), countUnprovenCatchUnreachable(proven));
     try std.testing.expectEqual(@as(u32, 1), countUnprovenCatchUnreachable(unproven));
+}
+
+test "scanFile: counts a swallowed error switch and a home-made Io" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const source =
+        \\//! doc
+        \\const std = @import("std");
+        \\var threaded: std.Io.Threaded = undefined;
+        \\fn read(io: std.Io) void {
+        \\    work(io) catch |err| switch (err) {
+        \\        error.EndOfStream => {},
+        \\        else => unreachable,
+        \\    };
+        \\}
+        \\
+    ;
+    const report = try scanFile(arena_state.allocator(), "a.zig", source);
+    try std.testing.expectEqual(@as(u32, 1), report.metrics.else_unreachable);
+    try std.testing.expectEqual(@as(u32, 1), report.metrics.io_constructed);
+
+    var buf: [512]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buf);
+    try std.testing.expect(!try checkReport(report, .{}, &writer));
+    try std.testing.expect(std.mem.find(u8, writer.buffered(), "Io constructed count 1") != null);
 }
 
 test "stripLineForBraces: braces inside strings and comments do not count" {
