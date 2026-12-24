@@ -1925,6 +1925,22 @@ pub fn build(b: *std.Build) void {
     const run_iter450_tests = b.addRunArtifact(iter450_tests);
     test_step.dependOn(&run_iter450_tests.step);
 
+    // Server start-up and tear-down: databases are built in place, background threads joined
+    const server_lifecycle_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_server_lifecycle.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(server_lifecycle_tests, target);
+
+    const run_server_lifecycle_tests = b.addRunArtifact(server_lifecycle_tests);
+    test_step.dependOn(&run_server_lifecycle_tests.step);
+
     // MONITOR command integration tests (Iteration 90)
     const monitor_tests = b.addTest(.{
         .root_module = b.createModule(.{
