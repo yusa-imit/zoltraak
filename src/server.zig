@@ -422,10 +422,10 @@ pub const Server = struct {
                 self.repl.primary_port,
             });
             self.repl.connectToPrimary(&self.databases[0], self.config.port) catch |err| {
-                if (err == error.Canceled) return err;
                 std.log.warn("Replication: handshake failed: {any} — continuing as standalone", .{err});
                 // Demote to primary on failure so clients can still connect
                 self.repl.role = .primary;
+                if (err == error.Canceled) return err;
             };
         }
 
