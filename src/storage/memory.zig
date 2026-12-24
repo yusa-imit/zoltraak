@@ -1129,14 +1129,6 @@ pub const Storage = struct {
         assert(other.module_store.storage == other);
     }
 
-    /// Wait inside a command that blocks. Meanwhile a replica may apply what its primary sends:
-    /// that is where the data that the command waits for comes from.
-    pub fn sleepInCommand(self: *Storage, duration: std.Io.Duration) std.Io.Cancelable!void {
-        if (self.command_mutex) |mutex| mutex.unlock(self.io);
-        defer if (self.command_mutex) |mutex| mutex.lockUncancelable(self.io);
-        return self.io.sleep(duration, .awake);
-    }
-
     /// Update notification flags from config string (e.g., "KEg", "KEA", "")
     /// This is called when CONFIG SET notify-keyspace-events is invoked
     pub fn updateNotificationFlags(self: *Storage, config_str: []const u8) void {
@@ -1147,6 +1139,14 @@ pub const Storage = struct {
     /// Get current notification flags
     pub fn getNotificationFlags(self: *Storage) u16 {
         return self.notification_flags.load(.acquire);
+    }
+
+    /// Wait inside a command that blocks. Meanwhile a replica may apply what its primary sends:
+    /// that is where the data that the command waits for comes from.
+    pub fn sleepInCommand(self: *Storage, duration: std.Io.Duration) std.Io.Cancelable!void {
+        if (self.command_mutex) |mutex| mutex.unlock(self.io);
+        defer if (self.command_mutex) |mutex| mutex.lockUncancelable(self.io);
+        return self.io.sleep(duration, .awake);
     }
 
     /// Get the total count of evicted keys (thread-safe atomic read)

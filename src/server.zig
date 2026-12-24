@@ -29,12 +29,6 @@ const ClusterState = cluster_mod.ClusterState;
 /// Longest command name that `getCategoriesForCommand` accepts. No command is as long as that.
 const command_name_len_max = 64;
 
-/// Smallest free space for one read from the primary.
-const primary_read_len_min = 64 * 1024;
-
-/// Subscriber ID of the link to the primary, which never subscribes. Clients count from 1.
-const primary_subscriber_id = 0;
-
 /// Server configuration
 pub const Config = struct {
     host: []const u8 = "127.0.0.1",
@@ -432,10 +426,10 @@ pub const Server = struct {
                 self.repl.primary_port,
             });
             self.repl.connectToPrimary(self.databases, self.config.port) catch |err| {
-                if (err == error.Canceled) return err;
                 std.log.warn("Replication: handshake failed: {any} — continuing as standalone", .{err});
                 // Demote to primary on failure so clients can still connect
                 self.repl.role = .primary;
+                if (err == error.Canceled) return err;
             };
         }
 
@@ -785,6 +779,23 @@ pub const Server = struct {
         return std.mem.findScalar(command_registry.CommandCategory, categories, .blocking) != null;
     }
 
+    /// Return true if `cmd` is a PSYNC command.
+    fn detectPsync(cmd: protocol.RespValue) bool {
+        const array = switch (cmd) {
+            .array => |arr| arr,
+            else => return false,
+        };
+        if (array.len == 0) return false;
+        const name = switch (array[0]) {
+            .bulk_string => |s| s,
+            else => return false,
+        };
+        const is_psync = std.ascii.eqlIgnoreCase(name, "PSYNC");
+        // Negative space: nothing but an exact case-insensitive "PSYNC" matches.
+        if (!std.ascii.eqlIgnoreCase(name, "psync")) assert(!is_psync);
+        return is_psync;
+    }
+
     /// Send a client what other connections have queued for it since its last command. In our
     /// single-threaded model, these messages accumulate until the client sends a command.
     fn deliverPending(
@@ -821,6 +832,12 @@ pub const Server = struct {
         defer self.command_mutex.unlock(self.io);
         self.pubsub.unsubscribeAll(subscriber_id) catch {};
     }
+
+    /// Smallest free space for one read from the primary.
+    const primary_read_len_min = 64 * 1024;
+
+    /// Subscriber ID of the link to the primary, which never subscribes. Clients count from 1.
+    const primary_subscriber_id = 0;
 
     /// If a handshake has connected this server to a primary, start to apply its commands.
     fn followPrimary(self: *Server) void {
@@ -940,23 +957,6 @@ pub const Server = struct {
         const words_new = try arena.dupe(protocol.RespValue, words);
         words_new[timeout_index] = .{ .bulk_string = "0.01" };
         return .{ .array = words_new };
-    }
-
-    /// Return true if `cmd` is a PSYNC command.
-    fn detectPsync(cmd: protocol.RespValue) bool {
-        const array = switch (cmd) {
-            .array => |arr| arr,
-            else => return false,
-        };
-        if (array.len == 0) return false;
-        const name = switch (array[0]) {
-            .bulk_string => |s| s,
-            else => return false,
-        };
-        const is_psync = std.ascii.eqlIgnoreCase(name, "PSYNC");
-        // Negative space: nothing but an exact case-insensitive "PSYNC" matches.
-        if (!std.ascii.eqlIgnoreCase(name, "psync")) assert(!is_psync);
-        return is_psync;
     }
 };
 
