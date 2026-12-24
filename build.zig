@@ -1925,6 +1925,22 @@ pub fn build(b: *std.Build) void {
     const run_iter450_tests = b.addRunArtifact(iter450_tests);
     test_step.dependOn(&run_iter450_tests.step);
 
+    // Server start-up and tear-down: databases are built in place, background threads joined
+    const server_lifecycle_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_server_lifecycle.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(server_lifecycle_tests, target);
+
+    const run_server_lifecycle_tests = b.addRunArtifact(server_lifecycle_tests);
+    test_step.dependOn(&run_server_lifecycle_tests.step);
+
     // MONITOR command integration tests (Iteration 90)
     const monitor_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -2086,6 +2102,22 @@ pub fn build(b: *std.Build) void {
 
     const run_script_kill_tests = b.addRunArtifact(script_kill_tests);
     integration_test_step.dependOn(&run_script_kill_tests.step);
+
+    // Commands must not store addresses of the connection arena or the read buffer
+    const arena_escape_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_arena_escape.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(arena_escape_tests, target);
+
+    const run_arena_escape_tests = b.addRunArtifact(arena_escape_tests);
+    test_step.dependOn(&run_arena_escape_tests.step);
 
     // Lua libraries integration tests (Iteration 113)
     const lua_libraries_tests = b.addTest(.{

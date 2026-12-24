@@ -937,10 +937,22 @@ pub const Storage = struct {
     }
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, port: u16, bind: []const u8) !*Storage {
-        assert(bind.len > 0); // Precondition: callers always pass a real bind address.
         const storage = try allocator.create(Storage);
         errdefer allocator.destroy(storage);
+        try storage.initInPlace(allocator, io, port, bind);
+        return storage;
+    }
 
+    /// Like `init`, for memory the caller owns; pair it with `deinitInPlace`. The background
+    /// threads and the module store keep the address of `storage`, so it must not move.
+    pub fn initInPlace(
+        storage: *Storage,
+        allocator: std.mem.Allocator,
+        io: std.Io,
+        port: u16,
+        bind: []const u8,
+    ) !void {
+        assert(bind.len > 0); // Precondition: callers always pass a real bind address.
         const cfg = try Config.init(allocator, io, port, bind);
         errdefer cfg.deinit();
 
@@ -1062,6 +1074,7 @@ pub const Storage = struct {
 
         // Start background lazy free thread
         try storage.lazyfree_task.start();
+        errdefer storage.lazyfree_task.stop();
 
         // Start background defrag thread if activedefrag is enabled
         const activedefrag_val = storage.config.getAsString("activedefrag") catch null;
@@ -1081,7 +1094,37 @@ pub const Storage = struct {
         assert(storage.data.count() == 0);
         assert(storage.total_commands_processed.load(.monotonic) == 0);
         assert(storage.evicted_keys.load(.monotonic) == 0);
-        return storage;
+    }
+
+    /// Fields that stay where they are when two databases trade places: a background thread or a
+    /// loaded module holds the address of the task or store, and a lock belongs to its address.
+    const swap_excluded_fields = [_][]const u8{
+        "lazyfree_task",
+        "defrag_task",
+        "module_store",
+        "mutex",
+        "command_stats_mutex",
+        "error_stats_mutex",
+    };
+
+    /// Exchange the contents of two databases (SWAPDB) without moving what is bound to an address.
+    pub fn swapContents(self: *Storage, other: *Storage) void {
+        assert(self != other);
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        other.mutex.lockUncancelable(other.io);
+        defer other.mutex.unlock(other.io);
+
+        inline for (@typeInfo(Storage).@"struct".field_names) |name| {
+            comptime var excluded = false;
+            inline for (swap_excluded_fields) |excluded_name| {
+                if (comptime std.mem.eql(u8, name, excluded_name)) excluded = true;
+            }
+            if (excluded) continue;
+            std.mem.swap(@FieldType(Storage, name), &@field(self, name), &@field(other, name));
+        }
+        assert(self.module_store.storage == self);
+        assert(other.module_store.storage == other);
     }
 
     /// Update notification flags from config string (e.g., "KEg", "KEA", "")
@@ -1405,8 +1448,34 @@ pub const Storage = struct {
         self.data.deinit();
     }
 
-    /// Deinitialize storage and free all keys and values
+    fn freeLoadContexts(self: *Storage) void {
+        var cuckoo_it = self.cuckoo_load_contexts.iterator();
+        while (cuckoo_it.next()) |entry| {
+            self.allocator.free(entry.key_ptr.*);
+            entry.value_ptr.*.deinit();
+            self.allocator.destroy(entry.value_ptr.*);
+        }
+        self.cuckoo_load_contexts.deinit();
+
+        var bloom_it = self.bloom_load_contexts.iterator();
+        while (bloom_it.next()) |entry| {
+            self.allocator.free(entry.key_ptr.*);
+            entry.value_ptr.*.deinit();
+            self.allocator.destroy(entry.value_ptr.*);
+        }
+        self.bloom_load_contexts.deinit();
+    }
+
+    /// Deinitialize storage and free all keys and values, and the memory `init` allocated for it
     pub fn deinit(self: *Storage) void {
+        const allocator = self.allocator;
+        self.deinitInPlace();
+        allocator.destroy(self);
+    }
+
+    /// Counterpart of `initInPlace`: joins the background threads and frees everything the
+    /// storage owns, but not `self`.
+    pub fn deinitInPlace(self: *Storage) void {
         self.assertStatsMutexesFree();
         self.mutex.lockUncancelable(self.io);
 
@@ -1431,23 +1500,8 @@ pub const Storage = struct {
         // Free search store
         self.search.deinit();
 
-        // Free cuckoo load contexts
-        var ctx_it = self.cuckoo_load_contexts.iterator();
-        while (ctx_it.next()) |entry| {
-            self.allocator.free(entry.key_ptr.*);
-            entry.value_ptr.*.deinit();
-            self.allocator.destroy(entry.value_ptr.*);
-        }
-        self.cuckoo_load_contexts.deinit();
-
-        // Free bloom load contexts
-        var bloom_ctx_it = self.bloom_load_contexts.iterator();
-        while (bloom_ctx_it.next()) |entry| {
-            self.allocator.free(entry.key_ptr.*);
-            entry.value_ptr.*.deinit();
-            self.allocator.destroy(entry.value_ptr.*);
-        }
-        self.bloom_load_contexts.deinit();
+        // Free unfinished CF.LOADCHUNK and BF.LOADCHUNK contexts
+        self.freeLoadContexts();
 
         // Free all keys and values
         self.freeAllDataEntries();
@@ -1474,29 +1528,16 @@ pub const Storage = struct {
         }
         self.key_versions.deinit();
 
-        // Free command stats map (keys are owned)
-        {
-            var cs_it = self.command_stats.iterator();
-            while (cs_it.next()) |entry| {
-                self.allocator.free(entry.key_ptr.*);
-            }
-            self.command_stats.deinit(self.allocator);
-        }
-
-        // Free error stats map (keys are owned)
-        {
-            var es_it = self.error_stats.iterator();
-            while (es_it.next()) |entry| {
-                self.allocator.free(entry.key_ptr.*);
-            }
-            self.error_stats.deinit(self.allocator);
-        }
+        // Free command and error stats maps (keys are owned)
+        var cs_it = self.command_stats.keyIterator();
+        while (cs_it.next()) |key| self.allocator.free(key.*);
+        self.command_stats.deinit(self.allocator);
+        var es_it = self.error_stats.keyIterator();
+        while (es_it.next()) |key| self.allocator.free(key.*);
+        self.error_stats.deinit(self.allocator);
 
         self.config.deinit();
-
-        const allocator = self.allocator;
         self.mutex.unlock(self.io);
-        allocator.destroy(self);
     }
 
     /// Check if memory limit is exceeded and evict keys if needed
@@ -4534,6 +4575,25 @@ pub const Storage = struct {
         }
     }
 
+    /// Copy `field` and `value` into the hash. A field that exists keeps its expiration.
+    fn putHashField(
+        self: *Storage,
+        hash_val: *Value.HashValue,
+        field: []const u8,
+        value: []const u8,
+    ) !void {
+        const owned_value = try self.allocator.dupe(u8, value);
+        errdefer self.allocator.free(owned_value);
+        if (hash_val.data.getPtr(field)) |existing| {
+            self.allocator.free(existing.data);
+            existing.data = owned_value;
+            return;
+        }
+        const owned_field = try self.allocator.dupe(u8, field);
+        errdefer self.allocator.free(owned_field);
+        try hash_val.data.put(owned_field, .{ .data = owned_value, .expires_at = null });
+    }
+
     /// Increment integer field in hash by increment
     /// Creates field with value 0 if it does not exist
     /// Returns new integer value after increment
@@ -4547,6 +4607,7 @@ pub const Storage = struct {
         field: []const u8,
         increment: i64,
     ) !i64 {
+        _ = allocator;
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
@@ -4562,26 +4623,7 @@ pub const Storage = struct {
                     // Format new value as string
                     var buf: [32]u8 = undefined;
                     const new_str = std.fmt.bufPrint(&buf, "{d}", .{new_value}) catch return error.InvalidValue;
-                    const owned_new = try allocator.dupe(u8, new_str);
-                    errdefer allocator.free(owned_new);
-
-                    if (hash_val.data.contains(field)) {
-                        // Free old value string
-                        const old_val = hash_val.data.get(field).?;
-                        self.allocator.free(old_val.data);
-                        try hash_val.data.put(field, Value.FieldValue{
-                            .data = owned_new,
-                            .expires_at = old_val.expires_at, // Preserve field expiration
-                        });
-                    } else {
-                        // New field: duplicate key
-                        const owned_field = try allocator.dupe(u8, field);
-                        errdefer allocator.free(owned_field);
-                        try hash_val.data.put(owned_field, Value.FieldValue{
-                            .data = owned_new,
-                            .expires_at = null,
-                        });
-                    }
+                    try self.putHashField(hash_val, field, new_str);
                     return new_value;
                 },
                 else => return error.WrongType,
@@ -4631,6 +4673,7 @@ pub const Storage = struct {
         field: []const u8,
         increment: f64,
     ) !f64 {
+        _ = allocator;
         if (std.math.isNan(increment) or std.math.isInf(increment)) {
             return error.NanOrInfinity;
         }
@@ -4651,24 +4694,7 @@ pub const Storage = struct {
                     // Format with enough precision, trim trailing zeros
                     var buf: [64]u8 = undefined;
                     const new_str = formatFloat(&buf, new_value);
-                    const owned_new = try allocator.dupe(u8, new_str);
-                    errdefer allocator.free(owned_new);
-
-                    if (hash_val.data.contains(field)) {
-                        const old_val = hash_val.data.get(field).?;
-                        self.allocator.free(old_val.data);
-                        try hash_val.data.put(field, Value.FieldValue{
-                            .data = owned_new,
-                            .expires_at = old_val.expires_at,
-                        });
-                    } else {
-                        const owned_field = try allocator.dupe(u8, field);
-                        errdefer allocator.free(owned_field);
-                        try hash_val.data.put(owned_field, Value.FieldValue{
-                            .data = owned_new,
-                            .expires_at = null,
-                        });
-                    }
+                    try self.putHashField(hash_val, field, new_str);
                     return new_value;
                 },
                 else => return error.WrongType,

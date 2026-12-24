@@ -848,7 +848,8 @@ pub fn cmdClusterMeet(
     }
 
     // Add the node
-    _ = storage.cluster.meetNode(allocator, ip, @intCast(port), @intCast(cluster_port)) catch {
+    const gpa = storage.allocator;
+    _ = storage.cluster.meetNode(gpa, ip, @intCast(port), @intCast(cluster_port)) catch {
         return w.writeError("ERR failed to add node");
     };
 
@@ -897,7 +898,7 @@ pub fn cmdClusterForget(
     const now_ms = @as(i64, @intCast(clock.unix_ms(storage.io)));
 
     // Try to forget the node
-    storage.cluster.forgetNode(allocator, node_id, now_ms) catch |err| {
+    storage.cluster.forgetNode(storage.allocator, node_id, now_ms) catch |err| {
         switch (err) {
             ClusterError.UnknownNode => {
                 var buf: [256]u8 = undefined;
@@ -1414,7 +1415,7 @@ pub fn cmdClusterFailover(
     } else "normal";
 
     // Execute manual failover
-    storage.cluster.manualFailover(allocator, mode) catch |err| {
+    storage.cluster.manualFailover(storage.allocator, mode) catch |err| {
         switch (err) {
             ClusterError.UnknownNode => {
                 return w.writeError("ERR This node is not a replica or cluster is not initialized");
@@ -4322,7 +4323,8 @@ fn cmdClusterMigrationImport(
     }
 
     // Create import task
-    const task = try storage.cluster.createImportTask(allocator, @ptrCast(slot_ranges.items));
+    const ranges = slot_ranges.items;
+    const task = try storage.cluster.createImportTask(storage.allocator, @ptrCast(ranges));
 
     // Return task ID as bulk string
     return w.writeBulkString(&task.id);
@@ -4357,7 +4359,7 @@ fn cmdClusterMigrationCancel(
         return w.writeError("ERR Syntax error. Use 'CLUSTER MIGRATION CANCEL <ID task-id | ALL>'");
     }
 
-    const cancelled = try storage.cluster.cancelMigrationTasks(allocator, task_id);
+    const cancelled = try storage.cluster.cancelMigrationTasks(storage.allocator, task_id);
 
     return w.writeInteger(@intCast(cancelled));
 }

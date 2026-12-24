@@ -57,9 +57,11 @@ pub fn cmdFunctionLoad(
         return RespValue{ .error_string = try allocator.dupe(u8, "ERR library already exists (use REPLACE to overwrite)") };
     }
 
-    // Create library
-    var library = try functions_mod.Library.init(allocator, shebang.library_name, "lua", code);
-    errdefer library.deinit();
+    // Create library. It outlives this command, so it cannot use `allocator`.
+    var library =
+        try functions_mod.Library.init(storage.allocator, shebang.library_name, "lua", code);
+    var library_stored = false;
+    defer if (!library_stored) library.deinit();
 
     // Execute Lua code to register functions via redis.register_function()
     var reg_context = functions_mod.FunctionRegistrationContext.init(allocator, shebang.library_name);
@@ -102,6 +104,8 @@ pub fn cmdFunctionLoad(
             error.OutOfMemory => return err,
         };
     }
+
+    library_stored = true;
 
     // Return library name
     return RespValue{ .bulk_string = try allocator.dupe(u8, shebang.library_name) };

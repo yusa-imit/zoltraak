@@ -80,7 +80,11 @@ pub const LazyFreeTask = struct {
 
     /// Stop background thread and wait
     pub fn stop(self: *LazyFreeTask) void {
+        // Under the mutex, so the worker cannot miss the signal between its check of `running`
+        // and its wait.
+        self.mutex.lockUncancelable(self.io);
         self.running.store(false, .release);
+        self.mutex.unlock(self.io);
 
         // Signal condition to wake up worker
         self.cond.signal(self.io);

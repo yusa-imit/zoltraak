@@ -67,6 +67,9 @@ pub const Aof = struct {
     pub fn appendCommand(self: *Aof, args: []const []const u8, db: u16) !void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
+        // A stopping server must not cancel this halfway
+        const protection = self.io.swapCancelProtection(.blocked);
+        defer _ = self.io.swapCancelProtection(protection);
 
         var buf = std.ArrayList(u8).empty;
         defer buf.deinit(std.heap.page_allocator);

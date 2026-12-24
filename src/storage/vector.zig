@@ -98,7 +98,8 @@ pub const VectorEntry = struct {
         errdefer self.allocator.free(value_copy);
 
         if (try self.attributes.fetchPut(key_copy, value_copy)) |prev| {
-            self.allocator.free(prev.key);
+            // The map keeps the key it had
+            self.allocator.free(key_copy);
             self.allocator.free(prev.value);
         }
     }

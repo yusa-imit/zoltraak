@@ -661,13 +661,7 @@ pub fn cmdSwapdb(
         return try w.writeSimpleString("OK");
     }
 
-    // Atomically swap the two databases by swapping their Storage structs
-    const idx1 = @as(usize, @intCast(index1));
-    const idx2 = @as(usize, @intCast(index2));
-
-    const temp = databases[idx1];
-    databases[idx1] = databases[idx2];
-    databases[idx2] = temp;
+    databases[@intCast(index1)].swapContents(&databases[@intCast(index2)]);
 
     return try w.writeSimpleString("OK");
 }

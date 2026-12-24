@@ -54,7 +54,7 @@ fn execCmd(
     defer tx.deinit();
     var script_store = scripting.ScriptStore.init(allocator);
     defer script_store.deinit();
-    var databases = [_]Storage{storage.*};
+    const databases = storage[0..1];
     return commands.executeCommand(
         allocator,
         storage,
@@ -71,7 +71,7 @@ fn execCmd(
         client_id,
         &script_store,
         null,
-        &databases,
+        databases,
         1,
     );
 }
@@ -110,14 +110,13 @@ test "iter432 - stream entries survive a file-backed save/load round-trip" {
     const rdb_path = try std.fs.path.join(allocator, &.{ dir_path, "stream.rdb" });
     defer allocator.free(rdb_path);
 
-    var databases = [_]Storage{ctx.storage.*};
-    try Persistence.save(std.testing.io, &databases, rdb_path, allocator);
+    const databases = ctx.storage[0..1];
+    try Persistence.save(std.testing.io, databases, rdb_path, allocator);
 
     const fresh = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer fresh.deinit();
-    var fresh_databases = [_]Storage{fresh.*};
-    const loaded = try Persistence.load(std.testing.io, &fresh_databases, rdb_path, allocator);
-    fresh.* = fresh_databases[0];
+    const fresh_databases = fresh[0..1];
+    const loaded = try Persistence.load(std.testing.io, fresh_databases, rdb_path, allocator);
     try testing.expectEqual(@as(usize, 1), loaded);
 
     var fresh_registry = ClientRegistry.init(allocator, std.testing.io);
@@ -168,14 +167,13 @@ test "iter432 - a stream key no longer truncates keys written after it (regressi
     const rdb_path = try std.fs.path.join(allocator, &.{ dir_path, "trunc.rdb" });
     defer allocator.free(rdb_path);
 
-    var databases = [_]Storage{ctx.storage.*};
-    try Persistence.save(std.testing.io, &databases, rdb_path, allocator);
+    const databases = ctx.storage[0..1];
+    try Persistence.save(std.testing.io, databases, rdb_path, allocator);
 
     const fresh = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer fresh.deinit();
-    var fresh_databases = [_]Storage{fresh.*};
-    const loaded = try Persistence.load(std.testing.io, &fresh_databases, rdb_path, allocator);
-    fresh.* = fresh_databases[0];
+    const fresh_databases = fresh[0..1];
+    const loaded = try Persistence.load(std.testing.io, fresh_databases, rdb_path, allocator);
     try testing.expectEqual(@as(usize, 2), loaded);
 
     var fresh_registry = ClientRegistry.init(allocator, std.testing.io);
@@ -208,15 +206,14 @@ test "iter432 - HyperLogLog + JSON keys round-trip through the in-memory replica
         "SET", "trailing", "stillhere",
     }));
 
-    var databases = [_]Storage{ctx.storage.*};
-    const bytes = try Persistence.saveToBytes(std.testing.io, &databases, allocator);
+    const databases = ctx.storage[0..1];
+    const bytes = try Persistence.saveToBytes(std.testing.io, databases, allocator);
     defer allocator.free(bytes);
 
     const fresh = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer fresh.deinit();
-    var fresh_databases = [_]Storage{fresh.*};
-    const loaded = try Persistence.loadFromBytes(std.testing.io, &fresh_databases, bytes, allocator);
-    fresh.* = fresh_databases[0];
+    const fresh_databases = fresh[0..1];
+    const loaded = try Persistence.loadFromBytes(std.testing.io, fresh_databases, bytes, allocator);
     try testing.expectEqual(@as(usize, 3), loaded);
 
     var fresh_registry = ClientRegistry.init(allocator, std.testing.io);
