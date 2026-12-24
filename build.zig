@@ -1941,22 +1941,6 @@ pub fn build(b: *std.Build) void {
     const run_server_lifecycle_tests = b.addRunArtifact(server_lifecycle_tests);
     test_step.dependOn(&run_server_lifecycle_tests.step);
 
-    // Replication: two servers over TCP, one of them a replica of the other
-    const replication_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_replication.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(replication_tests, target);
-
-    const run_replication_tests = b.addRunArtifact(replication_tests);
-    test_step.dependOn(&run_replication_tests.step);
-
     // MONITOR command integration tests (Iteration 90)
     const monitor_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -2682,6 +2666,22 @@ pub fn build(b: *std.Build) void {
     });
     const run_module_datatypes_tests = b.addRunArtifact(module_datatypes_tests);
     integration_test_step.dependOn(&run_module_datatypes_tests.step);
+
+    // Replication: two servers over TCP, one of them a replica of the other
+    const replication_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_replication.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(replication_tests, target);
+
+    const run_replication_tests = b.addRunArtifact(replication_tests);
+    test_step.dependOn(&run_replication_tests.step);
 
     // Module hooks unit tests
     const module_hooks_tests = b.addTest(.{
