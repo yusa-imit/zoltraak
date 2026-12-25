@@ -1012,11 +1012,6 @@
         .lines = 78,
     },
     .{
-        .file = "server.zig",
-        .name = "handleConnection",
-        .lines = 169,
-    },
-    .{
         .file = "protocol/writer.zig",
         .name = "writeValue",
         .lines = 110,

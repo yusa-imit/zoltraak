@@ -286,6 +286,7 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("utils/clock.zig");
     _ = @import("utils/list_writer.zig");
     _ = @import("network/stream_io.zig");
+    _ = @import("network/request.zig");
     _ = @import("network/tls.zig");
     _ = @import("scripting/lua_array.zig");
 }

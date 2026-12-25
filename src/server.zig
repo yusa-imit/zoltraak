@@ -2,7 +2,6 @@ const std = @import("std");
 const assert = std.debug.assert;
 const sailor = @import("sailor");
 const protocol = @import("protocol/parser.zig");
-const writer_mod = @import("protocol/writer.zig");
 const commands = @import("commands/strings.zig");
 const storage_mod = @import("storage/memory.zig");
 const aof_mod = @import("storage/aof.zig");
@@ -16,8 +15,7 @@ const command_registry = @import("commands/command_registry.zig");
 const stream_io = @import("network/stream_io.zig");
 const clock = @import("utils/clock.zig");
 
-const Parser = protocol.Parser;
-const Writer = writer_mod.Writer;
+const RequestReader = @import("network/request.zig").RequestReader;
 const Storage = storage_mod.Storage;
 const Aof = aof_mod.Aof;
 const PubSub = pubsub_mod.PubSub;
@@ -34,7 +32,6 @@ pub const Config = struct {
     host: []const u8 = "127.0.0.1",
     port: u16 = 6379,
     max_connections: u32 = 10000,
-    buffer_size: usize = 4096,
     /// If non-null, this server starts as a replica of the given primary.
     replicaof_host: ?[]const u8 = null,
     replicaof_port: u16 = 0,
@@ -333,7 +330,6 @@ pub const Server = struct {
     /// If `config.replicaof_host` is set, the server starts as a replica.
     pub fn init(allocator: std.mem.Allocator, io: std.Io, config: Config) !*Server {
         assert(config.host.len > 0);
-        assert(config.buffer_size > 0);
 
         const server = try allocator.create(Server);
         errdefer allocator.destroy(server);
@@ -556,11 +552,36 @@ pub const Server = struct {
         return self.start();
     }
 
-    /// Handle a single client connection.
-    ///
-    /// Detects if the connecting client is a replica performing PSYNC by watching
-    /// for the PSYNC command. After PSYNC, the connection transitions to a command
-    /// stream receiver and the function returns.
+    /// What the server keeps for one client while it is connected.
+    const Connection = struct {
+        stream: std.Io.net.Stream,
+        id: u64,
+        subscriber_id: u64,
+        /// Transaction state (MULTI/EXEC/DISCARD/WATCH)
+        tx: commands.TxState,
+        /// What the client has sent and the server has not run yet
+        requests: RequestReader,
+        /// Replies that have not been sent yet
+        replies: std.ArrayList(u8) = .empty,
+        /// For one command at a time
+        arena: std.heap.ArenaAllocator,
+
+        fn deinit(self: *Connection, gpa: std.mem.Allocator) void {
+            self.tx.deinit();
+            self.requests.deinit();
+            self.replies.deinit(gpa);
+            self.arena.deinit();
+        }
+    };
+
+    /// Replies wait until the client has no further command on the way, or until there are this
+    /// many bytes of them.
+    const replies_len_max = 64 * 1024;
+
+    /// Memory that a client keeps from one command to the next.
+    const arena_kept_max = 64 * 1024;
+
+    /// Serve one client until it disconnects or the server stops.
     fn handleConnection(self: *Server, stream: std.Io.net.Stream) !void {
         const io = self.io;
         defer if (!self.repl.keepsReplica(stream)) stream.close(io);
@@ -569,166 +590,172 @@ pub const Server = struct {
         var addr_buf: [256]u8 = undefined;
         const peer = stream.socket.address;
         const addr_str = std.fmt.bufPrint(&addr_buf, "{f}", .{peer}) catch "unknown";
-
         std.log.info("Client connected from {s}", .{addr_str});
 
         // Build local address string (the server address this client connected to)
         var laddr_buf: [256]u8 = undefined;
         const laddr_str = std.fmt.bufPrint(&laddr_buf, "{s}:{d}", .{ self.config.host, self.config.port }) catch "unknown";
 
-        // Register client connection
         const client_id = try self.client_registry.registerClient(addr_str, stream.socket.handle, laddr_str);
         defer self.client_registry.unregisterClient(client_id);
 
         // Assign a unique subscriber ID for this connection
         const subscriber_id = self.next_subscriber_id;
         self.next_subscriber_id += 1;
-
         // Ensure subscriber state is cleaned up when client disconnects
         defer self.dropSubscriptions(subscriber_id);
 
-        // Per-connection transaction state (MULTI/EXEC/DISCARD/WATCH)
-        var tx = commands.TxState.init(self.allocator);
-        defer tx.deinit();
+        var connection: Connection = .{
+            .stream = stream,
+            .id = client_id,
+            .subscriber_id = subscriber_id,
+            .tx = .init(self.allocator),
+            .requests = .init(self.allocator),
+            .arena = .init(self.allocator),
+        };
+        defer connection.deinit(self.allocator);
 
-        // Track replica index if this connection performs PSYNC
-        var this_replica_idx: ?usize = null;
-
-        // Create arena allocator for this connection
-        var arena = std.heap.ArenaAllocator.init(self.allocator);
-        defer arena.deinit();
-
-        const arena_allocator = arena.allocator();
-
-        // Read buffer
-        var read_buffer: [4096]u8 = undefined;
-
-        // Connection loop
         while (self.running.load(.monotonic)) {
-            // Read data from socket
-            const bytes_read = stream_io.read_some(io, stream, &read_buffer) catch |err| {
+            const buffer = try connection.requests.space();
+            const len = stream_io.read_some(io, stream, buffer) catch |err| {
                 if (err == error.Canceled) return err;
                 // A closed peer is reported as a zero-length read, never as an error.
                 std.log.warn("Read error: {any}", .{err});
                 break;
             };
+            if (len == 0) break;
+            connection.requests.advance(len);
+            if (try self.runRequests(&connection) == .disconnect) break;
+        }
+        std.log.info("Client disconnected", .{});
+    }
 
-            if (bytes_read == 0) break;
+    const Next = enum { read_on, disconnect };
 
-            try self.command_mutex.lock(io);
-            defer self.command_mutex.unlock(io);
+    /// Run every command of `connection` that has arrived as a whole.
+    fn runRequests(self: *Server, connection: *Connection) !Next {
+        const arena = connection.arena.allocator();
+        while (true) {
+            const words = connection.requests.next(arena) catch |err| switch (err) {
+                error.OutOfMemory => return err,
+                error.ProtocolError => {
+                    const problem = connection.requests.problem;
+                    std.log.warn("Protocol error: {s}", .{problem});
+                    try connection.replies.print(
+                        self.allocator,
+                        "-ERR Protocol error: {s}\r\n",
+                        .{problem},
+                    );
+                    _ = try self.sendReplies(connection);
+                    return .disconnect;
+                },
+            } orelse return self.sendReplies(connection);
 
-            const data = read_buffer[0..bytes_read];
-
-            // Parse command
-            var parser = Parser.init(arena_allocator);
-            const cmd = parser.parse(data) catch |err| {
-                std.log.warn("Parse error: {any}", .{err});
-                const error_response = "-ERR Protocol error\r\n";
-                stream_io.write_all(io, stream, error_response) catch break;
-                continue;
-            };
-
-            // Detect if this is a PSYNC command (replica connecting to us)
-            const is_psync = detectPsync(cmd);
-
-            if (is_psync and this_replica_idx == null) {
-                // Register this connection as a new replica
-                self.repl.addReplica(stream, 0) catch |err| {
-                    std.log.warn("Replication: could not register replica: {any}", .{err});
-                    break;
-                };
-                this_replica_idx = self.repl.replicas.items.len - 1;
+            if (try self.runRequest(connection, words) == .disconnect) return .disconnect;
+            if (connection.replies.items.len >= replies_len_max) {
+                if (try self.sendReplies(connection) == .disconnect) return .disconnect;
             }
+            _ = connection.arena.reset(.{ .retain_with_limit = arena_kept_max });
+        }
+    }
 
-            // Extract command name for client tracking
-            const array: []const protocol.RespValue = switch (cmd) {
-                .array => |arr| arr,
-                else => &[_]protocol.RespValue{},
-            };
-            const cmd_name = if (array.len == 0) "" else switch (array[0]) {
-                .bulk_string => |s| s,
-                else => "",
-            };
+    /// Send what is ready for the client. Returns whether it is still there.
+    fn sendReplies(self: *Server, connection: *Connection) !Next {
+        const replies = &connection.replies;
+        if (replies.items.len == 0) return .read_on;
+        stream_io.write_all(self.io, connection.stream, replies.items) catch |err| {
+            if (err == error.Canceled) return err;
+            std.log.warn("Write error: {any}", .{err});
+            return .disconnect;
+        };
+        if (replies.capacity > replies_len_max) {
+            replies.clearAndFree(self.allocator);
+        } else {
+            replies.clearRetainingCapacity();
+        }
+        return .read_on;
+    }
 
-            // Get selected database for this client
-            const selected_db = self.client_registry.getSelectedDb(client_id);
-            const storage = &self.databases[@intCast(selected_db)];
+    /// Run one command of a client and put its reply after those that wait to be sent.
+    fn runRequest(
+        self: *Server,
+        connection: *Connection,
+        words: []const protocol.RespValue,
+    ) !Next {
+        const io = self.io;
+        const arena = connection.arena.allocator();
+        try self.command_mutex.lock(io);
+        defer self.command_mutex.unlock(io);
 
-            // Execute command — capture timing for commandstats
-            const cmd_start_usec = clock.awake_us(io);
-            const result = self.runCommand(arena_allocator, storage, cmd, .{
-                .name = cmd_name,
-                .subscriber_id = subscriber_id,
-                .tx = &tx,
-                .stream = stream,
-                .replica_index = this_replica_idx,
-                .id = client_id,
-            });
-            const response = result catch |err| {
-                if (err == error.Canceled) return err;
-                std.log.warn("Command execution error: {any}", .{err});
-                const error_response = "-ERR Internal server error\r\n";
-                stream_io.write_all(io, stream, error_response) catch break;
-                if (is_psync) break;
-                continue;
-            };
-            const cmd_elapsed_usec: u64 = @intCast(@max(0, clock.awake_us(io) - cmd_start_usec));
-
-            // Record per-command statistics for INFO commandstats
-            if (cmd_name.len > 0) {
-                storage.recordCommandStat(cmd_name, cmd_elapsed_usec);
-            }
-
-            // Only tracked in cluster mode: skipped on the (default) single-node hot path
-            if (storage.cluster.enabled and cmd_name.len > 0) {
-                recordSlotStats(storage, cmd_name, array, cmd_elapsed_usec, response.len);
-            }
-
-            // Record error type for INFO errorstats if response is a RESP error
-            if (response.len > 1 and response[0] == '-') {
-                const after_dash = response[1..];
-                const space_pos = std.mem.findAny(u8, after_dash, " \r\n") orelse after_dash.len;
-                if (space_pos > 0) {
-                    storage.recordErrorStat(after_dash[0..space_pos]);
-                }
-            }
-
-            // Record command execution in statistics
-            self.stats.recordCommand();
-            self.databases[0].incrementCommandsProcessed();
-
-            // Update last command timestamp
-            self.client_registry.updateLastCommand(client_id, cmd_name);
-
-            // Write command response (skip empty responses, e.g. after PSYNC which
-            // already wrote directly to the stream)
-            if (response.len > 0) {
-                stream_io.write_all(io, stream, response) catch |err| {
-                    if (err == error.Canceled) return err;
-                    std.log.warn("Write error: {any}", .{err});
-                    break;
-                };
-            }
-
-            // SHUTDOWN does not wait for its client to hang up
-            if (self.shutdown_state.isRequested()) break;
-
-            // After PSYNC, a replica connection enters streaming mode.
-            // We no longer read commands from it; it is driven by propagation. The replica keeps
-            // the stream (see `keepsReplica`), so the handler can end here.
-            if (is_psync) break;
-
-            // REPLICAOF has connected to a primary
-            self.followPrimary();
-
-            self.deliverPending(stream, client_id, subscriber_id);
-
-            // Reset arena for next command
-            _ = arena.reset(.retain_capacity);
+        const name = words[0].bulk_string;
+        const is_psync = std.ascii.eqlIgnoreCase(name, "PSYNC");
+        var replica_index: ?usize = null;
+        if (is_psync) {
+            // From here on the connection is the link to a replica, once what came before is sent
+            if (try self.sendReplies(connection) == .disconnect) return .disconnect;
+            try self.repl.addReplica(connection.stream, 0);
+            replica_index = self.repl.replicas.items.len - 1;
         }
 
-        std.log.info("Client disconnected", .{});
+        const database = self.client_registry.getSelectedDb(connection.id);
+        const storage = &self.databases[database];
+        const start_us = clock.awake_us(io);
+        const reply = self.runCommand(arena, storage, .{ .array = words }, .{
+            .name = name,
+            .subscriber_id = connection.subscriber_id,
+            .tx = &connection.tx,
+            .stream = connection.stream,
+            .replica_index = replica_index,
+            .id = connection.id,
+        }) catch |err| {
+            if (err == error.Canceled) return err;
+            std.log.warn("Command execution error: {any}", .{err});
+            if (is_psync) return .disconnect;
+            try connection.replies.appendSlice(self.allocator, "-ERR Internal server error\r\n");
+            return .read_on;
+        };
+        const elapsed_us: u64 = @intCast(@max(0, clock.awake_us(io) - start_us));
+        self.recordStats(connection.id, storage, words, reply, elapsed_us);
+        try connection.replies.appendSlice(self.allocator, reply);
+
+        // After PSYNC the replica gets the commands of others and sends none itself. It keeps the
+        // stream (see `keepsReplica`), so the handler can end here. SHUTDOWN does not wait for
+        // its client to hang up.
+        const is_quit = std.ascii.eqlIgnoreCase(name, "QUIT");
+        if (is_psync or is_quit or self.shutdown_state.isRequested()) {
+            _ = try self.sendReplies(connection);
+            return .disconnect;
+        }
+        // REPLICAOF has connected to a primary
+        self.followPrimary();
+        try self.takePending(connection);
+        return .read_on;
+    }
+
+    /// Record a command that has run, for INFO, CLIENT LIST and CLUSTER SLOT-STATS.
+    fn recordStats(
+        self: *Server,
+        client_id: u64,
+        storage: *Storage,
+        words: []const protocol.RespValue,
+        reply: []const u8,
+        elapsed_us: u64,
+    ) void {
+        const name = words[0].bulk_string;
+        if (name.len > 0) storage.recordCommandStat(name, elapsed_us);
+        // Only tracked in cluster mode: skipped on the (default) single-node hot path
+        if (storage.cluster.enabled and name.len > 0) {
+            recordSlotStats(storage, name, words, elapsed_us, reply.len);
+        }
+        // The first word of an error says of which type it is
+        if (reply.len > 1 and reply[0] == '-') {
+            const text = reply[1..];
+            const end = std.mem.findAny(u8, text, " \r\n") orelse text.len;
+            if (end > 0) storage.recordErrorStat(text[0..end]);
+        }
+        self.stats.recordCommand();
+        self.databases[0].incrementCommandsProcessed();
+        self.client_registry.updateLastCommand(client_id, name);
     }
 
     /// The connection that a command came from, and the name of that command.
@@ -820,52 +847,22 @@ pub const Server = struct {
         return std.mem.findScalar(command_registry.CommandCategory, categories, .blocking) != null;
     }
 
-    /// Return true if `cmd` is a PSYNC command.
-    fn detectPsync(cmd: protocol.RespValue) bool {
-        const array = switch (cmd) {
-            .array => |arr| arr,
-            else => return false,
-        };
-        if (array.len == 0) return false;
-        const name = switch (array[0]) {
-            .bulk_string => |s| s,
-            else => return false,
-        };
-        const is_psync = std.ascii.eqlIgnoreCase(name, "PSYNC");
-        // Negative space: nothing but an exact case-insensitive "PSYNC" matches.
-        if (!std.ascii.eqlIgnoreCase(name, "psync")) assert(!is_psync);
-        return is_psync;
-    }
-
-    /// Send a client what other connections have queued for it since its last command. In our
-    /// single-threaded model, these messages accumulate until the client sends a command.
-    fn deliverPending(
-        self: *Server,
-        stream: std.Io.net.Stream,
-        client_id: u64,
-        subscriber_id: u64,
-    ) void {
+    /// Put what other connections have queued for a client since its last command after its
+    /// replies. In our single-threaded model, these messages accumulate until the client sends a
+    /// command.
+    fn takePending(self: *Server, connection: *Connection) !void {
         // RESP3 push invalidations: another connection has changed a key that this client tracks
-        if (self.client_registry.takePendingInvalidations(client_id)) |inv_msgs| {
-            defer self.client_registry.allocator.free(inv_msgs);
-            for (inv_msgs) |msg| {
-                defer self.client_registry.allocator.free(msg);
-                stream_io.write_all(self.io, stream, msg) catch |err| {
-                    std.log.warn("Invalidation push write error: {any}", .{err});
-                };
-            }
+        if (self.client_registry.takePendingInvalidations(connection.id)) |messages| {
+            const gpa = self.client_registry.allocator;
+            defer gpa.free(messages);
+            defer for (messages) |message| gpa.free(message);
+            for (messages) |message| try connection.replies.appendSlice(self.allocator, message);
         }
 
-        // Pub/sub messages, all frames back-to-back
-        const pending = self.pubsub.pendingMessages(subscriber_id);
-        if (pending.len == 0) return;
-        for (pending) |msg_frame| {
-            stream_io.write_all(self.io, stream, msg_frame) catch |err| {
-                std.log.warn("Pub/Sub write error: {any}", .{err});
-                break;
-            };
+        for (self.pubsub.pendingMessages(connection.subscriber_id)) |message| {
+            try connection.replies.appendSlice(self.allocator, message);
         }
-        self.pubsub.drainMessages(subscriber_id);
+        self.pubsub.drainMessages(connection.subscriber_id);
     }
 
     fn dropSubscriptions(self: *Server, subscriber_id: u64) void {
@@ -873,9 +870,6 @@ pub const Server = struct {
         defer self.command_mutex.unlock(self.io);
         self.pubsub.unsubscribeAll(subscriber_id) catch {};
     }
-
-    /// Smallest free space for one read from the primary.
-    const primary_read_len_min = 64 * 1024;
 
     /// Subscriber ID of the link to the primary, which never subscribes. Clients count from 1.
     const primary_subscriber_id = 0;
@@ -914,49 +908,41 @@ pub const Server = struct {
         var arena = std.heap.ArenaAllocator.init(gpa);
         defer arena.deinit();
 
-        // The start of the next command, and all that has arrived after it
-        var received = std.ArrayList(u8).empty;
-        defer received.deinit(gpa);
+        var requests = RequestReader.init(gpa);
+        defer requests.deinit();
         var time_ms: ?i64 = null;
         while (true) {
-            try received.ensureUnusedCapacity(gpa, primary_read_len_min);
-            const len = try stream_io.read_some(self.io, stream, received.unusedCapacitySlice());
+            const buffer = try requests.space();
+            const len = try stream_io.read_some(self.io, stream, buffer);
             if (len == 0) return error.PrimaryClosedConnection;
-            received.items.len += len;
+            const len_before = requests.unreadLen() + len;
+            requests.advance(len);
 
-            var applied: usize = 0;
-            while (applied < received.items.len) {
-                defer _ = arena.reset(.retain_capacity);
-                var parser = Parser.init(arena.allocator());
-                const cmd = parser.parse(received.items[applied..]) catch |err| switch (err) {
-                    error.UnexpectedEOF => break,
-                    else => return err,
-                };
-                applied += parser.pos;
-                if (primaryTime(cmd)) |time| {
+            while (try requests.next(arena.allocator())) |words| {
+                defer _ = arena.reset(.{ .retain_with_limit = arena_kept_max });
+                if (primaryTime(words)) |time| {
                     time_ms = time;
                     continue;
                 }
+                const command: protocol.RespValue = .{ .array = words };
                 const memory = arena.allocator();
-                const reply = try self.applyCommand(memory, cmd, &tx, client_id, time_ms);
+                const reply = try self.applyCommand(memory, command, &tx, client_id, time_ms);
                 if (std.mem.startsWith(u8, reply, "-")) {
                     std.log.warn("Replication: a command of the primary failed: {s}", .{reply});
                 }
             }
-            received.replaceRangeAssumeCapacity(0, applied, &.{});
             try self.command_mutex.lock(self.io);
             defer self.command_mutex.unlock(self.io);
-            self.repl.repl_offset += @intCast(applied);
+            self.repl.repl_offset += @intCast(len_before - requests.unreadLen());
         }
     }
 
     /// When the commands that follow ran on the primary: REPLCONF TIME <Unix ms>.
-    fn primaryTime(cmd: protocol.RespValue) ?i64 {
-        if (cmd != .array or cmd.array.len != 3) return null;
-        for (cmd.array) |word| if (word != .bulk_string) return null;
-        if (!std.ascii.eqlIgnoreCase(cmd.array[0].bulk_string, "REPLCONF")) return null;
-        if (!std.ascii.eqlIgnoreCase(cmd.array[1].bulk_string, "TIME")) return null;
-        return std.fmt.parseInt(i64, cmd.array[2].bulk_string, 10) catch null;
+    fn primaryTime(words: []const protocol.RespValue) ?i64 {
+        if (words.len != 3) return null;
+        if (!std.ascii.eqlIgnoreCase(words[0].bulk_string, "REPLCONF")) return null;
+        if (!std.ascii.eqlIgnoreCase(words[1].bulk_string, "TIME")) return null;
+        return std.fmt.parseInt(i64, words[2].bulk_string, 10) catch null;
     }
 
     /// Run a command that has already run once, on the primary or before a restart, at `time_ms`
@@ -1024,26 +1010,6 @@ pub const Server = struct {
         return .{ .array = words_new };
     }
 };
-
-test "detectPsync matches only a case-insensitive PSYNC array command" {
-    const bulk = protocol.RespValue{ .bulk_string = "PSYNC" };
-    const psync_cmd = protocol.RespValue{ .array = &[_]protocol.RespValue{bulk} };
-    try std.testing.expect(Server.detectPsync(psync_cmd));
-
-    const lower_bulk = protocol.RespValue{ .bulk_string = "psync" };
-    const lower_cmd = protocol.RespValue{ .array = &[_]protocol.RespValue{lower_bulk} };
-    try std.testing.expect(Server.detectPsync(lower_cmd));
-
-    const other_bulk = protocol.RespValue{ .bulk_string = "GET" };
-    const other_cmd = protocol.RespValue{ .array = &[_]protocol.RespValue{other_bulk} };
-    try std.testing.expect(!Server.detectPsync(other_cmd));
-
-    const empty_cmd = protocol.RespValue{ .array = &[_]protocol.RespValue{} };
-    try std.testing.expect(!Server.detectPsync(empty_cmd));
-
-    const non_array_cmd = protocol.RespValue{ .simple_string = "OK" };
-    try std.testing.expect(!Server.detectPsync(non_array_cmd));
-}
 
 test "Server.init allocates the configured database count and deinit frees it" {
     const server = try Server.init(std.testing.allocator, std.testing.io, .{});

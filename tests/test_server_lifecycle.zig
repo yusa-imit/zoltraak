@@ -4,19 +4,16 @@
 
 const std = @import("std");
 const testing = std.testing;
+const running_server = @import("running_server.zig");
 const zoltraak = @import("zoltraak");
 
 const Io = std.Io;
+const Running = running_server.Running;
 const Server = zoltraak.server.Server;
+const exchange = running_server.exchange;
 
-/// Upper bound on 10 ms polls while waiting for a background thread or for the server to listen.
+/// Upper bound on 10 ms polls while waiting for a background thread.
 const poll_count_max = 500;
-
-/// How long a server may take to stop. Reached only when it never would.
-const stop_timeout: Io.Timeout = .{ .duration = .{ .raw = .fromSeconds(20), .clock = .awake } };
-
-/// The cluster bus port is the port plus 10000 and has to fit in a u16.
-const port_max = std.math.maxInt(u16) - 10_000;
 
 test "server lifecycle - deinit joins the background threads of every database" {
     const server = try Server.init(testing.allocator, testing.io, .{});
@@ -89,7 +86,7 @@ test "server lifecycle - a stop request ends a server that waits for a connectio
 }
 
 test "server lifecycle - a stop request that comes before the server listens ends it" {
-    const server = try Server.init(testing.allocator, testing.io, .{ .port = try free_port() });
+    const server = try Server.init(testing.allocator, testing.io, .{ .port = try running_server.free_port() });
     defer server.deinit();
 
     var stop_event: Io.Event = .is_set;
@@ -115,7 +112,7 @@ test "server lifecycle - a stop request ends a server whose client blocks in BLP
     const client = try running.connect();
     defer client.close(testing.io);
     try exchange(client, "*1\r\n$4\r\nPING\r\n", "+PONG\r\n");
-    try write_all(client, "*3\r\n$5\r\nBLPOP\r\n$5\r\nqueue\r\n$1\r\n0\r\n");
+    try running_server.write_all(client, "*3\r\n$5\r\nBLPOP\r\n$5\r\nqueue\r\n$1\r\n0\r\n");
     try testing.io.sleep(.fromMilliseconds(50), .awake);
 
     running.stop_event.set(testing.io);
@@ -133,64 +130,6 @@ test "server lifecycle - SHUTDOWN ends the server while its client stays connect
     try running.expect_stopped();
 }
 
-/// A server that serves on a task of its own, the way `main` runs it.
-const Running = struct {
-    server: *Server,
-    port: u16,
-    stop_event: Io.Event,
-    stopped: Io.Event,
-    serving: Io.Future(anyerror!void),
-
-    /// `self` must not move until `deinit`: the serving task keeps its address.
-    fn start(self: *Running) !void {
-        const port = try free_port();
-        const server = try Server.init(testing.allocator, testing.io, .{ .port = port });
-        errdefer server.deinit();
-        self.* = .{
-            .server = server,
-            .port = port,
-            .stop_event = .unset,
-            .stopped = .unset,
-            .serving = undefined,
-        };
-        self.serving = try testing.io.concurrent(serve, .{self});
-    }
-
-    fn serve(self: *Running) anyerror!void {
-        defer self.stopped.set(testing.io);
-        return self.server.startUntil(&self.stop_event);
-    }
-
-    fn deinit(self: *Running) void {
-        self.stop_event.set(testing.io);
-        self.serving.await(testing.io) catch {};
-        self.server.deinit();
-    }
-
-    fn connect(self: *Running) !Io.net.Stream {
-        const address: Io.net.IpAddress = .{ .ip4 = .loopback(self.port) };
-        for (0..poll_count_max) |_| {
-            return address.connect(testing.io, .{ .mode = .stream }) catch |err| switch (err) {
-                error.ConnectionRefused => {
-                    try testing.io.sleep(.fromMilliseconds(10), .awake);
-                    continue;
-                },
-                else => return err,
-            };
-        }
-        return error.ServerNotListening;
-    }
-
-    fn expect_stopped(self: *Running) !void {
-        self.stopped.waitTimeout(testing.io, stop_timeout) catch |err| switch (err) {
-            // `deinit` would wait forever as well, so end the test process here
-            error.Timeout => @panic("the server did not stop"),
-            error.Canceled => return err,
-        };
-        try self.serving.await(testing.io);
-    }
-};
-
 fn expect_freed(db: *zoltraak.storage.Storage, count: u64) !void {
     for (0..poll_count_max) |_| {
         if (db.lazyfree_task.getFreedCount() == count) break;
@@ -198,28 +137,4 @@ fn expect_freed(db: *zoltraak.storage.Storage, count: u64) !void {
     }
     try testing.expectEqual(count, db.lazyfree_task.getFreedCount());
     try testing.expectEqual(@as(usize, 0), db.lazyfree_task.getPendingCount());
-}
-
-fn free_port() !u16 {
-    for (0..poll_count_max) |_| {
-        const address: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
-        var listener = try address.listen(testing.io, .{});
-        defer listener.deinit(testing.io);
-        const port = listener.socket.address.getPort();
-        if (port <= port_max) return port;
-    }
-    return error.NoFreePort;
-}
-
-fn write_all(client: Io.net.Stream, bytes: []const u8) !void {
-    var writer = client.writer(testing.io, &.{});
-    try writer.interface.writeAll(bytes);
-}
-
-fn exchange(client: Io.net.Stream, request: []const u8, reply_expected: []const u8) !void {
-    try write_all(client, request);
-    var buffer: [64]u8 = undefined;
-    var reader = client.reader(testing.io, &buffer);
-    const reply = try reader.interface.take(reply_expected.len);
-    try testing.expectEqualStrings(reply_expected, reply);
 }
