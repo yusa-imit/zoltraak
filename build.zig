@@ -2103,6 +2103,22 @@ pub fn build(b: *std.Build) void {
     const run_script_kill_tests = b.addRunArtifact(script_kill_tests);
     integration_test_step.dependOn(&run_script_kill_tests.step);
 
+    // Snapshots of every database, written and read back
+    const persistence_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_persistence.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(persistence_tests, target);
+
+    const run_persistence_tests = b.addRunArtifact(persistence_tests);
+    test_step.dependOn(&run_persistence_tests.step);
+
     // Commands must not store addresses of the connection arena or the read buffer
     const arena_escape_tests = b.addTest(.{
         .root_module = b.createModule(.{

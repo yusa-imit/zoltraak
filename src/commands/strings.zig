@@ -1439,9 +1439,9 @@ pub fn executeCommand(
         }
         // Server / persistence commands
         else if (std.mem.eql(u8, cmd_upper, "SAVE")) {
-            break :blk try cmdSave(allocator, storage);
+            break :blk try cmdSave(allocator, databases);
         } else if (std.mem.eql(u8, cmd_upper, "BGSAVE")) {
-            break :blk try cmdBgsave(allocator, storage);
+            break :blk try cmdBgsave(allocator, databases);
         } else if (std.mem.eql(u8, cmd_upper, "BGREWRITEAOF")) {
             break :blk try cmdBgrewriteaof(allocator, storage);
         } else if (std.mem.eql(u8, cmd_upper, "DBSIZE")) {
@@ -3719,13 +3719,13 @@ fn cmdExists(allocator: std.mem.Allocator, storage: *Storage, args: []const Resp
     return w.writeInteger(count);
 }
 
-/// SAVE — synchronous RDB snapshot to dump.rdb
+/// SAVE — synchronous snapshot of every database to dump.rdb
 /// Returns +OK on success, -ERR on failure
-fn cmdSave(allocator: std.mem.Allocator, storage: *Storage) ![]const u8 {
+fn cmdSave(allocator: std.mem.Allocator, databases: []Storage) ![]const u8 {
     var w = Writer.init(allocator);
     defer w.deinit();
 
-    Persistence.saveSingleDb(storage, DEFAULT_RDB_PATH, allocator) catch |err| {
+    Persistence.save(databases[0].io, databases, DEFAULT_RDB_PATH, allocator) catch |err| {
         var buf: [128]u8 = undefined;
         const msg = std.fmt.bufPrint(&buf, "ERR SAVE failed: {any}", .{err}) catch "ERR SAVE failed";
         return w.writeError(msg);
@@ -3735,11 +3735,11 @@ fn cmdSave(allocator: std.mem.Allocator, storage: *Storage) ![]const u8 {
 }
 
 /// BGSAVE — same as SAVE for now (no background fork on Zig)
-fn cmdBgsave(allocator: std.mem.Allocator, storage: *Storage) ![]const u8 {
+fn cmdBgsave(allocator: std.mem.Allocator, databases: []Storage) ![]const u8 {
     var w = Writer.init(allocator);
     defer w.deinit();
 
-    Persistence.saveSingleDb(storage, DEFAULT_RDB_PATH, allocator) catch |err| {
+    Persistence.save(databases[0].io, databases, DEFAULT_RDB_PATH, allocator) catch |err| {
         var buf: [128]u8 = undefined;
         const msg = std.fmt.bufPrint(&buf, "ERR BGSAVE failed: {any}", .{err}) catch "ERR BGSAVE failed";
         return w.writeError(msg);

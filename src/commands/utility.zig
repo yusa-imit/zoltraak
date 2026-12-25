@@ -464,45 +464,18 @@ pub fn cmdDebug(
 
         return try w.writeSimpleString("OK");
     } else if (std.ascii.eqlIgnoreCase(subcommand, "RELOAD")) {
-        // DEBUG RELOAD - save RDB + reload from disk
+        // DEBUG RELOAD - pass the selected database through a snapshot
         if (args.len != 2) {
             return try w.writeError("ERR wrong number of arguments for 'debug reload' command");
         }
 
-        // Save current state to RDB
+        // In memory: dump.rdb is for all databases, and this command knows one
         const Persistence = @import("../storage/persistence.zig").Persistence;
-        const rdb_path_opt = try config.getAsString("dir");
-        if (rdb_path_opt == null) {
-            return try w.writeError("ERR config parameter 'dir' not found");
-        }
-        const rdb_path = rdb_path_opt.?;
-        defer allocator.free(rdb_path);
-
-        const dbfilename_opt = try config.getAsString("dbfilename");
-        if (dbfilename_opt == null) {
-            return try w.writeError("ERR config parameter 'dbfilename' not found");
-        }
-        const dbfilename = dbfilename_opt.?;
-        defer allocator.free(dbfilename);
-
-        var path_buf: [4096]u8 = undefined;
-        const full_path = try std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ rdb_path, dbfilename });
-
-        // Save current data
-        try Persistence.saveSingleDb(storage, full_path, allocator);
-
-        // Clear current data
-        storage.mutex.lockUncancelable(storage.io);
-        var it = storage.data.iterator();
-        while (it.next()) |entry| {
-            const val = entry.value_ptr;
-            val.deinit(storage.allocator);
-        }
-        storage.data.clearRetainingCapacity();
-        storage.mutex.unlock(storage.io);
-
-        // Reload from disk
-        _ = try Persistence.loadSingleDb(storage, full_path, allocator);
+        const database: []Storage = @as(*[1]Storage, storage);
+        const snapshot = try Persistence.saveToBytes(storage.io, database, allocator);
+        defer allocator.free(snapshot);
+        storage.flushAll();
+        _ = try Persistence.loadFromBytes(storage.io, database, snapshot, allocator);
 
         return try w.writeSimpleString("OK");
     } else if (std.ascii.eqlIgnoreCase(subcommand, "CHANGE-REPL-ID")) {
