@@ -6,6 +6,7 @@ const storage_mod = @import("../storage/memory.zig");
 const RespValue = protocol.RespValue;
 const Writer = writer_mod.Writer;
 const Storage = storage_mod.Storage;
+const CommandTurn = @import("../storage/command_turn.zig").CommandTurn;
 
 /// A queued command for transaction execution.
 /// Stores the raw RESP-encoded bytes to replay during EXEC.
@@ -18,16 +19,29 @@ pub const QueuedCommand = struct {
     }
 };
 
+/// A key that has to stay as it is until EXEC.
+pub const WatchedKey = struct {
+    storage: *Storage,
+    /// Owned copy, allocated with the TxState allocator
+    key: []const u8,
+    /// Whether there was such a key when the client asked to watch it
+    existed: bool,
+};
+
 /// Per-connection transaction state.
-/// Lives for the lifetime of a single client connection.
+/// Lives for the lifetime of a single client connection, and must not move while it watches keys.
+/// In a server, whoever calls these functions has the turn.
 pub const TxState = struct {
     allocator: std.mem.Allocator,
     /// Whether we are inside a MULTI block
     active: bool,
     /// Queued command RESP bytes
     queue: std.ArrayList(QueuedCommand),
-    /// Keys being watched (owned copies of key strings)
-    watched_keys: std.ArrayList([]const u8),
+    /// Keys being watched
+    watched_keys: std.ArrayList(WatchedKey),
+    /// Where other clients find this to say that they have changed keys, if it watches any
+    turn: ?*CommandTurn = null,
+    node: std.DoublyLinkedList.Node = .{},
     /// Whether a watched key was modified — causes EXEC to return null array
     dirty: bool,
 
@@ -36,7 +50,7 @@ pub const TxState = struct {
             .allocator = allocator,
             .active = false,
             .queue = std.ArrayList(QueuedCommand).empty,
-            .watched_keys = std.ArrayList([]const u8).empty,
+            .watched_keys = std.ArrayList(WatchedKey).empty,
             .dirty = false,
         };
     }
@@ -47,9 +61,7 @@ pub const TxState = struct {
         }
         self.queue.deinit(self.allocator);
 
-        for (self.watched_keys.items) |key| {
-            self.allocator.free(key);
-        }
+        self.unwatchAll();
         self.watched_keys.deinit(self.allocator);
     }
 
@@ -60,13 +72,8 @@ pub const TxState = struct {
         }
         self.queue.clearRetainingCapacity();
 
-        for (self.watched_keys.items) |key| {
-            self.allocator.free(key);
-        }
-        self.watched_keys.clearRetainingCapacity();
-
+        self.unwatchAll();
         self.active = false;
-        self.dirty = false;
     }
 
     /// Queue a raw command (takes ownership of `data`)
@@ -74,17 +81,63 @@ pub const TxState = struct {
         try self.queue.append(self.allocator, QueuedCommand{ .data = data });
     }
 
-    /// Watch a key; marks dirty if key is already dirty
-    pub fn watch(self: *TxState, key: []const u8) !void {
+    /// Watch a key of the database `storage`
+    pub fn watch(self: *TxState, storage: *Storage, key: []const u8) !void {
+        if (self.isWatched(storage, key)) return;
         const owned = try self.allocator.dupe(u8, key);
         errdefer self.allocator.free(owned);
-        try self.watched_keys.append(self.allocator, owned);
+        try self.watched_keys.append(self.allocator, .{
+            .storage = storage,
+            .key = owned,
+            .existed = storage.exists(key),
+        });
+        if (self.turn == null) if (storage.turn) |turn| {
+            turn.watching.append(&self.node);
+            self.turn = turn;
+        };
+    }
+
+    pub fn unwatchAll(self: *TxState) void {
+        for (self.watched_keys.items) |watched| self.allocator.free(watched.key);
+        self.watched_keys.clearRetainingCapacity();
+        self.dirty = false;
+        if (self.turn) |turn| turn.watching.remove(&self.node);
+        self.turn = null;
     }
 
     /// Check if a key is being watched
-    pub fn isWatched(self: *const TxState, key: []const u8) bool {
-        for (self.watched_keys.items) |wk| {
-            if (std.mem.eql(u8, wk, key)) return true;
+    pub fn isWatched(self: *const TxState, storage: *const Storage, key: []const u8) bool {
+        for (self.watched_keys.items) |watched| {
+            if (watched.storage == storage and std.mem.eql(u8, watched.key, key)) return true;
+        }
+        return false;
+    }
+
+    /// A command has changed the keys among `words`, in `storage` or, if that is null, in any
+    /// database.
+    pub fn keysChanged(self: *TxState, storage: ?*const Storage, words: []const []const u8) void {
+        if (self.dirty) return;
+        for (self.watched_keys.items) |watched| {
+            if (storage) |changed| if (watched.storage != changed) continue;
+            for (words) |word| {
+                if (std.mem.eql(u8, watched.key, word)) self.dirty = true;
+            }
+        }
+    }
+
+    /// The databases have been emptied or exchanged.
+    pub fn everythingChanged(self: *TxState) void {
+        for (self.watched_keys.items) |watched| {
+            if (watched.existed or watched.storage.exists(watched.key)) self.dirty = true;
+        }
+    }
+
+    /// Whether the watched keys are not as they were, so that EXEC must do nothing. No command
+    /// says so when a key expires.
+    pub fn mustAbort(self: *const TxState) bool {
+        if (self.dirty) return true;
+        for (self.watched_keys.items) |watched| {
+            if (watched.existed and !watched.storage.exists(watched.key)) return true;
         }
         return false;
     }
@@ -120,7 +173,12 @@ pub fn cmdDiscard(allocator: std.mem.Allocator, tx: *TxState, args: []const Resp
 }
 
 /// Handle WATCH key [key ...] — watch keys for modification
-pub fn cmdWatch(allocator: std.mem.Allocator, tx: *TxState, args: []const RespValue) ![]const u8 {
+pub fn cmdWatch(
+    allocator: std.mem.Allocator,
+    tx: *TxState,
+    storage: *Storage,
+    args: []const RespValue,
+) ![]const u8 {
     var w = Writer.init(allocator);
     defer w.deinit();
 
@@ -137,7 +195,7 @@ pub fn cmdWatch(allocator: std.mem.Allocator, tx: *TxState, args: []const RespVa
             .bulk_string => |s| s,
             else => return w.writeError("ERR wrong type of argument"),
         };
-        try tx.watch(key);
+        try tx.watch(storage, key);
     }
 
     return w.writeOK();
@@ -149,22 +207,8 @@ pub fn cmdUnwatch(allocator: std.mem.Allocator, tx: *TxState, args: []const Resp
     var w = Writer.init(allocator);
     defer w.deinit();
 
-    for (tx.watched_keys.items) |key| {
-        tx.allocator.free(key);
-    }
-    tx.watched_keys.clearRetainingCapacity();
-    tx.dirty = false;
-
+    tx.unwatchAll();
     return w.writeOK();
-}
-
-/// Check if any watched keys have been modified by a write command.
-/// This is called from the main command dispatcher after every write command.
-/// `modified_key` is the key that was just written.
-pub fn markWatchedDirty(tx: *TxState, modified_key: []const u8) void {
-    if (tx.isWatched(modified_key)) {
-        tx.dirty = true;
-    }
 }
 
 // ─── Unit Tests ───────────────────────────────────────────────────────────────
@@ -192,31 +236,6 @@ test "TxState enqueue and reset" {
     tx.reset();
     try std.testing.expectEqual(@as(usize, 0), tx.queue.items.len);
     try std.testing.expect(!tx.active);
-}
-
-test "TxState watch and isWatched" {
-    const allocator = std.testing.allocator;
-    var tx = TxState.init(allocator);
-    defer tx.deinit();
-
-    try tx.watch("mykey");
-    try std.testing.expect(tx.isWatched("mykey"));
-    try std.testing.expect(!tx.isWatched("otherkey"));
-}
-
-test "TxState markWatchedDirty" {
-    const allocator = std.testing.allocator;
-    var tx = TxState.init(allocator);
-    defer tx.deinit();
-
-    try tx.watch("key1");
-    try std.testing.expect(!tx.dirty);
-
-    markWatchedDirty(&tx, "key2");
-    try std.testing.expect(!tx.dirty); // key2 not watched
-
-    markWatchedDirty(&tx, "key1");
-    try std.testing.expect(tx.dirty); // key1 is watched
 }
 
 test "cmdMulti returns OK" {
@@ -273,6 +292,8 @@ test "cmdDiscard with MULTI resets state" {
 
 test "cmdWatch outside MULTI" {
     const allocator = std.testing.allocator;
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
+    defer storage.deinit();
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
@@ -280,15 +301,17 @@ test "cmdWatch outside MULTI" {
         RespValue{ .bulk_string = "WATCH" },
         RespValue{ .bulk_string = "key1" },
     };
-    const result = try cmdWatch(allocator, &tx, &args);
+    const result = try cmdWatch(allocator, &tx, storage, &args);
     defer allocator.free(result);
 
     try std.testing.expectEqualStrings("+OK\r\n", result);
-    try std.testing.expect(tx.isWatched("key1"));
+    try std.testing.expect(tx.isWatched(storage, "key1"));
 }
 
 test "cmdWatch inside MULTI returns error" {
     const allocator = std.testing.allocator;
+    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
+    defer storage.deinit();
     var tx = TxState.init(allocator);
     defer tx.deinit();
 
@@ -297,7 +320,7 @@ test "cmdWatch inside MULTI returns error" {
         RespValue{ .bulk_string = "WATCH" },
         RespValue{ .bulk_string = "key1" },
     };
-    const result = try cmdWatch(allocator, &tx, &args);
+    const result = try cmdWatch(allocator, &tx, storage, &args);
     defer allocator.free(result);
 
     try std.testing.expect(std.mem.startsWith(u8, result, "-"));

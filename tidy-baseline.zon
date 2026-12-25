@@ -56,7 +56,7 @@
     },
     .{
         .file = "server.zig",
-        .long_lines = 6,
+        .long_lines = 5,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -639,7 +639,7 @@
     },
     .{
         .file = "commands/streams_advanced.zig",
-        .long_lines = 49,
+        .long_lines = 44,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -826,7 +826,7 @@
     },
     .{
         .file = "commands/lists.zig",
-        .long_lines = 45,
+        .long_lines = 43,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -1005,11 +1005,6 @@
         .file = "scripting/redis_api.zig",
         .name = "redis_register_function_internal",
         .lines = 75,
-    },
-    .{
-        .file = "server.zig",
-        .name = "start",
-        .lines = 78,
     },
     .{
         .file = "protocol/writer.zig",
@@ -1279,12 +1274,12 @@
     .{
         .file = "commands/streams_advanced.zig",
         .name = "cmdXread",
-        .lines = 297,
+        .lines = 170,
     },
     .{
         .file = "commands/streams_advanced.zig",
         .name = "cmdXreadgroup",
-        .lines = 251,
+        .lines = 177,
     },
     .{
         .file = "commands/streams_advanced.zig",
@@ -1433,23 +1428,8 @@
     },
     .{
         .file = "commands/lists.zig",
-        .name = "cmdBrpoplpush",
-        .lines = 75,
-    },
-    .{
-        .file = "commands/lists.zig",
-        .name = "cmdBlpop",
-        .lines = 76,
-    },
-    .{
-        .file = "commands/lists.zig",
-        .name = "cmdBrpop",
-        .lines = 76,
-    },
-    .{
-        .file = "commands/lists.zig",
         .name = "cmdBlmove",
-        .lines = 99,
+        .lines = 85,
     },
     .{
         .file = "commands/lists.zig",
@@ -1459,7 +1439,7 @@
     .{
         .file = "commands/lists.zig",
         .name = "cmdBlmpop",
-        .lines = 162,
+        .lines = 148,
     },
     .{
         .file = "commands/sorted_sets.zig",
@@ -1504,17 +1484,17 @@
     .{
         .file = "commands/sorted_sets.zig",
         .name = "cmdBzmpop",
-        .lines = 172,
+        .lines = 161,
     },
     .{
         .file = "commands/sorted_sets.zig",
         .name = "cmdBzpopmin",
-        .lines = 91,
+        .lines = 80,
     },
     .{
         .file = "commands/sorted_sets.zig",
         .name = "cmdBzpopmax",
-        .lines = 91,
+        .lines = 80,
     },
     .{
         .file = "commands/sorted_sets.zig",

@@ -1,9 +1,6 @@
 //! Replication between two real servers over TCP: a replica takes over the data of its primary
 //! and then follows it, and the primary keeps the connection of the replica apart from those of
 //! its clients.
-//!
-//! A server serves one connection at a time, so each test hangs up on a server before anyone else
-//! has to reach it: the replica during its handshake, or the next client.
 
 const std = @import("std");
 const testing = std.testing;
@@ -96,8 +93,8 @@ test "every write command has the same result on a replica" {
         var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
         defer arena_state.deinit();
         // Let the replica run them all later, which must make no difference
-        replica.server.command_mutex.lockUncancelable(testing.io);
-        defer replica.server.command_mutex.unlock(testing.io);
+        replica.server.turn.takeUncancelable();
+        defer replica.server.turn.pass();
         var lines: write_script.DataLines = .{};
         while (lines.next()) |line| {
             const reply = try stored_data.send(client, arena_state.allocator(), line);
@@ -120,8 +117,7 @@ test "every write command has the same result on a replica" {
 }
 
 test "a blocking command that ran on the primary does not block its replica" {
-    // Not the testing allocator: BLPOP leaks the element that it pops
-    const gpa = std.heap.smp_allocator;
+    const gpa = testing.allocator;
     var primary: Node = undefined;
     try primary.start_with(gpa, null);
     defer primary.stop();
@@ -140,8 +136,8 @@ test "a blocking command that ran on the primary does not block its replica" {
     try primary.run(&.{.{ "RPUSH l c", ":1\r\n" }});
     try replica.wait_for(&.{"LLEN l"}, ":1\r\n");
     {
-        replica.server.command_mutex.lockUncancelable(testing.io);
-        defer replica.server.command_mutex.unlock(testing.io);
+        replica.server.turn.takeUncancelable();
+        defer replica.server.turn.pass();
         _ = replica.server.databases[0].del(&.{"l"});
     }
     try primary.run(&.{
@@ -306,8 +302,8 @@ const Node = struct {
     }
 
     fn link_is_up(self: *Node) bool {
-        self.server.command_mutex.lockUncancelable(testing.io);
-        defer self.server.command_mutex.unlock(testing.io);
+        self.server.turn.takeUncancelable();
+        defer self.server.turn.pass();
         return self.server.repl.primary_link_up;
     }
 

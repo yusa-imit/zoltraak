@@ -3,9 +3,8 @@ const writer_mod = @import("../protocol/writer.zig");
 const storage_mod = @import("../storage/memory.zig");
 const repl_mod = @import("../storage/replication.zig");
 const persistence_mod = @import("../storage/persistence.zig");
-const wait_poll = @import("../utils/wait_poll.zig");
+const command_turn = @import("../storage/command_turn.zig");
 const clock = @import("../utils/clock.zig");
-const stream_io = @import("../network/stream_io.zig");
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
 const Writer = writer_mod.Writer;
@@ -13,6 +12,9 @@ const Storage = storage_mod.Storage;
 const ReplicationState = repl_mod.ReplicationState;
 const Role = repl_mod.Role;
 const Persistence = persistence_mod.Persistence;
+
+/// How often WAIT looks at the offsets of the replicas.
+const poll_interval_ms = 10;
 
 // ── REPLICAOF ─────────────────────────────────────────────────────────────────
 
@@ -194,40 +196,25 @@ pub fn cmdReplconf(
 ///   2. Sends the RDB snapshot.
 ///   3. Marks the replica as online.
 ///
-/// `stream` is the raw TCP stream of the replica connection.
-/// The replica must already be added to `repl.replicas` at index `replica_idx`.
+/// The replica must already be added to `repl.replicas` at index `replica_idx`. What it has to get
+/// goes through its outbox, so other clients do not wait until it has received the snapshot.
 pub fn cmdPsync(
     allocator: std.mem.Allocator,
     databases: []Storage,
     repl: *ReplicationState,
     replica_idx: usize,
-    stream: std.Io.net.Stream,
 ) ![]const u8 {
-    // Send FULLRESYNC response inline (not returning it as a string to avoid
-    // the server writing it while we also write the RDB on the same stream).
-    var header_buf: [64]u8 = undefined;
-    const header = try std.fmt.bufPrint(
-        &header_buf,
-        "+FULLRESYNC {s} {d}\r\n",
-        .{ repl.replid, repl.repl_offset },
-    );
-    stream_io.write_all(repl.io, stream, header) catch |err| {
-        std.log.warn("Replication: PSYNC header write error: {any}", .{err});
-        return error.ReplicationError;
-    };
-
-    // Send the RDB snapshot
-    repl.sendRdb(stream, databases) catch |err| {
-        std.log.warn("Replication: RDB send error: {any}", .{err});
+    repl.sendSnapshot(replica_idx, databases) catch |err| {
+        std.log.warn("Replication: no snapshot for a replica: {any}", .{err});
         return error.ReplicationError;
     };
 
     // Transition replica to online state
-    if (replica_idx < repl.replicas.items.len) repl.setReplicaOnline(replica_idx);
+    repl.setReplicaOnline(replica_idx);
 
-    std.log.info("Replication: replica fully synced (index={d})", .{replica_idx});
+    std.log.info("Replication: snapshot on its way to replica {d}", .{replica_idx});
 
-    // Return empty string since we already wrote directly to the stream
+    // The replica gets no reply but what is in its outbox
     var w = Writer.init(allocator);
     defer w.deinit();
     _ = &w;
@@ -245,7 +232,7 @@ pub fn cmdPsync(
 /// of the produced replication stream when a given write command was executed in the
 /// context of that client."
 ///
-/// Polls with 10ms sleep intervals up to timeout_ms.
+/// Looks every 10 ms, up to timeout_ms. Other clients run their commands meanwhile.
 pub fn cmdWait(
     allocator: std.mem.Allocator,
     repl: *ReplicationState,
@@ -275,12 +262,10 @@ pub fn cmdWait(
     // Get the client's replication offset (offset of the last write by this client)
     const client_offset = client_registry.getClientReplOffset(client_id);
 
-    // Poll until enough replicas are caught up or timeout expires. The timeout is client data,
-    // so the deadline saturates and the loop is bounded by `poll_count_max`.
-    const deadline = wait_poll.deadline_ms(clock.awake_ms(repl.io), timeout_ms);
-
+    var wait = command_turn.Wait.initPolling(repl.turn, repl.io, timeout_ms, poll_interval_ms);
+    defer wait.deinit();
     var caught_up: u32 = 0;
-    for (0..wait_poll.poll_count_max) |_| {
+    while (true) {
         caught_up = 0;
         for (repl.replicas.items) |r| {
             // Replica has acknowledged this client's writes if its offset >= client's offset
@@ -292,9 +277,11 @@ pub fn cmdWait(
         if (caught_up >= num_replicas) break;
         // timeout == 0: return immediately
         if (timeout_ms == 0) break;
-        if (wait_poll.expired(clock.awake_ms(repl.io), deadline)) break;
-
-        try repl.io.sleep(.fromMilliseconds(wait_poll.poll_interval_ms), .awake);
+        switch (try wait.next()) {
+            .changed => {},
+            .timed_out => break,
+            .unblocked => return w.writeError(command_turn.unblocked_message),
+        }
     }
     return w.writeInteger(@intCast(caught_up));
 }
@@ -364,11 +351,10 @@ pub fn cmdWaitaof(
     var replicas_fsynced: u32 = 0;
 
     if (numreplicas > 0) {
-        // Poll until enough replicas are caught up or timeout expires; see cmdWait for why the
-        // deadline saturates and the loop is bounded.
-        const deadline = wait_poll.deadline_ms(clock.awake_ms(repl.io), timeout_ms);
-
-        for (0..wait_poll.poll_count_max) |_| {
+        const interval_ms = poll_interval_ms;
+        var wait = command_turn.Wait.initPolling(repl.turn, repl.io, timeout_ms, interval_ms);
+        defer wait.deinit();
+        while (true) {
             replicas_fsynced = 0;
             for (repl.replicas.items) |r| {
                 if (r.state == .online and r.repl_offset >= repl.repl_offset) {
@@ -379,9 +365,11 @@ pub fn cmdWaitaof(
             if (replicas_fsynced >= numreplicas) break;
             // timeout == 0: for the stub implementation, check once and return.
             if (timeout_ms == 0) break;
-            if (wait_poll.expired(clock.awake_ms(repl.io), deadline)) break;
-
-            try repl.io.sleep(.fromMilliseconds(wait_poll.poll_interval_ms), .awake);
+            switch (try wait.next()) {
+                .changed => {},
+                .timed_out => break,
+                .unblocked => return w.writeError(command_turn.unblocked_message),
+            }
         }
     }
 

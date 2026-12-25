@@ -100,8 +100,8 @@ fn restoreFile(server: *Server, reader: aof.Reader, base: aof.Base, file: std.Io
     if (extent.reason == .damaged) return failDamaged(error.InvalidAof, extent.end);
 
     // Keys that have expired since are still needed: a command may have used one before
-    server.command_clock.stopped_ms = base.time_ms;
-    defer server.command_clock.go();
+    server.turn.clock.stopped_ms = base.time_ms;
+    defer server.turn.clock.go();
     const path = aof.default_path;
     const key_count = Persistence.loadFromBytes(
         server.databases,

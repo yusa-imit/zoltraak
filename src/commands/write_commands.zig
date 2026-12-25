@@ -46,13 +46,24 @@ const names =
     \\VADD VREM VSETATTR
 ;
 
-const write_commands = std.StaticStringMap(void).initComptime(keys: {
-    @setEvalBranchQuota(10_000);
-    var keys: []const struct { []const u8 } = &.{};
-    var it = std.mem.tokenizeAny(u8, names, " \n");
-    while (it.next()) |name| keys = keys ++ .{.{name}};
-    break :keys keys;
-});
+const write_commands = nameSet(names);
+
+/// The commands that count what they have changed, so that zero says that they have done nothing.
+const zero_says_unchanged = nameSet(
+    \\COPY DEL EXPIRE EXPIREAT HDEL HSETNX LINSERT LPUSHX LREM MOVE MSETNX PERSIST PEXPIRE
+    \\PEXPIREAT RENAMENX RPUSHX SADD SETNX SMOVE SREM UNLINK XACK XDEL XTRIM ZREM ZREMRANGEBYLEX
+    \\ZREMRANGEBYRANK ZREMRANGEBYSCORE
+);
+
+fn nameSet(comptime text: []const u8) std.StaticStringMap(void) {
+    return .initComptime(keys: {
+        @setEvalBranchQuota(10_000);
+        var keys: []const struct { []const u8 } = &.{};
+        var it = std.mem.tokenizeAny(u8, text, " \n");
+        while (it.next()) |name| keys = keys ++ .{.{name}};
+        break :keys keys;
+    });
+}
 
 /// Whether `command` can change data. `name` is its first word in upper case.
 pub fn isWrite(name: []const u8, command: []const RespValue) bool {
@@ -86,6 +97,7 @@ pub fn record(
     if (std.mem.eql(u8, name, "MIGRATE")) return recordMigrate(arena, storage, words);
     if (std.mem.startsWith(u8, reply, "-")) return null;
     if (isNull(reply) and !repliesWithOldValue(name, command)) return null;
+    if (std.mem.eql(u8, reply, ":0\r\n") and zero_says_unchanged.has(name)) return null;
 
     if (std.mem.eql(u8, name, "SPOP")) return recordSpop(arena, words[1], reply);
     if (std.mem.eql(u8, name, "SORT")) {

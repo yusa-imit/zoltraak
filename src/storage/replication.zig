@@ -2,6 +2,8 @@ const std = @import("std");
 const persistence_mod = @import("persistence.zig");
 const memory_mod = @import("memory.zig");
 const stream_io = @import("../network/stream_io.zig");
+const CommandTurn = @import("command_turn.zig").CommandTurn;
+const Outbox = @import("../network/outbox.zig").Outbox;
 
 const Persistence = persistence_mod.Persistence;
 const Storage = memory_mod.Storage;
@@ -15,11 +17,6 @@ pub const REPLID_LEN: usize = 40;
 const RDB_MAGIC = "ZOLTRAAK";
 const RDB_VERSION: u8 = 1;
 const RDB_TYPE_EOF: u8 = 0xFF;
-
-/// How long a replica may take nothing of a write before the primary drops it. The primary serves
-/// nobody while it waits, so a replica that hangs must not hold it up forever.
-const replica_write_timeout: std.Io.Timeout =
-    .{ .duration = .{ .raw = .fromSeconds(10), .clock = .awake } };
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -61,6 +58,12 @@ pub const FailoverState = enum {
 pub const ReplicaInfo = struct {
     /// TCP stream to the replica
     stream: std.Io.net.Stream,
+    /// What goes to the replica. It owns `stream`. Null only in tests that send nothing.
+    outbox: ?*Outbox = null,
+    /// How many bytes may wait to be sent, the snapshot not counted. Null for any number.
+    backlog_max: ?u64 = null,
+    /// How long the snapshot was that the replica got when it connected
+    snapshot_len: u64 = 0,
     /// Port the replica told us via REPLCONF listening-port
     port: u16,
     /// Bytes the replica has acknowledged
@@ -111,6 +114,9 @@ pub const ReplicationState = struct {
 
     /// Whether the replica-to-primary link is healthy
     primary_link_up: bool,
+
+    /// Where WAIT lets other clients run their commands. Null outside a server.
+    turn: ?*CommandTurn = null,
 
     /// Current failover state (primary-side only)
     failover_state: FailoverState,
@@ -182,10 +188,7 @@ pub const ReplicationState = struct {
 
     /// Free all owned memory.
     pub fn deinit(self: *ReplicationState) void {
-        // Close replica streams
-        for (self.replicas.items) |*r| {
-            r.stream.close(self.io);
-        }
+        for (self.replicas.items) |replica| if (replica.outbox) |outbox| outbox.destroy();
         self.replicas.deinit(self.allocator);
 
         self.disconnectPrimary();
@@ -201,23 +204,24 @@ pub const ReplicationState = struct {
 
     // ── Primary helpers ───────────────────────────────────────────────────
 
-    /// Register a newly connected replica.
-    /// Takes ownership of `stream`; it will be closed in deinit().
-    pub fn addReplica(self: *ReplicationState, stream: std.Io.net.Stream, port: u16) !void {
+    /// Register a newly connected replica. Once it has synced, `outbox` belongs to this, which
+    /// destroys it when the replica is gone (see `keepsReplica`).
+    pub fn addReplica(self: *ReplicationState, outbox: *Outbox, backlog_max: ?u64) !void {
         try self.replicas.append(self.allocator, ReplicaInfo{
-            .stream = stream,
-            .port = port,
+            .stream = outbox.stream,
+            .outbox = outbox,
+            .backlog_max = backlog_max,
+            .port = 0,
             .repl_offset = 0,
             .state = .handshake,
         });
     }
 
-    /// Decide who owns `stream` when its connection handler ends. A replica that has synced keeps
-    /// the connection: this returns true, and `propagate` or `deinit` closes the stream later.
-    /// Otherwise the caller has to close it, and a replica that never got as far is forgotten.
-    pub fn keepsReplica(self: *ReplicationState, stream: std.Io.net.Stream) bool {
+    /// Decide who owns `outbox` after PSYNC: this if the replica has synced, and then it returns
+    /// true. Otherwise the caller still does, and the replica is forgotten.
+    pub fn keepsReplica(self: *ReplicationState, outbox: *Outbox) bool {
         for (self.replicas.items, 0..) |replica, i| {
-            if (replica.stream.socket.handle != stream.socket.handle) continue;
+            if (replica.outbox != outbox) continue;
             if (replica.state == .online) return true;
             _ = self.replicas.swapRemove(i);
             return false;
@@ -243,7 +247,7 @@ pub const ReplicationState = struct {
 
     /// Propagate a write command for database `db`, as raw RESP bytes, to all online replicas.
     /// It ran at `time_ms`, and has to run at that time there as well to have the same result.
-    /// Failed writes log a warning but do not abort propagation to other replicas.
+    /// A replica that is gone, or does not keep up at all, is dropped with a warning.
     /// Also increments `repl_offset` by the bytes sent.
     pub fn propagate(self: *ReplicationState, db: u16, time_ms: i64, data: []const u8) void {
         if (self.role != .primary) return;
@@ -286,36 +290,46 @@ pub const ReplicationState = struct {
                 i += 1;
                 continue;
             }
-            const timeout = replica_write_timeout;
-            stream_io.write_all_timeout(self.io, replica.stream, data, timeout) catch |err| {
-                std.log.warn("Replication: dropped a replica: {any}", .{err});
-                replica.stream.close(self.io);
+            const outbox = replica.outbox.?;
+            const max = replica.backlog_max;
+            outbox.append(data, if (max) |len| len +| replica.snapshot_len else null);
+            outbox.flush();
+            if (outbox.isBroken()) {
+                std.log.warn("Replication: lost a replica", .{});
+                outbox.destroy();
                 _ = self.replicas.swapRemove(i);
                 continue;
-            };
+            }
             i += 1;
         }
     }
 
-    /// Generate and send an RDB snapshot of all databases over `stream`.
+    /// Send a snapshot of all databases to a replica. The commands that `propagate` gets from now
+    /// on follow it.
     ///
-    /// Protocol: `$<len>\r\n<rdb_bytes>` (no trailing \r\n after RDB body).
-    pub fn sendRdb(
+    /// Protocol: `+FULLRESYNC <replid> <offset>\r\n$<len>\r\n<rdb_bytes>` (no trailing \r\n
+    /// after RDB body).
+    pub fn sendSnapshot(
         self: *ReplicationState,
-        stream: std.Io.net.Stream,
+        replica_idx: usize,
         databases: []Storage,
     ) !void {
+        const replica = &self.replicas.items[replica_idx];
+        const outbox = replica.outbox.?;
         // Build RDB in memory
         const rdb = try Persistence.saveToBytes(databases, std.heap.page_allocator);
         defer std.heap.page_allocator.free(rdb);
 
-        // Send RESP bulk-string header: $<len>\r\n
-        var header_buf: [32]u8 = undefined;
-        const header = try std.fmt.bufPrint(&header_buf, "${d}\r\n", .{rdb.len});
-        try stream_io.write_all_timeout(self.io, stream, header, replica_write_timeout);
-
-        // Send RDB body (NO trailing \r\n per Redis replication protocol)
-        try stream_io.write_all_timeout(self.io, stream, rdb, replica_write_timeout);
+        var header_buf: [128]u8 = undefined;
+        const header = try std.fmt.bufPrint(
+            &header_buf,
+            "+FULLRESYNC {s} {d}\r\n${d}\r\n",
+            .{ self.replid, self.repl_offset, rdb.len },
+        );
+        outbox.append(header, null);
+        outbox.append(rdb, null);
+        outbox.flush();
+        replica.snapshot_len = rdb.len;
     }
 
     // ── Replica helpers ───────────────────────────────────────────────────

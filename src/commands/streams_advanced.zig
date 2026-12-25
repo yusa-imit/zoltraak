@@ -6,13 +6,13 @@ const notifications_mod = @import("../storage/notifications.zig");
 const pubsub_mod = @import("../storage/pubsub.zig");
 const streams = @import("streams.zig");
 const client_mod = @import("./client.zig");
-const block_poll = @import("../utils/block_poll.zig");
-const clock = @import("../utils/clock.zig");
+const command_turn = @import("../storage/command_turn.zig");
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
 const RespValue = protocol.RespValue;
 const Writer = writer_mod.Writer;
 const Storage = storage_mod.Storage;
+const Wait = command_turn.Wait;
 const StreamId = storage_mod.Value.StreamId;
 const StreamEntry = storage_mod.Value.StreamEntry;
 const XRefMode = storage_mod.XRefMode;
@@ -274,6 +274,26 @@ pub fn cmdXgroup(allocator: std.mem.Allocator, storage: *Storage, args: []const 
     }
 }
 
+/// The first ID that XREAD returns for a stream, for XRANGE: it takes the last ID that the client
+/// has seen, whose second part it may leave out, or "$" for the last one in the stream at present.
+fn startAfter(
+    allocator: std.mem.Allocator,
+    storage: *Storage,
+    key: []const u8,
+    id: []const u8,
+) ![]const u8 {
+    const last = if (std.mem.eql(u8, id, "$"))
+        storage.getStreamLastId(key) orelse StreamId{ .ms = 0, .seq = 0 }
+    else if (std.mem.findScalar(u8, id, '-') == null)
+        StreamId{ .ms = try std.fmt.parseInt(i64, id, 10), .seq = 0 }
+    else
+        try StreamId.parse(storage.nowMs(), id, null);
+    if (last.seq < std.math.maxInt(u64)) {
+        return std.fmt.allocPrint(allocator, "{d}-{d}", .{ last.ms, last.seq + 1 });
+    }
+    return std.fmt.allocPrint(allocator, "{d}-0", .{last.ms +| 1});
+}
+
 /// XREAD [COUNT count] [BLOCK milliseconds] STREAMS key [key ...] id [id ...]
 /// RESP3: returns map (stream_name -> entries), RESP2: returns array of [name, entries] pairs
 pub fn cmdXread(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, protocol_version: RespProtocol) ![]const u8 {
@@ -343,12 +363,10 @@ pub fn cmdXread(allocator: std.mem.Allocator, storage: *Storage, args: []const R
     const ids = args[start_idx + num_streams ..];
 
     // Build response as array of [key, entries] pairs
-    var has_data = false;
     var result_buf = std.ArrayList(u8).empty;
     defer result_buf.deinit(allocator);
     const result_writer = ListWriter.init(&result_buf, allocator);
 
-    var stream_count: usize = 0;
     var temp_results = std.ArrayList(struct { key: []const u8, entries: std.ArrayList(StreamEntry) }).empty;
     defer {
         for (temp_results.items) |*item| {
@@ -361,182 +379,57 @@ pub fn cmdXread(allocator: std.mem.Allocator, storage: *Storage, args: []const R
         temp_results.deinit(allocator);
     }
 
-    for (keys, ids) |key_val, id_val| {
-        const key = switch (key_val) {
-            .bulk_string => |s| s,
-            else => continue,
+    // Read what comes after these IDs
+    const start_ids = try allocator.alloc([]const u8, num_streams);
+    defer allocator.free(start_ids);
+    var start_count: usize = 0;
+    defer for (start_ids[0..start_count]) |start_id| allocator.free(start_id);
+    for (keys, ids, start_ids) |key_val, id_val, *start_id| {
+        if (key_val != .bulk_string or id_val != .bulk_string) {
+            return w.writeError("ERR syntax error");
+        }
+        const id = id_val.bulk_string;
+        start_id.* = startAfter(allocator, storage, key_val.bulk_string, id) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return w.writeError("ERR Invalid stream ID specified as stream command argument"),
         };
-        const id_str = switch (id_val) {
-            .bulk_string => |s| s,
-            else => continue,
-        };
+        start_count += 1;
+    }
 
-        // Parse start ID ($ means read from end)
-        var entries = blk: {
-            if (std.mem.eql(u8, id_str, "$")) {
-                // Return empty - $ means "only new messages from now"
-                break :blk std.ArrayList(StreamEntry).empty;
-            }
-
-            // Use xrange internally - need to convert entries to ArrayList
-            const raw_entries = storage.xrange(allocator, key, id_str, "+", count) catch |err| switch (err) {
+    var wait = Wait.init(storage, keys, @intCast(block_ms orelse 0));
+    defer wait.deinit();
+    while (true) {
+        for (keys, start_ids) |key_val, start_id| {
+            const key = key_val.bulk_string;
+            const raw_entries = storage.xrange(allocator, key, start_id, "+", count) catch |err| switch (err) {
                 error.WrongType => continue,
                 else => |e| return e,
-            } orelse break :blk std.ArrayList(StreamEntry).empty;
+            } orelse continue;
             defer allocator.free(raw_entries);
+            if (raw_entries.len == 0) continue;
 
-            // Convert slice to ArrayList
-            var result = std.ArrayList(StreamEntry).empty;
+            var entries = std.ArrayList(StreamEntry).empty;
             for (raw_entries) |entry| {
-                // Clone fields
                 var cloned_fields = std.ArrayList([]const u8).empty;
                 for (entry.fields.items) |field| {
                     const owned = try allocator.dupe(u8, field);
                     try cloned_fields.append(allocator, owned);
                 }
-
-                try result.append(allocator, StreamEntry{
-                    .id = entry.id,
-                    .fields = cloned_fields,
-                });
+                try entries.append(allocator, .{ .id = entry.id, .fields = cloned_fields });
             }
-
-            break :blk result;
-        };
-
-        if (entries.items.len > 0) {
             try temp_results.append(allocator, .{ .key = key, .entries = entries });
-            stream_count += 1;
-            has_data = true;
-        } else {
-            entries.deinit(allocator);
-        }
-    }
-
-    // If no data and BLOCK specified, enter blocking loop
-    if (!has_data and block_ms != null) {
-        const timeout_ms = block_ms.?;
-        const start_time = clock.awake_ms(storage.io);
-
-        // Resolve "$" IDs to actual start IDs for blocking retries.
-        // Key: key string (points into args), Value: next ID to poll from (exclusive start)
-        var dollar_start_ids = std.StringHashMap(StreamId).init(allocator);
-        defer dollar_start_ids.deinit();
-
-        for (keys, ids) |key_val, id_val| {
-            const k = switch (key_val) {
-                .bulk_string => |s| s,
-                else => continue,
-            };
-            const id_str2 = switch (id_val) {
-                .bulk_string => |s| s,
-                else => continue,
-            };
-            if (!std.mem.eql(u8, id_str2, "$")) continue;
-
-            // Get current last ID of the stream (null = stream doesn't exist yet)
-            const last_id = storage.getStreamLastId(k);
-            // Next ID to poll from = last_id + 1 seq (exclusive start)
-            const next_id: StreamId = if (last_id) |lid| .{
-                .ms = if (lid.seq == std.math.maxInt(u64)) lid.ms +% 1 else lid.ms,
-                .seq = if (lid.seq == std.math.maxInt(u64)) 0 else lid.seq + 1,
-            } else .{ .ms = 0, .seq = 0 };
-            try dollar_start_ids.put(k, next_id);
         }
 
-        // Blocking loop
-        for (0..block_poll.poll_count_max) |_| {
-            // Check timeout
-            const elapsed = clock.awake_ms(storage.io) - start_time;
-            if (block_poll.timed_out(elapsed, timeout_ms)) {
-                // Timeout expired, return null array (Redis returns *-1\r\n for XREAD timeout)
-                return w.writeArray(null);
-            }
-
-            // Sleep before retrying
-            try storage.sleepInCommand(.fromMilliseconds(block_poll.poll_interval_ms));
-
-            // Retry reading from streams
-            has_data = false;
-            stream_count = 0;
-
-            // Clear previous temp results
-            for (temp_results.items) |*item| {
-                for (item.entries.items) |*entry| {
-                    var e = entry.*;
-                    e.deinit(allocator);
-                }
-                item.entries.deinit(allocator);
-            }
-            temp_results.clearRetainingCapacity();
-
-            // Check all streams again
-            for (keys, ids) |key_val, id_val| {
-                const key = switch (key_val) {
-                    .bulk_string => |s| s,
-                    else => continue,
-                };
-                const id_str = switch (id_val) {
-                    .bulk_string => |s| s,
-                    else => continue,
-                };
-
-                // Parse start ID ($ means read from end)
-                var entries = blk: {
-                    // Resolve effective start ID for xrange
-                    const effective_start: []const u8 = if (dollar_start_ids.get(key)) |start_id| eff: {
-                        // Format start ID as "ms-seq" for xrange
-                        const start_str = try std.fmt.allocPrint(allocator, "{d}-{d}", .{ start_id.ms, start_id.seq });
-                        break :eff start_str;
-                    } else id_str; // Non-$ IDs use as-is
-
-                    defer if (dollar_start_ids.get(key) != null) allocator.free(effective_start);
-
-                    const raw_entries = storage.xrange(allocator, key, effective_start, "+", count) catch |err| switch (err) {
-                        error.WrongType => continue,
-                        else => |e| return e,
-                    } orelse break :blk std.ArrayList(StreamEntry).empty;
-                    defer allocator.free(raw_entries);
-
-                    // Convert slice to ArrayList
-                    var result = std.ArrayList(StreamEntry).empty;
-                    for (raw_entries) |entry| {
-                        // Clone fields
-                        var cloned_fields = std.ArrayList([]const u8).empty;
-                        for (entry.fields.items) |field| {
-                            const owned = try allocator.dupe(u8, field);
-                            try cloned_fields.append(allocator, owned);
-                        }
-
-                        try result.append(allocator, StreamEntry{
-                            .id = entry.id,
-                            .fields = cloned_fields,
-                        });
-                    }
-
-                    break :blk result;
-                };
-
-                if (entries.items.len > 0) {
-                    try temp_results.append(allocator, .{ .key = key, .entries = entries });
-                    stream_count += 1;
-                    has_data = true;
-                } else {
-                    entries.deinit(allocator);
-                }
-            }
-
-            // If we found data, break out of blocking loop
-            if (has_data) break;
-
-            // For BLOCK 0 (infinite), keep looping, bounded by poll_count_max.
-            // For BLOCK > 0, timeout check at top of loop will handle it
+        if (temp_results.items.len > 0) break;
+        if (block_ms == null) return w.writeArray(null);
+        // Nothing there: wait until one of the streams changes
+        switch (try wait.next()) {
+            .changed => {},
+            .timed_out => return w.writeArray(null),
+            .unblocked => return w.writeError(command_turn.unblocked_message),
         }
     }
-
-    if (!has_data) {
-        return w.writeArray(null);
-    }
+    const stream_count = temp_results.items.len;
 
     // RESP3: map of stream_name -> entries; RESP2: array of [name, entries] pairs
     if (protocol_version == .RESP3) {
@@ -665,12 +558,10 @@ pub fn cmdXreadgroup(allocator: std.mem.Allocator, storage: *Storage, args: []co
     const ids = args[start_idx + num_streams ..];
 
     // Build response
-    var has_data = false;
     var result_buf = std.ArrayList(u8).empty;
     defer result_buf.deinit(allocator);
     const result_writer = ListWriter.init(&result_buf, allocator);
 
-    var stream_count: usize = 0;
     var temp_results = std.ArrayList(struct { key: []const u8, entries: std.ArrayList(StreamEntry) }).empty;
     defer {
         for (temp_results.items) |*item| {
@@ -683,119 +574,47 @@ pub fn cmdXreadgroup(allocator: std.mem.Allocator, storage: *Storage, args: []co
         temp_results.deinit(allocator);
     }
 
-    for (keys, ids) |key_val, id_val| {
-        const key = switch (key_val) {
-            .bulk_string => |s| s,
-            else => continue,
-        };
-        const id_str = switch (id_val) {
-            .bulk_string => |s| s,
-            else => continue,
-        };
+    // Only ">" stands for new entries. Another ID asks for what the consumer already has.
+    const wants_new = for (ids) |id_val| {
+        if (id_val != .bulk_string or !std.mem.eql(u8, id_val.bulk_string, ">")) break false;
+    } else true;
 
-        var entries = storage.xreadgroup(allocator, groupname, consumer, key, id_str, count, noack) catch |err| switch (err) {
-            error.NoGroup => return w.writeError("NOGROUP No such consumer group for this key"),
-            error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => |e| return e,
-        } orelse continue;
-
-        if (entries.items.len > 0) {
-            try temp_results.append(allocator, .{ .key = key, .entries = entries });
-            stream_count += 1;
-            has_data = true;
-        } else {
-            entries.deinit(allocator);
-        }
-    }
-
-    // If no data and BLOCK specified, enter blocking loop
-    // Note: XREADGROUP only blocks for ID = ">", not for "0" or specific IDs
-    if (!has_data and block_ms != null) {
-        // Check if all IDs are ">" (only block for new messages)
-        var should_block = true;
-        for (ids) |id_val| {
+    var wait = Wait.init(storage, keys, @intCast(block_ms orelse 0));
+    defer wait.deinit();
+    while (true) {
+        for (keys, ids) |key_val, id_val| {
+            const key = switch (key_val) {
+                .bulk_string => |s| s,
+                else => continue,
+            };
             const id_str = switch (id_val) {
                 .bulk_string => |s| s,
-                else => {
-                    should_block = false;
-                    break;
-                },
+                else => continue,
             };
-            // Don't block for "0" or specific IDs
-            if (!std.mem.eql(u8, id_str, ">")) {
-                should_block = false;
-                break;
+
+            var entries = storage.xreadgroup(allocator, groupname, consumer, key, id_str, count, noack) catch |err| switch (err) {
+                error.NoGroup => return w.writeError("NOGROUP No such consumer group for this key"),
+                error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
+                else => |e| return e,
+            } orelse continue;
+
+            if (entries.items.len > 0) {
+                try temp_results.append(allocator, .{ .key = key, .entries = entries });
+            } else {
+                entries.deinit(allocator);
             }
         }
 
-        if (should_block) {
-            const timeout_ms = block_ms.?;
-            const start_time = clock.awake_ms(storage.io);
-
-            // Blocking loop
-            for (0..block_poll.poll_count_max) |_| {
-                // Check timeout
-                const elapsed = clock.awake_ms(storage.io) - start_time;
-                if (block_poll.timed_out(elapsed, timeout_ms)) {
-                    // Timeout expired, return null array (Redis returns *-1\r\n for XREADGROUP timeout)
-                    return w.writeArray(null);
-                }
-
-                // Sleep before retrying
-                try storage.sleepInCommand(.fromMilliseconds(block_poll.poll_interval_ms));
-
-                // Retry reading from streams
-                has_data = false;
-                stream_count = 0;
-
-                // Clear previous temp results
-                for (temp_results.items) |*item| {
-                    for (item.entries.items) |*entry| {
-                        var e = entry.*;
-                        e.deinit(allocator);
-                    }
-                    item.entries.deinit(allocator);
-                }
-                temp_results.clearRetainingCapacity();
-
-                // Check all streams again
-                for (keys, ids) |key_val, id_val| {
-                    const key = switch (key_val) {
-                        .bulk_string => |s| s,
-                        else => continue,
-                    };
-                    const id_str = switch (id_val) {
-                        .bulk_string => |s| s,
-                        else => continue,
-                    };
-
-                    var entries = storage.xreadgroup(allocator, groupname, consumer, key, id_str, count, noack) catch |err| switch (err) {
-                        error.NoGroup => return w.writeError("NOGROUP No such consumer group for this key"),
-                        error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-                        else => |e| return e,
-                    } orelse continue;
-
-                    if (entries.items.len > 0) {
-                        try temp_results.append(allocator, .{ .key = key, .entries = entries });
-                        stream_count += 1;
-                        has_data = true;
-                    } else {
-                        entries.deinit(allocator);
-                    }
-                }
-
-                // If we found data, break out of blocking loop
-                if (has_data) break;
-
-                // For BLOCK 0 (infinite), keep looping, bounded by poll_count_max.
-                // For BLOCK > 0, timeout check at top of loop will handle it
-            }
+        if (temp_results.items.len > 0) break;
+        if (block_ms == null or !wants_new) return w.writeArray(null);
+        // Nothing there: wait until one of the streams changes
+        switch (try wait.next()) {
+            .changed => {},
+            .timed_out => return w.writeArray(null),
+            .unblocked => return w.writeError(command_turn.unblocked_message),
         }
     }
-
-    if (!has_data) {
-        return w.writeArray(null);
-    }
+    const stream_count = temp_results.items.len;
 
     // RESP3: map of stream_name -> entries; RESP2: array of [name, entries] pairs
     if (protocol_version == .RESP3) {

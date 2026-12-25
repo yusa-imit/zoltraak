@@ -91,6 +91,17 @@ since the server leaves it to the system when they reach the disk; the settings 
 A new version converts the files of version 0.2.14 and before when it first starts, and keeps
 them as `appendonly.aof.v1` and `dump.rdb.v1`. An older version cannot read the new files.
 
+### Many clients
+
+Each connection has a thread, and the commands of all of them run one at a time. A client that is
+slow, blocked or does not read its replies delays nobody else.
+
+- `maxclients` (10,000) is the most clients at once. The system has to allow as many threads and
+  open files; the server raises its own limit of files as far as it may.
+- `client-output-buffer-limit` is how many bytes may wait for a client that does not read them
+  before it is cut off. Only the hard limits have an effect.
+- `CLIENT LIST` shows who is connected.
+
 ## Supported Commands
 
 ### String Commands (Iterations 1, 19, 45-47)
@@ -518,16 +529,14 @@ them as `appendonly.aof.v1` and `dump.rdb.v1`. An older version cannot read the 
 |---------|--------|-------------|
 | ECHO | `ECHO message` | Returns the given message |
 | QUIT | `QUIT` | Close the connection (returns OK then server closes connection) |
-| SELECT | `SELECT index` | Select the database by index (only DB 0 supported, single-database mode) |
-| SWAPDB | `SWAPDB index1 index2` | Swap two databases (stub: only SWAPDB 0 0 supported in single-database mode) |
+| SELECT | `SELECT index` | Select the database of this connection, 0 to 15 |
+| SWAPDB | `SWAPDB index1 index2` | Swap the contents of two databases |
 | TIME | `TIME` | Returns the current Unix timestamp in seconds and microseconds |
 | LASTSAVE | `LASTSAVE` | Returns Unix timestamp of the last successful RDB save to disk |
-| MONITOR | `MONITOR` | Enable real-time command monitoring (stub: returns OK, monitoring not implemented) |
+| MONITOR | `MONITOR` | Show the commands of all clients as they run |
 | DEBUG OBJECT | `DEBUG OBJECT key` | Show low-level info about key and associated value |
 | DEBUG HELP | `DEBUG HELP` | Show help for DEBUG command |
-| SHUTDOWN | `SHUTDOWN [NOSAVE\|SAVE]` | Request graceful server shutdown (stub: returns OK, doesn't actually shut down) |
-
-**Note**: MONITOR and SHUTDOWN are stub implementations that return OK for Redis compatibility but do not perform actual monitoring or shutdown operations. SELECT only accepts database index 0 (Zoltraak uses a single-database architecture). SWAPDB is a stub that only accepts swapping database 0 with itself (a no-op).
+| SHUTDOWN | `SHUTDOWN [NOSAVE\|SAVE]` | Stop the server, after saving a snapshot if asked to |
 
 ## Example Session
 

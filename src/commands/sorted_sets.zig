@@ -5,6 +5,7 @@ const storage_mod = @import("../storage/memory.zig");
 const client_mod = @import("./client.zig");
 const notifications_mod = @import("../storage/notifications.zig");
 const pubsub_mod = @import("../storage/pubsub.zig");
+const command_turn = @import("../storage/command_turn.zig");
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
 const RespValue = protocol.RespValue;
@@ -13,6 +14,7 @@ const MapPair = writer_mod.MapPair;
 const Storage = storage_mod.Storage;
 const RespProtocol = client_mod.RespProtocol;
 const PubSub = pubsub_mod.PubSub;
+const Wait = command_turn.Wait;
 
 const wrongtype_message = "WRONGTYPE Operation against a key holding the wrong kind of value";
 
@@ -2709,11 +2711,9 @@ pub fn cmdZmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const R
 
 /// BZMPOP timeout numkeys key [key ...] MIN|MAX [COUNT count]
 /// Blocking version of ZMPOP - pops members from the first non-empty sorted set.
-/// In this single-threaded implementation, behaves as immediate check (timeout=0).
 /// Returns array [key, [member, score, ...]] or null if all sorted sets are empty.
 /// BZMPOP timeout numkeys key [key ...] <MIN | MAX> [COUNT count]
 /// Blocking version of ZMPOP - blocks until an element is available.
-/// Uses polling with 100ms sleep interval to implement blocking semantics.
 /// RESP3: scores in inner array are returned as doubles (,score\r\n). RESP2: bulk strings.
 /// Returns [key, [member, score, ...]] or null if timeout expires.
 pub fn cmdBzmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32, protocol_version: RespProtocol) ![]const u8 {
@@ -2724,19 +2724,9 @@ pub fn cmdBzmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         return w.writeError("ERR wrong number of arguments for 'bzmpop' command");
     }
 
-    // Parse timeout
-    const timeout_str = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR timeout is not a float or out of range"),
+    const timeout_ms = command_turn.parseTimeout(args[1]) catch |err| {
+        return w.writeError(command_turn.describeTimeoutError(err));
     };
-    const timeout_f = std.fmt.parseFloat(f64, timeout_str) catch {
-        return w.writeError("ERR timeout is not a float or out of range");
-    };
-
-    // Validate timeout >= 0
-    if (timeout_f < 0) {
-        return w.writeError("ERR timeout is negative");
-    }
 
     // Parse numkeys
     const numkeys_str = switch (args[2]) {
@@ -2795,16 +2785,10 @@ pub fn cmdBzmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         count = @as(usize, @intCast(count_i64));
     }
 
-    // Convert timeout to milliseconds (0 = block indefinitely)
-    const timeout_ms: u64 = if (timeout_f == 0)
-        std.math.maxInt(u64)
-    else
-        @as(u64, @intFromFloat(timeout_f * 1000));
+    var wait = Wait.init(storage, args[3 .. 3 + numkeys_usize], timeout_ms);
+    defer wait.deinit();
 
-    const poll_interval_ms: u64 = 100; // Poll every 100ms
-    var elapsed_ms: u64 = 0;
-
-    while (elapsed_ms < timeout_ms) {
+    while (true) {
         // Try to pop from each key in order
         for (args[3 .. 3 + numkeys_usize]) |arg| {
             const key = switch (arg) {
@@ -2820,7 +2804,10 @@ pub fn cmdBzmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const 
 
             const members = (popped catch |err| {
                 switch (err) {
-                    error.WrongType => return w.writeError(wrongtype_message),
+                    error.WrongType => {
+                        if (wait.hasWaited()) continue;
+                        return w.writeError(wrongtype_message);
+                    },
                     else => return err,
                 }
             }) orelse continue;
@@ -2879,10 +2866,12 @@ pub fn cmdBzmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const 
             }
         }
 
-        // All sorted sets empty - sleep and retry
-        if (elapsed_ms + poll_interval_ms >= timeout_ms) break;
-        try storage.io.sleep(.fromMilliseconds(poll_interval_ms), .awake);
-        elapsed_ms += poll_interval_ms;
+        // Nothing there: wait until one of the keys changes
+        switch (try wait.next()) {
+            .changed => {},
+            .timed_out => break,
+            .unblocked => return w.writeError(command_turn.unblocked_message),
+        }
     }
 
     // Timeout expired — Redis returns null array (*-1\r\n), not null bulk string
@@ -2891,7 +2880,6 @@ pub fn cmdBzmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const 
 
 /// BZPOPMIN key [key ...] timeout
 /// Blocking version of ZPOPMIN - blocks until an element is available.
-/// Uses polling with 100ms sleep interval to implement blocking semantics.
 /// RESP3: score is returned as double (,score\r\n). RESP2: score as bulk string.
 /// Returns array [key, member, score] or null if timeout expires.
 pub fn cmdBzpopmin(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32, protocol_version: RespProtocol) ![]const u8 {
@@ -2902,30 +2890,14 @@ pub fn cmdBzpopmin(allocator: std.mem.Allocator, storage: *Storage, args: []cons
         return w.writeError("ERR wrong number of arguments for 'bzpopmin' command");
     }
 
-    // Last argument is timeout
-    const timeout_str = switch (args[args.len - 1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR timeout is not a float or out of range"),
-    };
-    const timeout_f = std.fmt.parseFloat(f64, timeout_str) catch {
-        return w.writeError("ERR timeout is not a float or out of range");
+    const timeout_ms = command_turn.parseTimeout(args[args.len - 1]) catch |err| {
+        return w.writeError(command_turn.describeTimeoutError(err));
     };
 
-    // Validate timeout >= 0
-    if (timeout_f < 0) {
-        return w.writeError("ERR timeout is negative");
-    }
+    var wait = Wait.init(storage, args[1 .. args.len - 1], timeout_ms);
+    defer wait.deinit();
 
-    // Convert timeout to milliseconds (0 = block indefinitely)
-    const timeout_ms: u64 = if (timeout_f == 0)
-        std.math.maxInt(u64)
-    else
-        @as(u64, @intFromFloat(timeout_f * 1000));
-
-    const poll_interval_ms: u64 = 100; // Poll every 100ms
-    var elapsed_ms: u64 = 0;
-
-    while (elapsed_ms < timeout_ms) {
+    while (true) {
         // Try to pop from each key in order
         for (args[1 .. args.len - 1]) |arg| {
             const key = switch (arg) {
@@ -2936,7 +2908,10 @@ pub fn cmdBzpopmin(allocator: std.mem.Allocator, storage: *Storage, args: []cons
             // Try ZPOPMIN from this key
             const popped = storage.zpopmin(allocator, key, 1) catch |err| {
                 switch (err) {
-                    error.WrongType => return w.writeError(wrongtype_message),
+                    error.WrongType => {
+                        if (wait.hasWaited()) continue;
+                        return w.writeError(wrongtype_message);
+                    },
                     else => return err,
                 }
             };
@@ -2976,10 +2951,12 @@ pub fn cmdBzpopmin(allocator: std.mem.Allocator, storage: *Storage, args: []cons
             }
         }
 
-        // All sorted sets empty - sleep and retry
-        if (elapsed_ms + poll_interval_ms >= timeout_ms) break;
-        try storage.io.sleep(.fromMilliseconds(poll_interval_ms), .awake);
-        elapsed_ms += poll_interval_ms;
+        // Nothing there: wait until one of the keys changes
+        switch (try wait.next()) {
+            .changed => {},
+            .timed_out => break,
+            .unblocked => return w.writeError(command_turn.unblocked_message),
+        }
     }
 
     // Timeout expired - return null
@@ -2988,7 +2965,6 @@ pub fn cmdBzpopmin(allocator: std.mem.Allocator, storage: *Storage, args: []cons
 
 /// BZPOPMAX key [key ...] timeout
 /// Blocking version of ZPOPMAX - blocks until an element is available.
-/// Uses polling with 100ms sleep interval to implement blocking semantics.
 /// RESP3: score is returned as double (,score\r\n). RESP2: score as bulk string.
 /// Returns array [key, member, score] or null if timeout expires.
 pub fn cmdBzpopmax(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32, protocol_version: RespProtocol) ![]const u8 {
@@ -2999,30 +2975,14 @@ pub fn cmdBzpopmax(allocator: std.mem.Allocator, storage: *Storage, args: []cons
         return w.writeError("ERR wrong number of arguments for 'bzpopmax' command");
     }
 
-    // Last argument is timeout
-    const timeout_str = switch (args[args.len - 1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR timeout is not a float or out of range"),
-    };
-    const timeout_f = std.fmt.parseFloat(f64, timeout_str) catch {
-        return w.writeError("ERR timeout is not a float or out of range");
+    const timeout_ms = command_turn.parseTimeout(args[args.len - 1]) catch |err| {
+        return w.writeError(command_turn.describeTimeoutError(err));
     };
 
-    // Validate timeout >= 0
-    if (timeout_f < 0) {
-        return w.writeError("ERR timeout is negative");
-    }
+    var wait = Wait.init(storage, args[1 .. args.len - 1], timeout_ms);
+    defer wait.deinit();
 
-    // Convert timeout to milliseconds (0 = block indefinitely)
-    const timeout_ms: u64 = if (timeout_f == 0)
-        std.math.maxInt(u64)
-    else
-        @as(u64, @intFromFloat(timeout_f * 1000));
-
-    const poll_interval_ms: u64 = 100; // Poll every 100ms
-    var elapsed_ms: u64 = 0;
-
-    while (elapsed_ms < timeout_ms) {
+    while (true) {
         // Try to pop from each key in order
         for (args[1 .. args.len - 1]) |arg| {
             const key = switch (arg) {
@@ -3033,7 +2993,10 @@ pub fn cmdBzpopmax(allocator: std.mem.Allocator, storage: *Storage, args: []cons
             // Try ZPOPMAX from this key
             const popped = storage.zpopmax(allocator, key, 1) catch |err| {
                 switch (err) {
-                    error.WrongType => return w.writeError(wrongtype_message),
+                    error.WrongType => {
+                        if (wait.hasWaited()) continue;
+                        return w.writeError(wrongtype_message);
+                    },
                     else => return err,
                 }
             };
@@ -3073,10 +3036,12 @@ pub fn cmdBzpopmax(allocator: std.mem.Allocator, storage: *Storage, args: []cons
             }
         }
 
-        // All sorted sets empty - sleep and retry
-        if (elapsed_ms + poll_interval_ms >= timeout_ms) break;
-        try storage.io.sleep(.fromMilliseconds(poll_interval_ms), .awake);
-        elapsed_ms += poll_interval_ms;
+        // Nothing there: wait until one of the keys changes
+        switch (try wait.next()) {
+            .changed => {},
+            .timed_out => break,
+            .unblocked => return w.writeError(command_turn.unblocked_message),
+        }
     }
 
     // Timeout expired - return null

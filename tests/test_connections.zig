@@ -1,0 +1,475 @@
+//! What several clients of one server see of each other: nobody waits for a client that is slow,
+//! idle or blocked, and what belongs to one connection stays with it.
+
+const std = @import("std");
+const testing = std.testing;
+const running_server = @import("running_server.zig");
+
+const Io = std.Io;
+const Running = running_server.Running;
+const exchange = running_server.exchange;
+const expect_disconnected = running_server.expect_disconnected;
+const expect_reply = running_server.expect_reply;
+const write_all = running_server.write_all;
+
+/// Upper bound on 1 ms polls while waiting for something in the server.
+const poll_count_max = 10_000;
+
+/// The byte `byte`, `len` times.
+fn repeat(comptime byte: u8, comptime len: usize) *const [len]u8 {
+    return &@as([len]u8, @splat(byte));
+}
+
+/// Read up to the line `last`, after which the server sends nothing for now.
+fn skip_until(client: Io.net.Stream, last: []const u8) !void {
+    var buffer: [256]u8 = undefined;
+    var reader = client.reader(testing.io, &buffer);
+    while (!std.mem.eql(u8, try reader.interface.takeDelimiterInclusive('\n'), last)) {}
+}
+
+/// Wait until `count` commands wait for data.
+fn wait_until_blocked(running: *Running, count: usize) !void {
+    const turn = &running.server.turn;
+    for (0..poll_count_max) |_| {
+        const count_now = blk: {
+            turn.takeUncancelable();
+            defer turn.pass();
+            break :blk turn.waits.len();
+        };
+        if (count_now == count) return;
+        try testing.io.sleep(.fromMilliseconds(1), .awake);
+    }
+    return error.NotBlocked;
+}
+
+/// Wait until the server has noticed that all clients but `count` are gone.
+fn wait_until_connected(running: *Running, count: usize) !void {
+    const turn = &running.server.turn;
+    for (0..poll_count_max) |_| {
+        const count_now = blk: {
+            turn.takeUncancelable();
+            defer turn.pass();
+            break :blk running.server.connections.count();
+        };
+        if (count_now == count) return;
+        try testing.io.sleep(.fromMilliseconds(1), .awake);
+    }
+    return error.StillConnected;
+}
+
+test "nobody waits for a client that is idle, blocked, subscribed or in the middle of a command" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const idle = try running.connect();
+    defer idle.close(testing.io);
+    const blocked = try running.connect();
+    defer blocked.close(testing.io);
+    const subscribed = try running.connect();
+    defer subscribed.close(testing.io);
+    const halfway = try running.connect();
+    defer halfway.close(testing.io);
+    const client = try running.connect();
+    defer client.close(testing.io);
+
+    try write_all(blocked, "BLPOP queue 0\r\n");
+    try exchange(subscribed, "SUBSCRIBE news\r\n", "*3\r\n$9\r\nsubscribe\r\n$4\r\nnews\r\n:1\r\n");
+    try write_all(halfway, "*3\r\n$3\r\nSET\r\n$1\r\na\r\n");
+    try wait_until_blocked(&running, 1);
+
+    try exchange(client, "GET a\r\n", "$-1\r\n");
+    try exchange(client, "PUBLISH news hello\r\n", ":1\r\n");
+    try expect_reply(subscribed, "*3\r\n$7\r\nmessage\r\n$4\r\nnews\r\n$5\r\nhello\r\n");
+    try exchange(client, "RPUSH queue job\r\n", ":1\r\n");
+    try expect_reply(blocked, "*2\r\n$5\r\nqueue\r\n$3\r\njob\r\n");
+    try exchange(halfway, "$1\r\n1\r\n", "+OK\r\n");
+    try exchange(client, "GET a\r\n", "$1\r\n1\r\n");
+    try exchange(idle, "PING\r\n", "+PONG\r\n");
+}
+
+test "selected database, transaction, name and protocol stay with their connection" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const first = try running.connect();
+    defer first.close(testing.io);
+    const second = try running.connect();
+    defer second.close(testing.io);
+
+    try exchange(first, "SELECT 5\r\nCLIENT SETNAME one\r\nMULTI\r\nSET k 5\r\n", "+OK\r\n+OK\r\n+OK\r\n+QUEUED\r\n");
+    try exchange(second, "CLIENT GETNAME\r\nSET k 0\r\nEXEC\r\n", "$-1\r\n+OK\r\n-ERR EXEC without MULTI\r\n");
+    try exchange(first, "GET k\r\nEXEC\r\n", "+QUEUED\r\n*2\r\n+OK\r\n$1\r\n5\r\n");
+    try exchange(first, "CLIENT GETNAME\r\n", "$3\r\none\r\n");
+    try exchange(second, "GET k\r\n", "$1\r\n0\r\n");
+}
+
+test "commands of many clients at once have the same result as one after the other" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client_count = 16;
+    const rounds = 200;
+
+    const work = struct {
+        fn increment(server: *Running) anyerror!void {
+            const client = try server.connect();
+            defer client.close(testing.io);
+            var buffer: [64]u8 = undefined;
+            var reader = client.reader(testing.io, &buffer);
+            var last: u64 = 0;
+            for (0..rounds) |_| {
+                try write_all(client, "INCR n\r\nMULTI\r\nINCR m\r\nDECR m\r\nEXEC\r\n");
+                const reply = try reader.interface.takeDelimiterInclusive('\n');
+                const number = try std.fmt.parseInt(u64, std.mem.trim(u8, reply, ":\r\n"), 10);
+                // Others may have come in between, but time never goes back
+                try testing.expect(number > last);
+                last = number;
+                var rest: ["+OK\r\n+QUEUED\r\n+QUEUED\r\n*2\r\n:1\r\n:0\r\n".len]u8 = undefined;
+                try reader.interface.readSliceAll(&rest);
+                // Nobody sees the middle of a transaction
+                try testing.expectEqualStrings("*2\r\n:1\r\n:0\r\n", rest[rest.len - 12 ..]);
+            }
+        }
+    }.increment;
+
+    var clients: [client_count]Io.Future(anyerror!void) = undefined;
+    for (&clients) |*client| client.* = try testing.io.concurrent(work, .{&running});
+    var failure: ?anyerror = null;
+    for (&clients) |*client| client.await(testing.io) catch |err| {
+        failure = err;
+    };
+    if (failure) |err| return err;
+
+    const client = try running.connect();
+    defer client.close(testing.io);
+    try exchange(client, "GET n\r\nGET m\r\n", "$4\r\n3200\r\n$1\r\n0\r\n");
+}
+
+test "blocked clients get data in the order in which they came" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    var waiting: [4]Io.net.Stream = undefined;
+    for (&waiting, 0..) |*stream, i| {
+        stream.* = try running.connect();
+        // Two kinds of commands, and more than one key
+        const command = if (i % 2 == 0) "BLPOP other queue 0\r\n" else "BLMOVE queue done LEFT RIGHT 0\r\n";
+        try write_all(stream.*, command);
+        try wait_until_blocked(&running, i + 1);
+    }
+    defer for (waiting) |stream| stream.close(testing.io);
+
+    // One command brings enough for three of them, and nobody can take it away before
+    try exchange(client, "RPUSH queue a b c\r\nLLEN queue\r\n", ":3\r\n:0\r\n");
+    try expect_reply(waiting[0], "*2\r\n$5\r\nqueue\r\n$1\r\na\r\n");
+    try expect_reply(waiting[1], "$1\r\nb\r\n");
+    try expect_reply(waiting[2], "*2\r\n$5\r\nqueue\r\n$1\r\nc\r\n");
+    try wait_until_blocked(&running, 1);
+    // Data that a transaction or a script brings counts as well, once all of that has run
+    try exchange(client, "MULTI\r\nRPUSH queue d\r\nLPUSH queue e\r\nEXEC\r\n", "+OK\r\n+QUEUED\r\n+QUEUED\r\n*2\r\n:1\r\n:2\r\n");
+    try expect_reply(waiting[3], "$1\r\ne\r\n");
+    try write_all(waiting[3], "BZPOPMIN scores 0\r\n");
+    try wait_until_blocked(&running, 1);
+    try exchange(client, "EVAL \"return redis.call('ZADD', 'scores', 2, 'two')\" 0\r\n", ":1\r\n");
+    try expect_reply(waiting[3], "*3\r\n$6\r\nscores\r\n$3\r\ntwo\r\n$1\r\n2\r\n");
+    try exchange(client, "LRANGE done 0 -1\r\n", "*2\r\n$1\r\nb\r\n$1\r\ne\r\n");
+}
+
+test "XREAD waits for what comes after the last entry" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    const reading = try running.connect();
+    defer reading.close(testing.io);
+
+    try exchange(client, "XADD s 1-1 f v\r\n", "$3\r\n1-1\r\n");
+    try exchange(reading, "XREAD BLOCK 0 STREAMS s 0\r\n", "*1\r\n*2\r\n$1\r\ns\r\n*1\r\n*2\r\n$3\r\n1-1\r\n*2\r\n$1\r\nf\r\n$1\r\nv\r\n");
+    // The entry that it has already got is not news
+    try write_all(reading, "XREAD BLOCK 0 STREAMS s 1-1\r\n");
+    try wait_until_blocked(&running, 1);
+    try exchange(client, "XADD s 1-2 f w\r\n", "$3\r\n1-2\r\n");
+    try expect_reply(reading, "*1\r\n*2\r\n$1\r\ns\r\n*1\r\n*2\r\n$3\r\n1-2\r\n*2\r\n$1\r\nf\r\n$1\r\nw\r\n");
+    try exchange(reading, "XREAD BLOCK 20 STREAMS s $\r\n", "*-1\r\n");
+}
+
+test "a transaction and a script do not wait" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    try exchange(client, "MULTI\r\nBLPOP queue 0\r\nSET a 1\r\nEXEC\r\n", "+OK\r\n+QUEUED\r\n+QUEUED\r\n*2\r\n$-1\r\n+OK\r\n");
+    try exchange(client, "EVAL \"return redis.call('BLPOP', 'queue', 0)\" 0\r\n", "$-1\r\n");
+}
+
+test "a client that has gone while it waited takes no data" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    {
+        const gone = try running.connect();
+        defer gone.close(testing.io);
+        try write_all(gone, "BLPOP queue 0\r\n");
+        try wait_until_blocked(&running, 1);
+    }
+    try exchange(client, "RPUSH queue job\r\nLRANGE queue 0 -1\r\n", ":1\r\n*1\r\n$3\r\njob\r\n");
+    try wait_until_connected(&running, 1);
+}
+
+test "CLIENT UNBLOCK and CLIENT KILL reach a client that waits, and one that is idle" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    try exchange(client, "CLIENT ID\r\n", ":1\r\n");
+    const other = try running.connect();
+    defer other.close(testing.io);
+    try exchange(other, "CLIENT ID\r\n", ":2\r\n");
+    const idle = try running.connect();
+    defer idle.close(testing.io);
+    try exchange(idle, "CLIENT ID\r\n", ":3\r\n");
+
+    try exchange(client, "CLIENT UNBLOCK 2\r\n", ":0\r\n");
+    try write_all(other, "BLPOP queue 0\r\n");
+    try wait_until_blocked(&running, 1);
+    try exchange(client, "CLIENT UNBLOCK 2\r\n", ":1\r\n");
+    try expect_reply(other, "$-1\r\n");
+    try write_all(other, "BLPOP queue 0\r\n");
+    try wait_until_blocked(&running, 1);
+    try exchange(client, "CLIENT UNBLOCK 2 ERROR\r\n", ":1\r\n");
+    try expect_reply(other, "-UNBLOCKED client unblocked via CLIENT UNBLOCK\r\n");
+
+    try write_all(other, "BLPOP queue 0\r\n");
+    try wait_until_blocked(&running, 1);
+    try exchange(client, "CLIENT KILL ID 2\r\nCLIENT KILL ID 3\r\n", ":1\r\n:1\r\n");
+    try expect_disconnected(other);
+    try expect_disconnected(idle);
+    try wait_until_connected(&running, 1);
+    try exchange(client, "RPUSH queue job\r\nLLEN queue\r\n", ":1\r\n:1\r\n");
+    // Whoever ends itself still gets the reply
+    try exchange(client, "CLIENT KILL ID 1 SKIPME no\r\n", ":1\r\n");
+    try expect_disconnected(client);
+}
+
+test "EXEC does nothing if another client has changed a watched key" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    const other = try running.connect();
+    defer other.close(testing.io);
+    const exec = "MULTI\r\nSET done 1\r\nEXEC\r\n";
+    const aborted = "+OK\r\n+QUEUED\r\n*-1\r\n";
+    const executed = "+OK\r\n+QUEUED\r\n*1\r\n+OK\r\n";
+
+    try exchange(client, "MSET a 1 b 1\r\nWATCH a b\r\n", "+OK\r\n+OK\r\n");
+    try exchange(other, "SET c 1\r\nGET a\r\nSETNX a 5\r\n", "+OK\r\n$1\r\n1\r\n:0\r\n");
+    try exchange(client, exec, executed);
+
+    // Whichever place the key has in the command
+    try exchange(client, "WATCH b\r\n", "+OK\r\n");
+    try exchange(other, "MSET x 1 b 2\r\n", "+OK\r\n");
+    try exchange(client, exec, aborted);
+    try exchange(client, "WATCH b\r\n", "+OK\r\n");
+    try exchange(other, "EVAL \"return redis.call('DEL', KEYS[1])\" 1 b\r\n", ":1\r\n");
+    try exchange(client, exec, aborted);
+    // Nothing is watched after EXEC
+    try exchange(other, "SET b 3\r\n", "+OK\r\n");
+    try exchange(client, exec, executed);
+
+    // The same name in another database is another key
+    try exchange(client, "WATCH a\r\n", "+OK\r\n");
+    try exchange(other, "SELECT 1\r\nSET a 2\r\n", "+OK\r\n+OK\r\n");
+    try exchange(client, exec, executed);
+    // A key that expires has changed
+    try exchange(client, "SET a 1 PX 20\r\nWATCH a\r\n", "+OK\r\n+OK\r\n");
+    try testing.io.sleep(.fromMilliseconds(40), .awake);
+    try exchange(client, exec, aborted);
+
+    // An open transaction ends with its connection
+    const gone = try running.connect();
+    try exchange(gone, "WATCH a\r\n", "+OK\r\n");
+    gone.close(testing.io);
+    try wait_until_connected(&running, 2);
+    try exchange(other, "SELECT 0\r\nSET a 9\r\n", "+OK\r\n+OK\r\n");
+}
+
+test "a SELECT in a transaction counts for the commands after it" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    try exchange(client, "MULTI\r\nSET k 0\r\nSELECT 3\r\nSET k 3\r\nEXEC\r\n", "+OK\r\n+QUEUED\r\n+QUEUED\r\n+QUEUED\r\n*3\r\n+OK\r\n+OK\r\n+OK\r\n");
+    try exchange(client, "GET k\r\nSELECT 0\r\nGET k\r\n", "$1\r\n3\r\n+OK\r\n$1\r\n0\r\n");
+}
+
+test "a client that does not read holds up nobody, and is cut off in the end" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const publisher = try running.connect();
+    defer publisher.close(testing.io);
+    const stuck = try running.connect();
+    defer stuck.close(testing.io);
+    const reading = try running.connect();
+    defer reading.close(testing.io);
+    const subscribed = "*3\r\n$9\r\nsubscribe\r\n$1\r\nc\r\n:1\r\n";
+    try exchange(stuck, "SUBSCRIBE c\r\n", subscribed);
+    try exchange(reading, "SUBSCRIBE c\r\n", subscribed);
+    try exchange(publisher, "CONFIG SET client-output-buffer-limit \"normal 0 0 0 pubsub 8mb 0 0\"\r\n", "+OK\r\n");
+
+    // Far more than the sockets and the limit hold together
+    const payload = repeat('x', 64 * 1024);
+    const publish = "*3\r\n$7\r\nPUBLISH\r\n$1\r\nc\r\n$65536\r\n" ++ payload ++ "\r\n";
+    const message = "*3\r\n$7\r\nmessage\r\n$1\r\nc\r\n$65536\r\n" ++ payload ++ "\r\n";
+    for (0..512) |_| {
+        try write_all(publisher, publish);
+        try expect_reply(reading, message);
+        var reply: [4]u8 = undefined;
+        var reader = publisher.reader(testing.io, &.{});
+        try reader.interface.readSliceAll(&reply);
+    }
+    try wait_until_connected(&running, 2);
+    try exchange(publisher, "PUBLISH c end\r\n", ":1\r\n");
+}
+
+test "a client may send everything before it reads the first reply" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    const value = repeat('v', 1000);
+    try exchange(client, "SET k " ++ value ++ "\r\n", "+OK\r\n");
+    // 20 MB of replies
+    const count = 20_000;
+    const get = "GET k\r\n";
+    const requests = try testing.allocator.alloc(u8, count * get.len);
+    defer testing.allocator.free(requests);
+    for (0..count) |i| @memcpy(requests[i * get.len ..][0..get.len], get);
+    try write_all(client, requests);
+    try write_all(client, "QUIT\r\n");
+    for (0..count) |_| try expect_reply(client, "$1000\r\n" ++ value ++ "\r\n");
+    try expect_reply(client, "+OK\r\n");
+    try expect_disconnected(client);
+}
+
+test "subscriptions end with their connection" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    {
+        const gone = try running.connect();
+        defer gone.close(testing.io);
+        try exchange(gone, "SUBSCRIBE a\r\nPSUBSCRIBE b*\r\n", "*3\r\n$9\r\nsubscribe\r\n$1\r\na\r\n:1\r\n" ++
+            "*3\r\n$10\r\npsubscribe\r\n$2\r\nb*\r\n:1\r\n");
+        try exchange(client, "PUBLISH a 1\r\nPUBLISH b1 1\r\n", ":1\r\n:1\r\n");
+    }
+    try wait_until_connected(&running, 1);
+    try exchange(client, "PUBLISH a 1\r\nPUBLISH b1 1\r\nPUBSUB NUMPAT\r\n", ":0\r\n:0\r\n:0\r\n");
+}
+
+test "MONITOR shows the commands of others, and a transaction when it runs" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    const monitor = try running.connect();
+    defer monitor.close(testing.io);
+    try exchange(monitor, "MONITOR\r\n", "+OK\r\n");
+    try exchange(client, "MULTI\r\nSET a 1\r\nEXEC\r\nAUTH secret\r\nGET a\r\n", "+OK\r\n+QUEUED\r\n*1\r\n+OK\r\n");
+
+    var buffer: [256]u8 = undefined;
+    var reader = monitor.reader(testing.io, &buffer);
+    for ([_][]const u8{ "\"MULTI\"", "\"SET\" \"a\" \"1\"", "\"GET\" \"a\"" }) |command| {
+        const line = std.mem.trimEnd(u8, try reader.interface.takeDelimiterInclusive('\n'), "\r\n");
+        try testing.expect(std.mem.startsWith(u8, line, "+"));
+        try testing.expect(std.mem.endsWith(u8, line, command));
+    }
+}
+
+test "a client that tracks a key hears at once that another has changed it" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    const tracking = try running.connect();
+    defer tracking.close(testing.io);
+    try write_all(tracking, "HELLO 3\r\nCLIENT TRACKING ON\r\nGET k\r\nPING end\r\n");
+    try skip_until(tracking, "end\r\n");
+    try exchange(client, "SET k 1\r\n", "+OK\r\n");
+    try expect_reply(tracking, ">2\r\n$10\r\ninvalidate\r\n*1\r\n$1\r\nk\r\n");
+}
+
+test "maxclients limits the connections" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    try exchange(client, "CONFIG SET maxclients 2\r\n", "+OK\r\n");
+    const second = try running.connect();
+    try exchange(second, "PING\r\n", "+PONG\r\n");
+    const third = try running.connect();
+    defer third.close(testing.io);
+    try expect_reply(third, "-ERR max number of clients reached\r\n");
+    try expect_disconnected(third);
+
+    second.close(testing.io);
+    try wait_until_connected(&running, 1);
+    const fourth = try running.connect();
+    defer fourth.close(testing.io);
+    try exchange(fourth, "PING\r\n", "+PONG\r\n");
+}
+
+test "SHUTDOWN ends a server with clients in every state" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    const idle = try running.connect();
+    defer idle.close(testing.io);
+    const blocked = try running.connect();
+    defer blocked.close(testing.io);
+    const stuck = try running.connect();
+    defer stuck.close(testing.io);
+    try exchange(idle, "WATCH a\r\nMULTI\r\n", "+OK\r\n+OK\r\n");
+    try write_all(blocked, "BLPOP queue 0\r\n");
+    try wait_until_blocked(&running, 1);
+    try exchange(stuck, "SETRANGE k 99999 v\r\n", ":100000\r\n");
+    for (0..500) |_| try write_all(stuck, "GET k\r\n");
+
+    try exchange(client, "SHUTDOWN NOSAVE\r\n", "+OK\r\n");
+    try expect_disconnected(client);
+    try expect_disconnected(blocked);
+    try expect_disconnected(idle);
+    try running.expect_stopped();
+}
+
+test "client-output-buffer-limit has a hard limit for each class of clients" {
+    const Config = @import("zoltraak").storage.Config;
+    const config = try Config.init(testing.allocator, testing.io, 6379, "127.0.0.1");
+    defer config.deinit();
+    try testing.expectEqual(@as(?u64, null), config.outputBufferLimit(.normal));
+    try testing.expectEqual(@as(?u64, 268435456), config.outputBufferLimit(.slave));
+    try testing.expectEqual(@as(?u64, 33554432), config.outputBufferLimit(.pubsub));
+
+    const limits = "pubsub 1mb 0 0 replica 0 0 0";
+    try config.setAsString("client-output-buffer-limit", limits);
+    try testing.expectEqual(@as(?u64, 1024 * 1024), config.outputBufferLimit(.pubsub));
+    try testing.expectEqual(@as(?u64, null), config.outputBufferLimit(.slave));
+}

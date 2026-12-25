@@ -5,6 +5,7 @@ const storage_mod = @import("../storage/memory.zig");
 const client_mod = @import("client.zig");
 const notifications_mod = @import("../storage/notifications.zig");
 const pubsub_mod = @import("../storage/pubsub.zig");
+const command_turn = @import("../storage/command_turn.zig");
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
 const RespValue = protocol.RespValue;
@@ -12,6 +13,10 @@ const Writer = writer_mod.Writer;
 const Storage = storage_mod.Storage;
 const ClientRegistry = client_mod.ClientRegistry;
 const PubSub = pubsub_mod.PubSub;
+const Wait = command_turn.Wait;
+
+const wrongtype =
+    "WRONGTYPE Operation against a key holding the wrong kind of value";
 
 /// Publish keyspace notification for a list command
 /// Fires only if list events (.list flag) are enabled
@@ -1407,36 +1412,21 @@ pub fn cmdBrpoplpush(allocator: std.mem.Allocator, storage: *Storage, args: []co
         else => return w.writeError("ERR invalid destination key"),
     };
 
-    const timeout_str = switch (args[3]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid timeout value"),
+    const timeout_ms = command_turn.parseTimeout(args[3]) catch |err| {
+        return w.writeError(command_turn.describeTimeoutError(err));
     };
 
-    const timeout_f = std.fmt.parseFloat(f64, timeout_str) catch {
-        return w.writeError("ERR timeout is not a float or out of range");
-    };
-
-    if (timeout_f < 0) {
-        return w.writeError("ERR timeout is negative");
-    }
-
-    // Convert timeout to milliseconds (0 = block indefinitely)
-    const timeout_ms: u64 = if (timeout_f == 0)
-        std.math.maxInt(u64)
-    else
-        @as(u64, @intFromFloat(timeout_f * 1000));
-
-    const poll_interval_ms: u64 = 100; // Poll every 100ms
-    var elapsed_ms: u64 = 0;
+    var wait = Wait.init(storage, args[1..2], timeout_ms);
+    defer wait.deinit();
 
     // BRPOPLPUSH = BLMOVE source dest RIGHT LEFT timeout
     // src_left = false (RIGHT), dst_left = true (LEFT)
-    while (elapsed_ms < timeout_ms) {
-        const moved = storage.lmove(allocator, src, dst, false, true) catch |err| {
-            switch (err) {
-                error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-                else => return err,
-            }
+    while (true) {
+        const moved = storage.lmove(allocator, src, dst, false, true) catch |err| blk: {
+            if (err != error.WrongType) return err;
+            // While it waits, only a list at the source matters
+            if (!wait.hasWaited() or storage.getType(src) == .list) return w.writeError(wrongtype);
+            break :blk null;
         };
         defer if (moved) |m| allocator.free(m);
 
@@ -1453,11 +1443,12 @@ pub fn cmdBrpoplpush(allocator: std.mem.Allocator, storage: *Storage, args: []co
             return w.writeBulkString(elem);
         }
 
-        // Source list is empty - sleep and retry
-        if (elapsed_ms + poll_interval_ms >= timeout_ms) break;
-
-        try storage.io.sleep(.fromMilliseconds(poll_interval_ms), .awake);
-        elapsed_ms += poll_interval_ms;
+        // Nothing there: wait until one of the keys changes
+        switch (try wait.next()) {
+            .changed => {},
+            .timed_out => break,
+            .unblocked => return w.writeError(command_turn.unblocked_message),
+        }
     }
 
     // Timeout - return null
@@ -1963,7 +1954,6 @@ test "lists - RPOPLPUSH on missing source returns null" {
 
 /// BLPOP key [key ...] timeout
 /// Blocking version of LPOP - blocks until an element is available.
-/// Uses polling with 100ms sleep interval to implement blocking semantics.
 /// Returns array [key, element] or null if timeout expires.
 pub fn cmdBlpop(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
     var w = Writer.init(allocator);
@@ -1973,31 +1963,14 @@ pub fn cmdBlpop(allocator: std.mem.Allocator, storage: *Storage, args: []const R
         return w.writeError("ERR wrong number of arguments for 'blpop' command");
     }
 
-    // Last argument is timeout
-    const timeout_str = switch (args[args.len - 1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR timeout is not a float or out of range"),
+    const timeout_ms = command_turn.parseTimeout(args[args.len - 1]) catch |err| {
+        return w.writeError(command_turn.describeTimeoutError(err));
     };
 
-    const timeout_f = std.fmt.parseFloat(f64, timeout_str) catch {
-        return w.writeError("ERR timeout is not a float or out of range");
-    };
+    var wait = Wait.init(storage, args[1 .. args.len - 1], timeout_ms);
+    defer wait.deinit();
 
-    // Validate timeout >= 0
-    if (timeout_f < 0) {
-        return w.writeError("ERR timeout is negative");
-    }
-
-    // Convert timeout to milliseconds (0 = block indefinitely)
-    const timeout_ms: u64 = if (timeout_f == 0)
-        std.math.maxInt(u64)
-    else
-        @as(u64, @intFromFloat(timeout_f * 1000));
-
-    const poll_interval_ms: u64 = 100; // Poll every 100ms
-    var elapsed_ms: u64 = 0;
-
-    while (elapsed_ms < timeout_ms) {
+    while (true) {
         // Try to pop from each key in order
         for (args[1 .. args.len - 1]) |arg| {
             const key = switch (arg) {
@@ -2032,10 +2005,12 @@ pub fn cmdBlpop(allocator: std.mem.Allocator, storage: *Storage, args: []const R
             }
         }
 
-        // All lists empty - sleep and retry
-        if (elapsed_ms + poll_interval_ms >= timeout_ms) break;
-        try storage.io.sleep(.fromMilliseconds(poll_interval_ms), .awake);
-        elapsed_ms += poll_interval_ms;
+        // Nothing there: wait until one of the keys changes
+        switch (try wait.next()) {
+            .changed => {},
+            .timed_out => break,
+            .unblocked => return w.writeError(command_turn.unblocked_message),
+        }
     }
 
     // Timeout expired - return null
@@ -2044,7 +2019,6 @@ pub fn cmdBlpop(allocator: std.mem.Allocator, storage: *Storage, args: []const R
 
 /// BRPOP key [key ...] timeout
 /// Blocking version of RPOP - blocks until an element is available.
-/// Uses polling with 100ms sleep interval to implement blocking semantics.
 /// Returns array [key, element] or null if timeout expires.
 pub fn cmdBrpop(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
     var w = Writer.init(allocator);
@@ -2054,31 +2028,14 @@ pub fn cmdBrpop(allocator: std.mem.Allocator, storage: *Storage, args: []const R
         return w.writeError("ERR wrong number of arguments for 'brpop' command");
     }
 
-    // Last argument is timeout
-    const timeout_str = switch (args[args.len - 1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR timeout is not a float or out of range"),
+    const timeout_ms = command_turn.parseTimeout(args[args.len - 1]) catch |err| {
+        return w.writeError(command_turn.describeTimeoutError(err));
     };
 
-    const timeout_f = std.fmt.parseFloat(f64, timeout_str) catch {
-        return w.writeError("ERR timeout is not a float or out of range");
-    };
+    var wait = Wait.init(storage, args[1 .. args.len - 1], timeout_ms);
+    defer wait.deinit();
 
-    // Validate timeout >= 0
-    if (timeout_f < 0) {
-        return w.writeError("ERR timeout is negative");
-    }
-
-    // Convert timeout to milliseconds (0 = block indefinitely)
-    const timeout_ms: u64 = if (timeout_f == 0)
-        std.math.maxInt(u64)
-    else
-        @as(u64, @intFromFloat(timeout_f * 1000));
-
-    const poll_interval_ms: u64 = 100; // Poll every 100ms
-    var elapsed_ms: u64 = 0;
-
-    while (elapsed_ms < timeout_ms) {
+    while (true) {
         // Try to pop from each key in order
         for (args[1 .. args.len - 1]) |arg| {
             const key = switch (arg) {
@@ -2113,10 +2070,12 @@ pub fn cmdBrpop(allocator: std.mem.Allocator, storage: *Storage, args: []const R
             }
         }
 
-        // All lists empty - sleep and retry
-        if (elapsed_ms + poll_interval_ms >= timeout_ms) break;
-        try storage.io.sleep(.fromMilliseconds(poll_interval_ms), .awake);
-        elapsed_ms += poll_interval_ms;
+        // Nothing there: wait until one of the keys changes
+        switch (try wait.next()) {
+            .changed => {},
+            .timed_out => break,
+            .unblocked => return w.writeError(command_turn.unblocked_message),
+        }
     }
 
     // Timeout expired - return null
@@ -2125,7 +2084,6 @@ pub fn cmdBrpop(allocator: std.mem.Allocator, storage: *Storage, args: []const R
 
 /// BLMOVE source dest LEFT|RIGHT LEFT|RIGHT timeout
 /// Blocking version of LMOVE - blocks until an element is available.
-/// Uses polling with 100ms sleep interval to implement blocking semantics.
 /// Returns the moved element or null if source is empty and timeout expires.
 pub fn cmdBlmove(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
     var w = Writer.init(allocator);
@@ -2155,19 +2113,9 @@ pub fn cmdBlmove(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         else => return w.writeError("ERR syntax error"),
     };
 
-    const timeout_str = switch (args[5]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR timeout is not a float or out of range"),
+    const timeout_ms = command_turn.parseTimeout(args[5]) catch |err| {
+        return w.writeError(command_turn.describeTimeoutError(err));
     };
-
-    const timeout_f = std.fmt.parseFloat(f64, timeout_str) catch {
-        return w.writeError("ERR timeout is not a float or out of range");
-    };
-
-    // Validate timeout >= 0
-    if (timeout_f < 0) {
-        return w.writeError("ERR timeout is negative");
-    }
 
     const src_left = if (std.ascii.eqlIgnoreCase(src_dir, "LEFT"))
         true
@@ -2183,21 +2131,15 @@ pub fn cmdBlmove(allocator: std.mem.Allocator, storage: *Storage, args: []const 
     else
         return w.writeError("ERR syntax error");
 
-    // Convert timeout to milliseconds (0 = block indefinitely)
-    const timeout_ms: u64 = if (timeout_f == 0)
-        std.math.maxInt(u64)
-    else
-        @as(u64, @intFromFloat(timeout_f * 1000));
+    var wait = Wait.init(storage, args[1..2], timeout_ms);
+    defer wait.deinit();
 
-    const poll_interval_ms: u64 = 100; // Poll every 100ms
-    var elapsed_ms: u64 = 0;
-
-    while (elapsed_ms < timeout_ms) {
-        const moved = storage.lmove(allocator, src, dst, src_left, dst_left) catch |err| {
-            switch (err) {
-                error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-                else => return err,
-            }
+    while (true) {
+        const moved = storage.lmove(allocator, src, dst, src_left, dst_left) catch |err| blk: {
+            if (err != error.WrongType) return err;
+            // While it waits, only a list at the source matters
+            if (!wait.hasWaited() or storage.getType(src) == .list) return w.writeError(wrongtype);
+            break :blk null;
         };
         defer if (moved) |m| allocator.free(m);
 
@@ -2217,10 +2159,12 @@ pub fn cmdBlmove(allocator: std.mem.Allocator, storage: *Storage, args: []const 
             return w.writeBulkString(elem);
         }
 
-        // Source list is empty - sleep and retry
-        if (elapsed_ms + poll_interval_ms >= timeout_ms) break;
-        try storage.io.sleep(.fromMilliseconds(poll_interval_ms), .awake);
-        elapsed_ms += poll_interval_ms;
+        // Nothing there: wait until one of the keys changes
+        switch (try wait.next()) {
+            .changed => {},
+            .timed_out => break,
+            .unblocked => return w.writeError(command_turn.unblocked_message),
+        }
     }
 
     // Timeout expired - return null
@@ -2367,11 +2311,9 @@ pub fn cmdLmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const R
 
 /// BLMPOP timeout numkeys key [key ...] LEFT|RIGHT [COUNT count]
 /// Blocking version of LMPOP - pops elements from the first non-empty list.
-/// In this single-threaded implementation, behaves as immediate check (timeout=0).
 /// Returns array [key, [elements...]] or null if all lists are empty.
 /// BLMPOP timeout numkeys key [key ...] <LEFT | RIGHT> [COUNT count]
 /// Blocking version of LMPOP - blocks until an element is available.
-/// Uses polling with 100ms sleep interval to implement blocking semantics.
 /// Returns [key, [elements...]] or null if timeout expires.
 pub fn cmdBlmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
     var w = Writer.init(allocator);
@@ -2381,19 +2323,9 @@ pub fn cmdBlmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         return w.writeError("ERR wrong number of arguments for 'blmpop' command");
     }
 
-    // Parse timeout
-    const timeout_str = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR timeout is not a float or out of range"),
+    const timeout_ms = command_turn.parseTimeout(args[1]) catch |err| {
+        return w.writeError(command_turn.describeTimeoutError(err));
     };
-    const timeout_f = std.fmt.parseFloat(f64, timeout_str) catch {
-        return w.writeError("ERR timeout is not a float or out of range");
-    };
-
-    // Validate timeout >= 0
-    if (timeout_f < 0) {
-        return w.writeError("ERR timeout is negative");
-    }
 
     // Parse numkeys
     const numkeys_str = switch (args[2]) {
@@ -2452,16 +2384,10 @@ pub fn cmdBlmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         count = @as(usize, @intCast(count_i64));
     }
 
-    // Convert timeout to milliseconds (0 = block indefinitely)
-    const timeout_ms: u64 = if (timeout_f == 0)
-        std.math.maxInt(u64)
-    else
-        @as(u64, @intFromFloat(timeout_f * 1000));
+    var wait = Wait.init(storage, args[3 .. 3 + numkeys_usize], timeout_ms);
+    defer wait.deinit();
 
-    const poll_interval_ms: u64 = 100; // Poll every 100ms
-    var elapsed_ms: u64 = 0;
-
-    while (elapsed_ms < timeout_ms) {
+    while (true) {
         // Try to pop from each key in order
         for (args[3 .. 3 + numkeys_usize]) |arg| {
             const key = switch (arg) {
@@ -2526,10 +2452,12 @@ pub fn cmdBlmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const 
             }
         }
 
-        // All lists empty - sleep and retry
-        if (elapsed_ms + poll_interval_ms >= timeout_ms) break;
-        try storage.io.sleep(.fromMilliseconds(poll_interval_ms), .awake);
-        elapsed_ms += poll_interval_ms;
+        // Nothing there: wait until one of the keys changes
+        switch (try wait.next()) {
+            .changed => {},
+            .timed_out => break,
+            .unblocked => return w.writeError(command_turn.unblocked_message),
+        }
     }
 
     // Timeout expired — Redis returns null array (*-1\r\n), not null bulk string

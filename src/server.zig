@@ -11,11 +11,12 @@ const client_mod = @import("commands/client.zig");
 const scripting_mod = @import("storage/scripting.zig");
 const cluster_mod = @import("storage/cluster.zig");
 const command_mod = @import("commands/command.zig");
-const command_registry = @import("commands/command_registry.zig");
 const resp3_nulls = @import("network/resp3_nulls.zig");
 const stream_io = @import("network/stream_io.zig");
 const clock = @import("utils/clock.zig");
 
+const CommandTurn = @import("storage/command_turn.zig").CommandTurn;
+const Outbox = @import("network/outbox.zig").Outbox;
 const RequestReader = @import("network/request.zig").RequestReader;
 const Storage = storage_mod.Storage;
 const Aof = aof_mod.Aof;
@@ -24,9 +25,6 @@ const ReplicationState = repl_mod.ReplicationState;
 const ClientRegistry = client_mod.ClientRegistry;
 const ScriptStore = scripting_mod.ScriptStore;
 const ClusterState = cluster_mod.ClusterState;
-
-/// Longest command name that `getCategoriesForCommand` accepts. No command is as long as that.
-const command_name_len_max = 64;
 
 /// Server configuration
 pub const Config = struct {
@@ -312,8 +310,12 @@ pub const Server = struct {
     client_registry: ClientRegistry,
     /// Script storage for Lua scripts
     script_store: ScriptStore,
-    /// Monotonically increasing connection ID used as subscriber_id.
-    next_subscriber_id: u64,
+    /// Everyone who runs a command, or uses what the clients share, takes the turn first.
+    turn: CommandTurn,
+    /// The clients that are connected, by ID. For whoever has the turn.
+    connections: std.AutoHashMapUnmanaged(u64, *Connection) = .empty,
+    /// Set when SHUTDOWN has ended the server. `startUntil` waits for it.
+    stop_event: ?*std.Io.Event = null,
     running: std.atomic.Value(bool),
     /// Shutdown state tracking
     shutdown_state: ShutdownState,
@@ -321,11 +323,6 @@ pub const Server = struct {
     gossip_task: ?GossipTask,
     /// Server statistics tracking (commands processed, connections, uptime)
     stats: ServerStats,
-    /// Held by whoever runs a command: the connection loop, or on a replica the task that applies
-    /// the commands of the primary.
-    command_mutex: std.Io.Mutex = .init,
-    /// What time it is for the command that runs. Whoever holds `command_mutex` may use it.
-    command_clock: clock.CommandClock = .{},
 
     /// Initialize a new server instance.
     /// If `config.replicaof_host` is set, the server starts as a replica.
@@ -367,7 +364,7 @@ pub const Server = struct {
             .repl = repl,
             .client_registry = ClientRegistry.init(allocator, io),
             .script_store = ScriptStore.init(allocator),
-            .next_subscriber_id = 1,
+            .turn = .{ .io = io },
             .running = std.atomic.Value(bool).init(false),
             .shutdown_state = ShutdownState.init(io),
             .gossip_task = null,
@@ -377,9 +374,10 @@ pub const Server = struct {
         // Connect storage instances to pubsub for notifications
         for (server.databases) |*db| {
             db.pubsub_state = &server.pubsub;
-            db.command_mutex = &server.command_mutex;
-            db.command_clock = &server.command_clock;
+            db.turn = &server.turn;
         }
+        server.client_registry.turn = &server.turn;
+        server.repl.turn = &server.turn;
 
         // Initialize gossip task if cluster mode is enabled
         // For now, cluster mode is disabled by default, but we set up the task
@@ -397,6 +395,8 @@ pub const Server = struct {
     /// Deinitialize the server and free resources
     pub fn deinit(self: *Server) void {
         assert(self.databases.len == self.num_databases);
+        assert(self.connections.count() == 0);
+        self.connections.deinit(self.allocator);
 
         // Stop gossip task if running
         if (self.gossip_task) |*task| {
@@ -416,9 +416,9 @@ pub const Server = struct {
         allocator.destroy(self);
     }
 
-    /// Start the server and listen for connections.
+    /// Listen for connections and serve each client on a task of its own.
     /// If this is a replica, the handshake is performed before accepting clients.
-    pub fn start(self: *Server) !void {
+    fn start(self: *Server) !void {
         // If we are a replica, connect to the primary first
         if (self.repl.role == .replica) {
             std.log.info("Replication: initiating handshake with primary {s}:{d}", .{
@@ -433,11 +433,7 @@ pub const Server = struct {
             };
         }
 
-        const address = try std.Io.net.IpAddress.parse(self.config.host, self.config.port);
-
-        var listener = try address.listen(self.io, .{
-            .reuse_address = true,
-        });
+        var listener = try self.listen();
         defer listener.deinit(self.io);
 
         self.running.store(true, .monotonic);
@@ -468,40 +464,39 @@ pub const Server = struct {
 
         std.log.info("Ready to accept connections.", .{});
 
-        // Accept connections (single-threaded)
+        var clients: std.Io.Group = .init;
+        defer clients.cancel(self.io);
         while (self.running.load(.monotonic)) {
-            // Check for shutdown request
-            if (self.shutdown_state.isRequested()) {
-                try self.performShutdown();
-                break;
-            }
-
-            const stream = listener.accept(self.io) catch |err| {
-                switch (err) {
-                    error.WouldBlock => {},
-                    error.Canceled => return error.Canceled,
-                    else => std.log.warn("Error accepting connection: {any}", .{err}),
-                }
-                continue;
-            };
-
-            // Record connection statistics
-            self.stats.recordConnection();
-            self.databases[0].incrementConnectionsReceived();
-
-            // Handle connection
-            self.handleConnection(stream) catch |err| switch (err) {
+            const stream = listener.accept(self.io) catch |err| switch (err) {
                 error.Canceled => return error.Canceled,
-                else => std.log.warn("Error handling connection: {any}", .{err}),
+                error.WouldBlock, error.ConnectionAborted => continue,
+                else => {
+                    std.log.warn("Error accepting connection: {any}", .{err});
+                    // Such as too many open files, which does not change at once
+                    try self.io.sleep(.fromMilliseconds(accept_pause_ms), .awake);
+                    continue;
+                },
+            };
+            clients.concurrent(self.io, serveStream, .{ self, stream }) catch |err| switch (err) {
+                error.ConcurrencyUnavailable => {
+                    std.log.warn("Refused a client: no task for it", .{});
+                    _ = stream_io.write_ready(stream, too_many_clients) catch 0;
+                    stream.close(self.io);
+                },
             };
         }
     }
 
-    /// Perform graceful shutdown based on shutdown request
+    /// How long to wait before the next connection when one could not be accepted.
+    const accept_pause_ms = 100;
+
+    const too_many_clients = "-ERR max number of clients reached\r\n";
+
+    /// Do what SHUTDOWN has requested. If that includes a snapshot that cannot be written, the
+    /// server goes on. Whoever calls this has the turn, so no command can run after the snapshot.
     fn performShutdown(self: *Server) !void {
         assert(self.shutdown_state.isRequested());
         const req = self.shutdown_state.getRequest() orelse return;
-        self.repl.stopFollowing();
 
         std.log.info("Shutdown requested (save={}, now={}, force={})", .{ req.save, req.now, req.force });
 
@@ -525,10 +520,11 @@ pub const Server = struct {
                 std.log.warn("Warning: RDB save failed: {any} (continuing due to FORCE)", .{err});
             };
         }
+        self.repl.stopFollowing();
 
-        // Stop accepting new connections
+        // Whoever gets the turn from now on runs no command any more
         self.running.store(false, .monotonic);
-        assert(!self.running.load(.monotonic));
+        if (self.stop_event) |event| event.set(self.io);
         std.log.info("Shutdown complete", .{});
     }
 
@@ -537,6 +533,7 @@ pub const Server = struct {
     /// command of an idle client, or data for a blocking command. Setting an `Io.Event` is an
     /// atomic store and a wake-up call to the kernel, so a signal handler may do it.
     pub fn startUntil(self: *Server, stop_event: *std.Io.Event) !void {
+        self.stop_event = stop_event;
         var serving = try self.io.concurrent(startThenSet, .{ self, stop_event });
         stop_event.waitUncancelable(self.io);
 
@@ -553,25 +550,32 @@ pub const Server = struct {
         return self.start();
     }
 
-    /// What the server keeps for one client while it is connected.
+    /// What the server keeps for one client while it is connected. Its task owns it, and must not
+    /// move it. The task alone uses what the client has sent. The rest is for whoever has the turn.
     const Connection = struct {
-        stream: std.Io.net.Stream,
-        id: u64,
-        subscriber_id: u64,
+        /// ID in the client registry, and the same one as a subscriber
+        id: u64 = 0,
+        /// What goes to the client. Null once the connection belongs to the replication.
+        outbox: ?*Outbox,
+        /// CLIENT KILL has ended it, so nothing that the client has sent runs any more.
+        killed: bool = false,
         /// Transaction state (MULTI/EXEC/DISCARD/WATCH)
         tx: commands.TxState,
         /// What the client has sent and the server has not run yet
         requests: RequestReader,
-        /// Replies that have not been sent yet
-        replies: std.ArrayList(u8) = .empty,
+        /// Bytes of replies since the last time that they were sent
+        unsent_len: usize = 0,
         /// For one command at a time
         arena: std.heap.ArenaAllocator,
 
-        fn deinit(self: *Connection, gpa: std.mem.Allocator) void {
-            self.tx.deinit();
+        fn deinit(self: *Connection) void {
             self.requests.deinit();
-            self.replies.deinit(gpa);
             self.arena.deinit();
+            if (self.outbox) |outbox| {
+                // The server may be stopping. What can go without waiting still goes.
+                outbox.flush();
+                outbox.destroy();
+            }
         }
     };
 
@@ -583,10 +587,38 @@ pub const Server = struct {
     const arena_kept_max = 64 * 1024;
 
     /// Serve one client until it disconnects or the server stops.
-    fn handleConnection(self: *Server, stream: std.Io.net.Stream) !void {
-        const io = self.io;
-        defer if (!self.repl.keepsReplica(stream)) stream.close(io);
+    fn serveStream(self: *Server, stream: std.Io.net.Stream) std.Io.Cancelable!void {
+        stream_io.set_client_options(stream);
+        const outbox = Outbox.create(self.allocator, self.io, stream) catch {
+            std.log.warn("Refused a client: out of memory", .{});
+            return stream.close(self.io);
+        };
+        var connection: Connection = .{
+            .outbox = outbox,
+            .tx = .init(self.allocator),
+            .requests = .init(self.allocator),
+            .arena = .init(self.allocator),
+        };
+        defer connection.deinit();
 
+        const admitted = self.admit(&connection, stream) catch |err| switch (err) {
+            error.Canceled => return error.Canceled,
+            error.OutOfMemory => return std.log.warn("Refused a client: out of memory", .{}),
+        };
+        if (admitted) {
+            defer self.dismiss(&connection);
+            self.serveClient(&connection, stream) catch |err| switch (err) {
+                error.Canceled => return error.Canceled,
+                else => std.log.warn("Error handling connection: {any}", .{err}),
+            };
+        }
+        // The client may still have to get replies, even if it sends nothing more
+        if (connection.outbox) |rest| try rest.finish();
+        std.log.info("Client disconnected", .{});
+    }
+
+    /// Make a new client known to all others, unless there are too many already.
+    fn admit(self: *Server, connection: *Connection, stream: std.Io.net.Stream) !bool {
         // Format address for client registry and logging
         var addr_buf: [256]u8 = undefined;
         const peer = stream.socket.address;
@@ -597,84 +629,110 @@ pub const Server = struct {
         var laddr_buf: [256]u8 = undefined;
         const laddr_str = std.fmt.bufPrint(&laddr_buf, "{s}:{d}", .{ self.config.host, self.config.port }) catch "unknown";
 
-        const client_id = try self.client_registry.registerClient(addr_str, stream.socket.handle, laddr_str);
-        defer self.client_registry.unregisterClient(client_id);
+        try self.turn.take();
+        defer self.turn.pass();
+        self.stats.recordConnection();
+        self.databases[0].incrementConnectionsReceived();
 
-        // Assign a unique subscriber ID for this connection
-        const subscriber_id = self.next_subscriber_id;
-        self.next_subscriber_id += 1;
-        // Ensure subscriber state is cleaned up when client disconnects
-        defer self.dropSubscriptions(subscriber_id);
+        const clients_max = self.setting("maxclients", self.config.max_connections);
+        if (self.connections.count() >= clients_max) {
+            std.log.warn("Refused a client: there are {d} already", .{self.connections.count()});
+            connection.outbox.?.append(too_many_clients, null);
+            return false;
+        }
+        try self.connections.ensureUnusedCapacity(self.allocator, 1);
+        const handle = stream.socket.handle;
+        connection.id = try self.client_registry.registerClient(addr_str, handle, laddr_str);
+        self.connections.putAssumeCapacity(connection.id, connection);
+        return true;
+    }
 
-        var connection: Connection = .{
-            .stream = stream,
-            .id = client_id,
-            .subscriber_id = subscriber_id,
-            .tx = .init(self.allocator),
-            .requests = .init(self.allocator),
-            .arena = .init(self.allocator),
+    fn listen(self: *Server) !std.Io.net.Server {
+        const address = try std.Io.net.IpAddress.parse(self.config.host, self.config.port);
+        return address.listen(self.io, .{
+            .reuse_address = true,
+            // How many clients may connect at the same moment
+            .kernel_backlog = @intCast(@min(self.setting("tcp-backlog", 511), 1 << 16)),
+        });
+    }
+
+    /// A setting that is a number, at least 0.
+    fn setting(self: *Server, name: []const u8, default: u64) u64 {
+        const config = self.databases[0].config;
+        var value = config.get(name) catch return default;
+        defer value.deinit(config.allocator);
+        return if (value == .int) @intCast(@max(0, value.int)) else default;
+    }
+
+    /// Forget a client that is gone.
+    fn dismiss(self: *Server, connection: *Connection) void {
+        self.turn.takeUncancelable();
+        defer self.turn.pass();
+        _ = self.connections.remove(connection.id);
+        connection.tx.deinit();
+        self.pubsub.unsubscribeAll(connection.id) catch {
+            std.log.warn("Out of memory: a client that is gone keeps its subscriptions", .{});
         };
-        defer connection.deinit(self.allocator);
+        self.client_registry.unregisterClient(connection.id);
+    }
 
+    /// Run the commands of a client as they arrive.
+    fn serveClient(self: *Server, connection: *Connection, stream: std.Io.net.Stream) !void {
         while (self.running.load(.monotonic)) {
             const buffer = try connection.requests.space();
-            const len = stream_io.read_some(io, stream, buffer) catch |err| {
+            const len = stream_io.read_some(self.io, stream, buffer) catch |err| {
                 if (err == error.Canceled) return err;
-                // A closed peer is reported as a zero-length read, never as an error.
-                std.log.warn("Read error: {any}", .{err});
-                break;
+                // The client is gone and has not read all replies: its business
+                if (err == error.ConnectionResetByPeer) return;
+                return std.log.warn("Read error: {any}", .{err});
             };
-            if (len == 0) break;
+            if (len == 0) return;
             connection.requests.advance(len);
-            if (try self.runRequests(&connection) == .disconnect) break;
+            if (try self.runRequests(connection) == .disconnect) return;
         }
-        std.log.info("Client disconnected", .{});
     }
 
     const Next = enum { read_on, disconnect };
 
     /// Run every command of `connection` that has arrived as a whole.
     fn runRequests(self: *Server, connection: *Connection) !Next {
-        const arena = connection.arena.allocator();
         while (true) {
+            const arena = connection.arena.allocator();
             const words = connection.requests.next(arena) catch |err| switch (err) {
                 error.OutOfMemory => return err,
                 error.ProtocolError => {
                     const problem = connection.requests.problem;
                     std.log.warn("Protocol error: {s}", .{problem});
-                    try connection.replies.print(
-                        self.allocator,
+                    const reply = try std.fmt.allocPrint(
+                        arena,
                         "-ERR Protocol error: {s}\r\n",
                         .{problem},
                     );
-                    _ = try self.sendReplies(connection);
+                    connection.outbox.?.append(reply, null);
                     return .disconnect;
                 },
-            } orelse return self.sendReplies(connection);
+            } orelse {
+                self.sendReplies(connection);
+                return .read_on;
+            };
 
             if (try self.runRequest(connection, words) == .disconnect) return .disconnect;
-            if (connection.replies.items.len >= replies_len_max) {
-                if (try self.sendReplies(connection) == .disconnect) return .disconnect;
-            }
+            if (connection.unsent_len >= replies_len_max) self.sendReplies(connection);
             _ = connection.arena.reset(.{ .retain_with_limit = arena_kept_max });
         }
     }
 
-    /// Send what is ready for the client. Returns whether it is still there.
-    fn sendReplies(self: *Server, connection: *Connection) !Next {
-        const replies = &connection.replies;
-        if (replies.items.len == 0) return .read_on;
-        stream_io.write_all(self.io, connection.stream, replies.items) catch |err| {
-            if (err == error.Canceled) return err;
-            std.log.warn("Write error: {any}", .{err});
-            return .disconnect;
-        };
-        if (replies.capacity > replies_len_max) {
-            replies.clearAndFree(self.allocator);
-        } else {
-            replies.clearRetainingCapacity();
-        }
-        return .read_on;
+    /// Send what is ready for the client. This does not wait for a client that reads slowly.
+    fn sendReplies(self: *Server, connection: *Connection) void {
+        const outbox = connection.outbox.?;
+        outbox.flush();
+        connection.unsent_len = 0;
+        const backlog_len = outbox.backlogLen();
+        if (backlog_len <= replies_len_max) return;
+        const len_max = self.databases[0].config.outputBufferLimit(.normal) orelse return;
+        if (backlog_len <= len_max) return;
+        std.log.warn("Disconnected a client that has not read {d} bytes", .{backlog_len});
+        outbox.disconnect();
     }
 
     /// Run one command of a client and put its reply after those that wait to be sent.
@@ -685,56 +743,98 @@ pub const Server = struct {
     ) !Next {
         const io = self.io;
         const arena = connection.arena.allocator();
-        try self.command_mutex.lock(io);
-        defer self.command_mutex.unlock(io);
+        const outbox = connection.outbox.?;
+        try self.turn.take();
+        defer self.turn.pass();
+        if (connection.killed or !self.running.load(.monotonic)) return .disconnect;
 
         const name = words[0].bulk_string;
         const is_psync = std.ascii.eqlIgnoreCase(name, "PSYNC");
         var replica_index: ?usize = null;
         if (is_psync) {
-            // From here on the connection is the link to a replica, once what came before is sent
-            if (try self.sendReplies(connection) == .disconnect) return .disconnect;
-            try self.repl.addReplica(connection.stream, 0);
+            const backlog_max = self.databases[0].config.outputBufferLimit(.slave);
+            try self.repl.addReplica(outbox, backlog_max);
             replica_index = self.repl.replicas.items.len - 1;
         }
+        // After PSYNC the replica gets the commands of others and sends none itself
+        defer if (is_psync and self.repl.keepsReplica(outbox)) {
+            connection.outbox = null;
+        };
 
         const database = self.client_registry.getSelectedDb(connection.id);
         const storage = &self.databases[database];
         const start_us = clock.awake_us(io);
         var reply = self.runCommand(arena, storage, .{ .array = words }, .{
-            .name = name,
-            .subscriber_id = connection.subscriber_id,
             .tx = &connection.tx,
-            .stream = connection.stream,
+            .stream = outbox.stream,
             .replica_index = replica_index,
             .id = connection.id,
-        }) catch |err| {
-            if (err == error.Canceled) return err;
-            std.log.warn("Command execution error: {any}", .{err});
-            if (is_psync) return .disconnect;
-            try connection.replies.appendSlice(self.allocator, "-ERR Internal server error\r\n");
-            return .read_on;
+        }) catch |err| switch (err) {
+            error.Canceled => return error.Canceled,
+            error.ClientGone => return .disconnect,
+            else => blk: {
+                std.log.warn("Command execution error: {any}", .{err});
+                break :blk "-ERR Internal server error\r\n";
+            },
         };
         const elapsed_us: u64 = @intCast(@max(0, clock.awake_us(io) - start_us));
         self.recordStats(connection.id, storage, words, reply, elapsed_us);
+        if (self.shutdown_state.isRequested()) self.performShutdown() catch {
+            reply = "-ERR Errors trying to SHUTDOWN. Check logs.\r\n";
+        };
         // HELLO has changed it before its own reply
         if (self.client_registry.getProtocol(connection.id) == .RESP3) {
             reply = try resp3_nulls.convert(arena, reply);
         }
-        try connection.replies.appendSlice(self.allocator, reply);
+        outbox.append(reply, null);
+        connection.unsent_len += reply.len;
 
-        // After PSYNC the replica gets the commands of others and sends none itself. It keeps the
-        // stream (see `keepsReplica`), so the handler can end here. SHUTDOWN does not wait for
-        // its client to hang up.
-        const is_quit = std.ascii.eqlIgnoreCase(name, "QUIT");
-        if (is_psync or is_quit or self.shutdown_state.isRequested()) {
-            _ = try self.sendReplies(connection);
-            return .disconnect;
-        }
         // REPLICAOF has connected to a primary
         self.followPrimary();
-        try self.takePending(connection);
-        return .read_on;
+        self.deliver(connection);
+        const is_quit = std.ascii.eqlIgnoreCase(name, "QUIT");
+        const is_last = is_psync or is_quit or connection.killed;
+        return if (is_last or !self.running.load(.monotonic)) .disconnect else .read_on;
+    }
+
+    /// Send what a command has caused for other clients than the one that it came from: published
+    /// messages, keys that they have to forget, and commands that they monitor. `source` may get
+    /// some as well. They follow the reply to its command, and go with that.
+    fn deliver(self: *Server, source: ?*Connection) void {
+        while (self.pubsub.takeReceiver()) |id| {
+            defer self.pubsub.drainMessages(id);
+            const target = self.connections.get(id) orelse continue;
+            self.push(source, target, self.pubsub.pendingMessages(id));
+        }
+        while (self.client_registry.takePushTarget()) |id| {
+            const messages = self.client_registry.takePendingInvalidations(id) orelse continue;
+            const gpa = self.client_registry.allocator;
+            defer gpa.free(messages);
+            defer for (messages) |message| gpa.free(message);
+            const target = self.connections.get(id) orelse continue;
+            self.push(source, target, messages);
+        }
+        while (self.client_registry.takeKilledClient()) |id| {
+            const target = self.connections.get(id) orelse continue;
+            target.killed = true;
+            // Whoever ends itself still gets the reply
+            if (target == source) continue;
+            if (target.outbox) |outbox| outbox.disconnect();
+            self.turn.checkClient(id);
+        }
+    }
+
+    fn push(
+        self: *Server,
+        source: ?*Connection,
+        target: *Connection,
+        messages: []const []const u8,
+    ) void {
+        const outbox = target.outbox orelse return;
+        // A client that does not read what others send it must not use up the memory
+        const backlog_max = self.databases[0].config.outputBufferLimit(.pubsub);
+        for (messages) |message| outbox.append(message, backlog_max);
+        if (target != source) outbox.flush();
     }
 
     /// Record a command that has run, for INFO, CLIENT LIST and CLUSTER SLOT-STATS.
@@ -763,10 +863,8 @@ pub const Server = struct {
         self.client_registry.updateLastCommand(client_id, name);
     }
 
-    /// The connection that a command came from, and the name of that command.
+    /// The connection that a command came from.
     const CommandSource = struct {
-        name: []const u8,
-        subscriber_id: u64,
         tx: *commands.TxState,
         stream: std.Io.net.Stream,
         replica_index: ?usize,
@@ -782,24 +880,21 @@ pub const Server = struct {
         cmd: protocol.RespValue,
         source: CommandSource,
     ) ![]const u8 {
-        // A stopping server may interrupt a wait, but no other command: a file write that is
-        // cut short would lose data
-        const protection_new: std.Io.CancelProtection =
-            if (mayWait(source.name)) .unblocked else .blocked;
-        const protection = self.io.swapCancelProtection(protection_new);
+        // A stopping server may interrupt a command that waits (see `CommandTurn`), but no other:
+        // a file write that is cut short would lose data
+        const protection = self.io.swapCancelProtection(.blocked);
         defer _ = self.io.swapCancelProtection(protection);
         // If the file could not be written before, it may be possible now
         if (self.aof) |aof| if (aof.failing) aof.commit(self.databases) catch {};
 
-        self.command_clock.stop(self.io);
-        defer self.command_clock.go();
+        self.turn.startCommand(.{ .id = source.id, .stream = source.stream });
         const result = commands.executeCommand(
             arena,
             storage,
             cmd,
             self.aof,
             &self.pubsub,
-            source.subscriber_id,
+            source.id,
             source.tx,
             &self.repl,
             self.config.port,
@@ -842,44 +937,11 @@ pub const Server = struct {
         storage.cluster.recordSlotActivity(key, elapsed_us, bytes_in, bytes_out);
     }
 
-    /// Whether `cmd_name` can wait, without a bound, for data or for replicas.
-    fn mayWait(cmd_name: []const u8) bool {
-        for ([_][]const u8{ "WAIT", "WAITAOF" }) |name| {
-            if (std.ascii.eqlIgnoreCase(cmd_name, name)) return true;
-        }
-        if (cmd_name.len > command_name_len_max) return false;
-        const categories = command_registry.getCategoriesForCommand(cmd_name) catch return false;
-        return std.mem.findScalar(command_registry.CommandCategory, categories, .blocking) != null;
-    }
-
-    /// Put what other connections have queued for a client since its last command after its
-    /// replies. In our single-threaded model, these messages accumulate until the client sends a
-    /// command.
-    fn takePending(self: *Server, connection: *Connection) !void {
-        // RESP3 push invalidations: another connection has changed a key that this client tracks
-        if (self.client_registry.takePendingInvalidations(connection.id)) |messages| {
-            const gpa = self.client_registry.allocator;
-            defer gpa.free(messages);
-            defer for (messages) |message| gpa.free(message);
-            for (messages) |message| try connection.replies.appendSlice(self.allocator, message);
-        }
-
-        for (self.pubsub.pendingMessages(connection.subscriber_id)) |message| {
-            try connection.replies.appendSlice(self.allocator, message);
-        }
-        self.pubsub.drainMessages(connection.subscriber_id);
-    }
-
-    fn dropSubscriptions(self: *Server, subscriber_id: u64) void {
-        self.command_mutex.lockUncancelable(self.io);
-        defer self.command_mutex.unlock(self.io);
-        self.pubsub.unsubscribeAll(subscriber_id) catch {};
-    }
-
     /// Subscriber ID of the link to the primary, which never subscribes. Clients count from 1.
     const primary_subscriber_id = 0;
 
-    /// If a handshake has connected this server to a primary, start to apply its commands.
+    /// If a handshake has connected this server to a primary, start to apply its commands. Whoever
+    /// calls this has the turn, or no client is connected yet.
     fn followPrimary(self: *Server) void {
         if (self.repl.follower != null) return;
         const stream = self.repl.primary_stream orelse return;
@@ -890,14 +952,14 @@ pub const Server = struct {
         };
     }
 
-    /// Apply the commands of the primary until the link ends. Runs beside the connection loop.
+    /// Apply the commands of the primary until the link ends. Has a task of its own.
     fn applyPrimaryStream(self: *Server, stream: std.Io.net.Stream) void {
         self.applyPrimaryCommands(stream) catch |err| {
             if (err == error.Canceled) return;
             std.log.warn("Replication: lost the link to the primary: {any}", .{err});
         };
-        self.command_mutex.lock(self.io) catch return;
-        defer self.command_mutex.unlock(self.io);
+        self.turn.take() catch return;
+        defer self.turn.pass();
         self.repl.primary_link_up = false;
     }
 
@@ -936,8 +998,8 @@ pub const Server = struct {
                     std.log.warn("Replication: a command of the primary failed: {s}", .{reply});
                 }
             }
-            try self.command_mutex.lock(self.io);
-            defer self.command_mutex.unlock(self.io);
+            try self.turn.take();
+            defer self.turn.pass();
             self.repl.repl_offset += @intCast(len_before - requests.unreadLen());
         }
     }
@@ -960,19 +1022,19 @@ pub const Server = struct {
         client_id: u64,
         time_ms: ?i64,
     ) ![]const u8 {
-        try self.command_mutex.lock(self.io);
-        defer self.command_mutex.unlock(self.io);
+        try self.turn.take();
+        defer self.turn.pass();
         // A command that has started is applied as a whole
         const protection = self.io.swapCancelProtection(.blocked);
         defer _ = self.io.swapCancelProtection(protection);
 
-        self.command_clock.stop(self.io);
-        if (time_ms) |time| self.command_clock.stopped_ms = time;
-        defer self.command_clock.go();
+        // If it is one that waits, it does not here: it was recorded when it had ended
+        self.turn.startCommand(null);
+        if (time_ms) |time| self.turn.clock.stopped_ms = time;
         const result = commands.executeCommand(
             arena,
             &self.databases[self.client_registry.getSelectedDb(client_id)],
-            try withoutWait(arena, cmd),
+            cmd,
             self.aof,
             &self.pubsub,
             primary_subscriber_id,
@@ -990,29 +1052,8 @@ pub const Server = struct {
         );
         // It logs a failure, and the next call tries again
         if (self.aof) |aof| aof.commit(self.databases) catch {};
+        self.deliver(null);
         return result;
-    }
-
-    /// A blocking command is passed on once it has ended. By then the data that it took is here as
-    /// well, so give it a timeout that ends after the first try.
-    fn withoutWait(arena: std.mem.Allocator, cmd: protocol.RespValue) !protocol.RespValue {
-        const words = switch (cmd) {
-            .array => |array| array,
-            else => return cmd,
-        };
-        if (words.len < 3 or words[0] != .bulk_string) return cmd;
-        const names = [_][]const u8{
-            "BLMPOP", "BZMPOP", "BLPOP", "BRPOP", "BLMOVE", "BRPOPLPUSH", "BZPOPMIN", "BZPOPMAX",
-        };
-        const index = for (names, 0..) |name, i| {
-            if (std.ascii.eqlIgnoreCase(words[0].bulk_string, name)) break i;
-        } else return cmd;
-        // BLMPOP and BZMPOP start with the timeout, the others end with it
-        const timeout_index = if (index < 2) 1 else words.len - 1;
-
-        const words_new = try arena.dupe(protocol.RespValue, words);
-        words_new[timeout_index] = .{ .bulk_string = "0.01" };
-        return .{ .array = words_new };
     }
 };
 
@@ -1024,6 +1065,6 @@ test "Server.init allocates the configured database count and deinit frees it" {
     try std.testing.expectEqual(@as(usize, 16), server.databases.len);
 }
 
-// Note: connection-handling tests (start/handleConnection) would require integration
-// testing with actual TCP connections. Unit tests are provided for the individual
+// Note: connection-handling tests (startUntil/serveStream) require integration testing with actual
+// TCP connections: see tests/test_connections.zig. Unit tests are provided for the individual
 // components (parser, writer, storage, commands) and the pure/testable pieces above.
