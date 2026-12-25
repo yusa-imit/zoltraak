@@ -23,12 +23,12 @@ test "persistence: save and load strings" {
     try storage.set("foo", "bar", null);
 
     const tmp_path = "/tmp/zoltraak_test_rdb.rdb";
-    try Persistence.save(std.testing.io, one(storage), tmp_path, allocator);
+    try Persistence.save(one(storage), tmp_path, allocator);
 
     const storage2 = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage2.deinit();
 
-    const count = try Persistence.load(std.testing.io, one(storage2), tmp_path, allocator);
+    const count = try Persistence.load(one(storage2), tmp_path, allocator);
     try std.testing.expectEqual(@as(usize, 2), count);
     try std.testing.expectEqualStrings("world", storage2.get("hello").?);
     try std.testing.expectEqualStrings("bar", storage2.get("foo").?);
@@ -51,12 +51,12 @@ test "persistence: save and load with expiration" {
     try storage.set("expired", "gone", past_exp);
 
     const tmp_path = "/tmp/zoltraak_test_rdb_exp.rdb";
-    try Persistence.save(std.testing.io, one(storage), tmp_path, allocator);
+    try Persistence.save(one(storage), tmp_path, allocator);
 
     const storage2 = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage2.deinit();
 
-    const count = try Persistence.load(std.testing.io, one(storage2), tmp_path, allocator);
+    const count = try Persistence.load(one(storage2), tmp_path, allocator);
     try std.testing.expectEqual(@as(usize, 1), count);
     try std.testing.expectEqualStrings("value", storage2.get("expiring").?);
     try std.testing.expect(storage2.get("expired") == null);
@@ -70,7 +70,7 @@ test "persistence: load nonexistent file returns 0" {
     const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    const count = try Persistence.load(std.testing.io, one(storage), "/tmp/does_not_exist_zoltraak.rdb", allocator);
+    const count = try Persistence.load(one(storage), "/tmp/does_not_exist_zoltraak.rdb", allocator);
     try std.testing.expectEqual(@as(usize, 0), count);
 }
 
@@ -84,12 +84,12 @@ test "persistence: save and load list" {
     _ = try storage.rpush("mylist", &elems, null);
 
     const tmp_path = "/tmp/zoltraak_test_rdb_list.rdb";
-    try Persistence.save(std.testing.io, one(storage), tmp_path, allocator);
+    try Persistence.save(one(storage), tmp_path, allocator);
 
     const storage2 = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage2.deinit();
 
-    const count = try Persistence.load(std.testing.io, one(storage2), tmp_path, allocator);
+    const count = try Persistence.load(one(storage2), tmp_path, allocator);
     try std.testing.expectEqual(@as(usize, 1), count);
     try std.testing.expectEqual(@as(usize, 3), storage2.llen("mylist").?);
 
@@ -107,12 +107,12 @@ test "persistence: save and load hash" {
     _ = try storage.hset("user:1", &fields, &values, null);
 
     const tmp_path = "/tmp/zoltraak_test_rdb_hash.rdb";
-    try Persistence.save(std.testing.io, one(storage), tmp_path, allocator);
+    try Persistence.save(one(storage), tmp_path, allocator);
 
     const storage2 = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage2.deinit();
 
-    const count = try Persistence.load(std.testing.io, one(storage2), tmp_path, allocator);
+    const count = try Persistence.load(one(storage2), tmp_path, allocator);
     try std.testing.expectEqual(@as(usize, 1), count);
     const loaded_val = storage2.hget("user:1", "name");
     try std.testing.expect(loaded_val != null);
@@ -131,12 +131,12 @@ test "persistence: save and load set" {
     _ = try storage.sadd("myset", &members, null);
 
     const tmp_path = "/tmp/zoltraak_test_rdb_set.rdb";
-    try Persistence.save(std.testing.io, one(storage), tmp_path, allocator);
+    try Persistence.save(one(storage), tmp_path, allocator);
 
     const storage2 = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage2.deinit();
 
-    const count = try Persistence.load(std.testing.io, one(storage2), tmp_path, allocator);
+    const count = try Persistence.load(one(storage2), tmp_path, allocator);
     try std.testing.expectEqual(@as(usize, 1), count);
     try std.testing.expectEqual(@as(usize, 3), storage2.scard("myset").?);
 
@@ -154,12 +154,12 @@ test "persistence: save and load sorted set" {
     _ = try storage.zadd("myzset", &scores, &members, 0, null);
 
     const tmp_path = "/tmp/zoltraak_test_rdb_zset.rdb";
-    try Persistence.save(std.testing.io, one(storage), tmp_path, allocator);
+    try Persistence.save(one(storage), tmp_path, allocator);
 
     const storage2 = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage2.deinit();
 
-    const count = try Persistence.load(std.testing.io, one(storage2), tmp_path, allocator);
+    const count = try Persistence.load(one(storage2), tmp_path, allocator);
     try std.testing.expectEqual(@as(usize, 1), count);
     try std.testing.expectEqual(@as(usize, 3), storage2.zcard("myzset").?);
     try std.testing.expect(storage2.zscore("myzset", "two") != null);
@@ -181,12 +181,12 @@ test "persistence: save and load bloom filter" {
     try storage.data.put(key_copy, Value{ .bloom = bf });
 
     const tmp_path = "/tmp/zoltraak_test_rdb_bloom.rdb";
-    try Persistence.save(std.testing.io, one(storage), tmp_path, allocator);
+    try Persistence.save(one(storage), tmp_path, allocator);
 
     const storage2 = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage2.deinit();
 
-    const count = try Persistence.load(std.testing.io, one(storage2), tmp_path, allocator);
+    const count = try Persistence.load(one(storage2), tmp_path, allocator);
     try std.testing.expectEqual(@as(usize, 1), count);
 
     const loaded = storage2.data.get("myfilter").?;
@@ -210,12 +210,12 @@ test "persistence: save and load cuckoo filter" {
     try storage.data.put(key_copy, Value{ .cuckoo = cf });
 
     const tmp_path = "/tmp/zoltraak_test_rdb_cuckoo.rdb";
-    try Persistence.save(std.testing.io, one(storage), tmp_path, allocator);
+    try Persistence.save(one(storage), tmp_path, allocator);
 
     const storage2 = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage2.deinit();
 
-    const count = try Persistence.load(std.testing.io, one(storage2), tmp_path, allocator);
+    const count = try Persistence.load(one(storage2), tmp_path, allocator);
     try std.testing.expectEqual(@as(usize, 1), count);
 
     const loaded = storage2.data.get("mycuckoo").?;
@@ -237,12 +237,12 @@ test "persistence: save and load count-min sketch" {
     try storage.data.put(key_copy, Value{ .count_min_sketch = cms });
 
     const tmp_path = "/tmp/zoltraak_test_rdb_cms.rdb";
-    try Persistence.save(std.testing.io, one(storage), tmp_path, allocator);
+    try Persistence.save(one(storage), tmp_path, allocator);
 
     const storage2 = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage2.deinit();
 
-    const count = try Persistence.load(std.testing.io, one(storage2), tmp_path, allocator);
+    const count = try Persistence.load(one(storage2), tmp_path, allocator);
     try std.testing.expectEqual(@as(usize, 1), count);
 
     const loaded = storage2.data.get("mycms").?;
@@ -267,12 +267,12 @@ test "persistence: save and load top-k" {
     try storage.data.put(key_copy, Value{ .top_k = tk });
 
     const tmp_path = "/tmp/zoltraak_test_rdb_topk.rdb";
-    try Persistence.save(std.testing.io, one(storage), tmp_path, allocator);
+    try Persistence.save(one(storage), tmp_path, allocator);
 
     const storage2 = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage2.deinit();
 
-    const count = try Persistence.load(std.testing.io, one(storage2), tmp_path, allocator);
+    const count = try Persistence.load(one(storage2), tmp_path, allocator);
     try std.testing.expectEqual(@as(usize, 1), count);
 
     const loaded = storage2.data.get("mytopk").?;
@@ -296,12 +296,12 @@ test "persistence: save and load t-digest" {
     try storage.data.put(key_copy, Value{ .t_digest = td });
 
     const tmp_path = "/tmp/zoltraak_test_rdb_tdigest.rdb";
-    try Persistence.save(std.testing.io, one(storage), tmp_path, allocator);
+    try Persistence.save(one(storage), tmp_path, allocator);
 
     const storage2 = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage2.deinit();
 
-    const count = try Persistence.load(std.testing.io, one(storage2), tmp_path, allocator);
+    const count = try Persistence.load(one(storage2), tmp_path, allocator);
     try std.testing.expectEqual(@as(usize, 1), count);
 
     const loaded = storage2.data.get("mytdigest").?;
@@ -336,12 +336,12 @@ test "persistence: probabilistic type alongside other keys doesn't poison whole-
     try storage.data.put(tdigest_key, Value{ .t_digest = td });
 
     const tmp_path = "/tmp/zoltraak_test_rdb_mixed_probabilistic.rdb";
-    try Persistence.save(std.testing.io, one(storage), tmp_path, allocator);
+    try Persistence.save(one(storage), tmp_path, allocator);
 
     const storage2 = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage2.deinit();
 
-    const count = try Persistence.load(std.testing.io, one(storage2), tmp_path, allocator);
+    const count = try Persistence.load(one(storage2), tmp_path, allocator);
     try std.testing.expectEqual(@as(usize, 3), count);
     try std.testing.expectEqualStrings("plain_value", storage2.get("plain_key").?);
     try std.testing.expect(storage2.data.get("bf_key").?.bloom.exists("x"));
@@ -384,14 +384,14 @@ test "persistence: a snapshot keeps field expiries, consumer groups and idempote
     read.deinit(gpa);
 
     // Every map holds one entry at most, so equal contents make equal bytes
-    const bytes = try Persistence.saveToBytes(std.testing.io, &saved.databases, gpa);
+    const bytes = try Persistence.saveToBytes(&saved.databases, gpa);
     defer gpa.free(bytes);
     var loaded: Pair = undefined;
     try loaded.init();
     defer loaded.deinit();
-    const count = try Persistence.loadFromBytes(std.testing.io, &loaded.databases, bytes, gpa);
+    const count = try Persistence.loadFromBytes(&loaded.databases, bytes, gpa);
     try std.testing.expectEqual(@as(usize, 2), count);
-    const bytes_again = try Persistence.saveToBytes(std.testing.io, &loaded.databases, gpa);
+    const bytes_again = try Persistence.saveToBytes(&loaded.databases, gpa);
     defer gpa.free(bytes_again);
     try std.testing.expectEqualSlices(u8, bytes, bytes_again);
 
@@ -417,7 +417,7 @@ test "persistence: a snapshot of version 1 still loads" {
     const gpa = std.testing.allocator;
     const storage = try Storage.init(gpa, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    const count = try Persistence.loadFromBytes(std.testing.io, one(storage), &bytes, gpa);
+    const count = try Persistence.loadFromBytes(one(storage), &bytes, gpa);
     try std.testing.expectEqual(@as(usize, 3), count);
     try std.testing.expectEqualStrings("v", storage.get("k").?);
     try std.testing.expectEqualStrings("1", storage.hget("h", "f").?);
@@ -432,14 +432,14 @@ test "persistence: a snapshot that ends early is rejected" {
     const storage = try Storage.init(gpa, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     _ = try storage.rpush("list", &.{ "a", "b" }, null);
-    const bytes = try Persistence.saveToBytes(std.testing.io, one(storage), gpa);
+    const bytes = try Persistence.saveToBytes(one(storage), gpa);
     defer gpa.free(bytes);
 
     // Cut the payload anywhere and make the checksum match, so that only the reader can object
     const end = bytes.len - 5;
     for ("ZOLTRAAK".len + 2..end) |len| {
         std.mem.writeInt(u32, bytes[len..][0..4], std.hash.Crc32.hash(bytes[0..len]), .little);
-        const result = Persistence.loadFromBytes(std.testing.io, one(storage), bytes[0 .. len + 4], gpa);
+        const result = Persistence.loadFromBytes(one(storage), bytes[0 .. len + 4], gpa);
         try std.testing.expectError(error.InvalidRdbFile, result);
     }
 }

@@ -312,11 +312,10 @@ pub const Value = union(ValueType) {
         seq: u64,
 
         /// Parse ID from string like "1234567890-0", "ms-*" (partial auto-seq), or "*" (full auto)
-        pub fn parse(io: std.Io, s: []const u8, last_id: ?StreamId) !StreamId {
+        pub fn parse(now_ms: i64, s: []const u8, last_id: ?StreamId) !StreamId {
             if (std.mem.eql(u8, s, "*")) {
                 // Auto-generate ID based on current time
-                const now = clock.unix_ms(io);
-                const ms = if (last_id) |lid| @max(now, lid.ms) else now;
+                const ms = if (last_id) |lid| @max(now_ms, lid.ms) else now_ms;
                 const seq = if (last_id) |lid| (if (ms == lid.ms) lid.seq + 1 else 0) else 0;
                 return StreamId{ .ms = ms, .seq = seq };
             }
@@ -907,6 +906,8 @@ pub const Storage = struct {
     pubsub_state: ?*pubsub_mod.PubSub, // Optional pubsub state for firing notifications (set by server after init)
     /// Held by the server while it runs a command. Null outside a server.
     command_mutex: ?*std.Io.Mutex = null,
+    /// The clock of the server's commands. Null outside a server.
+    command_clock: ?*clock.CommandClock = null,
     hotkey_tracker: ?*HotkeyTracker, // Optional hotkeys tracking state (Phase 1)
     key_versions: std.StringHashMap(u64), // Per-key modification counters (OBJECT VERSION, Redis 7.4)
     server_start_time: i64, // Unix timestamp (seconds) when this server instance started
@@ -1145,7 +1146,11 @@ pub const Storage = struct {
     /// that is where the data that the command waits for comes from.
     pub fn sleepInCommand(self: *Storage, duration: std.Io.Duration) std.Io.Cancelable!void {
         if (self.command_mutex) |mutex| mutex.unlock(self.io);
-        defer if (self.command_mutex) |mutex| mutex.lockUncancelable(self.io);
+        defer if (self.command_mutex) |mutex| {
+            mutex.lockUncancelable(self.io);
+            // Time went on, and another command may have run
+            if (self.command_clock) |command_clock| command_clock.stop(self.io);
+        };
         return self.io.sleep(duration, .awake);
     }
 
@@ -1394,7 +1399,7 @@ pub const Storage = struct {
             return;
         };
 
-        const now_ms = getCurrentTimestamp(self.io);
+        const now_ms = self.nowMs();
         const time_elapsed_ms = now_ms - last_access_ms;
 
         // If time_elapsed is negative or zero, no decay
@@ -1969,7 +1974,7 @@ pub const Storage = struct {
                 var candidates = std.ArrayList(struct { key: []const u8, ttl: i64 }).empty;
                 defer candidates.deinit();
 
-                const now_ms = clock.unix_ms(self.io);
+                const now_ms = self.nowMs();
                 var it = self.data.iterator();
                 var count: usize = 0;
                 while (it.next()) |entry| {
@@ -2034,7 +2039,7 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) return null;
+        if (entry.value_ptr.isExpired(self.nowMs())) return null;
 
         return switch (entry.value_ptr.*) {
             .set => |sv| sv.encoding,
@@ -2051,7 +2056,7 @@ pub const Storage = struct {
         const entry = self.data.getEntry(key) orelse return null;
 
         // Check expiration
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -2077,7 +2082,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -2121,7 +2126,7 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) return null;
+        if (entry.value_ptr.isExpired(self.nowMs())) return null;
 
         const hv = switch (entry.value_ptr.*) {
             .hash => |*h| h,
@@ -2145,7 +2150,7 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) return null;
+        if (entry.value_ptr.isExpired(self.nowMs())) return null;
 
         const sv = switch (entry.value_ptr.*) {
             .set => |*s| s,
@@ -2170,7 +2175,7 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) return null;
+        if (entry.value_ptr.isExpired(self.nowMs())) return null;
 
         const zv = switch (entry.value_ptr.*) {
             .sorted_set => |*z| z,
@@ -2193,7 +2198,7 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) return null;
+        if (entry.value_ptr.isExpired(self.nowMs())) return null;
 
         const lv = switch (entry.value_ptr.*) {
             .list => |*l| l,
@@ -2215,7 +2220,7 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) return null;
+        if (entry.value_ptr.isExpired(self.nowMs())) return null;
 
         const lv = switch (entry.value_ptr.*) {
             .list => |*l| l,
@@ -2237,7 +2242,7 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) return null;
+        if (entry.value_ptr.isExpired(self.nowMs())) return null;
 
         const sv = switch (entry.value_ptr.*) {
             .stream => |*s| s,
@@ -2366,7 +2371,7 @@ pub const Storage = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        const now = getCurrentTimestamp(self.io);
+        const now = self.nowMs();
 
         // Phase 1: Check conditions (NX or XX)
         if (nx_flag) {
@@ -2466,7 +2471,7 @@ pub const Storage = struct {
         };
 
         // Check expiration
-        const now = getCurrentTimestamp(self.io);
+        const now = self.nowMs();
         if (entry.value_ptr.isExpired(now)) {
             // Fire expired event before deletion (if notifications enabled and pubsub available)
             if (self.pubsub_state) |pubsub| {
@@ -2521,7 +2526,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             return null;
         }
 
@@ -2567,7 +2572,7 @@ pub const Storage = struct {
         };
 
         // Check expiration
-        const now = getCurrentTimestamp(self.io);
+        const now = self.nowMs();
         if (entry.value_ptr.isExpired(now)) {
             // Fire expired event before deletion (if notifications enabled and pubsub available)
             if (self.pubsub_state) |pubsub| {
@@ -2606,7 +2611,7 @@ pub const Storage = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        const now = getCurrentTimestamp(self.io);
+        const now = self.nowMs();
         var count: usize = 0;
 
         // Collect expired keys first (can't modify during iteration)
@@ -3641,7 +3646,7 @@ pub const Storage = struct {
         const entry = self.data.getEntry(key) orelse return false;
 
         // Check expiration
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -3680,7 +3685,7 @@ pub const Storage = struct {
         const entry = self.data.getEntry(key) orelse return null;
 
         // Check expiration
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -3737,7 +3742,7 @@ pub const Storage = struct {
         const entry = self.data.getEntry(key) orelse return null;
 
         // Check expiration
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -3872,7 +3877,7 @@ pub const Storage = struct {
         const entry = self.data.getEntry(key) orelse return null;
 
         // Check expiration
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -3886,7 +3891,7 @@ pub const Storage = struct {
                 const field_val = hash_val.data.get(field) orelse return null;
                 // Check field expiration
                 if (field_val.expires_at) |expires_at| {
-                    if (expires_at <= getCurrentTimestamp(self.io)) {
+                    if (expires_at <= self.nowMs()) {
                         // Field expired - return null (lazy cleanup will remove it later)
                         return null;
                     }
@@ -3953,7 +3958,7 @@ pub const Storage = struct {
         const entry = self.data.getEntry(key) orelse return null;
 
         // Check expiration
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -3973,7 +3978,7 @@ pub const Storage = struct {
                 while (it.next()) |pair| {
                     // Skip expired fields
                     if (pair.value_ptr.*.expires_at) |expires_at| {
-                        if (expires_at <= getCurrentTimestamp(self.io)) {
+                        if (expires_at <= self.nowMs()) {
                             continue;
                         }
                     }
@@ -4006,7 +4011,7 @@ pub const Storage = struct {
         const entry = self.data.getEntry(key) orelse return null;
 
         // Check expiration
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -4046,7 +4051,7 @@ pub const Storage = struct {
         const entry = self.data.getEntry(key) orelse return null;
 
         // Check expiration
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -4066,7 +4071,7 @@ pub const Storage = struct {
                 while (it.next()) |value_ptr| {
                     // Skip expired fields
                     if (value_ptr.*.expires_at) |expires_at| {
-                        if (expires_at <= getCurrentTimestamp(self.io)) {
+                        if (expires_at <= self.nowMs()) {
                             continue;
                         }
                     }
@@ -4100,7 +4105,7 @@ pub const Storage = struct {
         const entry = self.data.getEntry(key) orelse return false;
 
         // Check expiration
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -4129,7 +4134,7 @@ pub const Storage = struct {
         const entry = self.data.getEntry(key) orelse return null;
 
         // Check expiration
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -4370,7 +4375,7 @@ pub const Storage = struct {
         const entry = self.data.getEntry(key) orelse return null;
 
         // Check expiration
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -4457,7 +4462,7 @@ pub const Storage = struct {
         const entry = self.data.getEntry(key) orelse return null;
 
         // Check expiration
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -4543,7 +4548,7 @@ pub const Storage = struct {
         const entry = self.data.getEntry(key) orelse return null;
 
         // Check expiration
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -4570,7 +4575,7 @@ pub const Storage = struct {
         const entry = self.data.getEntry(key) orelse return null;
 
         // Check expiration
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -4813,7 +4818,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return 0;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -4827,7 +4832,7 @@ pub const Storage = struct {
                 if (hash_val.data.get(field)) |field_val| {
                     // Check field expiration
                     if (field_val.expires_at) |expires_at| {
-                        if (expires_at <= getCurrentTimestamp(self.io)) {
+                        if (expires_at <= self.nowMs()) {
                             return 0; // Expired field
                         }
                     }
@@ -4860,7 +4865,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -4973,7 +4978,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return 0;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -5024,7 +5029,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return 0;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -5071,7 +5076,7 @@ pub const Storage = struct {
             return result;
         };
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -5084,7 +5089,7 @@ pub const Storage = struct {
 
         switch (entry.value_ptr.*) {
             .hash => |*hash_val| {
-                const now = getCurrentTimestamp(self.io);
+                const now = self.nowMs();
                 for (fields, 0..) |field, i| {
                     if (hash_val.data.get(field)) |field_val| {
                         if (field_val.expires_at) |expires_at| {
@@ -5146,7 +5151,7 @@ pub const Storage = struct {
             return result;
         };
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -5223,7 +5228,7 @@ pub const Storage = struct {
         };
 
         // Check key expiration
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -5240,7 +5245,7 @@ pub const Storage = struct {
                     if (hash_val.data.get(field)) |field_val| {
                         // Check field expiration
                         if (field_val.expires_at) |exp_time| {
-                            if (getCurrentTimestamp(self.io) >= exp_time) {
+                            if (self.nowMs() >= exp_time) {
                                 // Field expired
                                 values[i] = null;
                                 continue;
@@ -5302,7 +5307,7 @@ pub const Storage = struct {
         };
 
         // Check key expiration
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -5319,7 +5324,7 @@ pub const Storage = struct {
                     if (hash_val.data.getEntry(field)) |field_entry| {
                         // Check field expiration
                         if (field_entry.value_ptr.expires_at) |exp_time| {
-                            if (getCurrentTimestamp(self.io) >= exp_time) {
+                            if (self.nowMs() >= exp_time) {
                                 // Field expired
                                 values[i] = null;
                                 continue;
@@ -5365,7 +5370,7 @@ pub const Storage = struct {
 
         if (entry) |kv_entry| {
             // Check key expiration
-            if (kv_entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+            if (kv_entry.value_ptr.isExpired(self.nowMs())) {
                 const owned_key = kv_entry.key_ptr.*;
                 var value = kv_entry.value_ptr.*;
                 _ = self.removeKeyCleanup(key);
@@ -5502,7 +5507,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -5539,7 +5544,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -5648,7 +5653,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return 0;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -5690,7 +5695,7 @@ pub const Storage = struct {
 
         for (keys) |key| {
             const entry = self.data.getEntry(key) orelse continue;
-            if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) continue;
+            if (entry.value_ptr.isExpired(self.nowMs())) continue;
             switch (entry.value_ptr.*) {
                 .set => |*set_val| {
                     switch (set_val.encoding) {
@@ -5748,7 +5753,7 @@ pub const Storage = struct {
                 // Key missing = empty set, intersection is empty
                 return try allocator.alloc([]const u8, 0);
             };
-            if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+            if (entry.value_ptr.isExpired(self.nowMs())) {
                 return try allocator.alloc([]const u8, 0);
             }
             switch (entry.value_ptr.*) {
@@ -5776,7 +5781,7 @@ pub const Storage = struct {
 
                     for (keys[1..]) |key| {
                         const entry = self.data.getEntry(key) orelse continue :outer;
-                        const now = getCurrentTimestamp(self.io);
+                        const now = self.nowMs();
                         if (entry.value_ptr.isExpired(now)) continue :outer;
                         switch (entry.value_ptr.*) {
                             .set => |*sv| {
@@ -5794,7 +5799,7 @@ pub const Storage = struct {
                     const member = member_ptr.*;
                     for (keys[1..]) |key| {
                         const entry = self.data.getEntry(key) orelse continue :outer;
-                        const now = getCurrentTimestamp(self.io);
+                        const now = self.nowMs();
                         if (entry.value_ptr.isExpired(now)) continue :outer;
                         switch (entry.value_ptr.*) {
                             .set => |*sv| {
@@ -5830,7 +5835,7 @@ pub const Storage = struct {
         const first_entry = self.data.getEntry(keys[0]) orelse {
             return try allocator.alloc([]const u8, 0);
         };
-        if (first_entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (first_entry.value_ptr.isExpired(self.nowMs())) {
             return try allocator.alloc([]const u8, 0);
         }
 
@@ -5842,7 +5847,7 @@ pub const Storage = struct {
         // Validate remaining keys are sets
         for (keys[1..]) |key| {
             const entry = self.data.getEntry(key) orelse continue;
-            if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) continue;
+            if (entry.value_ptr.isExpired(self.nowMs())) continue;
             switch (entry.value_ptr.*) {
                 .set => {},
                 else => return error.WrongType,
@@ -5862,7 +5867,7 @@ pub const Storage = struct {
 
                     for (keys[1..]) |key| {
                         const entry = self.data.getEntry(key) orelse continue;
-                        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) continue;
+                        if (entry.value_ptr.isExpired(self.nowMs())) continue;
                         switch (entry.value_ptr.*) {
                             .set => |*sv| {
                                 if (try sv.contains(member)) continue :outer;
@@ -5879,7 +5884,7 @@ pub const Storage = struct {
                     const member = member_ptr.*;
                     for (keys[1..]) |key| {
                         const entry = self.data.getEntry(key) orelse continue;
-                        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) continue;
+                        if (entry.value_ptr.isExpired(self.nowMs())) continue;
                         switch (entry.value_ptr.*) {
                             .set => |*sv| {
                                 if (try sv.contains(member)) continue :outer;
@@ -5997,7 +6002,7 @@ pub const Storage = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        const now = getCurrentTimestamp(self.io);
+        const now = self.nowMs();
         var count: usize = 0;
         var it = self.data.iterator();
         while (it.next()) |entry| {
@@ -6023,7 +6028,7 @@ pub const Storage = struct {
         const entry = self.data.getEntry(key) orelse return false;
 
         // Lazily delete expired key
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -6095,7 +6100,7 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return -2;
-        const now = getCurrentTimestamp(self.io);
+        const now = self.nowMs();
 
         if (entry.value_ptr.isExpired(now)) {
             const owned_key = entry.key_ptr.*;
@@ -6132,7 +6137,7 @@ pub const Storage = struct {
         var current_exp: ?i64 = null;
 
         if (self.data.getEntry(key)) |entry| {
-            if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+            if (entry.value_ptr.isExpired(self.nowMs())) {
                 const owned_key = entry.key_ptr.*;
                 var value = entry.value_ptr.*;
                 _ = self.removeKeyCleanup(key);
@@ -6197,7 +6202,7 @@ pub const Storage = struct {
         var current_exp: ?i64 = null;
 
         if (self.data.getEntry(key)) |entry| {
-            if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+            if (entry.value_ptr.isExpired(self.nowMs())) {
                 const owned_key = entry.key_ptr.*;
                 var value = entry.value_ptr.*;
                 _ = self.removeKeyCleanup(key);
@@ -6261,7 +6266,7 @@ pub const Storage = struct {
         const MAX_STRING_BYTES: usize = 512 * 1024 * 1024;
 
         if (self.data.getEntry(key)) |entry| {
-            if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+            if (entry.value_ptr.isExpired(self.nowMs())) {
                 const owned_key = entry.key_ptr.*;
                 var value = entry.value_ptr.*;
                 _ = self.removeKeyCleanup(key);
@@ -6305,7 +6310,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -6339,7 +6344,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -6374,7 +6379,7 @@ pub const Storage = struct {
         // Check source exists
         const src_entry = self.data.getEntry(key) orelse return error.NoSuchKey;
 
-        if (src_entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (src_entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = src_entry.key_ptr.*;
             var value = src_entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -6423,7 +6428,7 @@ pub const Storage = struct {
         // Check source exists
         const src_entry = self.data.getEntry(key) orelse return error.NoSuchKey;
 
-        if (src_entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (src_entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = src_entry.key_ptr.*;
             var value = src_entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -6434,7 +6439,7 @@ pub const Storage = struct {
 
         // If destination exists and is not expired, return false
         if (self.data.getEntry(newkey)) |dst| {
-            if (!dst.value_ptr.isExpired(getCurrentTimestamp(self.io))) return false;
+            if (!dst.value_ptr.isExpired(self.nowMs())) return false;
             // Destination is expired — remove it
             const owned_key = dst.key_ptr.*;
             var value = dst.value_ptr.*;
@@ -6468,11 +6473,9 @@ pub const Storage = struct {
     }
 
     /// Same as dumpValue but assumes the caller already holds self.mutex.
-    /// Used by callers (e.g. AOF rewrite) that iterate storage.data under their own lock
-    /// and would deadlock on the non-reentrant mutex if they called dumpValue() directly.
-    pub fn dumpValueLocked(self: *Storage, allocator: std.mem.Allocator, key: []const u8) !?[]u8 {
+    fn dumpValueLocked(self: *Storage, allocator: std.mem.Allocator, key: []const u8) !?[]u8 {
         const entry = self.data.get(key) orelse return null;
-        const now = getCurrentTimestamp(self.io);
+        const now = self.nowMs();
         if (entry.isExpired(now)) return null;
 
         // Use the persistence module's RDB serialization format
@@ -6668,7 +6671,7 @@ pub const Storage = struct {
                 expires_at = ttl_ms;
             } else {
                 // Default: ttl_ms is relative TTL in milliseconds
-                expires_at = getCurrentTimestamp(self.io) + ttl_ms;
+                expires_at = self.nowMs() + ttl_ms;
             }
         } else if (ttl_ms == 0) {
             expires_at = null;
@@ -6680,7 +6683,7 @@ pub const Storage = struct {
         // Check if key exists
         if (!replace) {
             if (self.data.get(key)) |existing| {
-                const now = getCurrentTimestamp(self.io);
+                const now = self.nowMs();
                 if (!existing.isExpired(now)) return error.KeyAlreadyExists;
             }
         }
@@ -6934,7 +6937,7 @@ pub const Storage = struct {
 
         // Check source exists and is not expired
         const src_entry = self.data.get(source) orelse return error.NoSuchKey;
-        const now = getCurrentTimestamp(self.io);
+        const now = self.nowMs();
         if (src_entry.isExpired(now)) return error.NoSuchKey;
 
         // Check destination
@@ -6978,7 +6981,7 @@ pub const Storage = struct {
 
             // Check source exists and is not expired
             const src_entry = self.data.get(source_key) orelse return error.NoSuchKey;
-            const now = getCurrentTimestamp(self.io);
+            const now = self.nowMs();
             if (src_entry.isExpired(now)) return error.NoSuchKey;
 
             // Deep copy using destination storage's allocator
@@ -6993,7 +6996,7 @@ pub const Storage = struct {
         // Check destination
         if (!replace) {
             if (dest.data.get(dest_key)) |dst| {
-                const now = getCurrentTimestamp(self.io);
+                const now = self.nowMs();
                 if (!dst.isExpired(now)) {
                     // Destination exists and is not expired, return false and clean up copied value
                     copied_value.deinit(dest.allocator);
@@ -7183,7 +7186,7 @@ pub const Storage = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        const now = getCurrentTimestamp(self.io);
+        const now = self.nowMs();
         var count: usize = 0;
 
         for (keys) |key| {
@@ -7208,7 +7211,7 @@ pub const Storage = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        const now = getCurrentTimestamp(self.io);
+        const now = self.nowMs();
         var result: std.ArrayList([]const u8) = .empty;
         errdefer {
             for (result.items) |item| allocator.free(item);
@@ -7345,6 +7348,12 @@ pub const Storage = struct {
         return clock.unix_ms(io);
     }
 
+    /// What time it is for the command that is running, in Unix milliseconds.
+    pub fn nowMs(self: *const Storage) i64 {
+        if (self.command_clock) |command_clock| return command_clock.nowMs(self.io);
+        return clock.unix_ms(self.io);
+    }
+
     // ── Set: new operations ───────────────────────────────────────────────────
 
     /// Pop random members from a set. count=0 means pop 1.
@@ -7362,7 +7371,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -7441,7 +7450,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -7536,7 +7545,7 @@ pub const Storage = struct {
         // Verify source
         const src_entry = self.data.getEntry(source) orelse return false;
 
-        if (src_entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (src_entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = src_entry.key_ptr.*;
             var value = src_entry.value_ptr.*;
             _ = self.data.remove(source);
@@ -7555,7 +7564,7 @@ pub const Storage = struct {
 
         // Check destination type (if it exists)
         if (self.data.getEntry(destination)) |dst_entry| {
-            if (!dst_entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+            if (!dst_entry.value_ptr.isExpired(self.nowMs())) {
                 switch (dst_entry.value_ptr.*) {
                     .set => {},
                     else => return error.WrongType,
@@ -7591,7 +7600,7 @@ pub const Storage = struct {
 
         // Insert into destination
         if (self.data.getEntry(destination)) |dst_entry| {
-            if (dst_entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+            if (dst_entry.value_ptr.isExpired(self.nowMs())) {
                 const owned_key = dst_entry.key_ptr.*;
                 var value = dst_entry.value_ptr.*;
                 _ = self.data.remove(destination);
@@ -7660,7 +7669,7 @@ pub const Storage = struct {
             return result;
         };
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -7716,7 +7725,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -7772,7 +7781,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -7833,7 +7842,7 @@ pub const Storage = struct {
             return result;
         };
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -7873,7 +7882,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -7950,7 +7959,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -8025,7 +8034,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -8097,7 +8106,7 @@ pub const Storage = struct {
 
         for (keys) |key| {
             const entry = self.data.getEntry(key) orelse continue;
-            if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) continue;
+            if (entry.value_ptr.isExpired(self.nowMs())) continue;
             switch (entry.value_ptr.*) {
                 .sorted_set => |*zset| {
                     var it = zset.members.iterator();
@@ -8160,7 +8169,7 @@ pub const Storage = struct {
                 // Key missing = empty set, intersection is empty
                 return try allocator.alloc(Value.ScoredMember, 0);
             };
-            if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+            if (entry.value_ptr.isExpired(self.nowMs())) {
                 return try allocator.alloc(Value.ScoredMember, 0);
             }
             switch (entry.value_ptr.*) {
@@ -8187,7 +8196,7 @@ pub const Storage = struct {
             // Check in all remaining keys
             for (keys[1..]) |key| {
                 const entry = self.data.getEntry(key) orelse continue :outer;
-                if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) continue :outer;
+                if (entry.value_ptr.isExpired(self.nowMs())) continue :outer;
                 switch (entry.value_ptr.*) {
                     .sorted_set => |*zs| {
                         if (zs.members.get(member)) |score| {
@@ -8246,7 +8255,7 @@ pub const Storage = struct {
         const first_entry = self.data.getEntry(keys[0]) orelse {
             return try allocator.alloc(Value.ScoredMember, 0);
         };
-        if (first_entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (first_entry.value_ptr.isExpired(self.nowMs())) {
             return try allocator.alloc(Value.ScoredMember, 0);
         }
 
@@ -8258,7 +8267,7 @@ pub const Storage = struct {
         // Validate remaining keys are sorted sets
         for (keys[1..]) |key| {
             const entry = self.data.getEntry(key) orelse continue;
-            if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) continue;
+            if (entry.value_ptr.isExpired(self.nowMs())) continue;
             switch (entry.value_ptr.*) {
                 .sorted_set => {},
                 else => return error.WrongType,
@@ -8277,7 +8286,7 @@ pub const Storage = struct {
             // Check if member exists in any of the remaining sets
             for (keys[1..]) |key| {
                 const entry = self.data.getEntry(key) orelse continue;
-                if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) continue;
+                if (entry.value_ptr.isExpired(self.nowMs())) continue;
                 switch (entry.value_ptr.*) {
                     .sorted_set => |*zs| {
                         if (zs.members.contains(member)) continue :outer;
@@ -8415,7 +8424,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return 0;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -8496,7 +8505,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return 0;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -8565,7 +8574,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return 0;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -8640,7 +8649,7 @@ pub const Storage = struct {
             return try allocator.alloc([]const u8, 0);
         };
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -8700,7 +8709,7 @@ pub const Storage = struct {
             return try allocator.alloc([]const u8, 0);
         };
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -8758,7 +8767,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return 0;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -8803,7 +8812,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(source) orelse return 0;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.data.remove(source);
@@ -8917,7 +8926,7 @@ pub const Storage = struct {
 
         // Get first set as baseline
         const first_entry = self.data.getEntry(keys[0]) orelse return 0;
-        if (first_entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (first_entry.value_ptr.isExpired(self.nowMs())) {
             return 0;
         }
 
@@ -8940,7 +8949,7 @@ pub const Storage = struct {
                     break;
                 };
 
-                if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+                if (entry.value_ptr.isExpired(self.nowMs())) {
                     in_all = false;
                     break;
                 }
@@ -8983,7 +8992,7 @@ pub const Storage = struct {
             return try allocator.dupe(u8, "");
         };
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -9027,7 +9036,7 @@ pub const Storage = struct {
         const required_len = offset + value.len;
 
         if (self.data.getEntry(key)) |entry| {
-            if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+            if (entry.value_ptr.isExpired(self.nowMs())) {
                 const owned_key = entry.key_ptr.*;
                 var old_value = entry.value_ptr.*;
                 _ = self.removeKeyCleanup(key);
@@ -9089,7 +9098,7 @@ pub const Storage = struct {
         const required_len = byte_offset + 1;
 
         if (self.data.getEntry(key)) |entry| {
-            if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+            if (entry.value_ptr.isExpired(self.nowMs())) {
                 const owned_key = entry.key_ptr.*;
                 var old_value = entry.value_ptr.*;
                 _ = self.removeKeyCleanup(key);
@@ -9160,7 +9169,7 @@ pub const Storage = struct {
         const bit_offset: u3 = @intCast(offset % 8);
 
         if (self.data.get(key)) |value| {
-            if (value.isExpired(getCurrentTimestamp(self.io))) {
+            if (value.isExpired(self.nowMs())) {
                 return 0;
             }
 
@@ -9192,7 +9201,7 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         if (self.data.get(key)) |value| {
-            if (value.isExpired(getCurrentTimestamp(self.io))) {
+            if (value.isExpired(self.nowMs())) {
                 return 0;
             }
 
@@ -9288,7 +9297,7 @@ pub const Storage = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        const now = getCurrentTimestamp(self.io);
+        const now = self.nowMs();
 
         // Collect source string data
         var max_len: usize = 0;
@@ -9515,7 +9524,7 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         if (self.data.get(key)) |value| {
-            if (value.isExpired(getCurrentTimestamp(self.io))) {
+            if (value.isExpired(self.nowMs())) {
                 // Expired key - treat as non-existent
                 // If searching for 0, first bit (position 0) is 0
                 // If searching for 1, not found
@@ -9695,7 +9704,7 @@ pub const Storage = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        const now = getCurrentTimestamp(self.io);
+        const now = self.nowMs();
 
         // Get or create stream
         const entry = try self.data.getOrPut(key);
@@ -9766,7 +9775,7 @@ pub const Storage = struct {
                 }
 
                 // Parse and validate ID
-                const id = try Value.StreamId.parse(self.io, id_str, stream_val.last_id);
+                const id = try Value.StreamId.parse(self.nowMs(), id_str, stream_val.last_id);
 
                 // Validate ID is greater than last_id
                 if (stream_val.last_id) |last| {
@@ -9823,7 +9832,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -9847,7 +9856,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             return null;
         }
 
@@ -9873,7 +9882,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -9888,12 +9897,12 @@ pub const Storage = struct {
                 const start_id = if (std.mem.eql(u8, start_str, "-"))
                     Value.StreamId{ .ms = std.math.minInt(i64), .seq = 0 }
                 else
-                    try Value.StreamId.parse(self.io, start_str, null);
+                    try Value.StreamId.parse(self.nowMs(), start_str, null);
 
                 const end_id = if (std.mem.eql(u8, end_str, "+"))
                     Value.StreamId{ .ms = std.math.maxInt(i64), .seq = std.math.maxInt(u64) }
                 else
-                    try Value.StreamId.parse(self.io, end_str, null);
+                    try Value.StreamId.parse(self.nowMs(), end_str, null);
 
                 // Filter entries in range - just reference existing entries
                 var result = std.ArrayList(Value.StreamEntry).empty;
@@ -9934,7 +9943,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -9949,12 +9958,12 @@ pub const Storage = struct {
                 const start_id = if (std.mem.eql(u8, start_str, "+"))
                     Value.StreamId{ .ms = std.math.maxInt(i64), .seq = std.math.maxInt(u64) }
                 else
-                    try Value.StreamId.parse(self.io, start_str, null);
+                    try Value.StreamId.parse(self.nowMs(), start_str, null);
 
                 const end_id = if (std.mem.eql(u8, end_str, "-"))
                     Value.StreamId{ .ms = std.math.minInt(i64), .seq = 0 }
                 else
-                    try Value.StreamId.parse(self.io, end_str, null);
+                    try Value.StreamId.parse(self.nowMs(), end_str, null);
 
                 // Filter entries in range (reverse order)
                 var result = std.ArrayList(Value.StreamEntry).empty;
@@ -9994,7 +10003,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return 0;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -10010,7 +10019,7 @@ pub const Storage = struct {
                 defer target_ids.deinit(self.allocator);
 
                 for (ids) |id_str| {
-                    const id = try Value.StreamId.parse(self.io, id_str, null);
+                    const id = try Value.StreamId.parse(self.nowMs(), id_str, null);
                     try target_ids.append(self.allocator, id);
                 }
 
@@ -10052,7 +10061,7 @@ pub const Storage = struct {
     ) !usize {
         const entry = self.data.getEntry(key) orelse return 0;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -10092,12 +10101,12 @@ pub const Storage = struct {
         minid_str: []const u8,
         limit: ?usize,
     ) !usize {
-        const minid = Value.StreamId.parse(self.io, minid_str, null) catch
+        const minid = Value.StreamId.parse(self.nowMs(), minid_str, null) catch
             return error.InvalidStreamId;
 
         const entry = self.data.getEntry(key) orelse return 0;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             const owned_key = entry.key_ptr.*;
             var value = entry.value_ptr.*;
             _ = self.removeKeyCleanup(key);
@@ -10189,7 +10198,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return error.NoKey;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             return error.NoKey;
         }
 
@@ -10206,7 +10215,7 @@ pub const Storage = struct {
                 else if (std.mem.eql(u8, id_str, "0"))
                     Value.StreamId{ .ms = 0, .seq = 0 }
                 else
-                    try Value.StreamId.parse(self.io, id_str, null);
+                    try Value.StreamId.parse(self.nowMs(), id_str, null);
 
                 // Determine if this is an arbitrary start (affects lag calculation).
                 // When entries_read is explicitly provided, treat as non-arbitrary.
@@ -10226,7 +10235,7 @@ pub const Storage = struct {
                 const owned_name = try self.allocator.dupe(u8, group_name);
                 errdefer self.allocator.free(owned_name);
 
-                const now_ms = clock.unix_ms(self.io);
+                const now_ms = self.nowMs();
 
                 try stream_val.consumer_groups.put(owned_name, Value.ConsumerGroup{
                     .name = owned_name,
@@ -10253,7 +10262,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return false;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             return false;
         }
 
@@ -10283,7 +10292,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return error.NoKey;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             return error.NoKey;
         }
 
@@ -10294,7 +10303,7 @@ pub const Storage = struct {
                 const new_id = if (std.mem.eql(u8, id_str, "$"))
                     stream_val.last_id orelse Value.StreamId{ .ms = 0, .seq = 0 }
                 else
-                    try Value.StreamId.parse(self.io, id_str, null);
+                    try Value.StreamId.parse(self.nowMs(), id_str, null);
 
                 group_ptr.last_delivered_id = new_id;
 
@@ -10326,7 +10335,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return error.NoKey;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             return error.NoKey;
         }
 
@@ -10343,7 +10352,7 @@ pub const Storage = struct {
                 const owned_consumer_name = try self.allocator.dupe(u8, consumer_name);
                 errdefer self.allocator.free(owned_consumer_name);
 
-                const now_ms = clock.unix_ms(self.io);
+                const now_ms = self.nowMs();
 
                 try group_ptr.consumers.put(owned_consumer_name, Value.Consumer{
                     .name = owned_consumer_name,
@@ -10372,7 +10381,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return error.NoKey;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             return error.NoKey;
         }
 
@@ -10422,7 +10431,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             return null;
         }
 
@@ -10430,7 +10439,7 @@ pub const Storage = struct {
             .stream => |*stream_val| {
                 const group_ptr = stream_val.consumer_groups.getPtr(group_name) orelse return error.NoGroup;
 
-                const now_ms = clock.unix_ms(self.io);
+                const now_ms = self.nowMs();
 
                 // Get or create consumer
                 const consumer_entry = try group_ptr.consumers.getOrPut(consumer_name);
@@ -10458,7 +10467,7 @@ pub const Storage = struct {
                     // For now, we'll return an empty list as pending message delivery is complex
                     return std.ArrayList(Value.StreamEntry).empty;
                 } else blk: {
-                    break :blk try Value.StreamId.parse(self.io, id_str, null);
+                    break :blk try Value.StreamId.parse(self.nowMs(), id_str, null);
                 };
 
                 // Collect entries
@@ -10498,7 +10507,7 @@ pub const Storage = struct {
                         try group_ptr.pending.append(self.allocator, Value.PendingEntry{
                             .id = entry_item.id,
                             .consumer = try self.allocator.dupe(u8, consumer_name),
-                            .delivery_time = clock.unix_ms(self.io),
+                            .delivery_time = self.nowMs(),
                             .delivery_count = 1,
                         });
                     }
@@ -10531,7 +10540,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return 0;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             return 0;
         }
 
@@ -10542,7 +10551,7 @@ pub const Storage = struct {
                 var acked: usize = 0;
 
                 for (ids) |id_str| {
-                    const id = Value.StreamId.parse(self.io, id_str, null) catch continue;
+                    const id = Value.StreamId.parse(self.nowMs(), id_str, null) catch continue;
 
                     // Find and remove from pending list
                     var i: usize = 0;
@@ -10658,7 +10667,7 @@ pub const Storage = struct {
             return try result.toOwnedSlice(allocator);
         };
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             for (ids) |_| {
                 try result.append(allocator, -1);
             }
@@ -10672,7 +10681,7 @@ pub const Storage = struct {
                 };
 
                 for (ids) |id_str| {
-                    const id = Value.StreamId.parse(self.io, id_str, null) catch {
+                    const id = Value.StreamId.parse(self.nowMs(), id_str, null) catch {
                         try result.append(allocator, -1);
                         continue;
                     };
@@ -10798,7 +10807,7 @@ pub const Storage = struct {
             return try result.toOwnedSlice(allocator);
         };
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             for (ids) |_| {
                 try result.append(allocator, -1);
             }
@@ -10808,7 +10817,7 @@ pub const Storage = struct {
         switch (entry.value_ptr.*) {
             .stream => |*stream_val| {
                 for (ids) |id_str| {
-                    const id = Value.StreamId.parse(self.io, id_str, null) catch {
+                    const id = Value.StreamId.parse(self.nowMs(), id_str, null) catch {
                         try result.append(allocator, -1);
                         continue;
                     };
@@ -10902,7 +10911,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return error.NoKey;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             return error.NoKey;
         }
 
@@ -10910,7 +10919,7 @@ pub const Storage = struct {
             .stream => |*stream_val| {
                 const group_ptr = stream_val.consumer_groups.getPtr(group_name) orelse return error.NoGroup;
 
-                const current_time = time orelse clock.unix_ms(self.io);
+                const current_time = time orelse self.nowMs();
 
                 // Ensure target consumer exists
                 const consumer_entry = try group_ptr.consumers.getOrPut(consumer_name);
@@ -10931,7 +10940,7 @@ pub const Storage = struct {
                 var result = std.ArrayList(Value.StreamEntry).empty;
 
                 for (ids) |id_str| {
-                    const id = Value.StreamId.parse(self.io, id_str, null) catch continue;
+                    const id = Value.StreamId.parse(self.nowMs(), id_str, null) catch continue;
 
                     // Find the pending entry
                     var pending_idx: ?usize = null;
@@ -11064,7 +11073,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return error.NoKey;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             return error.NoKey;
         }
 
@@ -11072,7 +11081,7 @@ pub const Storage = struct {
             .stream => |*stream_val| {
                 const group_ptr = stream_val.consumer_groups.getPtr(group_name) orelse return error.NoGroup;
 
-                const current_time = clock.unix_ms(self.io);
+                const current_time = self.nowMs();
 
                 // Ensure target consumer exists
                 const consumer_entry = try group_ptr.consumers.getOrPut(consumer_name);
@@ -11102,7 +11111,7 @@ pub const Storage = struct {
                 const start_id = if (std.mem.eql(u8, start, "0") or std.mem.eql(u8, start, "0-0"))
                     Value.StreamId{ .ms = 0, .seq = 0 }
                 else
-                    Value.StreamId.parse(self.io, start, null) catch
+                    Value.StreamId.parse(self.nowMs(), start, null) catch
                         Value.StreamId{ .ms = 0, .seq = 0 };
 
                 // Scan through pending entries looking for old ones
@@ -11234,7 +11243,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return error.NoSuchKey;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             return error.NoSuchKey;
         }
 
@@ -11315,7 +11324,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return error.NoSuchKey;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             return error.NoSuchKey;
         }
 
@@ -11327,18 +11336,18 @@ pub const Storage = struct {
                 const start_id = if (std.mem.eql(u8, start, "-"))
                     Value.StreamId{ .ms = 0, .seq = 0 }
                 else
-                    try Value.StreamId.parse(self.io, start, null);
+                    try Value.StreamId.parse(self.nowMs(), start, null);
 
                 const end_id = if (std.mem.eql(u8, end, "+"))
                     Value.StreamId{ .ms = std.math.maxInt(i64), .seq = std.math.maxInt(u64) }
                 else
-                    try Value.StreamId.parse(self.io, end, null);
+                    try Value.StreamId.parse(self.nowMs(), end, null);
 
                 // Collect matching pending entries
                 var result_list = std.ArrayList(Value.PendingEntry).empty;
                 defer result_list.deinit(allocator);
 
-                const now = clock.unix_ms(self.io);
+                const now = self.nowMs();
 
                 for (group_ptr.pending.items) |pending| {
                     if (pending.id.lessThan(start_id) or end_id.lessThan(pending.id)) {
@@ -11409,7 +11418,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return error.NoSuchKey;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             return error.NoSuchKey;
         }
 
@@ -11686,7 +11695,7 @@ pub const Storage = struct {
     pub fn updateLastSaveTime(self: *Storage) void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        self.last_save_time = @divFloor(clock.unix_ms(self.io), 1000);
+        self.last_save_time = @divFloor(self.nowMs(), 1000);
         _ = self.dirty_count.store(0, .monotonic);
     }
 
@@ -11731,7 +11740,7 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return error.NoGroup;
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             return error.NoGroup;
         }
 
@@ -11739,7 +11748,7 @@ pub const Storage = struct {
             .stream => |*stream_val| {
                 const group_ptr = stream_val.consumer_groups.getPtr(group_name) orelse return error.NoGroup;
 
-                const now_ms = clock.unix_ms(self.io);
+                const now_ms = self.nowMs();
                 var buf = std.ArrayList(u8).empty;
                 const writer = ListWriter.init(&buf, allocator);
 
@@ -11800,7 +11809,7 @@ pub const Storage = struct {
             return try allocator.dupe(u8, "*0\r\n");
         };
 
-        if (entry.value_ptr.isExpired(getCurrentTimestamp(self.io))) {
+        if (entry.value_ptr.isExpired(self.nowMs())) {
             return try allocator.dupe(u8, "*0\r\n");
         }
 
@@ -11890,7 +11899,7 @@ pub const Storage = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        const now = getCurrentTimestamp(self.io);
+        const now = self.nowMs();
 
         // Get or create stream
         const entry = try self.data.getOrPut(key);
@@ -11907,11 +11916,11 @@ pub const Storage = struct {
             const parsed_id = if (std.mem.eql(u8, new_last_id, "$"))
                 Value.StreamId{ .ms = 0, .seq = 0 }
             else
-                try Value.StreamId.parse(self.io, new_last_id, null);
+                try Value.StreamId.parse(self.nowMs(), new_last_id, null);
 
             // Parse max_deleted_id if provided
             const parsed_max_deleted = if (max_deleted_id) |mdid|
-                try Value.StreamId.parse(self.io, mdid, null)
+                try Value.StreamId.parse(self.nowMs(), mdid, null)
             else
                 Value.StreamId{ .ms = 0, .seq = 0 };
 
@@ -11935,11 +11944,11 @@ pub const Storage = struct {
                 const parsed_id = if (std.mem.eql(u8, new_last_id, "$"))
                     Value.StreamId{ .ms = 0, .seq = 0 }
                 else
-                    try Value.StreamId.parse(self.io, new_last_id, null);
+                    try Value.StreamId.parse(self.nowMs(), new_last_id, null);
 
                 // Parse max_deleted_id if provided
                 const parsed_max_deleted = if (max_deleted_id) |mdid|
-                    try Value.StreamId.parse(self.io, mdid, null)
+                    try Value.StreamId.parse(self.nowMs(), mdid, null)
                 else
                     Value.StreamId{ .ms = 0, .seq = 0 };
 
@@ -11961,7 +11970,7 @@ pub const Storage = struct {
                         const parsed_id = if (std.mem.eql(u8, new_last_id, "$"))
                             stream_val.last_id orelse Value.StreamId{ .ms = 0, .seq = 0 }
                         else
-                            try Value.StreamId.parse(self.io, new_last_id, null);
+                            try Value.StreamId.parse(self.nowMs(), new_last_id, null);
 
                         stream_val.last_id = parsed_id;
 
@@ -11973,7 +11982,7 @@ pub const Storage = struct {
                         // Update max_deleted_entry_id if provided
                         if (max_deleted_id) |mdid| {
                             stream_val.max_deleted_entry_id =
-                                try Value.StreamId.parse(self.io, mdid, null);
+                                try Value.StreamId.parse(self.nowMs(), mdid, null);
                         }
                     },
                     else => return error.WrongType,
@@ -12009,7 +12018,7 @@ pub const Storage = struct {
         // Stream must exist (no implicit creation)
         const entry = self.data.getEntry(key) orelse return error.NoSuchKey;
 
-        const now = getCurrentTimestamp(self.io);
+        const now = self.nowMs();
         if (entry.value_ptr.isExpired(now)) {
             return error.NoSuchKey;
         }

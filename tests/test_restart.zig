@@ -1,0 +1,362 @@
+//! What a client has written is there after the server process is killed and started again:
+//! the values, when they expire, and in which database they are.
+//!
+//! These tests run the real program in a directory of their own, as the way from a command into
+//! the file and back starts in `main`.
+
+const std = @import("std");
+const testing = std.testing;
+const stored_data = @import("stored_data.zig");
+const write_script = @import("write_script.zig");
+
+const Io = std.Io;
+
+const aof_path = "appendonly.aof";
+const rdb_path = "dump.rdb";
+
+/// Upper bound on 10 ms polls while waiting for the server to listen.
+const poll_count_max = 2000;
+
+/// A command line that ends the server instead of being sent to it.
+const Stop = enum { kill, term, shutdown_nosave, shutdown_save };
+
+/// Commands of `write_script` that are not in the append-only file yet.
+const commands_not_logged = [_][]const u8{
+    "BRPOPLPUSH", "GEORADIUS", "GEOSEARCHSTORE", "HEXPIRE", "HPERSIST", "SORT", "XREADGROUP",
+};
+
+test "every write command survives a crash, in every database" {
+    var server: Process = undefined;
+    try server.init();
+    defer server.deinit();
+
+    for ([_][]const u8{ "SELECT 0", "SELECT 3" }) |select| {
+        try server.run(select);
+        var lines = std.mem.tokenizeScalar(u8, write_script.script, '\n');
+        while (lines.next()) |line| {
+            // Nothing after this is data under a key
+            if (std.mem.eql(u8, line, "# JSON")) break;
+            const name = line[0..std.mem.findScalar(u8, line, ' ').?];
+            const logged = for (commands_not_logged) |other| {
+                if (std.mem.eql(u8, name, other)) break false;
+            } else true;
+            if (line[0] != '#' and logged) try server.run(line);
+        }
+    }
+    try server.expectSameAfter(.kill);
+    // The file goes on where the restart found its end
+    try server.run("SELECT 3");
+    try server.run("APPEND s:5 more");
+    try server.expectSameAfter(.kill);
+}
+
+test "data is the same after each way to stop, also next to SAVE and BGREWRITEAOF" {
+    // `>` ends a line that the next one depends on in time: it waits until keys have expired
+    const cases = [_]struct { stop: Stop, lines: []const []const u8 }{
+        // A counter that had expired starts at 0 again
+        .{ .stop = .kill, .lines = &.{ "SET n 5 PX 1", ">", "INCR n" } },
+        .{ .stop = .kill, .lines = &.{ "SETEX a 100 v", "SET b v EX 100", "EXPIRE a 200" } },
+        .{ .stop = .kill, .lines = &.{ "XADD x * f v", "XADD x * f v" } },
+        // The condition does not hold, so nothing is written
+        .{ .stop = .kill, .lines = &.{ "SET k first", "SET k second NX", "SETNX k third" } },
+        .{ .stop = .kill, .lines = &.{ "SET k first", "GETSET new v", "SET other v GET" } },
+        .{ .stop = .kill, .lines = &.{ "SADD t a b c d e f g h", "SPOP t", "SPOP t 3" } },
+        .{ .stop = .kill, .lines = &.{ "SELECT 2", "MULTI", "INCR n", "RPUSH l a", "EXEC" } },
+        .{ .stop = .kill, .lines = &.{
+            "SELECT 2",
+            "EVAL redis.call('INCR',KEYS[1])redis.call('RPUSH',KEYS[2],'a')return(1) 2 n l",
+        } },
+        // An error in a script does not undo what it did before
+        .{ .stop = .kill, .lines = &.{
+            "SET s text", "!EVAL redis.call('INCR',KEYS[1])redis.call('INCR',KEYS[2]) 2 n s",
+        } },
+        .{ .stop = .kill, .lines = &.{ "RPUSH l a b c", "SAVE", "RPUSH l d", "SET k v" } },
+        .{ .stop = .kill, .lines = &.{ "SELECT 9", "RPUSH l a", "SELECT 0", "BGREWRITEAOF" } },
+        .{ .stop = .kill, .lines = &.{
+            "RPUSH l a b c", "SETEX a 100 v", "BGREWRITEAOF", "SELECT 1", "RPUSH l d", "INCR n",
+        } },
+        .{ .stop = .kill, .lines = &.{ "SET k v", "MULTI", "INCR n", "BGREWRITEAOF", "EXEC" } },
+        .{ .stop = .kill, .lines = &.{ "SELECT 1", "SET k v", "FLUSHDB", "SET other v" } },
+        .{ .stop = .term, .lines = &.{ "INCR n", "RPUSH l a b c", "SETEX a 100 v" } },
+        .{ .stop = .shutdown_nosave, .lines = &.{ "INCR n", "RPUSH l a b c" } },
+        .{ .stop = .shutdown_save, .lines = &.{ "INCR n", "RPUSH l a b c", "SETEX a 100 v" } },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("after `{s}`\n", .{case.lines[0]});
+        var server: Process = undefined;
+        try server.init();
+        defer server.deinit();
+        for (case.lines) |line| {
+            if (line[0] != '>') try server.run(line) else {
+                try testing.io.sleep(.fromMilliseconds(20), .awake);
+            }
+        }
+        // Twice, as reading the file must not change it
+        try server.expectSameAfter(case.stop);
+        try server.expectSameAfter(.kill);
+    }
+}
+
+test "a server that was killed while it wrote loses that command and nothing else" {
+    const tails = [_][]const u8{
+        "*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$100\r\nonly the start",
+        "*1\r\n$5\r\nMULTI\r\n*2\r\n$4\r\nINCR\r\n$1\r\nn\r\n",
+        "#TS:17",
+    };
+    var server: Process = undefined;
+    try server.init();
+    defer server.deinit();
+    try server.run("INCR n");
+    for (tails) |tail| {
+        const before = try stored_data.read(server.client);
+        defer testing.allocator.free(before);
+        try server.stop(.kill);
+        const data = try server.read(aof_path);
+        defer testing.allocator.free(data);
+        try server.write(aof_path, &.{ data, tail });
+        try server.start();
+        try server.expectState(before);
+        // What follows does not end up behind the part that was cut
+        try server.run("INCR n");
+        try server.expectSameAfter(.kill);
+    }
+}
+
+test "a damaged file stops the server and stays as it is" {
+    var server: Process = undefined;
+    try server.init();
+    defer server.deinit();
+    try server.run("SET before v");
+    try server.run("SET after v");
+    try server.stop(.kill);
+
+    const data = try server.read(aof_path);
+    defer testing.allocator.free(data);
+    data[std.mem.find(u8, data, "before").? - 5] = 'x';
+    try server.write(aof_path, &.{data});
+    try server.expectNoStart("is damaged after byte");
+    const data_after = try server.read(aof_path);
+    defer testing.allocator.free(data_after);
+    try testing.expectEqualSlices(u8, data, data_after);
+
+    // Nor does it start without data that it cannot read
+    try server.dir.dir.deleteFile(testing.io, aof_path);
+    try server.write(rdb_path, &.{"ZOLTRAAK"});
+    try server.expectNoStart("could not load dump.rdb");
+}
+
+test "a second server in the same directory does not start" {
+    var server: Process = undefined;
+    try server.init();
+    defer server.deinit();
+    try server.expectNoStart("is in use by another server");
+    try server.run("BGREWRITEAOF");
+    try server.expectNoStart("is in use by another server");
+    try server.run("SET k v");
+    try server.expectSameAfter(.kill);
+}
+
+test "files of an older version are converted" {
+    const old_aof = "*4\r\n$5\r\nRPUSH\r\n$1\r\nl\r\n$1\r\na\r\n$1\r\nb\r\n" ++
+        "*2\r\n$4\r\nINCR\r\n$1\r\nn\r\n" ++
+        "*4\r\n$3\r\nSET\r\n$1\r\nn\r\n$1\r\n9\r\n$2\r\nNX\r\n" ++
+        "*3\r\n$3\r\nSET\r\n$4\r\ngone\r\n$1\r\nv\r\n" ++
+        "*2\r\n$3\r\nDEL\r\n$4\r\ngone\r\n" ++
+        "*2\r\n$4\r\nDUMP\r\n$4\r\nonly\r\n";
+    const Case = struct { aof_first: bool, snapshot: []const []const u8, state: []const u8 };
+    const cases = [_]Case{
+        .{ .aof_first = true, .snapshot = &.{}, .state =
+        \\0 l -1 list (a b)
+        \\0 n -1 string 1
+        \\
+        },
+        // SAVE came last, so the snapshot has the present value of every key that it has
+        .{
+            .aof_first = true,
+            .snapshot = &.{ "RPUSH l a b c", "SET only v", "SELECT 4", "SET other v" },
+            .state =
+            \\0 l -1 list (a b c)
+            \\0 n -1 string 1
+            \\0 only -1 string v
+            \\4 other -1 string v
+            \\
+            ,
+        },
+        // Commands came after SAVE. They start with an empty list, so `l` must not be there twice.
+        // DUMP was logged, though it changes nothing.
+        .{
+            .aof_first = false,
+            .snapshot = &.{ "RPUSH l a", "SET gone v", "SET only v", "SELECT 4", "SET l v" },
+            .state =
+            \\0 l -1 list (a b)
+            \\0 n -1 string 1
+            \\0 only -1 string v
+            \\4 l -1 string v
+            \\
+            ,
+        },
+    };
+    for (cases) |case| {
+        var server: Process = undefined;
+        try server.init();
+        defer server.deinit();
+        for (case.snapshot) |line| try server.run(line);
+        try server.stop(if (case.snapshot.len > 0) .shutdown_save else .kill);
+
+        if (case.aof_first) try server.write(aof_path, &.{old_aof});
+        try testing.io.sleep(.fromMilliseconds(20), .awake);
+        if (case.snapshot.len > 0) {
+            const snapshot = try server.read(rdb_path);
+            defer testing.allocator.free(snapshot);
+            try server.write(rdb_path, &.{snapshot});
+            try testing.io.sleep(.fromMilliseconds(20), .awake);
+        }
+        if (!case.aof_first) try server.write(aof_path, &.{old_aof});
+
+        try server.start();
+        try server.expectState(case.state);
+        const kept = try server.read(aof_path ++ ".v1");
+        defer testing.allocator.free(kept);
+        try testing.expectEqualStrings(old_aof, kept);
+        try server.run("RPUSH l d");
+        try server.expectSameAfter(.kill);
+    }
+}
+
+/// The server program, and one connection to it.
+const Process = struct {
+    exe_path: [:0]const u8,
+    dir: testing.TmpDir,
+    child: std.process.Child,
+    port: u16,
+    client: Io.net.Stream,
+
+    fn init(self: *Process) !void {
+        const cwd = Io.Dir.cwd();
+        const path = @import("build_options").zoltraak_path;
+        self.exe_path = try cwd.realPathFileAlloc(testing.io, path, testing.allocator);
+        errdefer testing.allocator.free(self.exe_path);
+        self.dir = testing.tmpDir(.{});
+        errdefer self.dir.cleanup();
+        try self.start();
+    }
+
+    fn deinit(self: *Process) void {
+        if (self.child.id != null) self.client.close(testing.io);
+        self.child.kill(testing.io);
+        self.dir.cleanup();
+        testing.allocator.free(self.exe_path);
+    }
+
+    fn start(self: *Process) !void {
+        self.port = try freePort();
+        const log = try self.dir.dir.createFile(testing.io, "log", .{});
+        defer log.close(testing.io);
+        var port_buf: [8]u8 = undefined;
+        const port_text = try std.fmt.bufPrint(&port_buf, "{d}", .{self.port});
+        self.child = try std.process.spawn(testing.io, .{
+            .argv = &.{ self.exe_path, "--port", port_text },
+            .cwd = .{ .dir = self.dir.dir },
+            .stdin = .ignore,
+            .stdout = .{ .file = log },
+            .stderr = .{ .file = log },
+        });
+        errdefer self.child.kill(testing.io);
+        errdefer self.printLog();
+        self.client = try self.connect();
+    }
+
+    fn connect(self: *Process) !Io.net.Stream {
+        const address: Io.net.IpAddress = .{ .ip4 = .loopback(self.port) };
+        for (0..poll_count_max) |_| {
+            return address.connect(testing.io, .{ .mode = .stream }) catch |err| switch (err) {
+                error.ConnectionRefused => {
+                    try testing.io.sleep(.fromMilliseconds(10), .awake);
+                    continue;
+                },
+                else => return err,
+            };
+        }
+        return error.ServerNotListening;
+    }
+
+    fn printLog(self: *Process) void {
+        const log = self.read("log") catch return;
+        defer testing.allocator.free(log);
+        std.debug.print("{s}", .{log});
+    }
+
+    fn stop(self: *Process, how: Stop) !void {
+        switch (how) {
+            .kill => try std.posix.kill(self.child.id.?, .KILL),
+            .term => try std.posix.kill(self.child.id.?, .TERM),
+            .shutdown_nosave => try self.run("SHUTDOWN NOSAVE"),
+            .shutdown_save => try self.run("SHUTDOWN SAVE"),
+        }
+        _ = try self.child.wait(testing.io);
+        self.client.close(testing.io);
+    }
+
+    /// Start another server in the directory, which has to end by itself with `message`.
+    fn expectNoStart(self: *Process, message: []const u8) !void {
+        var port_buf: [8]u8 = undefined;
+        const port_text = try std.fmt.bufPrint(&port_buf, "{d}", .{try freePort()});
+        const result = try std.process.run(testing.allocator, testing.io, .{
+            .argv = &.{ self.exe_path, "--port", port_text },
+            .cwd = .{ .dir = self.dir.dir },
+            .timeout = .{ .duration = .{ .raw = .fromSeconds(20), .clock = .awake } },
+        });
+        defer testing.allocator.free(result.stdout);
+        defer testing.allocator.free(result.stderr);
+        errdefer std.debug.print("{s}", .{result.stderr});
+        try testing.expectEqual(std.process.Child.Term{ .exited = 1 }, result.term);
+        try testing.expect(std.mem.find(u8, result.stderr, message) != null);
+    }
+
+    fn read(self: *Process, path: []const u8) ![]u8 {
+        return self.dir.dir.readFileAlloc(testing.io, path, testing.allocator, .unlimited);
+    }
+
+    fn write(self: *Process, path: []const u8, parts: []const []const u8) !void {
+        const data = try std.mem.concat(testing.allocator, u8, parts);
+        defer testing.allocator.free(data);
+        try self.dir.dir.writeFile(testing.io, .{ .sub_path = path, .data = data });
+    }
+
+    /// Run one line of a script. It has to fail if it starts with `!`.
+    fn run(self: *Process, line: []const u8) !void {
+        var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+        defer arena_state.deinit();
+        const command = std.mem.trimStart(u8, line, "!");
+        const reply = try stored_data.send(self.client, arena_state.allocator(), command);
+        errdefer std.debug.print("unexpected reply to `{s}`\n", .{line});
+        try testing.expectEqual(command.len != line.len, reply == .error_string);
+    }
+
+    fn expectSameAfter(self: *Process, how: Stop) !void {
+        const before = try stored_data.read(self.client);
+        defer testing.allocator.free(before);
+        try self.stop(how);
+        try self.start();
+        try self.expectState(before);
+    }
+
+    fn expectState(self: *Process, expected: []const u8) !void {
+        const actual = try stored_data.read(self.client);
+        defer testing.allocator.free(actual);
+        errdefer self.printLog();
+        try testing.expectEqualStrings(expected, actual);
+    }
+};
+
+fn freePort() !u16 {
+    for (0..poll_count_max) |_| {
+        const address: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+        var listener = try address.listen(testing.io, .{});
+        defer listener.deinit(testing.io);
+        const port = listener.socket.address.getPort();
+        // The cluster bus port is the port plus 10000 and has to fit in a u16
+        if (port <= std.math.maxInt(u16) - 10_000) return port;
+    }
+    return error.NoFreePort;
+}

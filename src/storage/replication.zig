@@ -286,7 +286,7 @@ pub const ReplicationState = struct {
         databases: []Storage,
     ) !void {
         // Build RDB in memory
-        const rdb = try Persistence.saveToBytes(self.io, databases, std.heap.page_allocator);
+        const rdb = try Persistence.saveToBytes(databases, std.heap.page_allocator);
         defer std.heap.page_allocator.free(rdb);
 
         // Send RESP bulk-string header: $<len>\r\n
@@ -415,7 +415,7 @@ pub const ReplicationState = struct {
 
         // 7. Load RDB into the databases
         for (databases) |*db| db.flushAll();
-        _ = try Persistence.loadFromBytes(io, databases, rdb_data, std.heap.page_allocator);
+        _ = try Persistence.loadFromBytes(databases, rdb_data, std.heap.page_allocator);
 
         self.primary_stream = stream;
         self.primary_link_up = true;

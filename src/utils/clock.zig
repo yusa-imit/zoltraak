@@ -40,6 +40,39 @@ pub fn awake_ns(io: Io) i64 {
     return @intCast(Io.Clock.awake.now(io).toNanoseconds());
 }
 
+/// The wall clock as the commands of one server read it. It stands still while a command runs, so
+/// that the append-only file can say when the command ran: after a restart the same commands run
+/// at the same times, and keys expire and stream entries get their IDs as they did before.
+pub const CommandClock = struct {
+    /// Unix milliseconds. Null between commands, when time goes on.
+    stopped_ms: ?i64 = null,
+
+    pub fn nowMs(self: *const CommandClock, io: Io) i64 {
+        return self.stopped_ms orelse unix_ms(io);
+    }
+
+    /// Stop at the present time: a command starts, or has waited and goes on.
+    pub fn stop(self: *CommandClock, io: Io) void {
+        self.stopped_ms = unix_ms(io);
+    }
+
+    /// The command has ended.
+    pub fn go(self: *CommandClock) void {
+        self.stopped_ms = null;
+    }
+};
+
+test "CommandClock stands still during a command" {
+    const io = std.testing.io;
+    var clock: CommandClock = .{};
+    clock.stop(io);
+    const stopped_ms = clock.nowMs(io);
+    try io.sleep(.fromMilliseconds(5), .awake);
+    try std.testing.expectEqual(stopped_ms, clock.nowMs(io));
+    clock.go();
+    try std.testing.expect(clock.nowMs(io) > stopped_ms);
+}
+
 test "unix readings agree with each other across units" {
     const io = std.testing.io;
     const seconds = unix_s(io);

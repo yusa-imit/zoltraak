@@ -47,6 +47,7 @@ const topk_cmds = @import("topk.zig");
 const tdigest_cmds = @import("tdigest.zig");
 const vector_cmds = @import("vectors.zig");
 const utility_cmds = @import("utility.zig");
+const write_cmds = @import("write_commands.zig");
 const hotkeys_cmds = @import("hotkeys.zig");
 const modules_cmds = @import("modules.zig");
 const acl_storage = @import("../storage/acl.zig");
@@ -77,10 +78,9 @@ pub const ClientRegistry = client_cmds.ClientRegistry;
 const RespProtocol = client_cmds.RespProtocol;
 const MonitorMessage = client_cmds.MonitorMessage;
 
-/// Default RDB file path
-const DEFAULT_RDB_PATH = "dump.rdb";
-/// Default AOF file path
-const DEFAULT_AOF_PATH = "appendonly.aof";
+/// The reply to a write command that would be lost if the server stopped.
+pub const aof_failing_message =
+    "MISCONF Errors writing to the append-only file. No data can be changed until that works.";
 
 /// Get the RESP protocol version for a client (defaults to RESP2 if not found)
 fn getClientProtocol(client_registry: *ClientRegistry, client_id: u64) RespProtocol {
@@ -663,39 +663,7 @@ pub fn executeCommand(
                     break;
                 }
             }
-            const write_cmds = [_][]const u8{
-                "SET",           "DEL",            "LPUSH",       "RPUSH",         "LPOP",
-                "RPOP",          "SADD",           "SREM",        "HSET",          "HMSET",
-                "HDEL",          "ZADD",           "ZREM",        "FLUSHDB",       "FLUSHALL",
-                "EXPIRE",        "PEXPIRE",        "EXPIREAT",    "PEXPIREAT",     "PERSIST",
-                "INCR",          "DECR",           "INCRBY",      "DECRBY",        "INCRBYFLOAT",
-                "APPEND",        "GETSET",         "GETDEL",      "GETEX",         "SETNX",
-                "SETEX",         "PSETEX",         "MSET",        "MSETNX",        "MSETEX",
-                "RENAME",        "RENAMENX",       "UNLINK",      "DUMP",          "RESTORE",
-                "COPY",          "TOUCH",          "MOVE",        "HINCRBY",       "HINCRBYFLOAT",
-                "HSETNX",        "HGETDEL",        "HGETEX",      "HSETEX",        "ZINCRBY",
-                "SUNIONSTORE",   "SINTERSTORE",    "SDIFFSTORE",  "ZRANGESTORE",   "ZUNIONSTORE",
-                "ZINTERSTORE",   "ZDIFFSTORE",     "LSET",        "LTRIM",         "LREM",
-                "LPUSHX",        "RPUSHX",         "LINSERT",     "LMOVE",         "RPOPLPUSH",
-                "BLPOP",         "BRPOP",          "BLMOVE",      "LMPOP",         "BLMPOP",
-                "SPOP",          "SMOVE",          "ZPOPMIN",     "ZPOPMAX",       "ZMPOP",
-                "BZPOPMIN",      "BZPOPMAX",       "BZMPOP",      "SETRANGE",      "SETBIT",
-                "BITOP",         "BITFIELD",       "XADD",        "XDEL",          "XTRIM",
-                "XSETID",        "XCFGSET",        "XGROUP",      "XACK",          "XCLAIM",
-                "XAUTOCLAIM",    "GEOADD",         "PFADD",       "PFMERGE",       "BF.ADD",
-                "BF.RESERVE",    "BF.MADD",        "BF.INSERT",   "BF.INFO",       "CF.ADD",
-                "CF.RESERVE",    "CF.ADDNX",       "CF.INSERT",   "CF.INSERTNX",   "CF.DEL",
-                "CMS.INITBYDIM", "CMS.INITBYPROB", "CMS.INCRBY",  "CMS.MERGE",     "TOPK.RESERVE",
-                "TOPK.ADD",      "TDIGEST.CREATE", "TDIGEST.ADD", "TDIGEST.RESET", "TDIGEST.MERGE",
-            };
-            var is_write = false;
-            for (write_cmds) |wc| {
-                if (std.mem.eql(u8, cmd_upper, wc)) {
-                    is_write = true;
-                    break;
-                }
-            }
-            if (is_write and !is_repl_cmd) {
+            if (write_cmds.isWrite(cmd_upper) and !is_repl_cmd) {
                 var w = Writer.init(allocator);
                 defer w.deinit();
                 return w.writeError("READONLY You can't write against a read only replica.");
@@ -787,36 +755,13 @@ pub fn executeCommand(
         return w.writeSimpleString("QUEUED");
     }
 
-    // Determine if this is a write command that should be AOF-logged
-    const is_write_cmd = blk: {
-        const write_cmds = [_][]const u8{
-            "SET",         "DEL",         "LPUSH",        "RPUSH",       "LPOP",
-            "RPOP",        "SADD",        "SREM",         "HSET",        "HMSET",
-            "HDEL",        "ZADD",        "ZREM",         "FLUSHDB",     "FLUSHALL",
-            "EXPIRE",      "PEXPIRE",     "EXPIREAT",     "PEXPIREAT",   "PERSIST",
-            "INCR",        "DECR",        "INCRBY",       "DECRBY",      "INCRBYFLOAT",
-            "APPEND",      "GETSET",      "GETDEL",       "GETEX",       "SETNX",
-            "SETEX",       "PSETEX",      "MSET",         "MSETNX",      "MSETEX",
-            "RENAME",      "RENAMENX",    "UNLINK",       "DUMP",        "RESTORE",
-            "COPY",        "TOUCH",       "MOVE",         "HINCRBY",     "HINCRBYFLOAT",
-            "HSETNX",      "HGETDEL",     "HGETEX",       "HSETEX",      "ZINCRBY",
-            "SUNIONSTORE", "SINTERSTORE", "SDIFFSTORE",   "ZRANGESTORE", "ZUNIONSTORE",
-            "ZINTERSTORE", "ZDIFFSTORE",  "LSET",         "LTRIM",       "LREM",
-            "LPUSHX",      "RPUSHX",      "LINSERT",      "LMOVE",       "RPOPLPUSH",
-            "BLPOP",       "BRPOP",       "BLMOVE",       "LMPOP",       "BLMPOP",
-            "SPOP",        "SMOVE",       "ZPOPMIN",      "ZPOPMAX",     "ZMPOP",
-            "BZPOPMIN",    "BZPOPMAX",    "BZMPOP",       "SETRANGE",    "SETBIT",
-            "BITOP",       "BITFIELD",    "XADD",         "XDEL",        "XTRIM",
-            "XSETID",      "XGROUP",      "XACK",         "XCLAIM",      "XAUTOCLAIM",
-            "GEOADD",      "PFADD",       "PFMERGE",      "BF.ADD",      "BF.RESERVE",
-            "BF.MADD",     "BF.INSERT",   "BF.LOADCHUNK", "CF.ADD",      "CF.RESERVE",
-            "CF.ADDNX",    "CF.INSERT",   "CF.INSERTNX",  "CF.DEL",
-        };
-        for (write_cmds) |wc| {
-            if (std.mem.eql(u8, cmd_upper, wc)) break :blk true;
-        }
-        break :blk false;
-    };
+    const is_write_cmd = write_cmds.isWrite(cmd_upper);
+    const aof_failing = if (aof) |a| a.failing else false;
+    if (is_write_cmd and aof_failing and !client_registry.isPrimaryLink(client_id)) {
+        var w = Writer.init(allocator);
+        defer w.deinit();
+        return w.writeError(aof_failing_message);
+    }
 
     // Execute command
     const response = blk: {
@@ -1443,7 +1388,7 @@ pub fn executeCommand(
         } else if (std.mem.eql(u8, cmd_upper, "BGSAVE")) {
             break :blk try cmdBgsave(allocator, databases);
         } else if (std.mem.eql(u8, cmd_upper, "BGREWRITEAOF")) {
-            break :blk try cmdBgrewriteaof(allocator, storage);
+            break :blk try cmdBgrewriteaof(allocator, databases, aof);
         } else if (std.mem.eql(u8, cmd_upper, "DBSIZE")) {
             break :blk try cmdDbsize(allocator, storage);
         } else if (std.mem.eql(u8, cmd_upper, "FLUSHDB") or std.mem.eql(u8, cmd_upper, "FLUSHALL")) {
@@ -1455,7 +1400,10 @@ pub fn executeCommand(
             if (repl) |r| {
                 const str_args = try arrayToStrings(allocator, array);
                 defer allocator.free(str_args);
-                break :blk try repl_cmds.cmdReplicaof(allocator, databases, r, str_args, my_port);
+                const reply = try repl_cmds.cmdReplicaof(allocator, databases, r, str_args, my_port);
+                // The data of the primary has taken the place of ours
+                if (r.primary_link_up) if (aof) |a| a.invalidate();
+                break :blk reply;
             }
             var w = Writer.init(allocator);
             defer w.deinit();
@@ -3272,8 +3220,6 @@ pub fn executeCommand(
         );
     }
 
-    // Log write commands to AOF (best-effort, skip on error)
-    // Also mark any watched keys dirty so EXEC can detect conflicts.
     if (is_write_cmd) {
         // Mark watched keys dirty if the written key is being watched.
         // The key is always args[1] for single-key write commands.
@@ -3287,50 +3233,45 @@ pub fn executeCommand(
             }
         }
 
-        if (aof) |a| {
-            // Build string slice from the RespValue array
-            var aof_args = try allocator.alloc([]const u8, array.len);
-            defer allocator.free(aof_args);
-            var valid = true;
-            for (array, 0..) |arg, i| {
-                aof_args[i] = switch (arg) {
-                    .bulk_string => |s| s,
-                    else => {
-                        valid = false;
-                        break;
-                    },
-                };
-            }
-            if (valid) {
-                a.appendCommandDb0(aof_args) catch |err| {
-                    std.log.warn("AOF write warning: {any}", .{err});
-                };
-            }
-        }
-
-        // Propagate write command to all online replicas, unless it failed
+        try recordWrite(allocator, cmd_upper, array, response, storage, databases, aof, repl);
         if (repl) |r| {
-            const failed = response.len > 0 and response[0] == '-';
-            if (r.role == .primary and r.replicas.items.len > 0 and !failed) {
-                // Re-serialize the command as RESP for propagation
-                var w = Writer.init(allocator);
-                defer w.deinit();
-                const resp_bytes = w.serialize(cmd) catch null;
-                if (resp_bytes) |bytes| {
-                    defer allocator.free(bytes);
-                    r.propagate(client_registry.getSelectedDb(client_id), bytes);
-                }
-            }
-
-            // Update client's replication offset for WAIT command
-            // This records the replication offset after this write command
-            if (r.role == .primary) {
-                client_registry.updateClientReplOffset(client_id, r.repl_offset);
-            }
+            // WAIT goes by the offset after the last write of its client
+            if (r.role == .primary) client_registry.updateClientReplOffset(client_id, r.repl_offset);
         }
     }
 
     return response;
+}
+
+/// Pass a write command that has just run on to the append-only file and to the replicas.
+fn recordWrite(
+    gpa: std.mem.Allocator,
+    name: []const u8,
+    command: []const RespValue,
+    reply: []const u8,
+    storage: *Storage,
+    databases: []const Storage,
+    aof: ?*Aof,
+    repl: ?*ReplicationState,
+) !void {
+    const replicas = if (repl) |r| r.role == .primary and r.replicas.items.len > 0 else false;
+    if (aof == null and !replicas) return;
+
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const words = try write_cmds.record(arena, name, command, reply) orelse return;
+
+    // Not the database that the client has selected: a transaction or script stays in the one
+    // where it started
+    const database: u16 = for (databases, 0..) |*candidate, index| {
+        if (candidate == storage) break @intCast(index);
+    } else unreachable;
+    if (aof) |a| a.append(database, storage.nowMs(), words);
+    if (replicas) {
+        var w = Writer.init(arena);
+        repl.?.propagate(database, try w.writeArrayOfBulkStrings(words));
+    }
 }
 
 /// EXEC — execute all queued commands in the transaction.
@@ -3511,7 +3452,7 @@ fn cmdSet(allocator: std.mem.Allocator, storage: *Storage, args: []const RespVal
             const seconds = parseInteger(args[i]) catch return w.writeError(
                 "ERR value is not an integer or out of range",
             );
-            expires_at = relativeExpiryMs(Storage.getCurrentTimestamp(storage.io), seconds, 1000) catch
+            expires_at = relativeExpiryMs(storage.nowMs(), seconds, 1000) catch
                 return w.writeError("ERR invalid expire time in 'set' command");
         } else if (std.mem.eql(u8, opt_upper, "PX")) {
             if (expires_at != null or keepttl) return w.writeError("ERR syntax error");
@@ -3520,7 +3461,7 @@ fn cmdSet(allocator: std.mem.Allocator, storage: *Storage, args: []const RespVal
             const milliseconds = parseInteger(args[i]) catch return w.writeError(
                 "ERR value is not an integer or out of range",
             );
-            expires_at = relativeExpiryMs(Storage.getCurrentTimestamp(storage.io), milliseconds, 1) catch
+            expires_at = relativeExpiryMs(storage.nowMs(), milliseconds, 1) catch
                 return w.writeError("ERR invalid expire time in 'set' command");
         } else if (std.mem.eql(u8, opt_upper, "EXAT")) {
             if (expires_at != null or keepttl) return w.writeError("ERR syntax error");
@@ -3725,7 +3666,7 @@ fn cmdSave(allocator: std.mem.Allocator, databases: []Storage) ![]const u8 {
     var w = Writer.init(allocator);
     defer w.deinit();
 
-    Persistence.save(databases[0].io, databases, DEFAULT_RDB_PATH, allocator) catch |err| {
+    Persistence.save(databases, persistence_mod.default_path, allocator) catch |err| {
         var buf: [128]u8 = undefined;
         const msg = std.fmt.bufPrint(&buf, "ERR SAVE failed: {any}", .{err}) catch "ERR SAVE failed";
         return w.writeError(msg);
@@ -3739,7 +3680,7 @@ fn cmdBgsave(allocator: std.mem.Allocator, databases: []Storage) ![]const u8 {
     var w = Writer.init(allocator);
     defer w.deinit();
 
-    Persistence.save(databases[0].io, databases, DEFAULT_RDB_PATH, allocator) catch |err| {
+    Persistence.save(databases, persistence_mod.default_path, allocator) catch |err| {
         var buf: [128]u8 = undefined;
         const msg = std.fmt.bufPrint(&buf, "ERR BGSAVE failed: {any}", .{err}) catch "ERR BGSAVE failed";
         return w.writeError(msg);
@@ -3748,18 +3689,26 @@ fn cmdBgsave(allocator: std.mem.Allocator, databases: []Storage) ![]const u8 {
     return w.writeSimpleString("Background saving started");
 }
 
-/// BGREWRITEAOF — rewrite the AOF from current storage state
-fn cmdBgrewriteaof(allocator: std.mem.Allocator, storage: *Storage) ![]const u8 {
+/// BGREWRITEAOF — replace the append-only file by a snapshot of every database. A server that
+/// has none open, as it is a replica, writes one and does not go on with it.
+fn cmdBgrewriteaof(allocator: std.mem.Allocator, databases: []Storage, aof: ?*Aof) ![]const u8 {
     var w = Writer.init(allocator);
     defer w.deinit();
 
-    Aof.rewrite(storage, DEFAULT_AOF_PATH, allocator) catch |err| {
+    rewriteAof(allocator, databases, aof) catch |err| {
         var buf: [128]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "ERR BGREWRITEAOF failed: {any}", .{err}) catch "ERR BGREWRITEAOF failed";
+        const msg = std.fmt.bufPrint(&buf, "ERR BGREWRITEAOF failed: {any}", .{err}) catch
+            "ERR BGREWRITEAOF failed";
         return w.writeError(msg);
     };
 
     return w.writeSimpleString("Background append only file rewriting started");
+}
+
+fn rewriteAof(gpa: std.mem.Allocator, databases: []Storage, aof: ?*Aof) !void {
+    if (aof) |a| return a.rewrite(databases);
+    const created = try Aof.create(gpa, databases[0].io, aof_mod.default_path, databases);
+    created.close();
 }
 
 /// DBSIZE — return number of keys in current database
@@ -4269,12 +4218,12 @@ fn cmdGetex(allocator: std.mem.Allocator, storage: *Storage, args: []const RespV
             if (args.len < 4) return w.writeError("ERR syntax error");
             const secs = parseInteger(args[3]) catch return w.writeError("ERR value is not an integer or out of range");
             if (secs <= 0) return w.writeError("ERR invalid expire time in 'getex' command");
-            expires_at = Storage.getCurrentTimestamp(storage.io) + (secs * 1000);
+            expires_at = storage.nowMs() + (secs * 1000);
         } else if (std.mem.eql(u8, opt_upper, "PX")) {
             if (args.len < 4) return w.writeError("ERR syntax error");
             const ms = parseInteger(args[3]) catch return w.writeError("ERR value is not an integer or out of range");
             if (ms <= 0) return w.writeError("ERR invalid expire time in 'getex' command");
-            expires_at = Storage.getCurrentTimestamp(storage.io) + ms;
+            expires_at = storage.nowMs() + ms;
         } else if (std.mem.eql(u8, opt_upper, "EXAT")) {
             if (args.len < 4) return w.writeError("ERR syntax error");
             const ts = parseInteger(args[3]) catch return w.writeError("ERR value is not an integer or out of range");
@@ -4371,7 +4320,7 @@ fn cmdSetex(allocator: std.mem.Allocator, storage: *Storage, args: []const RespV
     const seconds = parseInteger(args[2]) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
-    const expires_at = relativeExpiryMs(Storage.getCurrentTimestamp(storage.io), seconds, 1000) catch
+    const expires_at = relativeExpiryMs(storage.nowMs(), seconds, 1000) catch
         return w.writeError("ERR invalid expire time in 'setex' command");
 
     const value = switch (args[3]) {
@@ -4415,7 +4364,7 @@ fn cmdPsetex(allocator: std.mem.Allocator, storage: *Storage, args: []const Resp
     const milliseconds = parseInteger(args[2]) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
-    const expires_at = relativeExpiryMs(Storage.getCurrentTimestamp(storage.io), milliseconds, 1) catch
+    const expires_at = relativeExpiryMs(storage.nowMs(), milliseconds, 1) catch
         return w.writeError("ERR invalid expire time in 'psetex' command");
 
     const value = switch (args[3]) {
@@ -4671,7 +4620,7 @@ fn cmdMsetex(allocator: std.mem.Allocator, storage: *Storage, args: []const Resp
             const seconds = parseInteger(args[i]) catch return w.writeError(
                 "ERR value is not an integer or out of range",
             );
-            expires_at = relativeExpiryMs(Storage.getCurrentTimestamp(storage.io), seconds, 1000) catch
+            expires_at = relativeExpiryMs(storage.nowMs(), seconds, 1000) catch
                 return w.writeError("ERR invalid expire time in 'msetex' command");
             i += 1;
         } else if (std.mem.eql(u8, opt_upper, "PX")) {
@@ -4681,7 +4630,7 @@ fn cmdMsetex(allocator: std.mem.Allocator, storage: *Storage, args: []const Resp
             const millis = parseInteger(args[i]) catch return w.writeError(
                 "ERR value is not an integer or out of range",
             );
-            expires_at = relativeExpiryMs(Storage.getCurrentTimestamp(storage.io), millis, 1) catch
+            expires_at = relativeExpiryMs(storage.nowMs(), millis, 1) catch
                 return w.writeError("ERR invalid expire time in 'msetex' command");
             i += 1;
         } else if (std.mem.eql(u8, opt_upper, "EXAT")) {

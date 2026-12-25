@@ -72,6 +72,25 @@ redis-cli -p 6379
 ./zig-out/bin/zoltraak-cli --tui --advanced
 ```
 
+### Data on disk
+
+The server keeps its data in the directory where it was started, so give each server its own.
+
+- `appendonly.aof` starts with a snapshot, and every command that changed data since follows it.
+  A client gets its reply after the change is in this file, and the server reads the file when it
+  starts. It grows until `BGREWRITEAOF` replaces it with a new snapshot.
+- `dump.rdb` is the snapshot of `SAVE`. The server only reads it while there is no
+  `appendonly.aof`. To go back to a snapshot, stop the server, move `appendonly.aof` away and
+  start it again.
+
+The server does not start if it cannot read its data, and says where the file is damaged. The
+data survives a server that is killed. After a power failure the last writes may be missing,
+since the server leaves it to the system when they reach the disk; the settings `appendonly`,
+`appendfsync` and `save` have no effect on this.
+
+A new version converts the files of version 0.2.14 and before when it first starts, and keeps
+them as `appendonly.aof.v1` and `dump.rdb.v1`. An older version cannot read the new files.
+
 ## Supported Commands
 
 ### String Commands (Iterations 1, 19, 45-47)
@@ -216,9 +235,9 @@ redis-cli -p 6379
 
 | Command | Syntax | Description |
 |---------|--------|-------------|
-| SAVE | `SAVE` | Save snapshot to dump.rdb (synchronous) |
+| SAVE | `SAVE` | Save a snapshot of every database to dump.rdb (synchronous) |
 | BGSAVE | `BGSAVE` | Save snapshot to dump.rdb (reports as background) |
-| BGREWRITEAOF | `BGREWRITEAOF` | Rewrite the AOF file from current storage state |
+| BGREWRITEAOF | `BGREWRITEAOF` | Replace the AOF file with a snapshot of every database |
 | DBSIZE | `DBSIZE` | Return number of keys in the database |
 | FLUSHDB | `FLUSHDB` | Remove all keys from the database |
 | FLUSHALL | `FLUSHALL` | Remove all keys from all databases |

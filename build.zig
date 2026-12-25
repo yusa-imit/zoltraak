@@ -2119,6 +2119,41 @@ pub fn build(b: *std.Build) void {
     const run_persistence_tests = b.addRunArtifact(persistence_tests);
     test_step.dependOn(&run_persistence_tests.step);
 
+    // The append-only file, piece by piece
+    const aof_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_aof.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(aof_tests, target);
+
+    const run_aof_tests = b.addRunArtifact(aof_tests);
+    test_step.dependOn(&run_aof_tests.step);
+
+    // Data after the server process is killed and started again
+    const restart_options = b.addOptions();
+    restart_options.addOptionPath("zoltraak_path", exe.getEmittedBin());
+    const restart_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_restart.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+                .{ .name = "build_options", .module = restart_options.createModule() },
+            },
+        }),
+    });
+    link_luajit(restart_tests, target);
+
+    const run_restart_tests = b.addRunArtifact(restart_tests);
+    test_step.dependOn(&run_restart_tests.step);
+
     // Commands must not store addresses of the connection arena or the read buffer
     const arena_escape_tests = b.addTest(.{
         .root_module = b.createModule(.{

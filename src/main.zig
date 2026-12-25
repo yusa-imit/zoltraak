@@ -6,6 +6,7 @@ const server_mod = @import("server.zig");
 pub const protocol = @import("protocol/parser.zig");
 pub const writer = @import("protocol/writer.zig");
 pub const server = server_mod;
+pub const restore = @import("restore.zig");
 pub const storage = @import("storage/memory.zig");
 pub const commands = @import("commands/strings.zig");
 pub const sorted_sets = @import("commands/sorted_sets.zig");
@@ -31,6 +32,7 @@ pub const auth_commands = @import("commands/auth.zig");
 pub const scripting_storage = @import("storage/scripting.zig");
 pub const transactions_commands = @import("commands/transactions.zig");
 pub const utility_commands = @import("commands/utility.zig");
+pub const write_commands = @import("commands/write_commands.zig");
 pub const json_value = @import("storage/json_value.zig");
 pub const json_commands = @import("commands/json.zig");
 pub const tui_advanced = @import("tui_advanced.zig");
@@ -205,34 +207,11 @@ pub fn main(init: std.process.Init) !void {
     var server_instance = try Server.init(allocator, io, config);
     defer server_instance.deinit();
 
-    // Load RDB snapshot if it exists (skip when starting as a replica — RDB comes from primary)
     if (config.replicaof_host == null) {
-        const Persistence = persistence.Persistence;
-        const loaded = Persistence.load(io, server_instance.databases, "dump.rdb", allocator) catch |err| blk: {
-            std.log.warn("could not load dump.rdb: {any}", .{err});
-            break :blk 0;
-        };
-        if (loaded > 0) {
-            std.log.info("loaded {d} keys from dump.rdb", .{loaded});
-        }
-
-        // Replay AOF if it exists (applied on top of RDB)
-        const Aof = aof.Aof;
-        const replayed = Aof.replay(&server_instance.databases[0], "appendonly.aof", allocator) catch |err| blk: {
-            std.log.warn("could not replay appendonly.aof: {any}", .{err});
-            break :blk 0;
-        };
-        if (replayed > 0) {
-            std.log.info("replayed {d} commands from appendonly.aof", .{replayed});
-        }
-
-        // Open AOF for appending (creates file if not present)
-        server_instance.aof = Aof.open(io, "appendonly.aof") catch |err| blk: {
-            std.log.warn("could not open appendonly.aof for writing: {any}", .{err});
-            break :blk null;
-        };
+        // Any error has been logged
+        restore.restore(server_instance) catch std.process.exit(1);
     } else {
-        std.log.info("replica mode: skipping local RDB/AOF load (will receive from primary)", .{});
+        std.log.info("replica mode: the data will come from the primary", .{});
     }
 
     // Stop on SIGINT and SIGTERM. The handler only sets the event: logging or locking there

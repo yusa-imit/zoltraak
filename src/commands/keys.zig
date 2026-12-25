@@ -6,7 +6,6 @@ const pubsub_mod = @import("../storage/pubsub.zig");
 const notifications_mod = @import("../storage/notifications.zig");
 const glob = @import("../utils/glob.zig");
 const client_mod = @import("./client.zig");
-const clock = @import("../utils/clock.zig");
 
 const RespValue = protocol.RespValue;
 const MapPair = writer_mod.MapPair;
@@ -115,7 +114,7 @@ pub fn cmdExpiretime(allocator: std.mem.Allocator, storage: *Storage, args: []co
     if (ttl_ms == -2) return w.writeInteger(-2);
     if (ttl_ms == -1) return w.writeInteger(-1);
 
-    const now_ms = Storage.getCurrentTimestamp(storage.io);
+    const now_ms = storage.nowMs();
     const expire_ms = now_ms + ttl_ms;
     const expire_sec = @divTrunc(expire_ms, 1000);
     return w.writeInteger(expire_sec);
@@ -141,7 +140,7 @@ pub fn cmdPexpiretime(allocator: std.mem.Allocator, storage: *Storage, args: []c
     if (ttl_ms == -2) return w.writeInteger(-2);
     if (ttl_ms == -1) return w.writeInteger(-1);
 
-    const now_ms = Storage.getCurrentTimestamp(storage.io);
+    const now_ms = storage.nowMs();
     const expire_ms = now_ms + ttl_ms;
     return w.writeInteger(expire_ms);
 }
@@ -402,7 +401,7 @@ pub fn cmdRandomkey(allocator: std.mem.Allocator, storage: *Storage, args: []con
     }
 
     // Simple pseudo-random selection using current timestamp as seed
-    const idx = @as(usize, @intCast(@mod(Storage.getCurrentTimestamp(storage.io), @as(i64, @intCast(all_keys.len)))));
+    const idx = @as(usize, @intCast(@mod(storage.nowMs(), @as(i64, @intCast(all_keys.len)))));
     return w.writeBulkString(all_keys[idx]);
 }
 
@@ -692,7 +691,7 @@ pub fn cmdMove(
 
     // Set in destination database (with TTL if it exists)
     if (ttl_ms > 0) {
-        const expiry_ms = @as(u64, @intCast(clock.unix_ms(storage.io))) + @as(u64, @intCast(ttl_ms));
+        const expiry_ms = @as(u64, @intCast(storage.nowMs())) + @as(u64, @intCast(ttl_ms));
         try dest_storage.set(key, cloned_value, @as(i64, @intCast(expiry_ms)));
     } else {
         try dest_storage.set(key, cloned_value, null);
@@ -783,7 +782,7 @@ fn cmdExpireImpl(
         return w.writeInteger(if (deleted > 0) 1 else 0);
     }
 
-    const now_ms = Storage.getCurrentTimestamp(storage.io);
+    const now_ms = storage.nowMs();
     const expires_at_ms: i64 = if (is_ms)
         now_ms + time_val
     else

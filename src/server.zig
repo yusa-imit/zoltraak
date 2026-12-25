@@ -326,6 +326,8 @@ pub const Server = struct {
     /// Held by whoever runs a command: the connection loop, or on a replica the task that applies
     /// the commands of the primary.
     command_mutex: std.Io.Mutex = .init,
+    /// What time it is for the command that runs. Whoever holds `command_mutex` may use it.
+    command_clock: clock.CommandClock = .{},
 
     /// Initialize a new server instance.
     /// If `config.replicaof_host` is set, the server starts as a replica.
@@ -379,6 +381,7 @@ pub const Server = struct {
         for (server.databases) |*db| {
             db.pubsub_state = &server.pubsub;
             db.command_mutex = &server.command_mutex;
+            db.command_clock = &server.command_clock;
         }
 
         // Initialize gossip task if cluster mode is enabled
@@ -511,7 +514,7 @@ pub const Server = struct {
             defer _ = self.io.swapCancelProtection(protection);
             std.log.info("Saving RDB snapshot before shutdown...", .{});
             const Persistence = @import("storage/persistence.zig").Persistence;
-            Persistence.save(self.io, self.databases, "dump.rdb", self.allocator) catch |err| {
+            Persistence.save(self.databases, "dump.rdb", self.allocator) catch |err| {
                 if (!req.force) {
                     std.log.warn("Error saving RDB: {any}", .{err});
                     std.log.info("Shutdown aborted (use FORCE to override)", .{});
@@ -652,34 +655,16 @@ pub const Server = struct {
             const selected_db = self.client_registry.getSelectedDb(client_id);
             const storage = &self.databases[@intCast(selected_db)];
 
-            // A stopping server may interrupt a wait, but no other command: a file write that is
-            // cut short would lose data
-            const protection_new: std.Io.CancelProtection =
-                if (mayWait(cmd_name)) .unblocked else .blocked;
-            const protection = io.swapCancelProtection(protection_new);
-
             // Execute command — capture timing for commandstats
             const cmd_start_usec = clock.awake_us(io);
-            const result = commands.executeCommand(
-                arena_allocator,
-                storage,
-                cmd,
-                self.aof,
-                &self.pubsub,
-                subscriber_id,
-                &tx,
-                &self.repl,
-                self.config.port,
-                stream,
-                this_replica_idx,
-                &self.client_registry,
-                client_id,
-                &self.script_store,
-                &self.shutdown_state,
-                self.databases,
-                self.num_databases,
-            );
-            _ = io.swapCancelProtection(protection);
+            const result = self.runCommand(arena_allocator, storage, cmd, .{
+                .name = cmd_name,
+                .subscriber_id = subscriber_id,
+                .tx = &tx,
+                .stream = stream,
+                .replica_index = this_replica_idx,
+                .id = client_id,
+            });
             const response = result catch |err| {
                 if (err == error.Canceled) return err;
                 std.log.warn("Command execution error: {any}", .{err});
@@ -744,6 +729,62 @@ pub const Server = struct {
         }
 
         std.log.info("Client disconnected", .{});
+    }
+
+    /// The connection that a command came from, and the name of that command.
+    const CommandSource = struct {
+        name: []const u8,
+        subscriber_id: u64,
+        tx: *commands.TxState,
+        stream: std.Io.net.Stream,
+        replica_index: ?usize,
+        id: u64,
+    };
+
+    /// Run a command of a client. What it has changed is in the append-only file when this
+    /// returns, so a client never gets a reply for a change that would not survive a restart.
+    fn runCommand(
+        self: *Server,
+        arena: std.mem.Allocator,
+        storage: *Storage,
+        cmd: protocol.RespValue,
+        source: CommandSource,
+    ) ![]const u8 {
+        // A stopping server may interrupt a wait, but no other command: a file write that is
+        // cut short would lose data
+        const protection_new: std.Io.CancelProtection =
+            if (mayWait(source.name)) .unblocked else .blocked;
+        const protection = self.io.swapCancelProtection(protection_new);
+        defer _ = self.io.swapCancelProtection(protection);
+        // If the file could not be written before, it may be possible now
+        if (self.aof) |aof| if (aof.failing) aof.commit(self.databases) catch {};
+
+        self.command_clock.stop(self.io);
+        defer self.command_clock.go();
+        const result = commands.executeCommand(
+            arena,
+            storage,
+            cmd,
+            self.aof,
+            &self.pubsub,
+            source.subscriber_id,
+            source.tx,
+            &self.repl,
+            self.config.port,
+            source.stream,
+            source.replica_index,
+            &self.client_registry,
+            source.id,
+            &self.script_store,
+            &self.shutdown_state,
+            self.databases,
+            self.num_databases,
+        );
+        // Also after an error: a script may have changed data before it failed
+        if (self.aof) |aof| if (aof.dirty) aof.commit(self.databases) catch {
+            return "-" ++ commands.aof_failing_message ++ "\r\n";
+        };
+        return result;
     }
 
     /// Attribute a command's CPU time and byte counts to its key's hash slot for
@@ -890,7 +931,10 @@ pub const Server = struct {
                     error.UnexpectedEOF => break,
                     else => return err,
                 };
-                try self.applyPrimaryCommand(arena.allocator(), cmd, &tx, client_id);
+                const reply = try self.applyCommand(arena.allocator(), cmd, &tx, client_id, null);
+                if (std.mem.startsWith(u8, reply, "-")) {
+                    std.log.warn("Replication: a command of the primary failed: {s}", .{reply});
+                }
                 applied += parser.pos;
             }
             received.replaceRangeAssumeCapacity(0, applied, &.{});
@@ -900,20 +944,26 @@ pub const Server = struct {
         }
     }
 
-    fn applyPrimaryCommand(
+    /// Run a command that has already run once, on the primary or before a restart, at `time_ms`
+    /// if that is known. The link has a client ID from `registerPrimaryLink`.
+    pub fn applyCommand(
         self: *Server,
         arena: std.mem.Allocator,
         cmd: protocol.RespValue,
         tx: *commands.TxState,
         client_id: u64,
-    ) !void {
+        time_ms: ?i64,
+    ) ![]const u8 {
         try self.command_mutex.lock(self.io);
         defer self.command_mutex.unlock(self.io);
         // A command that has started is applied as a whole
         const protection = self.io.swapCancelProtection(.blocked);
         defer _ = self.io.swapCancelProtection(protection);
 
-        const reply = try commands.executeCommand(
+        self.command_clock.stop(self.io);
+        if (time_ms) |time| self.command_clock.stopped_ms = time;
+        defer self.command_clock.go();
+        const result = commands.executeCommand(
             arena,
             &self.databases[self.client_registry.getSelectedDb(client_id)],
             try withoutWait(arena, cmd),
@@ -932,13 +982,13 @@ pub const Server = struct {
             self.databases,
             self.num_databases,
         );
-        if (reply.len > 0 and reply[0] == '-') {
-            std.log.warn("Replication: a command of the primary failed: {s}", .{reply});
-        }
+        // It logs a failure, and the next call tries again
+        if (self.aof) |aof| aof.commit(self.databases) catch {};
+        return result;
     }
 
-    /// The primary passes a blocking command on once it has ended. By then the data that it took
-    /// is here as well, so give it a timeout that ends after the first try.
+    /// A blocking command is passed on once it has ended. By then the data that it took is here as
+    /// well, so give it a timeout that ends after the first try.
     fn withoutWait(arena: std.mem.Allocator, cmd: protocol.RespValue) !protocol.RespValue {
         const words = switch (cmd) {
             .array => |array| array,

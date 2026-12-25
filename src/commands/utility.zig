@@ -472,10 +472,10 @@ pub fn cmdDebug(
         // In memory: dump.rdb is for all databases, and this command knows one
         const Persistence = @import("../storage/persistence.zig").Persistence;
         const database: []Storage = @as(*[1]Storage, storage);
-        const snapshot = try Persistence.saveToBytes(storage.io, database, allocator);
+        const snapshot = try Persistence.saveToBytes(database, allocator);
         defer allocator.free(snapshot);
         storage.flushAll();
-        _ = try Persistence.loadFromBytes(storage.io, database, snapshot, allocator);
+        _ = try Persistence.loadFromBytes(database, snapshot, allocator);
 
         return try w.writeSimpleString("OK");
     } else if (std.ascii.eqlIgnoreCase(subcommand, "CHANGE-REPL-ID")) {

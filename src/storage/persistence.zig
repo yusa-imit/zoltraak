@@ -29,6 +29,9 @@ const Allocator = std.mem.Allocator;
 const Storage = memory.Storage;
 const Value = memory.Value;
 
+/// The file of `SAVE`, in the directory where the server was started.
+pub const default_path = "dump.rdb";
+
 const magic = "ZOLTRAAK";
 const version_current: u8 = 2;
 
@@ -74,44 +77,35 @@ pub fn replaceFile(io: std.Io, path: []const u8, bytes: []const u8) !void {
 
 pub const Persistence = struct {
     /// Write a snapshot of `databases` to the file at `path`, which is replaced as a whole.
-    pub fn save(
-        io: std.Io,
-        databases: []Storage,
-        path: []const u8,
-        allocator: Allocator,
-    ) !void {
-        const bytes = try saveToBytes(io, databases, allocator);
+    pub fn save(databases: []Storage, path: []const u8, allocator: Allocator) !void {
+        const bytes = try saveToBytes(databases, allocator);
         defer allocator.free(bytes);
-        try replaceFile(io, path, bytes);
+        try replaceFile(databases[0].io, path, bytes);
         for (databases) |*storage| storage.updateLastSaveTime();
     }
 
     /// Load the snapshot in the file at `path` into `databases` and return the number of keys.
     /// Returns 0 if there is no such file.
-    pub fn load(
-        io: std.Io,
-        databases: []Storage,
-        path: []const u8,
-        allocator: Allocator,
-    ) !usize {
+    pub fn load(databases: []Storage, path: []const u8, allocator: Allocator) !usize {
         const cwd = std.Io.Dir.cwd();
+        const io = databases[0].io;
         const data = cwd.readFileAlloc(io, path, allocator, .unlimited) catch |err| switch (err) {
             error.FileNotFound => return 0,
             else => return err,
         };
         defer allocator.free(data);
-        return loadFromBytes(io, databases, data, allocator);
+        return loadFromBytes(databases, data, allocator);
     }
 
     /// Build a snapshot of `databases`. The caller owns the bytes.
-    pub fn saveToBytes(io: std.Io, databases: []Storage, allocator: Allocator) ![]u8 {
+    pub fn saveToBytes(databases: []Storage, allocator: Allocator) ![]u8 {
         var buf = std.ArrayList(u8).empty;
         errdefer buf.deinit(allocator);
         const w = ListWriter.init(&buf, allocator);
 
         try w.writeAll(magic);
         try w.writeByte(version_current);
-        const now = Storage.getCurrentTimestamp(io);
+        const now = databases[0].nowMs();
         for (databases, 0..) |*storage, index| {
             try writeDatabase(w, storage, @intCast(index), now, allocator);
         }
@@ -121,13 +115,8 @@ pub const Persistence = struct {
     }
 
     /// Load a snapshot into `databases` and return the number of keys. Keys that have expired are
-    /// left out.
-    pub fn loadFromBytes(
-        io: std.Io,
-        databases: []Storage,
-        data: []const u8,
-        allocator: Allocator,
-    ) !usize {
+    /// left out. The value of a key that is there already is replaced.
+    pub fn loadFromBytes(databases: []Storage, data: []const u8, allocator: Allocator) !usize {
         if (data.len < magic.len + 1 + 4) return error.InvalidRdbFile;
         const payload = data[0 .. data.len - 4];
         const checksum = std.mem.readInt(u32, data[payload.len..][0..4], .little);
@@ -138,7 +127,7 @@ pub const Persistence = struct {
         if (version == 0 or version > version_current) return error.UnsupportedRdbVersion;
         var reader = Reader{ .data = payload, .pos = magic.len + 1, .version = version };
 
-        const now = Storage.getCurrentTimestamp(io);
+        const now = databases[0].nowMs();
         var keys_loaded: usize = 0;
         var storage = &databases[0];
         while (reader.pos < payload.len) {
@@ -154,6 +143,7 @@ pub const Persistence = struct {
                 return error.InvalidRdbFile;
             const expires_at = try reader.expiry();
             const key = try reader.blob();
+            _ = storage.del(&.{key});
             try readValue(&reader, type_byte, storage, key, expires_at, allocator);
             if (expires_at != null and expires_at.? <= now) {
                 _ = storage.del(&.{key});
@@ -456,9 +446,6 @@ fn putValue(storage: *Storage, key: []const u8, value: Value) !void {
     const gpa = storage.allocator;
     var value_owned = value;
     errdefer value_owned.deinit(gpa);
-    // The key may be there if a snapshot is loaded over existing data
-    _ = storage.del(&.{key});
-
     storage.mutex.lockUncancelable(storage.io);
     defer storage.mutex.unlock(storage.io);
     const key_owned = try gpa.dupe(u8, key);

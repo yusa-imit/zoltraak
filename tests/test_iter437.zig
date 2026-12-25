@@ -113,12 +113,12 @@ test "iter437 - time series samples + labels survive a file-backed save/load rou
     defer allocator.free(rdb_path);
 
     const databases = ctx.storage[0..1];
-    try Persistence.save(std.testing.io, databases, rdb_path, allocator);
+    try Persistence.save(databases, rdb_path, allocator);
 
     const fresh = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer fresh.deinit();
     const fresh_databases = fresh[0..1];
-    const loaded = try Persistence.load(std.testing.io, fresh_databases, rdb_path, allocator);
+    const loaded = try Persistence.load(fresh_databases, rdb_path, allocator);
     try testing.expectEqual(@as(usize, 1), loaded);
 
     var fresh_registry = ClientRegistry.init(allocator, std.testing.io);
@@ -159,12 +159,12 @@ test "iter437 - a time series key no longer corrupts the whole RDB load (regress
     defer allocator.free(rdb_path);
 
     const databases = ctx.storage[0..1];
-    try Persistence.save(std.testing.io, databases, rdb_path, allocator);
+    try Persistence.save(databases, rdb_path, allocator);
 
     const fresh = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer fresh.deinit();
     const fresh_databases = fresh[0..1];
-    const loaded = try Persistence.load(std.testing.io, fresh_databases, rdb_path, allocator);
+    const loaded = try Persistence.load(fresh_databases, rdb_path, allocator);
     try testing.expectEqual(@as(usize, 2), loaded);
 
     var fresh_registry = ClientRegistry.init(allocator, std.testing.io);
@@ -198,13 +198,13 @@ test "iter437 - vector set entries + attributes round-trip through the in-memory
     }));
 
     const databases = ctx.storage[0..1];
-    const bytes = try Persistence.saveToBytes(std.testing.io, databases, allocator);
+    const bytes = try Persistence.saveToBytes(databases, allocator);
     defer allocator.free(bytes);
 
     const fresh = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer fresh.deinit();
     const fresh_databases = fresh[0..1];
-    const loaded = try Persistence.loadFromBytes(std.testing.io, fresh_databases, bytes, allocator);
+    const loaded = try Persistence.loadFromBytes(fresh_databases, bytes, allocator);
     // Two top-level keys: "myvec" (a vector set holding both v1 and v2 —
     // the two VADDs above add entries to the same key, not separate keys)
     // and "trailing".

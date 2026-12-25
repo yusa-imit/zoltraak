@@ -50,6 +50,18 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 
 ### Fixed
 
+- A restart no longer loses or changes data. The server ran only 15 commands of
+  `appendonly.aof` again, so `INCR`, `MSET`, `SETEX`, `EXPIRE`, `XADD` and others were gone. It
+  now runs all of them, each in its database and at the time when it first ran.
+- Data is there once, not twice, when the server starts after `SAVE` or `SHUTDOWN SAVE`.
+- Writes after `BGREWRITEAOF` survive a restart, and so do databases other than the selected one.
+- A `SET NX` that did nothing no longer overwrites the value at the next start.
+- `appendonly.aof` has a new format, and `dump.rdb` is only read while there is no such file. The
+  first start converts the files of older versions and keeps them as `*.v1`. An older version
+  cannot read the new files.
+- The server does not start if one of its files is damaged or if another server uses the same
+  directory. A command that was only half written when the server was killed is removed.
+- If `appendonly.aof` cannot be written, commands that change data fail until it can.
 - `SAVE` and `BGSAVE` store every database. They stored only the selected one.
 - A snapshot keeps the expiry of hash fields, the consumer groups of streams with their pending
   entries, and the idempotent producers of `XADD`. The format is now version 2. Version 1 is
