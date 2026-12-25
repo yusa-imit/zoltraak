@@ -48,6 +48,14 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   `tidy-baseline.zon`. Regenerate the baseline with `zig build tidy-record` after fixing
   violations. See `tools/tidy.zig`.
 
+### Fixed
+
+- `SAVE` and `BGSAVE` store every database. They stored only the selected one.
+- A snapshot keeps the expiry of hash fields, the consumer groups of streams with their pending
+  entries, and the idempotent producers of `XADD`. The format is now version 2. Version 1 is
+  still read, but an older version of the server cannot read the new files.
+- `DEBUG RELOAD` no longer overwrites `dump.rdb`.
+
 ### Changed
 
 - **Requires Zig 0.17.1** (was 0.15), with sailor v4.0.0 and zuda v3.0.0. `main` takes its `std.Io`

@@ -419,14 +419,14 @@
     },
     .{
         .file = "storage/persistence.zig",
-        .long_lines = 17,
+        .long_lines = 0,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
         .else_unreachable = 0,
         .io_constructed = 0,
-        .usize_wire = 8,
-        .header_missing = true,
+        .usize_wire = 3,
+        .header_missing = false,
     },
     .{
         .file = "storage/intset.zig",
@@ -1115,11 +1115,6 @@
         .file = "storage/acl.zig",
         .name = "clone",
         .lines = 120,
-    },
-    .{
-        .file = "storage/persistence.zig",
-        .name = "saveToBytes",
-        .lines = 177,
     },
     .{
         .file = "storage/bloom.zig",
