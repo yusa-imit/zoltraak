@@ -14396,7 +14396,7 @@ test "storage - copy cuckoo filter deep copies buckets (no shared memory)" {
     defer storage.deinit();
 
     var cf = try CuckooFilterValue.init(allocator, 100, 2, 20, 1);
-    _ = try cf.add(std.testing.io, "hello");
+    _ = try cf.add(1_000, "hello");
     const owned_key = try allocator.dupe(u8, "source");
     try storage.data.put(owned_key, Value{ .cuckoo = cf });
 

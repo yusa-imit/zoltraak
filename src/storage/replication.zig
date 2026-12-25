@@ -105,6 +105,10 @@ pub const ReplicationState = struct {
     /// (primary-side only)
     propagated_db: ?u16 = null,
 
+    /// Time of the last command that the replicas have got; null when they still have to be told
+    /// (primary-side only)
+    propagated_time_ms: ?i64 = null,
+
     /// Whether the replica-to-primary link is healthy
     primary_link_up: bool,
 
@@ -222,10 +226,12 @@ pub const ReplicationState = struct {
     }
 
     /// Mark a replica as fully synced: from now on it gets every write command. Its own link
-    /// starts at database 0, so the next command has to say which database it is for.
+    /// starts at database 0, so the next command has to say which database it is for, and when it
+    /// ran.
     pub fn setReplicaOnline(self: *ReplicationState, replica_idx: usize) void {
         self.replicas.items[replica_idx].state = .online;
         self.propagated_db = null;
+        self.propagated_time_ms = null;
     }
 
     /// Force a new random replication ID, discarding the current one.
@@ -236,10 +242,24 @@ pub const ReplicationState = struct {
     }
 
     /// Propagate a write command for database `db`, as raw RESP bytes, to all online replicas.
+    /// It ran at `time_ms`, and has to run at that time there as well to have the same result.
     /// Failed writes log a warning but do not abort propagation to other replicas.
     /// Also increments `repl_offset` by the bytes sent.
-    pub fn propagate(self: *ReplicationState, db: u16, data: []const u8) void {
+    pub fn propagate(self: *ReplicationState, db: u16, time_ms: i64, data: []const u8) void {
         if (self.role != .primary) return;
+
+        if (self.propagated_time_ms != time_ms) {
+            var time_buf: [96]u8 = undefined;
+            const time = std.fmt.bufPrint(
+                &time_buf,
+                "*3\r\n$8\r\nREPLCONF\r\n$4\r\nTIME\r\n${d}\r\n{d}\r\n",
+                .{ std.fmt.count("{d}", .{time_ms}), time_ms },
+            ) catch |err| switch (err) {
+                error.NoSpaceLeft => @panic("time_buf holds any time"),
+            };
+            self.sendToReplicas(time);
+            self.propagated_time_ms = time_ms;
+        }
 
         if (self.propagated_db != db) {
             var select_buf: [64]u8 = undefined;

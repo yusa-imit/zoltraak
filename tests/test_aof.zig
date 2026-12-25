@@ -44,6 +44,9 @@ test "the record of a command has what changed data and nothing else" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
+    const storage = try zoltraak.storage.Storage.init(testing.allocator, testing.io, 6379, "::1");
+    defer storage.deinit();
+    try storage.set("here", "v", null);
 
     const Case = struct { command: []const u8, reply: []const u8, recorded: ?[]const u8 };
     const cases = [_]Case{
@@ -60,14 +63,55 @@ test "the record of a command has what changed data and nothing else" {
         .{ .command = "SPOP k 2", .reply = "*2\r\n$1\r\na\r\n$1\r\nb\r\n", .recorded = "SREM k a b" },
         .{ .command = "SPOP k 2", .reply = "~2\r\n$1\r\na\r\n$1\r\nb\r\n", .recorded = "SREM k a b" },
         .{ .command = "SPOP k 2", .reply = "*0\r\n", .recorded = null },
+        .{ .command = "SORT k STORE gone", .reply = ":0\r\n", .recorded = "DEL gone" },
+        // A key named like an option is none
+        .{
+            .command = "SORT k BY store GET limit STORE by",
+            .reply = ":0\r\n",
+            .recorded = "DEL by",
+        },
+        .{
+            .command = "XREADGROUP GROUP block c COUNT 1 BLOCK 0 STREAMS block >",
+            .reply = "*1\r\n",
+            .recorded = "XREADGROUP GROUP block c COUNT 1 STREAMS block >",
+        },
+        // Keys that MIGRATE has moved are gone, even if it failed for another one
+        .{ .command = "MIGRATE h 1 k 0 9", .reply = "+OK\r\n", .recorded = "DEL k" },
+        .{ .command = "MIGRATE h 1 here 0 9 COPY", .reply = "+OK\r\n", .recorded = null },
+        .{
+            .command = "MIGRATE h 1 \"\" 0 9 KEYS k here l",
+            .reply = "-ERR\r\n",
+            .recorded = "DEL k l",
+        },
     };
     for (cases) |case| {
         var values = std.ArrayList(RespValue).empty;
         var it = std.mem.splitScalar(u8, case.command, ' ');
         while (it.next()) |word| try values.append(arena, .{ .bulk_string = word });
-        const words = try zoltraak.write_commands.record(arena, values.items[0].bulk_string, values.items, case.reply);
+        const name = values.items[0].bulk_string;
+        try testing.expect(zoltraak.write_commands.isWrite(name, values.items));
+        const words =
+            try zoltraak.write_commands.record(arena, storage, name, values.items, case.reply);
         const text = if (words) |list| try std.mem.join(arena, " ", list) else null;
         try testing.expectEqualDeep(case.recorded, text);
+    }
+}
+
+test "SORT and GEORADIUS change data only if they store the result" {
+    const lines = [_][]const u8{
+        "SORT k",
+        "SORT k BY store",
+        "SORT k LIMIT 0 1 GET store ASC",
+        "GEORADIUS store 1 2 3 km",
+        "GEORADIUSBYMEMBER k store 3 km WITHCOORD",
+    };
+    for (lines) |line| {
+        var values: [8]RespValue = undefined;
+        var count: usize = 0;
+        var it = std.mem.splitScalar(u8, line, ' ');
+        while (it.next()) |word| : (count += 1) values[count] = .{ .bulk_string = word };
+        const name = values[0].bulk_string;
+        try testing.expect(!zoltraak.write_commands.isWrite(name, values[0..count]));
     }
 }
 
