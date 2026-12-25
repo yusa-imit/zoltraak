@@ -12,16 +12,8 @@
 // rewritten file, i.e. running BGREWRITEAOF permanently deleted that data from the AOF
 // (the in-memory copy survives until the next restart, then it's gone for good).
 //
-// Fixed: rewrite() now serializes these types via Storage.dumpValueLocked() (the same
-// binary format DUMP/RESTORE/MIGRATE use, made lock-safe for use under rewrite()'s
-// already-held storage.mutex) and emits a `RESTORE key ttl <payload> REPLACE` command;
-// executeStorageCommand() (the AOF replay dispatcher) gained a RESTORE handler so those
-// entries actually get replayed instead of being silently ignored as an unknown command.
-//
-// These tests drive the real Aof.rewrite()/Aof.replay() entry points (not the embedded
-// tests in src/storage/aof.zig, which are dead code under `zig build test` per the
-// project's documented pitfall) against a real Storage populated via the command
-// dispatcher, matching the pattern established in tests/test_iter432.zig.
+// The file now starts with a snapshot, in the format of `src/storage/persistence.zig`, which has
+// every type. These tests write one from a real Storage populated via the command dispatcher.
 
 const std = @import("std");
 const testing = std.testing;
@@ -95,6 +87,24 @@ fn setup(allocator: std.mem.Allocator, port_str: []const u8) !Ctx {
     return .{ .storage = storage, .registry = registry, .ps = ps, .client_id = client_id };
 }
 
+/// Write the file that BGREWRITEAOF leaves.
+fn rewrite(storage: *Storage, path: []const u8, allocator: std.mem.Allocator) !void {
+    const aof = try Aof.create(allocator, testing.io, path, @as([*]Storage, @ptrCast(storage))[0..1]);
+    aof.close();
+}
+
+/// Load that file the way the server does when it starts, and return the number of keys.
+fn load(storage: *Storage, path: []const u8, allocator: std.mem.Allocator) !usize {
+    const cwd = std.Io.Dir.cwd();
+    const data = try cwd.readFileAlloc(testing.io, path, allocator, .unlimited);
+    defer allocator.free(data);
+    var reader = zoltraak.aof.Reader{ .data = data };
+    const base = (try reader.base()).?;
+    try testing.expectEqual(null, try reader.next());
+    const databases = @as([*]Storage, @ptrCast(storage))[0..1];
+    return zoltraak.persistence.Persistence.loadFromBytes(databases, base.snapshot, allocator);
+}
+
 test "iter442 - stream survives BGREWRITEAOF-style rewrite + replay (regression for silent drop)" {
     const allocator = testing.allocator;
     var ctx = try setup(allocator, "10450");
@@ -114,11 +124,11 @@ test "iter442 - stream survives BGREWRITEAOF-style rewrite + replay (regression 
     const aof_path = try std.fs.path.join(allocator, &.{ dir_path, "stream.aof" });
     defer allocator.free(aof_path);
 
-    try Aof.rewrite(ctx.storage, aof_path, allocator);
+    try rewrite(ctx.storage, aof_path, allocator);
 
     const fresh = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer fresh.deinit();
-    const replayed = try Aof.replay(fresh, aof_path, allocator);
+    const replayed = try load(fresh, aof_path, allocator);
     try testing.expect(replayed >= 1);
 
     var fresh_registry = ClientRegistry.init(allocator, std.testing.io);
@@ -159,11 +169,11 @@ test "iter442 - HyperLogLog survives BGREWRITEAOF-style rewrite + replay (regres
     const aof_path = try std.fs.path.join(allocator, &.{ dir_path, "hll.aof" });
     defer allocator.free(aof_path);
 
-    try Aof.rewrite(ctx.storage, aof_path, allocator);
+    try rewrite(ctx.storage, aof_path, allocator);
 
     const fresh = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer fresh.deinit();
-    _ = try Aof.replay(fresh, aof_path, allocator);
+    _ = try load(fresh, aof_path, allocator);
 
     var fresh_registry = ClientRegistry.init(allocator, std.testing.io);
     defer fresh_registry.deinit();
@@ -197,11 +207,11 @@ test "iter442 - a trailing plain key after an advanced-type key is not dropped b
     const aof_path = try std.fs.path.join(allocator, &.{ dir_path, "trailing.aof" });
     defer allocator.free(aof_path);
 
-    try Aof.rewrite(ctx.storage, aof_path, allocator);
+    try rewrite(ctx.storage, aof_path, allocator);
 
     const fresh = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer fresh.deinit();
-    _ = try Aof.replay(fresh, aof_path, allocator);
+    _ = try load(fresh, aof_path, allocator);
 
     var fresh_registry = ClientRegistry.init(allocator, std.testing.io);
     defer fresh_registry.deinit();
@@ -235,11 +245,11 @@ test "iter442 - stream TTL is preserved across rewrite + replay" {
     const aof_path = try std.fs.path.join(allocator, &.{ dir_path, "ttl.aof" });
     defer allocator.free(aof_path);
 
-    try Aof.rewrite(ctx.storage, aof_path, allocator);
+    try rewrite(ctx.storage, aof_path, allocator);
 
     const fresh = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer fresh.deinit();
-    _ = try Aof.replay(fresh, aof_path, allocator);
+    _ = try load(fresh, aof_path, allocator);
 
     var fresh_registry = ClientRegistry.init(allocator, std.testing.io);
     defer fresh_registry.deinit();
@@ -281,11 +291,11 @@ fn expect_scores_survive_rewrite(rewrite_allocator: std.mem.Allocator, count: us
     defer allocator.free(dir_path);
     const aof_path = try std.fs.path.join(allocator, &.{ dir_path, "zset.aof" });
     defer allocator.free(aof_path);
-    try Aof.rewrite(storage, aof_path, rewrite_allocator);
+    try rewrite(storage, aof_path, rewrite_allocator);
 
     const fresh = try Storage.init(allocator, testing.io, 6379, "127.0.0.1");
     defer fresh.deinit();
-    try testing.expectEqual(@as(usize, 1), try Aof.replay(fresh, aof_path, allocator));
+    try testing.expectEqual(@as(usize, 1), try load(fresh, aof_path, allocator));
     try testing.expectEqual(@as(?usize, count), fresh.zcard("scores"));
     for (members, scores) |member, score| {
         try testing.expectEqual(@as(?f64, score), fresh.zscore("scores", member));

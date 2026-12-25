@@ -5,7 +5,6 @@ const storage_mod = @import("../storage/memory.zig");
 const client_mod = @import("./client.zig");
 const notifications_mod = @import("../storage/notifications.zig");
 const pubsub_mod = @import("../storage/pubsub.zig");
-const clock = @import("../utils/clock.zig");
 
 const RespValue = protocol.RespValue;
 const Writer = writer_mod.Writer;
@@ -1564,7 +1563,7 @@ pub fn cmdHexpire(allocator: std.mem.Allocator, storage: *Storage, args: []const
     }
 
     // Calculate expiration time in milliseconds
-    const now = clock.unix_ms(storage.io);
+    const now = storage.nowMs();
     const expires_at_ms = now + (seconds * 1000);
 
     // Execute HEXPIRE
@@ -1685,7 +1684,7 @@ pub fn cmdHpexpire(allocator: std.mem.Allocator, storage: *Storage, args: []cons
     }
 
     // Calculate expiration time in milliseconds
-    const now = clock.unix_ms(storage.io);
+    const now = storage.nowMs();
     const expires_at_ms = now + milliseconds;
 
     // Execute HPEXPIRE
@@ -2421,9 +2420,9 @@ pub fn cmdHgetex(allocator: std.mem.Allocator, storage: *Storage, args: []const 
                 }
 
                 if (std.ascii.eqlIgnoreCase(arg, "EX")) {
-                    expires_at_ms = Storage.getCurrentTimestamp(storage.io) + (time_value * 1000);
+                    expires_at_ms = storage.nowMs() + (time_value * 1000);
                 } else if (std.ascii.eqlIgnoreCase(arg, "PX")) {
-                    expires_at_ms = Storage.getCurrentTimestamp(storage.io) + time_value;
+                    expires_at_ms = storage.nowMs() + time_value;
                 } else if (std.ascii.eqlIgnoreCase(arg, "EXAT")) {
                     expires_at_ms = time_value * 1000;
                 } else if (std.ascii.eqlIgnoreCase(arg, "PXAT")) {
@@ -2597,9 +2596,9 @@ pub fn cmdHsetex(allocator: std.mem.Allocator, storage: *Storage, args: []const 
                 }
 
                 if (std.ascii.eqlIgnoreCase(arg, "EX")) {
-                    expires_at_ms = Storage.getCurrentTimestamp(storage.io) + (time_value * 1000);
+                    expires_at_ms = storage.nowMs() + (time_value * 1000);
                 } else if (std.ascii.eqlIgnoreCase(arg, "PX")) {
-                    expires_at_ms = Storage.getCurrentTimestamp(storage.io) + time_value;
+                    expires_at_ms = storage.nowMs() + time_value;
                 } else if (std.ascii.eqlIgnoreCase(arg, "EXAT")) {
                     expires_at_ms = time_value * 1000;
                 } else if (std.ascii.eqlIgnoreCase(arg, "PXAT")) {
