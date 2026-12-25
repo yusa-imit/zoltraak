@@ -917,6 +917,7 @@ pub const Server = struct {
         // The start of the next command, and all that has arrived after it
         var received = std.ArrayList(u8).empty;
         defer received.deinit(gpa);
+        var time_ms: ?i64 = null;
         while (true) {
             try received.ensureUnusedCapacity(gpa, primary_read_len_min);
             const len = try stream_io.read_some(self.io, stream, received.unusedCapacitySlice());
@@ -931,17 +932,31 @@ pub const Server = struct {
                     error.UnexpectedEOF => break,
                     else => return err,
                 };
-                const reply = try self.applyCommand(arena.allocator(), cmd, &tx, client_id, null);
+                applied += parser.pos;
+                if (primaryTime(cmd)) |time| {
+                    time_ms = time;
+                    continue;
+                }
+                const memory = arena.allocator();
+                const reply = try self.applyCommand(memory, cmd, &tx, client_id, time_ms);
                 if (std.mem.startsWith(u8, reply, "-")) {
                     std.log.warn("Replication: a command of the primary failed: {s}", .{reply});
                 }
-                applied += parser.pos;
             }
             received.replaceRangeAssumeCapacity(0, applied, &.{});
             try self.command_mutex.lock(self.io);
             defer self.command_mutex.unlock(self.io);
             self.repl.repl_offset += @intCast(applied);
         }
+    }
+
+    /// When the commands that follow ran on the primary: REPLCONF TIME <Unix ms>.
+    fn primaryTime(cmd: protocol.RespValue) ?i64 {
+        if (cmd != .array or cmd.array.len != 3) return null;
+        for (cmd.array) |word| if (word != .bulk_string) return null;
+        if (!std.ascii.eqlIgnoreCase(cmd.array[0].bulk_string, "REPLCONF")) return null;
+        if (!std.ascii.eqlIgnoreCase(cmd.array[1].bulk_string, "TIME")) return null;
+        return std.fmt.parseInt(i64, cmd.array[2].bulk_string, 10) catch null;
     }
 
     /// Run a command that has already run once, on the primary or before a restart, at `time_ms`

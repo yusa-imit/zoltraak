@@ -50,6 +50,12 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 
 ### Fixed
 
+- 47 more commands that change data survive a restart and reach the replicas, among them
+  `ZREMRANGEBYRANK`, `HEXPIRE`, `SORT ... STORE`, `XREADGROUP`, `BRPOPLPUSH`, `SWAPDB`,
+  `JSON.SET` and `TS.ADD`. Replicas now refuse them from their own clients. Functions, search
+  indexes and ACL users are still gone after a restart.
+- A replica runs each command at the time when its primary ran it, so keys expire at the same
+  time and `XADD *` makes the same IDs. `SPOP` removes the same members.
 - A restart no longer loses or changes data. The server ran only 15 commands of
   `appendonly.aof` again, so `INCR`, `MSET`, `SETEX`, `EXPIRE`, `XADD` and others were gone. It
   now runs all of them, each in its database and at the time when it first ran.

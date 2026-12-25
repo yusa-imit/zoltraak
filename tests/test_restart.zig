@@ -20,11 +20,6 @@ const poll_count_max = 2000;
 /// A command line that ends the server instead of being sent to it.
 const Stop = enum { kill, term, shutdown_nosave, shutdown_save };
 
-/// Commands of `write_script` that are not in the append-only file yet.
-const commands_not_logged = [_][]const u8{
-    "BRPOPLPUSH", "GEORADIUS", "GEOSEARCHSTORE", "HEXPIRE", "HPERSIST", "SORT", "XREADGROUP",
-};
-
 test "every write command survives a crash, in every database" {
     var server: Process = undefined;
     try server.init();
@@ -32,17 +27,12 @@ test "every write command survives a crash, in every database" {
 
     for ([_][]const u8{ "SELECT 0", "SELECT 3" }) |select| {
         try server.run(select);
-        var lines = std.mem.tokenizeScalar(u8, write_script.script, '\n');
-        while (lines.next()) |line| {
-            // Nothing after this is data under a key
-            if (std.mem.eql(u8, line, "# JSON")) break;
-            const name = line[0..std.mem.findScalar(u8, line, ' ').?];
-            const logged = for (commands_not_logged) |other| {
-                if (std.mem.eql(u8, name, other)) break false;
-            } else true;
-            if (line[0] != '#' and logged) try server.run(line);
-        }
+        var lines: write_script.DataLines = .{};
+        while (lines.next()) |line| try server.run(line);
     }
+    try server.expectSameAfter(.kill);
+    // Reading a file that starts with all of this is another way than running the commands
+    try server.run("BGREWRITEAOF");
     try server.expectSameAfter(.kill);
     // The file goes on where the restart found its end
     try server.run("SELECT 3");
@@ -77,6 +67,7 @@ test "data is the same after each way to stop, also next to SAVE and BGREWRITEAO
         } },
         .{ .stop = .kill, .lines = &.{ "SET k v", "MULTI", "INCR n", "BGREWRITEAOF", "EXEC" } },
         .{ .stop = .kill, .lines = &.{ "SELECT 1", "SET k v", "FLUSHDB", "SET other v" } },
+        .{ .stop = .kill, .lines = &.{ "SET a v", "SELECT 1", "SET b v", "SWAPDB 0 1", "INCR n" } },
         .{ .stop = .term, .lines = &.{ "INCR n", "RPUSH l a b c", "SETEX a 100 v" } },
         .{ .stop = .shutdown_nosave, .lines = &.{ "INCR n", "RPUSH l a b c" } },
         .{ .stop = .shutdown_save, .lines = &.{ "INCR n", "RPUSH l a b c", "SETEX a 100 v" } },
@@ -95,6 +86,31 @@ test "data is the same after each way to stop, also next to SAVE and BGREWRITEAO
         try server.expectSameAfter(case.stop);
         try server.expectSameAfter(.kill);
     }
+}
+
+test "a key that MIGRATE has moved to another server does not come back" {
+    var source: Process = undefined;
+    try source.init();
+    defer source.deinit();
+    var target: Process = undefined;
+    try target.init();
+    defer target.deinit();
+    // It serves one connection at a time
+    target.client.close(testing.io);
+
+    try source.run("MSET moved 1 copied 2 kept 3");
+    var line_buf: [64]u8 = undefined;
+    const format = "MIGRATE 127.0.0.1 {d} {s} 0 5000";
+    try source.run(try std.fmt.bufPrint(&line_buf, format, .{ target.port, "moved" }));
+    try source.run(try std.fmt.bufPrint(&line_buf, format ++ " COPY", .{ target.port, "copied" }));
+    target.client = try target.connect();
+
+    try source.stop(.kill);
+    try source.start();
+    try source.expectState("0 copied -1 string 2\n0 kept -1 string 3\n");
+    try target.stop(.kill);
+    try target.start();
+    try target.expectState("0 copied -1 string 2\n0 moved -1 string 1\n");
 }
 
 test "a server that was killed while it wrote loses that command and nothing else" {

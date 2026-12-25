@@ -205,7 +205,7 @@ test "persistence: save and load cuckoo filter" {
     defer storage.deinit();
 
     var cf = try memory.CuckooFilterValue.init(allocator, 100, 4, 500, 2);
-    try cf.add(std.testing.io, "hello");
+    try cf.add(1_000, "hello");
     const key_copy = try allocator.dupe(u8, "mycuckoo");
     try storage.data.put(key_copy, Value{ .cuckoo = cf });
 

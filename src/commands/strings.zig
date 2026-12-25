@@ -663,7 +663,7 @@ pub fn executeCommand(
                     break;
                 }
             }
-            if (write_cmds.isWrite(cmd_upper) and !is_repl_cmd) {
+            if (write_cmds.isWrite(cmd_upper, array) and !is_repl_cmd) {
                 var w = Writer.init(allocator);
                 defer w.deinit();
                 return w.writeError("READONLY You can't write against a read only replica.");
@@ -755,7 +755,7 @@ pub fn executeCommand(
         return w.writeSimpleString("QUEUED");
     }
 
-    const is_write_cmd = write_cmds.isWrite(cmd_upper);
+    const is_write_cmd = write_cmds.isWrite(cmd_upper, array);
     const aof_failing = if (aof) |a| a.failing else false;
     if (is_write_cmd and aof_failing and !client_registry.isPrimaryLink(client_id)) {
         var w = Writer.init(allocator);
@@ -3260,7 +3260,7 @@ fn recordWrite(
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const words = try write_cmds.record(arena, name, command, reply) orelse return;
+    const words = try write_cmds.record(arena, storage, name, command, reply) orelse return;
 
     // Not the database that the client has selected: a transaction or script stays in the one
     // where it started
@@ -3270,7 +3270,8 @@ fn recordWrite(
     if (aof) |a| a.append(database, storage.nowMs(), words);
     if (replicas) {
         var w = Writer.init(arena);
-        repl.?.propagate(database, try w.writeArrayOfBulkStrings(words));
+        const bytes = try w.writeArrayOfBulkStrings(words);
+        repl.?.propagate(database, storage.nowMs(), bytes);
     }
 }
 

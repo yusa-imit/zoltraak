@@ -44,6 +44,8 @@ pub const script =
     \\COPY m:1 m:8
     \\COPY m:1 m:8 REPLACE
     \\GETDEL m:8
+    \\SET m:9 value
+    \\DELEX m:9
     \\SORT l:none STORE sort:0
     \\PFADD h:1 a b
     \\PFADD h:1 c
@@ -104,6 +106,9 @@ pub const script =
     \\HPERSIST f:1 FIELDS 1 a
     \\HGETEX f:1 EX 100 FIELDS 1 b
     \\HGETDEL f:1 FIELDS 1 b
+    \\HPEXPIRE f:1 100000 FIELDS 1 c
+    \\HEXPIREAT f:1 4102444800 FIELDS 1 d
+    \\HPEXPIREAT f:1 4102444800000 FIELDS 1 e
     \\# Sorted sets
     \\ZADD z:1 1 a 2 b 3 c
     \\ZADD z:1 4 a 5 d
@@ -125,6 +130,11 @@ pub const script =
     \\GEOADD g:1 12.5 41.9 Roma
     \\GEOSEARCHSTORE g:2 g:1 FROMLONLAT 15 37 BYRADIUS 200 km ASC
     \\GEORADIUS g:1 15 37 200 km STORE g:3
+    \\GEORADIUSBYMEMBER g:1 Palermo 200 km STORE g:4
+    \\ZADD z:7 0 a 0 b 0 c 1 d 2 e
+    \\ZREMRANGEBYRANK z:7 0 0
+    \\ZREMRANGEBYLEX z:7 [b [b
+    \\ZREMRANGEBYSCORE z:7 1 1
     \\# Streams
     \\XADD x:1 1-1 name one
     \\XADD x:1 2-1 name two
@@ -146,6 +156,13 @@ pub const script =
     \\XADD x:3 IDMP producer id-1 * name one
     \\XADD x:3 IDMPAUTO other * name two
     \\XCFGSET x:3 IDMP-MAXSIZE 10
+    \\XADD x:4 1-1 name one
+    \\XADD x:4 2-1 name two
+    \\XADD x:4 3-1 name three
+    \\XGROUP CREATE x:4 group 0
+    \\XREADGROUP GROUP group reader BLOCK 1 STREAMS x:4 >
+    \\XACKDEL x:4 group IDS 1 1-1
+    \\XDELEX x:4 IDS 1 2-1
     \\# JSON
     \\JSON.SET j:1 $ {"list":[1],"text":"a","n":1,"on":true,"o":{"x":1}}
     \\JSON.ARRAPPEND j:1 $.list 2 "three" {"k":"v"}
@@ -297,6 +314,25 @@ pub const script =
     \\FLUSHDB
     \\CLUSTER RESET SOFT
 ;
+
+/// The lines of `script` that do no more than change data under a key.
+pub const DataLines = struct {
+    lines: std.mem.TokenIterator(u8, .scalar) = std.mem.tokenizeScalar(u8, script, '\n'),
+    started: bool = false,
+
+    pub fn next(self: *DataLines) ?[]const u8 {
+        while (self.lines.next()) |line| {
+            if (std.mem.eql(u8, line, "# Strings and keys")) self.started = true;
+            if (std.mem.eql(u8, line, "# Search")) return null;
+            if (!self.started or line[0] == '#') continue;
+            // These two always fail, with a reply that is not RESP
+            if (std.mem.startsWith(u8, line, "TS.INCRBY ")) continue;
+            if (std.mem.startsWith(u8, line, "TS.DECRBY ")) continue;
+            return line;
+        }
+        return null;
+    }
+};
 
 /// Encode the words of `line` as a RESP array in `buffer`.
 pub fn encode(buffer: []u8, line: []const u8, node_id: []const u8) ![]const u8 {

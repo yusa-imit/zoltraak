@@ -3,7 +3,6 @@ const Storage = @import("../storage/memory.zig").Storage;
 const Value = @import("../storage/memory.zig").Value;
 const TimeSeriesValue = @import("../storage/memory.zig").TimeSeriesValue;
 const timeseries_mod = @import("../storage/timeseries.zig");
-const clock = @import("../utils/clock.zig");
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 const DuplicatePolicy = timeseries_mod.DuplicatePolicy;
 const Encoding = timeseries_mod.Encoding;
@@ -35,9 +34,9 @@ fn notifyTimeSeriesEvent(
 }
 
 /// Parse a timestamp argument, handling special "*" for current time
-fn parseTimestamp(io: std.Io, arg: []const u8) !i64 {
+fn parseTimestamp(storage: *Storage, arg: []const u8) !i64 {
     if (std.mem.eql(u8, arg, "*")) {
-        return clock.unix_ms(io);
+        return storage.nowMs();
     }
     return std.fmt.parseInt(i64, arg, 10) catch return error.InvalidTimestamp;
 }
@@ -298,7 +297,7 @@ pub fn cmdTsAdd(
     const value_arg = args[3];
 
     // Parse timestamp and value
-    const timestamp = parseTimestamp(storage.io, timestamp_arg) catch {
+    const timestamp = parseTimestamp(storage, timestamp_arg) catch {
         return "ERR invalid timestamp\r\n";
     };
 
@@ -478,7 +477,7 @@ pub fn cmdTsMadd(
         }
 
         // Parse timestamp and value
-        const timestamp = parseTimestamp(storage.io, timestamp_arg) catch {
+        const timestamp = parseTimestamp(storage, timestamp_arg) catch {
             return "ERR invalid timestamp\r\n";
         };
 
@@ -539,7 +538,7 @@ pub fn cmdTsIncrby(
     const delta_arg = args[3];
 
     // Parse timestamp and delta
-    const timestamp = parseTimestamp(storage.io, timestamp_arg) catch {
+    const timestamp = parseTimestamp(storage, timestamp_arg) catch {
         return "ERR invalid timestamp\r\n";
     };
 
@@ -703,7 +702,7 @@ pub fn cmdTsDecrby(
     const delta_arg = args[3];
 
     // Parse timestamp and delta
-    const timestamp = parseTimestamp(storage.io, timestamp_arg) catch {
+    const timestamp = parseTimestamp(storage, timestamp_arg) catch {
         return "ERR invalid timestamp\r\n";
     };
 
@@ -1296,10 +1295,10 @@ pub fn cmdTsDel(
     }
 
     const key = args[1];
-    const from_ts = parseTimestamp(storage.io, args[2]) catch {
+    const from_ts = parseTimestamp(storage, args[2]) catch {
         return "ERR invalid fromTimestamp\r\n";
     };
-    const to_ts = parseTimestamp(storage.io, args[3]) catch {
+    const to_ts = parseTimestamp(storage, args[3]) catch {
         return "ERR invalid toTimestamp\r\n";
     };
 
@@ -1728,7 +1727,7 @@ pub fn cmdTsRange(
     const from_ts = if (std.mem.eql(u8, args[2], "-"))
         if (ts.info.first_timestamp) |ft| ft else std.math.minInt(i64)
     else
-        parseTimestamp(storage.io, args[2]) catch {
+        parseTimestamp(storage, args[2]) catch {
             return "ERR invalid fromTimestamp\r\n";
         };
 
@@ -1736,7 +1735,7 @@ pub fn cmdTsRange(
     const to_ts = if (std.mem.eql(u8, args[3], "+"))
         if (ts.info.last_timestamp) |lt| lt else std.math.maxInt(i64)
     else
-        parseTimestamp(storage.io, args[3]) catch {
+        parseTimestamp(storage, args[3]) catch {
             return "ERR invalid toTimestamp\r\n";
         };
 
@@ -1768,7 +1767,7 @@ pub fn cmdTsRange(
                     break;
                 }
 
-                const ts_val = parseTimestamp(storage.io, next) catch {
+                const ts_val = parseTimestamp(storage, next) catch {
                     return "ERR invalid timestamp in FILTER_BY_TS\r\n";
                 };
                 try filter_by_ts.append(arena, ts_val);
@@ -1978,7 +1977,7 @@ pub fn cmdTsMrange(
     const from_ts = if (std.mem.eql(u8, args[1], "-"))
         std.math.minInt(i64)
     else
-        parseTimestamp(storage.io, args[1]) catch {
+        parseTimestamp(storage, args[1]) catch {
             return "ERR invalid fromTimestamp\r\n";
         };
 
@@ -1986,7 +1985,7 @@ pub fn cmdTsMrange(
     const to_ts = if (std.mem.eql(u8, args[2], "+"))
         std.math.maxInt(i64)
     else
-        parseTimestamp(storage.io, args[2]) catch {
+        parseTimestamp(storage, args[2]) catch {
             return "ERR invalid toTimestamp\r\n";
         };
 
@@ -2058,7 +2057,7 @@ pub fn cmdTsMrange(
                     break;
                 }
 
-                const ts_val = parseTimestamp(storage.io, next) catch {
+                const ts_val = parseTimestamp(storage, next) catch {
                     return "ERR invalid timestamp in FILTER_BY_TS\r\n";
                 };
                 try filter_by_ts.append(arena, ts_val);

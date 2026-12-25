@@ -7,8 +7,10 @@
 
 const std = @import("std");
 const testing = std.testing;
-const zoltraak = @import("zoltraak");
+const stored_data = @import("stored_data.zig");
 const streams = @import("stream_helpers.zig");
+const write_script = @import("write_script.zig");
+const zoltraak = @import("zoltraak");
 
 const Io = std.Io;
 const Server = zoltraak.server.Server;
@@ -74,6 +76,47 @@ test "a replica applies the writes of its primary, and the clients of the primar
         .{ "LRANGE l 0 -1", "*3\r\n$1\r\na\r\n$1\r\nb\r\n$1\r\nc\r\n" },
         .{ "SET s mine", "-READONLY You can't write against a read only replica.\r\n" },
     });
+}
+
+test "every write command has the same result on a replica" {
+    // Not the testing allocator: some commands leak, which this test is not about
+    const gpa = std.heap.smp_allocator;
+    var primary: Node = undefined;
+    try primary.start_with(gpa, null);
+    defer primary.stop();
+    var replica: Node = undefined;
+    try replica.start_with(gpa, primary.port);
+    defer replica.stop();
+    // It answers once it has the data of the primary, which has none yet
+    try replica.run(&.{.{ "DBSIZE", ":0\r\n" }});
+
+    const client = try primary.connect();
+    {
+        defer client.close(testing.io);
+        var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+        defer arena_state.deinit();
+        // Let the replica run them all later, which must make no difference
+        replica.server.command_mutex.lockUncancelable(testing.io);
+        defer replica.server.command_mutex.unlock(testing.io);
+        var lines: write_script.DataLines = .{};
+        while (lines.next()) |line| {
+            const reply = try stored_data.send(client, arena_state.allocator(), line);
+            try testing.expect(reply != .error_string);
+            _ = arena_state.reset(.retain_capacity);
+        }
+    }
+    try primary.run(&.{.{ "SET last 1", "+OK\r\n" }});
+    try replica.wait_for(&.{"GET last"}, "$1\r\n1\r\n");
+
+    const primary_client = try primary.connect();
+    defer primary_client.close(testing.io);
+    const expected = try stored_data.read(primary_client);
+    defer testing.allocator.free(expected);
+    const replica_client = try replica.connect();
+    defer replica_client.close(testing.io);
+    const actual = try stored_data.read(replica_client);
+    defer testing.allocator.free(actual);
+    try testing.expectEqualStrings(expected, actual);
 }
 
 test "a blocking command that ran on the primary does not block its replica" {
