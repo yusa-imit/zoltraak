@@ -1957,6 +1957,22 @@ pub fn build(b: *std.Build) void {
     const run_requests_tests = b.addRunArtifact(requests_tests);
     test_step.dependOn(&run_requests_tests.step);
 
+    // Replies over TCP, and what they leave in memory
+    const replies_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_replies.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(replies_tests, target);
+
+    const run_replies_tests = b.addRunArtifact(replies_tests);
+    test_step.dependOn(&run_replies_tests.step);
+
     // MONITOR command integration tests (Iteration 90)
     const monitor_tests = b.addTest(.{
         .root_module = b.createModule(.{

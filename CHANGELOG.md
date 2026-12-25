@@ -54,6 +54,10 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   one command, so a pipeline got one reply, and a value of 5 KB or a command that came in two
   pieces was a protocol error. A command may also be a line of plain words, as from telnet. After
   a protocol error or `QUIT` the server closes the connection, as Redis does.
+- Clients that speak RESP3 get its null (`_`), not `$-1` or `*-1`, which some wait for forever.
+- `LPOP`, `RPOP`, `BLPOP`, `LMPOP`, `GETDEL`, `GETEX`, `EVAL` and others leave no copy of what they
+  return in memory. The server grew with each of them.
+- `BZPOPMIN` and `BZPOPMAX` return the score. It was a byte of freed memory.
 - 47 more commands that change data survive a restart and reach the replicas, among them
   `ZREMRANGEBYRANK`, `HEXPIRE`, `SORT ... STORE`, `XREADGROUP`, `BRPOPLPUSH`, `SWAPDB`,
   `JSON.SET` and `TS.ADD`. Replicas now refuse them from their own clients. Functions, search

@@ -2798,13 +2798,7 @@ pub const Storage = struct {
                 if (available == 0) return null;
 
                 const to_pop = @min(count, available);
-                var result = try allocator.alloc([]const u8, to_pop);
-                errdefer allocator.free(result);
-
-                // Pop from head
-                for (0..to_pop) |i| {
-                    result[i] = list_val.data.orderedRemove(0);
-                }
+                const result = try self.takeElements(allocator, &list_val.data, to_pop, true);
 
                 // Auto-delete if empty
                 if (list_val.data.items.len == 0) {
@@ -2819,6 +2813,32 @@ pub const Storage = struct {
             },
             else => return null,
         }
+    }
+
+    /// Remove `count` elements from one end of a list and return copies of them, made with
+    /// `allocator`. The one at the end comes first.
+    fn takeElements(
+        self: *Storage,
+        allocator: std.mem.Allocator,
+        list: *std.ArrayList([]const u8),
+        count: usize,
+        from_head: bool,
+    ) ![][]const u8 {
+        assert(count <= list.items.len);
+        const result = try allocator.alloc([]const u8, count);
+        errdefer allocator.free(result);
+        const start = if (from_head) 0 else list.items.len - count;
+        const elements = list.items[start..][0..count];
+
+        var copied: usize = 0;
+        errdefer for (result[0..copied]) |copy| allocator.free(copy);
+        for (result, 0..) |*copy, i| {
+            copy.* = try allocator.dupe(u8, elements[if (from_head) i else count - 1 - i]);
+            copied += 1;
+        }
+        for (elements) |element| self.allocator.free(element);
+        list.replaceRangeAssumeCapacity(start, count, &.{});
+        return result;
     }
 
     /// Pop count elements from tail of list
@@ -2836,13 +2856,7 @@ pub const Storage = struct {
                 if (available == 0) return null;
 
                 const to_pop = @min(count, available);
-                var result = try allocator.alloc([]const u8, to_pop);
-                errdefer allocator.free(result);
-
-                // Pop from tail (in reverse order)
-                for (0..to_pop) |i| {
-                    result[i] = list_val.data.pop().?;
-                }
+                const result = try self.takeElements(allocator, &list_val.data, to_pop, false);
 
                 // Auto-delete if empty
                 if (list_val.data.items.len == 0) {

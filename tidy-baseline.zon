@@ -606,7 +606,7 @@
     },
     .{
         .file = "commands/json.zig",
-        .long_lines = 61,
+        .long_lines = 60,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -1509,12 +1509,12 @@
     .{
         .file = "commands/sorted_sets.zig",
         .name = "cmdBzpopmin",
-        .lines = 93,
+        .lines = 91,
     },
     .{
         .file = "commands/sorted_sets.zig",
         .name = "cmdBzpopmax",
-        .lines = 93,
+        .lines = 91,
     },
     .{
         .file = "commands/sorted_sets.zig",

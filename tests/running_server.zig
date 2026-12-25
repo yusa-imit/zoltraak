@@ -13,6 +13,9 @@ const poll_count_max = 500;
 /// How long a server may take to stop. Reached only when it never would.
 const stop_timeout: Io.Timeout = .{ .duration = .{ .raw = .fromSeconds(20), .clock = .awake } };
 
+/// How long a reply may take. Reached only when there would never be one.
+const reply_timeout: Io.Timeout = .{ .duration = .{ .raw = .fromSeconds(20), .clock = .awake } };
+
 /// The cluster bus port is the port plus 10000 and has to fit in a u16.
 const port_max = std.math.maxInt(u16) - 10_000;
 
@@ -99,9 +102,23 @@ pub fn exchange(client: Io.net.Stream, request: []const u8, reply_expected: []co
 pub fn expect_reply(client: Io.net.Stream, reply_expected: []const u8) !void {
     const reply = try testing.allocator.alloc(u8, reply_expected.len);
     defer testing.allocator.free(reply);
-    var reader = client.reader(testing.io, &.{});
-    reader.interface.readSliceAll(reply) catch return reader.err orelse error.EndOfStream;
-    try testing.expectEqualStrings(reply_expected, reply);
+    var len: usize = 0;
+    while (len < reply.len) {
+        var data = [_][]u8{reply[len..]};
+        const operation: Io.Operation = .{
+            .net_read = .{ .socket_handle = client.socket.handle, .data = &data },
+        };
+        const result = testing.io.operateTimeout(operation, reply_timeout) catch |err| {
+            if (err == error.Timeout) try testing.expectEqualStrings(reply_expected, reply[0..len]);
+            return err;
+        };
+        const count = (try result.net_read).data_len;
+        len += count;
+        // Do not wait for the rest of another reply
+        const is_same = std.mem.startsWith(u8, reply_expected, reply[0..len]);
+        if (count == 0 or !is_same) break;
+    }
+    try testing.expectEqualStrings(reply_expected, reply[0..len]);
 }
 
 /// The server has to disconnect `client` without sending anything else.
