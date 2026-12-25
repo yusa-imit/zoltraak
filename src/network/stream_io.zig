@@ -8,6 +8,9 @@
 //! `std.Io`: an expired socket timeout surfaces as `EAGAIN`, which the threaded `Io` treats as a
 //! programmer bug and panics on. Here the wait itself has the deadline.
 //!
+//! `write_ready` and `is_closed` never wait, so whoever holds up others may call them. `std.Io` has
+//! no such operations: they ask the socket directly.
+//!
 //! Allocation: none.
 
 const std = @import("std");
@@ -81,6 +84,51 @@ pub fn write_all_timeout(
         written += count;
     }
     assert(written == bytes.len);
+}
+
+/// Write as much of `bytes` as the socket takes at once, and return how much that was.
+pub fn write_ready(stream: Stream, bytes: []const u8) error{Disconnected}!usize {
+    const flags = std.posix.MSG.DONTWAIT | std.posix.MSG.NOSIGNAL;
+    var written: usize = 0;
+    while (written < bytes.len) {
+        const rest = bytes[written..];
+        const handle = stream.socket.handle;
+        const result = std.posix.system.sendto(handle, rest.ptr, rest.len, flags, null, 0);
+        switch (std.posix.errno(result)) {
+            .SUCCESS => written += @intCast(result),
+            .INTR => continue,
+            // No space now, which a system may also call a lack of memory
+            .AGAIN, .NOBUFS, .NOMEM => break,
+            else => return error.Disconnected,
+        }
+    }
+    assert(written <= bytes.len);
+    return written;
+}
+
+/// Whether the peer has closed its side and nothing that it sent before is left to read.
+pub fn is_closed(stream: Stream) bool {
+    var byte: [1]u8 = undefined;
+    const flags = std.posix.MSG.DONTWAIT | std.posix.MSG.PEEK;
+    while (true) {
+        const handle = stream.socket.handle;
+        const result = std.posix.system.recvfrom(handle, &byte, byte.len, flags, null, null);
+        switch (std.posix.errno(result)) {
+            .SUCCESS => return result == 0,
+            .INTR => continue,
+            .AGAIN => return false,
+            else => return true,
+        }
+    }
+}
+
+/// Send small writes at once instead of waiting for the peer to confirm the one before, and find
+/// out when a peer is gone that never said so. A socket that has no such options works without.
+pub fn set_client_options(stream: Stream) void {
+    const on = std.mem.toBytes(@as(c_int, 1));
+    const posix = std.posix;
+    posix.setsockopt(stream.socket.handle, posix.IPPROTO.TCP, posix.TCP.NODELAY, &on) catch {};
+    posix.setsockopt(stream.socket.handle, posix.SOL.SOCKET, posix.SO.KEEPALIVE, &on) catch {};
 }
 
 const Pair = struct {
@@ -161,4 +209,49 @@ test "write_all_timeout delivers everything to a reader and times out on a stall
     defer gpa.free(flood);
     @memset(flood, 'x');
     try std.testing.expectError(error.Timeout, write_all_timeout(io, pair.near, flood, timeout));
+}
+
+test "write_ready stops when the socket is full, and says when the peer is gone" {
+    const io = std.testing.io;
+    var pair = try Pair.open(io);
+    defer pair.close(io);
+    set_client_options(pair.near);
+
+    const gpa = std.testing.allocator;
+    const flood = try gpa.alloc(u8, 32 * 1024 * 1024);
+    defer gpa.free(flood);
+    for (flood, 0..) |*byte, i| byte.* = @truncate(i *% 31);
+    const len = try write_ready(pair.near, flood);
+    try std.testing.expect(len > 0 and len < flood.len);
+    try std.testing.expectEqual(@as(usize, 0), try write_ready(pair.near, flood[len..]));
+
+    const received = try gpa.alloc(u8, len);
+    defer gpa.free(received);
+    var received_len: usize = 0;
+    while (received_len < len) {
+        received_len += try read_some(io, pair.far, received[received_len..]);
+    }
+    try std.testing.expectEqualSlices(u8, flood[0..len], received);
+
+    try pair.near.shutdown(io, .both);
+    try std.testing.expectError(error.Disconnected, write_ready(pair.near, "x"));
+}
+
+test "is_closed is true once the peer has closed and everything it sent is read" {
+    const io = std.testing.io;
+    var pair = try Pair.open(io);
+    defer pair.close(io);
+    try std.testing.expect(!is_closed(pair.far));
+    try write_all(io, pair.near, "x");
+    try pair.near.shutdown(io, .send);
+
+    var buffer: [8]u8 = undefined;
+    try std.testing.expectEqual(@as(usize, 1), try read_some(io, pair.far, &buffer));
+    // The end of the stream may arrive after its last byte
+    for (0..1000) |_| {
+        if (is_closed(pair.far)) break;
+        try io.sleep(.fromMilliseconds(1), .awake);
+    }
+    try std.testing.expect(is_closed(pair.far));
+    try std.testing.expect(!is_closed(pair.near));
 }

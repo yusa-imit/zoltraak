@@ -8,6 +8,7 @@ const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 const RespValue = protocol.RespValue;
 const Writer = writer_mod.Writer;
 const BlockingQueue = blocking_mod.BlockingQueue;
+const CommandTurn = @import("../storage/command_turn.zig").CommandTurn;
 
 /// RESP protocol version
 pub const RespProtocol = enum(u8) {
@@ -149,6 +150,13 @@ pub const ClientRegistry = struct {
     clients: std.AutoHashMap(u64, ClientInfo),
     /// Set of client IDs marked for killing
     killed_clients: std.AutoHashMap(u64, void),
+    /// The clients that have got push messages since they were last asked for theirs. Some may be
+    /// gone by now.
+    push_targets: std.ArrayList(u64) = .empty,
+    /// How many clients are in monitor mode
+    monitor_count: u32 = 0,
+    /// Where commands wait. Null outside a server.
+    turn: ?*CommandTurn = null,
     /// Monotonically increasing client ID counter
     next_id: u64,
     mutex: std.Io.Mutex,
@@ -189,6 +197,7 @@ pub const ClientRegistry = struct {
         }
         self.clients.deinit();
         self.killed_clients.deinit();
+        self.push_targets.deinit(self.allocator);
 
         // Clean up tracking table
         var tracking_it = self.tracking_table.iterator();
@@ -302,8 +311,10 @@ pub const ClientRegistry = struct {
 
         if (self.clients.fetchRemove(client_id)) |kv| {
             var info = kv.value;
+            if (info.monitor_mode) self.monitor_count -= 1;
             info.deinit(self.allocator);
         }
+        _ = self.killed_clients.remove(client_id);
     }
 
     /// Update the name for a client connection
@@ -1085,7 +1096,9 @@ pub const ClientRegistry = struct {
         defer self.mutex.unlock(self.io);
 
         if (self.clients.getPtr(client_id)) |info| {
-            try info.pending_invalidations.append(self.allocator, message);
+            const pending = &info.pending_invalidations;
+            if (pending.items.len == 0) try self.push_targets.append(self.allocator, client_id);
+            try pending.append(self.allocator, message);
         } else {
             // Client gone — free the message
             self.allocator.free(message);
@@ -1114,8 +1127,33 @@ pub const ClientRegistry = struct {
         defer self.mutex.unlock(self.io);
 
         if (self.clients.getPtr(client_id)) |info| {
+            if (info.monitor_mode == enabled) return;
             info.monitor_mode = enabled;
+            if (enabled) self.monitor_count += 1 else self.monitor_count -= 1;
         }
+    }
+
+    pub fn hasMonitors(self: *ClientRegistry) bool {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.monitor_count > 0;
+    }
+
+    /// A client that CLIENT KILL has marked and nobody has asked for yet.
+    pub fn takeKilledClient(self: *ClientRegistry) ?u64 {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        var ids = self.killed_clients.keyIterator();
+        const client_id = (ids.next() orelse return null).*;
+        _ = self.killed_clients.remove(client_id);
+        return client_id;
+    }
+
+    /// A client that has got push messages since it was last asked for them, if there is any.
+    pub fn takePushTarget(self: *ClientRegistry) ?u64 {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.push_targets.pop();
     }
 
     /// Check if a client is in monitor mode
@@ -1917,6 +1955,7 @@ fn cmdClientUnpause(
 /// Returns 1 if client was found and unblocked, 0 if client not found or not blocked.
 fn cmdClientUnblock(
     allocator: std.mem.Allocator,
+    turn: ?*CommandTurn,
     blocking_queue: *@import("../storage/blocking.zig").BlockingQueue,
     args: []const RespValue,
 ) ![]const u8 {
@@ -1954,7 +1993,10 @@ fn cmdClientUnblock(
     } else .timeout;
 
     // Request unblock
-    const found = try blocking_queue.requestUnblock(client_id, mode);
+    const found = if (turn) |commands|
+        commands.unblock(client_id, mode)
+    else
+        try blocking_queue.requestUnblock(client_id, mode);
 
     return w.writeInteger(if (found) 1 else 0);
 }
@@ -2523,7 +2565,7 @@ pub fn cmdClient(
     } else if (std.ascii.eqlIgnoreCase(subcmd, "UNPAUSE")) {
         return cmdClientUnpause(allocator, registry, args);
     } else if (std.ascii.eqlIgnoreCase(subcmd, "UNBLOCK")) {
-        return cmdClientUnblock(allocator, blocking_queue, args);
+        return cmdClientUnblock(allocator, registry.turn, blocking_queue, args);
     } else if (std.ascii.eqlIgnoreCase(subcmd, "NO-EVICT")) {
         return cmdClientNoEvict(allocator, registry, client_id, args);
     } else if (std.ascii.eqlIgnoreCase(subcmd, "NO-TOUCH")) {

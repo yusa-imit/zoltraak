@@ -39,6 +39,8 @@ pub const LuaEngine = struct {
         // __newindex on _G that blocks new global creation, so 'redis' must exist first.
         if (redis_ctx) |ctx| {
             try redis_api.registerRedisApi(L, ctx);
+            // No other command may run before the script ends
+            if (ctx.storage.turn) |turn| turn.may_wait = false;
         }
 
         // Apply sandboxing AFTER registering built-in globals (redis, KEYS, ARGV come later)

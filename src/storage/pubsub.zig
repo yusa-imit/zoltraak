@@ -1,9 +1,6 @@
 const std = @import("std");
 const zuda = @import("zuda");
 
-/// Maximum number of pending messages per subscriber before oldest are dropped.
-const MAX_PENDING_MESSAGES: usize = 1024;
-
 /// PubSub errors
 pub const PubSubError = error{
     OutOfMemory,
@@ -92,6 +89,10 @@ pub const PubSub = struct {
     /// subscriber_id -> SubscriberState
     subscribers: std.AutoHashMap(u64, SubscriberState),
 
+    /// The subscribers that have got messages since they were last asked for theirs. Some may be
+    /// gone by now.
+    receivers: std.ArrayList(u64) = .empty,
+
     /// Initialise a new PubSub instance.
     pub fn init(allocator: std.mem.Allocator) PubSub {
         return PubSub{
@@ -135,6 +136,7 @@ pub const PubSub = struct {
             state.deinit(self.allocator);
         }
         self.subscribers.deinit();
+        self.receivers.deinit(self.allocator);
     }
 
     /// Subscribe `subscriber_id` to `channel`.
@@ -205,9 +207,11 @@ pub const PubSub = struct {
         return state.channels.count();
     }
 
-    /// Unsubscribe `subscriber_id` from all channels and remove its state.
-    /// Safe to call even if the subscriber is not registered.
+    /// Unsubscribe `subscriber_id` from all channels, patterns and sharded channels and remove its
+    /// state. Safe to call even if the subscriber is not registered.
     pub fn unsubscribeAll(self: *PubSub, subscriber_id: u64) !void {
+        try self.punsubscribeAll(subscriber_id);
+        try self.sunsubscribeAll(subscriber_id);
         const state = self.subscribers.getPtr(subscriber_id) orelse return;
 
         // Duplicate channel names into a temporary list.
@@ -351,15 +355,7 @@ pub const PubSub = struct {
                 const frame = try buildMessageFrame(self.allocator, channel, message, st.resp_version);
                 defer self.allocator.free(frame);
 
-                // Drop oldest message if queue is full
-                if (st.pending.items.len >= MAX_PENDING_MESSAGES) {
-                    const oldest = st.pending.orderedRemove(0);
-                    self.allocator.free(oldest);
-                }
-
-                const frame_copy = try self.allocator.dupe(u8, frame);
-                errdefer self.allocator.free(frame_copy);
-                try st.pending.append(self.allocator, frame_copy);
+                try self.enqueue(sid, st, frame);
                 try delivered_to.put(sid, {});
                 delivered += 1;
             }
@@ -384,21 +380,31 @@ pub const PubSub = struct {
                 const pframe = try buildPmessageFrame(self.allocator, pattern, channel, message, st.resp_version);
                 defer self.allocator.free(pframe);
 
-                // Drop oldest message if queue is full
-                if (st.pending.items.len >= MAX_PENDING_MESSAGES) {
-                    const oldest = st.pending.orderedRemove(0);
-                    self.allocator.free(oldest);
-                }
-
-                const pframe_copy = try self.allocator.dupe(u8, pframe);
-                errdefer self.allocator.free(pframe_copy);
-                try st.pending.append(self.allocator, pframe_copy);
+                try self.enqueue(sid, st, pframe);
                 try delivered_to.put(sid, {});
                 delivered += 1;
             }
         }
 
         return delivered;
+    }
+
+    /// Put a copy of `frame` after the other messages of a subscriber.
+    fn enqueue(
+        self: *PubSub,
+        subscriber_id: u64,
+        state: *SubscriberState,
+        frame: []const u8,
+    ) !void {
+        const copy = try self.allocator.dupe(u8, frame);
+        errdefer self.allocator.free(copy);
+        if (state.pending.items.len == 0) try self.receivers.append(self.allocator, subscriber_id);
+        try state.pending.append(self.allocator, copy);
+    }
+
+    /// A subscriber that has got messages since it was last asked for them, if there is any.
+    pub fn takeReceiver(self: *PubSub) ?u64 {
+        return self.receivers.pop();
     }
 
     /// Return a slice of pending RESP message frames for `subscriber_id`.
@@ -580,15 +586,7 @@ pub const PubSub = struct {
                 const frame = try buildSmessageFrame(self.allocator, channel, message, st.resp_version);
                 defer self.allocator.free(frame);
 
-                // Drop oldest message if queue is full
-                if (st.pending.items.len >= MAX_PENDING_MESSAGES) {
-                    const oldest = st.pending.orderedRemove(0);
-                    self.allocator.free(oldest);
-                }
-
-                const frame_copy = try self.allocator.dupe(u8, frame);
-                errdefer self.allocator.free(frame_copy);
-                try st.pending.append(self.allocator, frame_copy);
+                try self.enqueue(sid, st, frame);
                 delivered += 1;
             }
         }

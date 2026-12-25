@@ -1,0 +1,437 @@
+//! Whose turn it is to run a command.
+//!
+//! Every client has a task of its own, but commands run one at a time: whoever runs one has the
+//! turn, and may use the databases and everything else that the clients share.
+//!
+//! A command that waits for data, such as BLPOP, gives the turn away meanwhile. The command that
+//! brings the data passes the turn directly to the one that has waited longest for it, so no other
+//! client can take the data in between, and clients are served in the order in which they came.
+//!
+//! Whoever wants the turn while another has it stands in line. A turn that ends may go to anyone
+//! who is awake, which is faster than to wake the first in line each time. But now and then it has
+//! to go to that one, so a client with many commands on the way cannot keep the turn to itself.
+//!
+//! WATCH needs the same news about keys, so the watching transactions are listed here too.
+//!
+//! Allocation: none. A wait and a transaction live with the task that they belong to.
+
+const std = @import("std");
+const assert = std.debug.assert;
+const clock = @import("../utils/clock.zig");
+const stream_io = @import("../network/stream_io.zig");
+const transactions = @import("../commands/transactions.zig");
+
+const Io = std.Io;
+const DoublyLinkedList = std.DoublyLinkedList;
+const RespValue = @import("../protocol/parser.zig").RespValue;
+const Storage = @import("memory.zig").Storage;
+const TxState = transactions.TxState;
+const UnblockMode = @import("blocking.zig").UnblockMode;
+
+/// How often a command that waits looks whether its client is still connected.
+const client_check_ms: u32 = 1000;
+
+/// Time between two tries of a command that waits outside of a server, where nobody tells it.
+const poll_interval_ms: u32 = 10;
+
+/// For how long at most the turn may go past those who stand in line.
+const line_wait_max_us: i64 = 500;
+
+/// Longest timeout of a blocking command: about 30 years. Redis takes more, no client waits for it.
+const timeout_max_ms: f64 = 1e12;
+
+/// What a client is told whose command ended by CLIENT UNBLOCK with ERROR.
+pub const unblocked_message = "UNBLOCKED client unblocked via CLIENT UNBLOCK";
+
+pub const CommandTurn = struct {
+    io: Io,
+    /// Held for `is_taken` and all that has to do with the line, never while waiting.
+    mutex: Io.Mutex = .init,
+    /// Whether anyone has the turn.
+    is_taken: bool = false,
+    /// Who else wants it, the longest first.
+    line: DoublyLinkedList = .{},
+    /// Since when the turn has gone past the first in line.
+    passed_since_us: ?i64 = null,
+    /// What time it is for the command that runs.
+    clock: clock.CommandClock = .{},
+    /// Whether the command that runs may give the turn away to wait. Not if it is part of a
+    /// transaction or a script, nor if it has run before, on the primary or before a restart.
+    may_wait: bool = false,
+    /// The client of the command that runs. Null if there is none.
+    client: ?Client = null,
+    /// The commands that wait, the longest first.
+    waits: DoublyLinkedList = .{},
+    /// How many of `waits` have to run again.
+    ready_count: u32 = 0,
+    /// The transactions that watch a key.
+    watching: DoublyLinkedList = .{},
+
+    pub const Client = struct { id: u64, stream: Io.net.Stream };
+
+    /// Somebody who stands in line.
+    const Place = struct {
+        node: DoublyLinkedList.Node = .{},
+        /// Set when the turn has been given to this place, or may be free.
+        event: Io.Event = .unset,
+        has_turn: bool = false,
+    };
+
+    pub fn take(self: *CommandTurn) Io.Cancelable!void {
+        var place: Place = .{};
+        if (self.takeOrStandInLine(&place)) return;
+        while (true) {
+            place.event.wait(self.io) catch |err| {
+                self.leaveLine(&place);
+                return err;
+            };
+            if (self.takeInLine(&place)) return;
+        }
+    }
+
+    /// For what has to be done also when the task is canceled.
+    pub fn takeUncancelable(self: *CommandTurn) void {
+        var place: Place = .{};
+        if (self.takeOrStandInLine(&place)) return;
+        while (true) {
+            place.event.waitUncancelable(self.io);
+            if (self.takeInLine(&place)) return;
+        }
+    }
+
+    fn takeOrStandInLine(self: *CommandTurn, place: *Place) bool {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (self.is_taken) {
+            self.line.append(&place.node);
+            return false;
+        }
+        self.is_taken = true;
+        return true;
+    }
+
+    /// Take the turn if it has been given to `place` or if it is free. If not, `place` keeps its
+    /// place.
+    fn takeInLine(self: *CommandTurn, place: *Place) bool {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (place.has_turn) return true;
+        place.event.reset();
+        if (self.is_taken) return false;
+        self.line.remove(&place.node);
+        self.passed_since_us = null;
+        self.is_taken = true;
+        return true;
+    }
+
+    fn leaveLine(self: *CommandTurn, place: *Place) void {
+        {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            if (!place.has_turn) {
+                self.line.remove(&place.node);
+                // It may have been woken to take a turn that is free
+                if (!self.is_taken) self.wakeFirst();
+                return;
+            }
+        }
+        self.pass();
+    }
+
+    fn wakeFirst(self: *CommandTurn) void {
+        const node = self.line.first orelse return;
+        const place: *Place = @fieldParentPtr("node", node);
+        place.event.set(self.io);
+    }
+
+    /// End the turn. It goes to the longest wait whose data has come, or else to the line.
+    pub fn pass(self: *CommandTurn) void {
+        assert(self.is_taken);
+        self.clock.go();
+        self.may_wait = false;
+        self.client = null;
+        if (self.passToWait()) return;
+
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const node = self.line.first orelse {
+            self.is_taken = false;
+            return;
+        };
+        const now_us = clock.awake_us(self.io);
+        const since_us = self.passed_since_us orelse now_us;
+        self.passed_since_us = since_us;
+        // Whoever stands in line cannot go on before it has `mutex`, so `place` stays valid
+        const place: *Place = @fieldParentPtr("node", node);
+        if (now_us - since_us >= line_wait_max_us) {
+            self.line.remove(node);
+            self.passed_since_us = null;
+            place.has_turn = true;
+        } else {
+            self.is_taken = false;
+        }
+        place.event.set(self.io);
+    }
+
+    /// Give the turn to the longest wait whose data has come. Returns whether there is one.
+    fn passToWait(self: *CommandTurn) bool {
+        var node = if (self.ready_count > 0) self.waits.first else null;
+        while (node) |current| : (node = current.next) {
+            const wait: *Wait = @fieldParentPtr("node", current);
+            if (!wait.ready) continue;
+            // It may just have given up waiting. Then it takes the turn like anyone else.
+            const found = wait.state.cmpxchgStrong(.waiting, .has_turn, .acq_rel, .acquire);
+            if (found != null) continue;
+            wait.event.set(self.io);
+            return true;
+        }
+        return false;
+    }
+
+    /// A command has changed the keys among `words`, in `database` or, if that is null, in any.
+    /// It is enough to know that all the keys are there: a wait that does not find what it needs
+    /// goes on waiting, and a transaction that fails without need is tried again.
+    pub fn keysChanged(
+        self: *CommandTurn,
+        database: ?*const Storage,
+        words: []const []const u8,
+    ) void {
+        var node = self.waits.first;
+        while (node) |current| : (node = current.next) {
+            const wait: *Wait = @fieldParentPtr("node", current);
+            if (database) |changed| if (wait.database != changed) continue;
+            if (wait.waitsForAny(words)) wait.makeReady();
+        }
+        node = self.watching.first;
+        while (node) |current| : (node = current.next) {
+            const transaction: *TxState = @fieldParentPtr("node", current);
+            transaction.keysChanged(database, words);
+        }
+    }
+
+    /// Any key of any database may be another one now, or gone.
+    pub fn everythingChanged(self: *CommandTurn) void {
+        var node = self.waits.first;
+        while (node) |current| : (node = current.next) {
+            const wait: *Wait = @fieldParentPtr("node", current);
+            wait.makeReady();
+        }
+        node = self.watching.first;
+        while (node) |current| : (node = current.next) {
+            const transaction: *TxState = @fieldParentPtr("node", current);
+            transaction.everythingChanged();
+        }
+    }
+
+    /// Whether anyone wants to know about changed keys.
+    pub fn hasObservers(self: *const CommandTurn) bool {
+        return self.waits.first != null or self.watching.first != null;
+    }
+
+    /// End the wait of a client (CLIENT UNBLOCK). Returns whether it was waiting.
+    pub fn unblock(self: *CommandTurn, client_id: u64, mode: UnblockMode) bool {
+        const wait = self.findWait(client_id) orelse return false;
+        if (wait.unblocked == null) wait.unblocked = mode;
+        wait.makeReady();
+        return true;
+    }
+
+    /// Have the wait of a client look now whether that is still connected.
+    pub fn checkClient(self: *CommandTurn, client_id: u64) void {
+        if (self.findWait(client_id)) |wait| wait.makeReady();
+    }
+
+    fn findWait(self: *CommandTurn, client_id: u64) ?*Wait {
+        var node = self.waits.first;
+        while (node) |current| : (node = current.next) {
+            const wait: *Wait = @fieldParentPtr("node", current);
+            if (wait.client) |client| if (client.id == client_id) return wait;
+        }
+        return null;
+    }
+
+    /// A command of `client` starts, or has waited and goes on. Without a client it is one that has
+    /// run before, on the primary or before a restart: then it has waited already.
+    pub fn startCommand(self: *CommandTurn, client: ?Client) void {
+        self.clock.stop(self.io);
+        self.may_wait = client != null;
+        self.client = client;
+    }
+};
+
+pub const Wake = enum {
+    /// One of the keys has changed: try again.
+    changed,
+    /// Answer that there was nothing.
+    timed_out,
+    /// Answer with the error `unblocked_message`.
+    unblocked,
+};
+
+/// The wait of one command for its keys. It must not move once `next` has been called.
+pub const Wait = struct {
+    turn: ?*CommandTurn,
+    io: Io,
+    /// Null if no key ends the wait.
+    database: ?*const Storage,
+    keys: []const RespValue,
+    /// Milliseconds of the awake clock. Null to wait for as long as it takes.
+    deadline_ms: ?i64,
+    /// For what no command announces: how long to wait before the next try.
+    poll_ms: ?u32 = null,
+    client: ?CommandTurn.Client = null,
+    node: DoublyLinkedList.Node = .{},
+    /// Whether this is among the `waits` of the turn: from the first call of `next` on.
+    listed: bool = false,
+    /// Whether the command has to run again. Changed only by whoever has the turn.
+    ready: bool = false,
+    unblocked: ?UnblockMode = null,
+    state: std.atomic.Value(State) = .init(.running),
+    event: Io.Event = .unset,
+
+    const State = enum(u8) { running, waiting, has_turn };
+
+    /// Wait for one of `keys` to change. `timeout_ms` counts from now. Zero stands for no timeout.
+    pub fn init(storage: *const Storage, keys: []const RespValue, timeout_ms: u64) Wait {
+        return .{
+            .turn = storage.turn,
+            .io = storage.io,
+            .database = storage,
+            .keys = keys,
+            .deadline_ms = deadlineMs(storage.io, timeout_ms),
+        };
+    }
+
+    /// Wait for something other than a key, and look for it every `poll_ms`.
+    pub fn initPolling(turn: ?*CommandTurn, io: Io, timeout_ms: u64, poll_ms: u32) Wait {
+        return .{
+            .turn = turn,
+            .io = io,
+            .database = null,
+            .keys = &.{},
+            .deadline_ms = deadlineMs(io, timeout_ms),
+            .poll_ms = poll_ms,
+        };
+    }
+
+    fn deadlineMs(io: Io, timeout_ms: u64) ?i64 {
+        if (timeout_ms == 0) return null;
+        const timeout = std.math.cast(i64, timeout_ms) orelse std.math.maxInt(i64);
+        return clock.awake_ms(io) +| timeout;
+    }
+
+    pub fn deinit(self: *Wait) void {
+        if (!self.listed) return;
+        const turn = self.turn.?;
+        turn.waits.remove(&self.node);
+        if (self.ready) turn.ready_count -= 1;
+    }
+
+    /// The command has found nothing: wait until it should try again. Others have the turn
+    /// meanwhile. The place in the order of waits stays the same from one call to the next.
+    pub fn next(self: *Wait) error{ Canceled, ClientGone }!Wake {
+        const turn = self.turn orelse return self.poll();
+        if (!turn.may_wait) return .timed_out;
+        if (!self.listed) {
+            self.client = turn.client;
+            turn.waits.append(&self.node);
+            self.listed = true;
+        }
+        while (true) {
+            if (self.ready) {
+                self.ready = false;
+                turn.ready_count -= 1;
+                const mode = self.unblocked orelse return .changed;
+                return if (mode == .error_mode) .unblocked else .timed_out;
+            }
+            const rest_ms = self.restMs();
+            if (rest_ms <= 0) return .timed_out;
+            try self.giveTurn(turn, @min(rest_ms, self.poll_ms orelse client_check_ms));
+            // Whoever is gone must not take data that another client could get
+            if (self.client) |client| {
+                if (stream_io.is_closed(client.stream)) return error.ClientGone;
+            }
+            if (self.poll_ms != null and self.restMs() > 0) self.makeReady();
+        }
+    }
+
+    /// Whether the command has waited, so that a key of another type is no error any more.
+    pub fn hasWaited(self: *const Wait) bool {
+        return self.listed;
+    }
+
+    fn makeReady(self: *Wait) void {
+        assert(self.listed);
+        if (self.ready) return;
+        self.ready = true;
+        self.turn.?.ready_count += 1;
+    }
+
+    fn restMs(self: *const Wait) i64 {
+        const deadline_ms = self.deadline_ms orelse return std.math.maxInt(i64);
+        return deadline_ms -| clock.awake_ms(self.io);
+    }
+
+    fn waitsForAny(self: *const Wait, words: []const []const u8) bool {
+        for (self.keys) |key| {
+            if (key != .bulk_string) continue;
+            for (words) |word| if (std.mem.eql(u8, key.bulk_string, word)) return true;
+        }
+        return false;
+    }
+
+    /// Without the turn until someone passes it on to this wait or `duration_ms` is over.
+    fn giveTurn(self: *Wait, turn: *CommandTurn, duration_ms: i64) Io.Cancelable!void {
+        self.event = .unset;
+        self.state.store(.waiting, .release);
+        turn.pass();
+
+        const timeout: Io.Timeout = .{
+            .duration = .{ .raw = .fromMilliseconds(duration_ms), .clock = .awake },
+        };
+        // Nothing else of a command may be interrupted: a file write that is cut short loses data
+        const protection = self.io.swapCancelProtection(.unblocked);
+        const result = self.event.waitTimeout(self.io, timeout);
+        _ = self.io.swapCancelProtection(protection);
+
+        if (self.state.swap(.running, .acq_rel) == .has_turn) {
+            // Whoever passed the turn on still uses the event until it is set
+            self.event.waitUncancelable(self.io);
+        } else {
+            turn.takeUncancelable();
+        }
+        turn.startCommand(self.client);
+        turn.may_wait = true;
+        result catch |err| switch (err) {
+            error.Timeout => {},
+            error.Canceled => return error.Canceled,
+        };
+    }
+
+    fn poll(self: *Wait) Io.Cancelable!Wake {
+        const rest_ms = self.restMs();
+        if (rest_ms <= 0) return .timed_out;
+        const duration_ms = @min(rest_ms, self.poll_ms orelse poll_interval_ms);
+        try self.io.sleep(.fromMilliseconds(duration_ms), .awake);
+        return .changed;
+    }
+};
+
+/// The timeout of a blocking command, seconds with a fraction, in milliseconds. Zero stands for no
+/// timeout.
+pub fn parseTimeout(value: RespValue) error{ InvalidTimeout, NegativeTimeout }!u64 {
+    if (value != .bulk_string) return error.InvalidTimeout;
+    const seconds = std.fmt.parseFloat(f64, value.bulk_string) catch return error.InvalidTimeout;
+    const milliseconds = @ceil(seconds * 1000);
+    if (milliseconds < 0) return error.NegativeTimeout;
+    // Also false if it is not a number
+    if (!(milliseconds <= timeout_max_ms)) return error.InvalidTimeout;
+    return @intFromFloat(milliseconds);
+}
+
+pub fn describeTimeoutError(err: error{ InvalidTimeout, NegativeTimeout }) []const u8 {
+    return switch (err) {
+        error.InvalidTimeout => "ERR timeout is not a float or out of range",
+        error.NegativeTimeout => "ERR timeout is negative",
+    };
+}

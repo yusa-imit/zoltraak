@@ -58,6 +58,25 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - `LPOP`, `RPOP`, `BLPOP`, `LMPOP`, `GETDEL`, `GETEX`, `EVAL` and others leave no copy of what they
   return in memory. The server grew with each of them.
 - `BZPOPMIN` and `BZPOPMAX` return the score. It was a byte of freed memory.
+- The server serves many clients at once. A second client waited until the first one had
+  disconnected, so nobody could `RPUSH` to a client in `BLPOP` or `PUBLISH` to one in `SUBSCRIBE`.
+  Commands still run one at a time, and none can hold up the others by waiting: a client that is
+  slow, blocked or does not read its replies only delays itself.
+- Blocked clients get data in the order in which they began to wait, as soon as it is there.
+  `CLIENT UNBLOCK`, `CLIENT KILL` and a client that goes away end the wait. Commands in a
+  transaction or a script never wait.
+- `WATCH` notices every change that another client makes to a key, expiry included. It noticed
+  only those of some commands.
+- `SELECT` in a transaction counts for the commands after it.
+- `MONITOR` shows the commands of other clients. `CLIENT TRACKING` tells a client at once that a
+  key has changed, not with its next command.
+- `XREAD` returns what comes after the ID, without the entry that has it.
+- `maxclients` limits the number of connections, `tcp-backlog` how many may connect at the same
+  moment, and `client-output-buffer-limit` how many bytes may wait for a client that does not
+  read (only the hard limits).
+- `SHUTDOWN` that cannot save answers with an error and leaves the server running.
+- A replica that does not read delays neither its primary nor the clients. It is cut off when more
+  than 256 MB wait for it (the limit for `slave`). It does not connect again by itself.
 - 47 more commands that change data survive a restart and reach the replicas, among them
   `ZREMRANGEBYRANK`, `HEXPIRE`, `SORT ... STORE`, `XREADGROUP`, `BRPOPLPUSH`, `SWAPDB`,
   `JSON.SET` and `TS.ADD`. Replicas now refuse them from their own clients. Functions, search

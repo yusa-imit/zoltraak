@@ -515,6 +515,31 @@ pub const Config = struct {
         return try value.format(self.allocator);
     }
 
+    pub const ClientClass = enum { normal, slave, pubsub };
+
+    /// How many bytes may wait to be sent to a client before it is cut off: the hard limit of
+    /// `client-output-buffer-limit`. Null for any number.
+    pub fn outputBufferLimit(self: *Config, class: ClientClass) ?u64 {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+
+        const value = self.params.get("client-output-buffer-limit") orelse return null;
+        // <class> <hard limit> <soft limit> <soft seconds>, once for each class
+        var words = std.mem.tokenizeScalar(u8, value.string, ' ');
+        while (words.next()) |name| {
+            const limit = words.next() orelse return null;
+            _ = words.next();
+            _ = words.next();
+            // Redis calls the class "replica" as well
+            const is_class = std.ascii.eqlIgnoreCase(name, @tagName(class)) or
+                (class == .slave and std.ascii.eqlIgnoreCase(name, "replica"));
+            if (!is_class) continue;
+            const bytes = parseMemoryValue(limit) catch return null;
+            return if (bytes > 0) @intCast(bytes) else null;
+        }
+        return null;
+    }
+
     /// Get configuration parameter value as typed ConfigValue (alias for get)
     /// Returns the value in its native type (bool, int, or string)
     pub fn getConfigValue(self: *Config, param_name: []const u8) !ConfigValue {

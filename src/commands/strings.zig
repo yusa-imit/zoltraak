@@ -402,6 +402,14 @@ fn freeTopkTdigestResult(value: RespValue, allocator: std.mem.Allocator) void {
     }
 }
 
+/// MONITOR shows neither passwords nor itself. EXEC shows the commands that it runs instead.
+fn shownToMonitors(name: []const u8) bool {
+    for ([_][]const u8{ "AUTH", "EXEC", "HELLO", "MONITOR", "QUIT" }) |hidden| {
+        if (std.mem.eql(u8, name, hidden)) return false;
+    }
+    return true;
+}
+
 /// Execute a RESP command and return the serialized response.
 /// Caller owns returned memory and must free it.
 /// If `aof` is non-null, write commands are appended to it after successful execution.
@@ -410,7 +418,7 @@ fn freeTopkTdigestResult(value: RespValue, allocator: std.mem.Allocator) void {
 /// `repl` holds the replication state; write commands are propagated to replicas.
 ///   Pass null to disable replication (e.g., during AOF replay or internal use).
 /// `my_port` is this server's listen port, sent to primary during REPLCONF handshake.
-/// `replica_stream` is set when this connection is from a replica performing PSYNC.
+/// `replica_idx` is set when this connection is from a replica performing PSYNC.
 /// `client_registry` and `client_id` are used for CLIENT commands.
 /// `shutdown_state` is used for SHUTDOWN command.
 pub fn executeCommand(
@@ -538,8 +546,11 @@ pub fn executeCommand(
     }
 
     // ── MONITOR: Broadcast command to monitoring clients ──────────────────────
-    // Broadcast to all monitoring clients BEFORE execution (except MONITOR command itself)
-    if (!std.mem.eql(u8, cmd_upper, "MONITOR") and !std.mem.eql(u8, cmd_upper, "QUIT")) {
+    // Broadcast to all monitoring clients BEFORE execution. A command in a MULTI block runs with
+    // EXEC, so it is not shown before that.
+    if (client_registry.hasMonitors() and shownToMonitors(cmd_upper) and
+        (!tx.active or std.mem.eql(u8, cmd_upper, "DISCARD")))
+    {
         // Extract command arguments from RespValue array
         var cmd_args = try allocator.alloc([]const u8, array.len);
         defer allocator.free(cmd_args);
@@ -564,9 +575,9 @@ pub fn executeCommand(
         // Get selected database for this client
         const client_db: u8 = @truncate(client_registry.getSelectedDb(client_id));
 
-        // Broadcast to monitoring clients (we don't await responses, fire-and-forget)
+        // The registry owns what is queued
         var monitor_messages = client_registry.broadcastToMonitors(
-            allocator,
+            client_registry.allocator,
             timestamp_sec,
             timestamp_usec,
             client_db,
@@ -577,11 +588,13 @@ pub fn executeCommand(
             std.log.warn("MONITOR broadcast error: {}", .{err});
             break :blk std.ArrayList(MonitorMessage).empty;
         };
-        // Clean up monitor messages
-        for (monitor_messages.items) |msg| {
-            allocator.free(msg.message);
+        defer monitor_messages.deinit(client_registry.allocator);
+        for (monitor_messages.items) |monitor_message| {
+            const bytes = @constCast(monitor_message.message);
+            client_registry.queuePushMessage(monitor_message.client_id, bytes) catch {
+                client_registry.allocator.free(bytes);
+            };
         }
-        monitor_messages.deinit(allocator);
     }
 
     // ── Cluster: Slot redirect check ──────────────────────────────────────────
@@ -704,8 +717,7 @@ pub fn executeCommand(
     }
 
     // ── Transaction command handling ──────────────────────────────────────────
-    // MULTI, EXEC, DISCARD, WATCH, UNWATCH are always handled immediately,
-    // even inside a MULTI block.
+    // MULTI, EXEC, DISCARD and WATCH are always handled immediately, even inside a MULTI block.
     if (std.mem.eql(u8, cmd_upper, "MULTI")) {
         const result = tx_mod.cmdMulti(allocator, tx, array);
         // After MULTI, multi_count=0 (transaction started, 0 commands queued)
@@ -717,16 +729,16 @@ pub fn executeCommand(
         client_registry.updateTxCounts(client_id, -1, 0);
         return result;
     } else if (std.mem.eql(u8, cmd_upper, "WATCH")) {
-        const result = tx_mod.cmdWatch(allocator, tx, array);
+        const result = tx_mod.cmdWatch(allocator, tx, storage, array);
         // After WATCH, update watch_count with real watched key count
         const multi: i32 = if (tx.active) @intCast(tx.queue.items.len) else -1;
         client_registry.updateTxCounts(client_id, multi, @intCast(tx.watched_keys.items.len));
         return result;
-    } else if (std.mem.eql(u8, cmd_upper, "UNWATCH")) {
+    } else if (std.mem.eql(u8, cmd_upper, "UNWATCH") and !tx.active) {
+        // Inside a MULTI block it waits like any command, and EXEC still minds the watched keys
         const result = tx_mod.cmdUnwatch(allocator, tx, array);
         // After UNWATCH, watch_count=0
-        const multi: i32 = if (tx.active) @intCast(tx.queue.items.len) else -1;
-        client_registry.updateTxCounts(client_id, multi, 0);
+        client_registry.updateTxCounts(client_id, -1, 0);
         return result;
     } else if (std.mem.eql(u8, cmd_upper, "EXEC")) {
         const result = try cmdExec(allocator, storage, aof, ps, subscriber_id, tx, repl, my_port, client_registry, client_id, script_store, shutdown_state, databases, num_databases);
@@ -1419,9 +1431,8 @@ pub fn executeCommand(
             return w.writeSimpleString("OK");
         } else if (std.mem.eql(u8, cmd_upper, "PSYNC")) {
             if (repl) |r| {
-                if (replica_stream) |rs| {
-                    const idx = replica_idx orelse 0;
-                    break :blk try repl_cmds.cmdPsync(allocator, databases, r, idx, rs);
+                if (replica_idx) |idx| {
+                    break :blk try repl_cmds.cmdPsync(allocator, databases, r, idx);
                 }
             }
             var w = Writer.init(allocator);
@@ -3221,19 +3232,7 @@ pub fn executeCommand(
     }
 
     if (is_write_cmd) {
-        // Mark watched keys dirty if the written key is being watched.
-        // The key is always args[1] for single-key write commands.
-        if (array.len >= 2) {
-            const written_key = switch (array[1]) {
-                .bulk_string => |s| s,
-                else => "",
-            };
-            if (written_key.len > 0) {
-                tx_mod.markWatchedDirty(tx, written_key);
-            }
-        }
-
-        try recordWrite(allocator, cmd_upper, array, response, storage, databases, aof, repl);
+        try recordWrite(allocator, cmd_upper, array, response, storage, databases, tx, aof, repl);
         if (repl) |r| {
             // WAIT goes by the offset after the last write of its client
             if (r.role == .primary) client_registry.updateClientReplOffset(client_id, r.repl_offset);
@@ -3243,7 +3242,8 @@ pub fn executeCommand(
     return response;
 }
 
-/// Pass a write command that has just run on to the append-only file and to the replicas.
+/// Pass a write command that has just run on to the append-only file and to the replicas, and tell
+/// whoever waits for or watches the keys that it has changed.
 fn recordWrite(
     gpa: std.mem.Allocator,
     name: []const u8,
@@ -3251,17 +3251,22 @@ fn recordWrite(
     reply: []const u8,
     storage: *Storage,
     databases: []const Storage,
+    tx: *TxState,
     aof: ?*Aof,
     repl: ?*ReplicationState,
 ) !void {
     const replicas = if (repl) |r| r.role == .primary and r.replicas.items.len > 0 else false;
-    if (aof == null and !replicas) return;
+    const watched = tx.watched_keys.items.len > 0;
+    const observed = if (storage.turn) |turn| turn.hasObservers() else watched;
+    if (aof == null and !replicas and !observed) return;
 
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const words = try write_cmds.record(arena, storage, name, command, reply) orelse return;
 
+    if (observed) announceChange(storage, tx, name, words);
+    if (aof == null and !replicas) return;
     // Not the database that the client has selected: a transaction or script stays in the one
     // where it started
     const database: u16 = for (databases, 0..) |*candidate, index| {
@@ -3272,6 +3277,26 @@ fn recordWrite(
         var w = Writer.init(arena);
         const bytes = try w.writeArrayOfBulkStrings(words);
         repl.?.propagate(database, storage.nowMs(), bytes);
+    }
+}
+
+fn announceChange(
+    storage: *Storage,
+    tx: *TxState,
+    name: []const u8,
+    words: []const []const u8,
+) void {
+    for ([_][]const u8{ "FLUSHALL", "FLUSHDB", "SWAPDB" }) |without_keys| {
+        if (!std.mem.eql(u8, name, without_keys)) continue;
+        return if (storage.turn) |turn| turn.everythingChanged() else tx.everythingChanged();
+    }
+    // These may change a key in another database
+    const elsewhere = std.mem.eql(u8, name, "COPY") or std.mem.eql(u8, name, "MOVE");
+    const database = if (elsewhere) null else storage;
+    if (storage.turn) |turn| {
+        turn.keysChanged(database, words[1..]);
+    } else {
+        tx.keysChanged(database, words[1..]);
     }
 }
 
@@ -3302,10 +3327,13 @@ fn cmdExec(
     }
 
     // If a watched key was modified, abort the transaction.
-    if (tx.dirty) {
+    if (tx.mustAbort()) {
         tx.reset();
         return w.writeArray(null);
     }
+
+    // No other command may run before the transaction ends
+    if (storage.turn) |turn| turn.may_wait = false;
 
     // Execute each queued command.
     const parser_mod = @import("../protocol/parser.zig");
@@ -3332,9 +3360,12 @@ fn cmdExec(
         };
         defer p.freeValue(parsed_cmd);
 
+        // A SELECT among the commands counts for those after it
+        const database = client_registry.getSelectedDb(client_id);
+        const selected = if (database < databases.len) &databases[database] else storage;
         results[i] = executeCommand(
             allocator,
-            storage,
+            selected,
             parsed_cmd,
             aof,
             ps,

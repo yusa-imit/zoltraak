@@ -34,6 +34,7 @@ const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 pub const Config = config_mod.Config;
 pub const TlsConfig = tls_config_mod.TlsConfig;
 pub const BlockingQueue = blocking_mod.BlockingQueue;
+const CommandTurn = @import("command_turn.zig").CommandTurn;
 pub const BlockedClient = blocking_mod.BlockedClient;
 pub const ACLStore = acl_mod.ACLStore;
 pub const BlockedXreadgroupClient = blocking_mod.BlockedXreadgroupClient;
@@ -904,10 +905,8 @@ pub const Storage = struct {
     defrag_task: DefragTask, // Background active defragmentation task
     module_store: ModuleStore, // Dynamically loaded modules (Phase 17)
     pubsub_state: ?*pubsub_mod.PubSub, // Optional pubsub state for firing notifications (set by server after init)
-    /// Held by the server while it runs a command. Null outside a server.
-    command_mutex: ?*std.Io.Mutex = null,
-    /// The clock of the server's commands. Null outside a server.
-    command_clock: ?*clock.CommandClock = null,
+    /// How the commands of a server take turns. Null outside a server.
+    turn: ?*CommandTurn = null,
     hotkey_tracker: ?*HotkeyTracker, // Optional hotkeys tracking state (Phase 1)
     key_versions: std.StringHashMap(u64), // Per-key modification counters (OBJECT VERSION, Redis 7.4)
     server_start_time: i64, // Unix timestamp (seconds) when this server instance started
@@ -1140,18 +1139,6 @@ pub const Storage = struct {
     /// Get current notification flags
     pub fn getNotificationFlags(self: *Storage) u16 {
         return self.notification_flags.load(.acquire);
-    }
-
-    /// Wait inside a command that blocks. Meanwhile a replica may apply what its primary sends:
-    /// that is where the data that the command waits for comes from.
-    pub fn sleepInCommand(self: *Storage, duration: std.Io.Duration) std.Io.Cancelable!void {
-        if (self.command_mutex) |mutex| mutex.unlock(self.io);
-        defer if (self.command_mutex) |mutex| {
-            mutex.lockUncancelable(self.io);
-            // Time went on, and another command may have run
-            if (self.command_clock) |command_clock| command_clock.stop(self.io);
-        };
-        return self.io.sleep(duration, .awake);
     }
 
     /// Get the total count of evicted keys (thread-safe atomic read)
@@ -7364,7 +7351,7 @@ pub const Storage = struct {
 
     /// What time it is for the command that is running, in Unix milliseconds.
     pub fn nowMs(self: *const Storage) i64 {
-        if (self.command_clock) |command_clock| return command_clock.nowMs(self.io);
+        if (self.turn) |turn| return turn.clock.nowMs(self.io);
         return clock.unix_ms(self.io);
     }
 

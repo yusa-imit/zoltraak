@@ -1973,6 +1973,38 @@ pub fn build(b: *std.Build) void {
     const run_replies_tests = b.addRunArtifact(replies_tests);
     test_step.dependOn(&run_replies_tests.step);
 
+    // How commands take turns, wait for data and watch keys
+    const command_turn_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_command_turn.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(command_turn_tests, target);
+
+    const run_command_turn_tests = b.addRunArtifact(command_turn_tests);
+    test_step.dependOn(&run_command_turn_tests.step);
+
+    // Many clients at the same time, over TCP
+    const connections_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_connections.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(connections_tests, target);
+
+    const run_connections_tests = b.addRunArtifact(connections_tests);
+    test_step.dependOn(&run_connections_tests.step);
+
     // MONITOR command integration tests (Iteration 90)
     const monitor_tests = b.addTest(.{
         .root_module = b.createModule(.{

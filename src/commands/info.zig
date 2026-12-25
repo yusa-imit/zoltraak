@@ -237,7 +237,8 @@ fn buildClientsSection(
     try bw.writeAll("client_recent_max_output_buffer:0\r\n");
     try bw.writeAll("total_blocking_keys:0\r\n");
     try bw.writeAll("total_blocking_keys_on_nokey:0\r\n");
-    try bw.writeAll("blocked_clients:0\r\n");
+    const blocked_clients = if (storage.turn) |turn| turn.waits.len() else 0;
+    try bw.print("blocked_clients:{d}\r\n", .{blocked_clients});
     try bw.print("tracking_clients:{d}\r\n", .{tracking_clients});
     try bw.writeAll("clients_in_timeout_table:0\r\n");
     try bw.writeAll("total_watched_keys:0\r\n");

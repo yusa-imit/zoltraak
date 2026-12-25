@@ -1,6 +1,13 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const sailor = @import("sailor");
 const server_mod = @import("server.zig");
+
+/// Each client has a thread, and the standard library gives each thread 256 KiB to report a stack
+/// overflow with. That is most of what a client costs, so only debug builds have it.
+pub const std_options: std.Options = .{
+    .signal_stack_size = if (builtin.mode == .debug) 1 << 18 else null,
+};
 
 // Re-export modules for testing
 pub const protocol = @import("protocol/parser.zig");
@@ -26,6 +33,7 @@ pub const keys_commands = @import("commands/keys.zig");
 pub const lists_commands = @import("commands/lists.zig");
 pub const sets_commands = @import("commands/sets.zig");
 pub const blocking = @import("storage/blocking.zig");
+pub const command_turn = @import("storage/command_turn.zig");
 pub const acl_commands = @import("commands/acl.zig");
 pub const acl_storage = @import("storage/acl.zig");
 pub const auth_commands = @import("commands/auth.zig");
@@ -203,6 +211,9 @@ pub fn main(init: std.process.Init) !void {
 
     const config = parsed.config;
 
+    // Each client needs a file
+    std.process.raiseFileDescriptorLimit();
+
     // Initialize server
     var server_instance = try Server.init(allocator, io, config);
     defer server_instance.deinit();
@@ -281,11 +292,10 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("storage/eviction.zig");
     _ = @import("storage/notifications.zig");
     _ = @import("network/reply_line.zig");
-    _ = @import("utils/wait_poll.zig");
-    _ = @import("utils/block_poll.zig");
     _ = @import("utils/clock.zig");
     _ = @import("utils/list_writer.zig");
     _ = @import("network/stream_io.zig");
+    _ = @import("network/outbox.zig");
     _ = @import("network/request.zig");
     _ = @import("network/resp3_nulls.zig");
     _ = @import("network/tls.zig");
