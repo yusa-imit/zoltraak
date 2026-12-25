@@ -2963,14 +2963,12 @@ pub fn cmdBzpopmin(allocator: std.mem.Allocator, storage: *Storage, args: []cons
                     try resp_values.append(allocator, RespValue{ .bulk_string = key });
                     try resp_values.append(allocator, RespValue{ .bulk_string = members[0].member });
 
+                    var score_buf: [64]u8 = undefined;
                     if (protocol_version == .RESP3) {
                         try resp_values.append(allocator, RespValue{ .double = members[0].score });
                     } else {
-                        var score_buf: [64]u8 = undefined;
                         const score_str = formatScore(&score_buf, members[0].score);
-                        const owned_score = try allocator.dupe(u8, score_str);
-                        defer allocator.free(owned_score);
-                        try resp_values.append(allocator, RespValue{ .bulk_string = owned_score });
+                        try resp_values.append(allocator, RespValue{ .bulk_string = score_str });
                     }
 
                     return w.writeArray(resp_values.items);
@@ -3062,14 +3060,12 @@ pub fn cmdBzpopmax(allocator: std.mem.Allocator, storage: *Storage, args: []cons
                     try resp_values.append(allocator, RespValue{ .bulk_string = key });
                     try resp_values.append(allocator, RespValue{ .bulk_string = members[0].member });
 
+                    var score_buf: [64]u8 = undefined;
                     if (protocol_version == .RESP3) {
                         try resp_values.append(allocator, RespValue{ .double = members[0].score });
                     } else {
-                        var score_buf: [64]u8 = undefined;
                         const score_str = formatScore(&score_buf, members[0].score);
-                        const owned_score = try allocator.dupe(u8, score_str);
-                        defer allocator.free(owned_score);
-                        try resp_values.append(allocator, RespValue{ .bulk_string = owned_score });
+                        try resp_values.append(allocator, RespValue{ .bulk_string = score_str });
                     }
 
                     return w.writeArray(resp_values.items);

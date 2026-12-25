@@ -67,7 +67,7 @@ pub fn cmdEval(
 
     // Cache the script
     const sha1 = try script_store.loadScript(script);
-    defer allocator.free(sha1);
+    defer script_store.allocator.free(sha1);
 
     // Create RedisContext with all required parameters
     var redis_ctx = RedisContext{
@@ -254,7 +254,7 @@ pub fn cmdEvalRo(
     const argv = args[2 + numkeys ..];
 
     const sha1 = try script_store.loadScript(script);
-    defer allocator.free(sha1);
+    defer script_store.allocator.free(sha1);
 
     var redis_ctx = RedisContext{
         .allocator = allocator,
@@ -397,7 +397,7 @@ pub fn cmdScriptLoad(
 
     const script = args[0];
     const sha1 = try script_store.loadScript(script);
-    defer allocator.free(sha1);
+    defer script_store.allocator.free(sha1);
 
     return w.writeBulkString(sha1);
 }

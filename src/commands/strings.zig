@@ -473,7 +473,7 @@ pub fn executeCommand(
         // NOAUTH enforcement: if requirepass is configured, clients must authenticate first
         if (!client_registry.isAuthenticated(client_id)) {
             const rp = try storage.config.getAsString("requirepass");
-            defer if (rp) |p| allocator.free(p);
+            defer if (rp) |p| storage.config.allocator.free(p);
             if (rp) |requirepass| {
                 if (requirepass.len > 0) {
                     // Log NOAUTH violation
@@ -4173,7 +4173,7 @@ pub fn cmdGetdel(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
         else => return err,
     };
-    defer if (val) |v| allocator.free(v);
+    defer if (val) |v| storage.allocator.free(v);
     // Positive space: a string key that existed always yields its value here (WRONGTYPE
     // already returned above otherwise). Negative space: either way, the key is now gone.
     if (existed_before) assert(val != null);
@@ -4247,7 +4247,7 @@ fn cmdGetex(allocator: std.mem.Allocator, storage: *Storage, args: []const RespV
         error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
         else => return err,
     };
-    defer if (val) |v| allocator.free(v);
+    defer if (val) |v| storage.allocator.free(v);
     // Postcondition: PERSIST on a still-present key always clears its expiry.
     if (persist and val != null) {
         if (storage.getStringWithExpiry(key) catch null) |entry| assert(entry.expires_at == null);

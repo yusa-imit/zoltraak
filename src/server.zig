@@ -12,6 +12,7 @@ const scripting_mod = @import("storage/scripting.zig");
 const cluster_mod = @import("storage/cluster.zig");
 const command_mod = @import("commands/command.zig");
 const command_registry = @import("commands/command_registry.zig");
+const resp3_nulls = @import("network/resp3_nulls.zig");
 const stream_io = @import("network/stream_io.zig");
 const clock = @import("utils/clock.zig");
 
@@ -700,7 +701,7 @@ pub const Server = struct {
         const database = self.client_registry.getSelectedDb(connection.id);
         const storage = &self.databases[database];
         const start_us = clock.awake_us(io);
-        const reply = self.runCommand(arena, storage, .{ .array = words }, .{
+        var reply = self.runCommand(arena, storage, .{ .array = words }, .{
             .name = name,
             .subscriber_id = connection.subscriber_id,
             .tx = &connection.tx,
@@ -716,6 +717,10 @@ pub const Server = struct {
         };
         const elapsed_us: u64 = @intCast(@max(0, clock.awake_us(io) - start_us));
         self.recordStats(connection.id, storage, words, reply, elapsed_us);
+        // HELLO has changed it before its own reply
+        if (self.client_registry.getProtocol(connection.id) == .RESP3) {
+            reply = try resp3_nulls.convert(arena, reply);
+        }
         try connection.replies.appendSlice(self.allocator, reply);
 
         // After PSYNC the replica gets the commands of others and sends none itself. It keeps the
