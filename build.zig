@@ -1941,6 +1941,22 @@ pub fn build(b: *std.Build) void {
     const run_server_lifecycle_tests = b.addRunArtifact(server_lifecycle_tests);
     test_step.dependOn(&run_server_lifecycle_tests.step);
 
+    // Requests that arrive together, in pieces or in full length, over TCP
+    const requests_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_requests.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(requests_tests, target);
+
+    const run_requests_tests = b.addRunArtifact(requests_tests);
+    test_step.dependOn(&run_requests_tests.step);
+
     // MONITOR command integration tests (Iteration 90)
     const monitor_tests = b.addTest(.{
         .root_module = b.createModule(.{
