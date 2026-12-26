@@ -632,7 +632,7 @@ pub const TimeSeriesValue = struct {
 
         // Apply retention policy (remove old samples)
         if (self.info.retention_ms > 0) {
-            const cutoff = timestamp - self.info.retention_ms;
+            const cutoff = timestamp -| self.info.retention_ms;
             self.applyRetention(cutoff);
         }
     }
@@ -652,6 +652,12 @@ pub const TimeSeriesValue = struct {
         }
 
         return left;
+    }
+
+    /// The index of the first sample that is later.
+    fn findIndexAfter(self: *const TimeSeriesValue, timestamp: i64) usize {
+        const next = std.math.add(i64, timestamp, 1) catch return self.samples.items.len;
+        return self.findTimestampIndex(next);
     }
 
     /// Remove samples older than cutoff timestamp
@@ -726,7 +732,7 @@ pub const TimeSeriesValue = struct {
 
         // Apply retention policy (remove old samples)
         if (self.info.retention_ms > 0) {
-            const cutoff = timestamp - self.info.retention_ms;
+            const cutoff = timestamp -| self.info.retention_ms;
             self.applyRetention(cutoff);
         }
     }
@@ -744,13 +750,8 @@ pub const TimeSeriesValue = struct {
 
     /// Get samples in a time range
     pub fn getRange(self: *const TimeSeriesValue, from_ts: i64, to_ts: i64) []const DataPoint {
-        const start_idx = self.findTimestampIndex(from_ts);
-        var end_idx = self.findTimestampIndex(to_ts + 1); // Exclusive upper bound
-
-        if (start_idx >= self.samples.items.len) return &[_]DataPoint{};
-        if (end_idx > self.samples.items.len) end_idx = self.samples.items.len;
-
-        return self.samples.items[start_idx..end_idx];
+        if (from_ts > to_ts) return &.{};
+        return self.samples.items[self.findTimestampIndex(from_ts)..self.findIndexAfter(to_ts)];
     }
 
     /// Delete all samples in the time range [from_ts, to_ts] inclusive
@@ -767,10 +768,7 @@ pub const TimeSeriesValue = struct {
 
         // Find the indices for the range
         const start_idx = self.findTimestampIndex(from_ts);
-        const end_idx = if (to_ts == std.math.maxInt(i64))
-            self.samples.items.len
-        else
-            self.findTimestampIndex(to_ts + 1); // Exclusive upper bound
+        const end_idx = self.findIndexAfter(to_ts);
 
         if (start_idx >= self.samples.items.len) return 0;
         if (start_idx >= end_idx) return 0;

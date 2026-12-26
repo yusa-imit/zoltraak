@@ -181,7 +181,8 @@ pub const ClusterNode = struct {
             .shard_id = shard_id,
             .addr = try allocator.dupe(u8, addr),
             .port = port,
-            .cluster_port = port + 10000,
+            // A port that is too high leaves none for the cluster
+            .cluster_port = std.math.add(u16, port, 10_000) catch 0,
             .flags = .{ .master = true },
             .master_id = null,
             .ping_sent = 0,

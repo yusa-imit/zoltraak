@@ -16,9 +16,6 @@ const stop_timeout: Io.Timeout = .{ .duration = .{ .raw = .fromSeconds(20), .clo
 /// How long a reply may take. Reached only when there would never be one.
 const reply_timeout: Io.Timeout = .{ .duration = .{ .raw = .fromSeconds(20), .clock = .awake } };
 
-/// The cluster bus port is the port plus 10000 and has to fit in a u16.
-const port_max = std.math.maxInt(u16) - 10_000;
-
 /// A server that serves on a task of its own, the way `main` runs it.
 pub const Running = struct {
     server: *Server,
@@ -78,14 +75,10 @@ pub const Running = struct {
 };
 
 pub fn free_port() !u16 {
-    for (0..poll_count_max) |_| {
-        const address: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
-        var listener = try address.listen(testing.io, .{});
-        defer listener.deinit(testing.io);
-        const port = listener.socket.address.getPort();
-        if (port <= port_max) return port;
-    }
-    return error.NoFreePort;
+    const address: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    var listener = try address.listen(testing.io, .{});
+    defer listener.deinit(testing.io);
+    return listener.socket.address.getPort();
 }
 
 pub fn write_all(client: Io.net.Stream, bytes: []const u8) !void {

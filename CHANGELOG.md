@@ -246,6 +246,13 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   the one that `REPLACE` names stays.
 - `FUNCTION DUMP` and `FUNCTION RESTORE` use the format of Redis and work in both directions. What an
   older version of Zoltraak has dumped can still be restored.
+- Commands of modules that ended the server or kept it from ever answering again do not any more:
+  `TS.RANGE` and `TS.MRANGE` with `+`, an option after `LABELS` in `TS.CREATE`, `TS.ADD` and others,
+  `CF.ADD` to a filter with full buckets, `TDIGEST.MERGE` into one of its sources, and counts in
+  `TOPK.ADD` that do not fit in 64 bits.
+- `--port` takes every port up to 65535 and says what is wrong with other numbers. The server ended
+  with a trace, also for a port over 55535.
+- A cuckoo filter keeps every item that was added. One that was moved for another was lost.
 - `MONITOR` writes the time as Redis does. There was a `+` in front of the microseconds.
 - `EXEC` runs nothing if a command before it was refused, because of its name or the number of its
   words. It ran the others.

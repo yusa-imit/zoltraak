@@ -107,6 +107,65 @@ test "input at the limits is answered as Redis does" {
     try answers.expect(client, &cases);
 }
 
+test "commands of modules go on where they ended the server or never answered" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    try answers.expect(client, &.{
+        // The end of a range is the largest number there is, and it may be before the start
+        .{ "TS.ADD ts 5 1", "5" },
+        .{ "TS.RANGE ts - +", "[[5 1]]" },
+        .{ "TS.REVRANGE ts - +", "[[5 1]]" },
+        .{ "TS.RANGE ts 9 1", "ERR fromTimestamp must be <= toTimestamp" },
+        // An option among the labels ends them
+        .{ "TS.CREATE ts2 LABELS a b RETENTION 5", "OK" },
+        .{ "TS.CREATE ts3 LABELS RETENTION 5", "OK" },
+        .{ "TS.ADD ts4 5 1 LABELS RETENTION 5", "5" },
+        .{ "TS.INCRBY ts5 1 1 LABELS RETENTION 5", "1" },
+        .{ "TS.DECRBY ts6 1 1 LABELS RETENTION 5", "1" },
+        .{ "TS.ALTER ts2 LABELS RETENTION 5", "OK" },
+        .{ "TS.MRANGE - + FILTER a=b", "[" },
+        // A count that is larger than an integer
+        .{ "TOPK.RESERVE tk 2 8 2 0.9", "OK" },
+        .{ "TOPK.INCRBY tk a 9223372036854775807 a 9223372036854775807 a 9", "[nil nil nil]" },
+        .{ "TOPK.ADD tk a", "[nil]" },
+        .{ "TOPK.COUNT tk a", "[9223372036854775807]" },
+        .{ "TOPK.LIST tk WITHCOUNT", "[a 9223372036854775807]" },
+        // The destination is one of the sources
+        .{ "TDIGEST.CREATE td", "OK" },
+        .{ "TDIGEST.ADD td 1 2 3", "OK" },
+        .{ "TDIGEST.MERGE td 1 td OVERRIDE", "OK" },
+        .{ "TDIGEST.MAX td", "3" },
+    });
+}
+
+test "a cuckoo filter has all that was added, also when buckets are full" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    try answers.expect(client, &.{.{ "CF.RESERVE cf 64", "OK" }});
+
+    var buf: [32]u8 = undefined;
+    var is_added: [300]bool = undefined;
+    for (&is_added, 0..) |*added, i| {
+        const line = try std.fmt.bufPrint(&buf, "CF.ADD cf item{d}", .{i});
+        added.* = try stored_data.send(client, arena_state.allocator(), line) == .integer;
+    }
+    // Some found no room, and those that were there before did not go for them
+    try testing.expect(std.mem.findScalar(bool, &is_added, false) != null);
+    for (is_added, 0..) |added, i| if (added) {
+        const line = try std.fmt.bufPrint(&buf, "CF.EXISTS cf item{d}", .{i});
+        const reply = try stored_data.send(client, arena_state.allocator(), line);
+        try testing.expectEqual(1, reply.integer);
+    };
+}
+
 /// These stop the server, wait, change the connection, or write files where the test runs.
 const left_out =
     \\ACL AUTH BGREWRITEAOF BGSAVE BLMOVE BLMPOP BLPOP BRPOP BRPOPLPUSH BZMPOP BZPOPMAX BZPOPMIN

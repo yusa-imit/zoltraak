@@ -144,7 +144,8 @@ fn parseArgs(
             std.log.info("use --help for usage information", .{});
             return error.InvalidArgument;
         }
-        return err;
+        std.log.err("invalid options: {t}", .{err});
+        return error.InvalidArgument;
     };
 
     // Check for --help
@@ -165,7 +166,10 @@ fn parseArgs(
     parsed.config.host = parsed.host_owned.?;
 
     // Get port
-    parsed.config.port = @intCast(parser.getInt("port", 6379));
+    parsed.config.port = std.math.cast(u16, parser.getInt("port", 6379)) orelse {
+        std.log.err("--port must be between 0 and 65535", .{});
+        return error.InvalidArgument;
+    };
 
     // Handle --replicaof if provided
     if (parser.get("replicaof")) |replica_val| {

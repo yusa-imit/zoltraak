@@ -15,9 +15,6 @@ const Server = zoltraak.server.Server;
 /// Upper bound on 10 ms polls while waiting for a server to listen or for a replica to catch up.
 const poll_count_max = 1000;
 
-/// The cluster bus port is the port plus 10000 and has to fit in a u16.
-const port_max = std.math.maxInt(u16) - 10_000;
-
 test "a new replica holds every database of its primary" {
     var primary: Node = undefined;
     try primary.start(null);
@@ -391,14 +388,10 @@ const Node = struct {
 };
 
 fn free_port() !u16 {
-    for (0..poll_count_max) |_| {
-        const address: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
-        var listener = try address.listen(testing.io, .{});
-        defer listener.deinit(testing.io);
-        const port = listener.socket.address.getPort();
-        if (port <= port_max) return port;
-    }
-    return error.NoFreePort;
+    const address: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    var listener = try address.listen(testing.io, .{});
+    defer listener.deinit(testing.io);
+    return listener.socket.address.getPort();
 }
 
 fn exchange(client: Io.net.Stream, request: []const u8, reply_expected: []const u8) !void {

@@ -448,13 +448,8 @@ const Process = struct {
 };
 
 fn freePort() !u16 {
-    for (0..poll_count_max) |_| {
-        const address: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
-        var listener = try address.listen(testing.io, .{});
-        defer listener.deinit(testing.io);
-        const port = listener.socket.address.getPort();
-        // The cluster bus port is the port plus 10000 and has to fit in a u16
-        if (port <= std.math.maxInt(u16) - 10_000) return port;
-    }
-    return error.NoFreePort;
+    const address: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    var listener = try address.listen(testing.io, .{});
+    defer listener.deinit(testing.io);
+    return listener.socket.address.getPort();
 }
