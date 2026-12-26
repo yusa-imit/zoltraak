@@ -1,2506 +1,529 @@
+//! The commands for hashes, and for the fields in them that expire.
+//!
+//! A hash that is a value of a database has a field: a command that takes the last one away
+//! removes the key. A field with a new value does not expire any more, unless HSETEX says so.
+
 const std = @import("std");
+const assert = std.debug.assert;
 const numbers = @import("../utils/numbers.zig");
-const protocol = @import("../protocol/parser.zig");
-const writer_mod = @import("../protocol/writer.zig");
-const storage_mod = @import("../storage/memory.zig");
-const client_mod = @import("./client.zig");
-const hash_expiry = @import("hash_expiry.zig");
-const notifications_mod = @import("../storage/notifications.zig");
-const pubsub_mod = @import("../storage/pubsub.zig");
+const Call = @import("call.zig").Call;
+const Command = @import("call.zig").Command;
+const HashFields = @import("../storage/hash_fields.zig").HashFields;
+const Storage = @import("../storage/memory.zig").Storage;
 
-const RespValue = protocol.RespValue;
-const Writer = writer_mod.Writer;
-const MapPair = writer_mod.MapPair;
-const Storage = storage_mod.Storage;
-const RespProtocol = client_mod.RespProtocol;
-const PubSub = pubsub_mod.PubSub;
+pub const commands = [_]struct { []const u8, Command }{
+    .{ "HSET", hset },
+    .{ "HMSET", hmset },
+    .{ "HSETNX", hsetnx },
+    .{ "HGET", hget },
+    .{ "HMGET", hmget },
+    .{ "HGETALL", hgetall },
+    .{ "HKEYS", hkeys },
+    .{ "HVALS", hvals },
+    .{ "HLEN", hlen },
+    .{ "HSTRLEN", hstrlen },
+    .{ "HEXISTS", hexists },
+    .{ "HRANDFIELD", hrandfield },
+    .{ "HDEL", hdel },
+    .{ "HINCRBY", hincrby },
+    .{ "HINCRBYFLOAT", hincrbyfloat },
+    .{ "HEXPIRE", hexpire },
+    .{ "HPEXPIRE", hpexpire },
+    .{ "HEXPIREAT", hexpireat },
+    .{ "HPEXPIREAT", hpexpireat },
+    .{ "HPERSIST", hpersist },
+    .{ "HTTL", httl },
+    .{ "HPTTL", hpttl },
+    .{ "HEXPIRETIME", hexpiretime },
+    .{ "HPEXPIRETIME", hpexpiretime },
+    .{ "HGETDEL", hgetdel },
+    .{ "HGETEX", hgetex },
+    .{ "HSETEX", hsetex },
+};
 
-pub const cmdHexpire = hash_expiry.cmdHexpire;
-pub const cmdHpexpire = hash_expiry.cmdHpexpire;
-pub const cmdHexpireat = hash_expiry.cmdHexpireat;
-pub const cmdHpexpireat = hash_expiry.cmdHpexpireat;
-pub const cmdHpersist = hash_expiry.cmdHpersist;
-pub const cmdHttpl = hash_expiry.cmdHttpl;
-pub const cmdHpttl = hash_expiry.cmdHpttl;
-pub const cmdHexpiretime = hash_expiry.cmdHexpiretime;
-pub const cmdHpexpiretime = hash_expiry.cmdHpexpiretime;
+/// The latest time that a field may expire at, as in Redis: more than 2000 years from now.
+const expires_at_max_ms: i64 = 0xffff_ffff_fffe >> 2;
 
-/// Publish keyspace notification for a hash command
-pub fn notifyHashEvent(
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-    pubsub_state: *PubSub,
-    db_index: u32,
-    key: []const u8,
-    event_name: []const u8,
-) void {
-    const config = storage.config;
-    const event = event_name;
-    notifications_mod.notify(allocator, config, pubsub_state, db_index, .hash, key, event);
+/// The fields of the key, for a command that reads them.
+fn read(call: *Call) !?*const HashFields {
+    const hash = try call.storage.read(call.key(), .hash) orelse return null;
+    return &hash.data;
 }
 
-/// Publish keyspace notification for generic commands (e.g., del)
-fn notifyGenericEvent(
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-    pubsub_state: *PubSub,
-    db_index: u32,
-    key: []const u8,
-    event_name: []const u8,
-) void {
-    const config = storage.config;
-    const event = event_name;
-    notifications_mod.notify(allocator, config, pubsub_state, db_index, .generic, key, event);
+/// The same for a command that may change some of them.
+fn find(call: *Call) !?*HashFields {
+    const hash = try call.storage.find(call.key(), .hash) orelse return null;
+    return &hash.data;
+}
+
+fn get(call: *Call, hash: ?*const HashFields, name: []const u8) ?HashFields.Field {
+    const fields = hash orelse return null;
+    return fields.get(name, call.storage.nowMs());
+}
+
+fn replyWithValue(call: *Call, field: ?HashFields.Field) !void {
+    if (field) |found| try call.reply.text(found.data) else try call.reply.nothing();
+}
+
+fn noteChange(call: *Call, event: []const u8) void {
+    call.noteChange(.hash, event, call.key());
+}
+
+/// Say that a command has taken fields away, and remove the key with the last one.
+fn noteRemoval(call: *Call, hash: *const HashFields) void {
+    noteChange(call, "hdel");
+    if (hash.storedCount() == 0) call.removeKey(call.key());
 }
 
 /// HSET key field value [field value ...]
-/// Sets field-value pairs in a hash
-/// Returns integer - count of fields added (not updated)
-pub fn cmdHset(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 4 or (args.len - 2) % 2 != 0) {
-        return w.writeError("ERR wrong number of arguments for 'hset' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    // Extract field-value pairs
-    const pair_count = (args.len - 2) / 2;
-    var fields = try std.ArrayList([]const u8).initCapacity(allocator, pair_count);
-    defer fields.deinit(allocator);
-    var values = try std.ArrayList([]const u8).initCapacity(allocator, pair_count);
-    defer values.deinit(allocator);
-
-    var i: usize = 2;
-    while (i < args.len) : (i += 2) {
-        const field = switch (args[i]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid field"),
-        };
-        const value = switch (args[i + 1]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid value"),
-        };
-
-        try fields.append(allocator, field);
-        try values.append(allocator, value);
-    }
-
-    // Execute HSET
-    const added_count = storage.hset(key, fields.items, values.items, null) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
-        }
-    };
-
-    // Publish notification if fields were added or modified
-    if (added_count > 0 or args.len > 4) {
-        notifyHashEvent(allocator, storage, ps, db_index, key, "hset");
-    }
-
-    return w.writeInteger(@intCast(added_count));
+fn hset(call: *Call) !void {
+    const added = try putPairs(call, call.words[2..], .{ .at_ms = null });
+    noteChange(call, "hset");
+    try call.reply.integer(added);
 }
 
 /// HMSET key field value [field value ...]
-/// Deprecated alias for HSET - sets field-value pairs in a hash
-/// Returns simple string "OK"
-/// Note: Redis deprecated this in favor of HSET, but many clients still use it
-pub fn cmdHmset(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
+fn hmset(call: *Call) !void {
+    _ = try putPairs(call, call.words[2..], .{ .at_ms = null });
+    noteChange(call, "hset");
+    try call.reply.ok();
+}
 
-    if (args.len < 4 or (args.len - 2) % 2 != 0) {
-        return w.writeError("ERR wrong number of arguments for 'hmset' command");
+/// Put fields into the hash of the key, and return how many are new.
+fn putPairs(call: *Call, pairs: []const []const u8, expiry: HashFields.Expiry) !usize {
+    if (pairs.len % 2 != 0) {
+        const name = try std.ascii.allocLowerString(call.arena, call.words[0]);
+        return call.fail("ERR wrong number of arguments for '{s}' command", .{name});
     }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    // Extract field-value pairs
-    const pair_count = (args.len - 2) / 2;
-    var fields = try std.ArrayList([]const u8).initCapacity(allocator, pair_count);
-    defer fields.deinit(allocator);
-    var values = try std.ArrayList([]const u8).initCapacity(allocator, pair_count);
-    defer values.deinit(allocator);
-
-    var i: usize = 2;
-    while (i < args.len) : (i += 2) {
-        const field = switch (args[i]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid field"),
-        };
-        const value = switch (args[i + 1]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid value"),
-        };
-
-        try fields.append(allocator, field);
-        try values.append(allocator, value);
+    const hash = try call.storage.findOrMakeHash(call.key());
+    errdefer if (hash.data.storedCount() == 0) call.storage.destroyKey(call.key());
+    var added: usize = 0;
+    for (0..pairs.len / 2) |index| {
+        const name, const data = pairs[2 * index ..][0..2].*;
+        if (try hash.data.put(name, data, expiry, call.storage.nowMs())) added += 1;
     }
+    return added;
+}
 
-    // Execute HSET
-    _ = storage.hset(key, fields.items, values.items, null) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
-        }
-    };
-
-    // Publish notification (HMSET always modifies)
-    notifyHashEvent(allocator, storage, ps, db_index, key, "hset");
-
-    // HMSET returns "OK" instead of the count
-    return w.writeSimpleString("OK");
+/// HSETNX key field value
+fn hsetnx(call: *Call) !void {
+    if (get(call, try find(call), call.words[2]) != null) return call.reply.yes(false);
+    try hset(call);
 }
 
 /// HGET key field
-/// Get value of a field in a hash
-/// Returns bulk string or null
-pub fn cmdHget(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
+fn hget(call: *Call) !void {
+    try replyWithValue(call, get(call, try read(call), call.words[2]));
+}
 
-    if (args.len != 3) {
-        return w.writeError("ERR wrong number of arguments for 'hget' command");
-    }
+/// HMGET key field [field ...]
+fn hmget(call: *Call) !void {
+    const hash = try read(call);
+    const names = call.words[2..];
+    try call.reply.array(names.len);
+    for (names) |name| try replyWithValue(call, get(call, hash, name));
+}
 
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
+/// HGETALL key
+fn hgetall(call: *Call) !void {
+    const hash = try read(call) orelse return call.reply.map(0);
+    const now_ms = call.storage.nowMs();
+    try call.reply.map(hash.count(now_ms));
+    var it = hash.iterator(now_ms);
+    while (it.next()) |entry| try call.reply.texts(&.{ entry.name, entry.field.data });
+}
 
-    const field = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid field"),
-    };
+/// HKEYS key
+fn hkeys(call: *Call) !void {
+    const hash = try read(call) orelse return call.reply.array(0);
+    const now_ms = call.storage.nowMs();
+    try call.reply.array(hash.count(now_ms));
+    var it = hash.iterator(now_ms);
+    while (it.next()) |entry| try call.reply.text(entry.name);
+}
 
-    // Execute HGET
-    const value = storage.hget(key, field);
+/// HVALS key
+fn hvals(call: *Call) !void {
+    const hash = try read(call) orelse return call.reply.array(0);
+    const now_ms = call.storage.nowMs();
+    try call.reply.array(hash.count(now_ms));
+    var it = hash.iterator(now_ms);
+    while (it.next()) |entry| try call.reply.text(entry.field.data);
+}
 
-    if (value) |v| {
-        return w.writeBulkString(v);
-    } else {
-        return w.writeNull();
+/// HLEN key
+fn hlen(call: *Call) !void {
+    const hash = try read(call) orelse return call.reply.integer(0);
+    try call.reply.integer(hash.count(call.storage.nowMs()));
+}
+
+/// HSTRLEN key field
+fn hstrlen(call: *Call) !void {
+    const field = get(call, try read(call), call.words[2]);
+    try call.reply.integer(if (field) |found| found.data.len else 0);
+}
+
+/// HEXISTS key field
+fn hexists(call: *Call) !void {
+    try call.reply.yes(get(call, try read(call), call.words[2]) != null);
+}
+
+/// HRANDFIELD key [count [WITHVALUES]]
+fn hrandfield(call: *Call) !void {
+    const has_count = call.words.len > 2;
+    const count = if (has_count) try call.choiceCount(2) else 1;
+    const with_values = call.is(3, "WITHVALUES");
+    if (call.words.len > 4 or (call.words.len == 4 and !with_values)) return call.failSyntax();
+    const hash = try read(call) orelse
+        return if (has_count) call.reply.array(0) else call.reply.nothing();
+    // Only a replica can find some that have expired, and has to leave them out
+    const now_ms = call.storage.nowMs();
+    const present: ?[]const HashFields.Entry =
+        if (hash.mayHaveExpired(now_ms)) try hash.list(call.arena, now_ms) else null;
+    const end = if (present) |entries| entries.len else hash.storedCount();
+    const places = try call.choosePlaces(end, count);
+    // In RESP3 each field and its value are an array of two
+    const is_paired = with_values and call.reply.is_resp3;
+    const is_flat = with_values and !is_paired;
+    if (has_count) try call.reply.array(if (is_flat) 2 * places.len else places.len);
+    for (places) |place| {
+        const entry = if (present) |entries| entries[place] else hash.at(place);
+        if (is_paired) try call.reply.array(2);
+        try call.reply.text(entry.name);
+        if (with_values) try call.reply.text(entry.field.data);
     }
 }
 
 /// HDEL key field [field ...]
-/// Delete fields from a hash
-/// Returns integer - count of fields deleted
-pub fn cmdHdel(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 3) {
-        return w.writeError("ERR wrong number of arguments for 'hdel' command");
+fn hdel(call: *Call) !void {
+    const hash = try find(call) orelse return call.reply.integer(0);
+    var removed: usize = 0;
+    for (call.words[2..]) |name| {
+        if (hash.remove(name, call.storage.nowMs())) removed += 1;
     }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    // Extract all fields
-    var fields = try std.ArrayList([]const u8).initCapacity(allocator, args.len - 2);
-    defer fields.deinit(allocator);
-
-    for (args[2..]) |arg| {
-        const field = switch (arg) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid field"),
-        };
-        try fields.append(allocator, field);
-    }
-
-    // Execute HDEL
-    const deleted_count = storage.hdel(key, fields.items) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-        }
-    };
-
-    // Publish notification if fields were deleted
-    if (deleted_count > 0) {
-        notifyHashEvent(allocator, storage, ps, db_index, key, "hdel");
-        if (!storage.exists(key)) {
-            notifyGenericEvent(allocator, storage, ps, db_index, key, "del");
-        }
-    }
-
-    return w.writeInteger(@intCast(deleted_count));
-}
-
-/// HGETALL key
-/// Get all fields and values in a hash
-/// Returns array where even indices are fields, odd indices are values
-pub fn cmdHgetall(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, protocol_version: RespProtocol) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len != 2) {
-        return w.writeError("ERR wrong number of arguments for 'hgetall' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    // Execute HGETALL
-    const result = try storage.hgetall(allocator, key);
-
-    if (result) |pairs| {
-        defer allocator.free(pairs);
-
-        // RESP3: return as map, RESP2: return as flat array
-        if (protocol_version == .RESP3 and pairs.len > 0) {
-            // Build map pairs (field -> value)
-            const map_len = pairs.len / 2;
-            const map_pairs = try allocator.alloc(MapPair, map_len);
-            defer allocator.free(map_pairs);
-
-            var i: usize = 0;
-            var pair_idx: usize = 0;
-            while (i < pairs.len) : (i += 2) {
-                map_pairs[pair_idx] = MapPair{
-                    .key = RespValue{ .bulk_string = pairs[i] },
-                    .value = RespValue{ .bulk_string = pairs[i + 1] },
-                };
-                pair_idx += 1;
-            }
-
-            return w.writeMap(map_pairs);
-        } else {
-            // RESP2: flat array [field1, value1, field2, value2, ...]
-            var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, pairs.len);
-            defer resp_values.deinit(allocator);
-
-            for (pairs) |item| {
-                try resp_values.append(allocator, RespValue{ .bulk_string = item });
-            }
-
-            return w.writeArray(resp_values.items);
-        }
-    } else {
-        // Empty array/map for non-existent key
-        if (protocol_version == .RESP3) {
-            return w.writeMap(&[_]MapPair{});
-        } else {
-            return w.writeArray(&[_]RespValue{});
-        }
-    }
-}
-
-/// HKEYS key
-/// Get all field names in a hash
-/// Returns array of field names (RESP3: set, since fields are unique)
-pub fn cmdHkeys(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, protocol_version: RespProtocol) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len != 2) {
-        return w.writeError("ERR wrong number of arguments for 'hkeys' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    // Execute HKEYS
-    const result = try storage.hkeys(allocator, key);
-
-    if (result) |fields| {
-        defer allocator.free(fields);
-
-        // Convert to RespValue array
-        var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, fields.len);
-        defer resp_values.deinit(allocator);
-
-        for (fields) |field| {
-            try resp_values.append(allocator, RespValue{ .bulk_string = field });
-        }
-
-        // RESP3: return as set (fields are unique), RESP2: return as array
-        if (protocol_version == .RESP3) {
-            return w.writeSet(resp_values.items);
-        } else {
-            return w.writeArray(resp_values.items);
-        }
-    } else {
-        // Empty set/array for non-existent key
-        if (protocol_version == .RESP3) {
-            return w.writeSet(&[_]RespValue{});
-        } else {
-            return w.writeArray(&[_]RespValue{});
-        }
-    }
-}
-
-/// HVALS key
-/// Get all values in a hash
-/// Returns array of values (values may repeat, so always array even in RESP3)
-pub fn cmdHvals(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, protocol_version: RespProtocol) ![]const u8 {
-    _ = protocol_version; // Values may repeat, so always array
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len != 2) {
-        return w.writeError("ERR wrong number of arguments for 'hvals' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    // Execute HVALS
-    const result = try storage.hvals(allocator, key);
-
-    if (result) |values| {
-        defer allocator.free(values);
-
-        // Convert to RespValue array
-        var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, values.len);
-        defer resp_values.deinit(allocator);
-
-        for (values) |value| {
-            try resp_values.append(allocator, RespValue{ .bulk_string = value });
-        }
-
-        return w.writeArray(resp_values.items);
-    } else {
-        // Empty array for non-existent key
-        return w.writeArray(&[_]RespValue{});
-    }
-}
-
-/// HEXISTS key field
-/// Check if field exists in hash
-/// Returns integer: 1 if field exists, 0 otherwise
-pub fn cmdHexists(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len != 3) {
-        return w.writeError("ERR wrong number of arguments for 'hexists' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const field = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid field"),
-    };
-
-    // Execute HEXISTS
-    const exists = storage.hexists(key, field) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-        }
-    };
-
-    return w.writeInteger(if (exists) 1 else 0);
-}
-
-/// HLEN key
-/// Get number of fields in a hash
-/// Returns integer - field count (0 for non-existent key)
-pub fn cmdHlen(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len != 2) {
-        return w.writeError("ERR wrong number of arguments for 'hlen' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    // Execute HLEN
-    const len = storage.hlen(key);
-
-    return w.writeInteger(@intCast(len orelse 0));
-}
-
-/// HMGET key field [field ...]
-/// Get values of multiple fields in a hash
-/// Returns array where each element is a bulk string or null for missing fields
-pub fn cmdHmget(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 3) {
-        return w.writeError("ERR wrong number of arguments for 'hmget' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const fields = args[2..];
-    var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, fields.len);
-    defer resp_values.deinit(allocator);
-
-    for (fields) |field_arg| {
-        const field = switch (field_arg) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid field"),
-        };
-        const value = storage.hget(key, field);
-        if (value) |v| {
-            try resp_values.append(allocator, RespValue{ .bulk_string = v });
-        } else {
-            try resp_values.append(allocator, RespValue{ .null_bulk_string = {} });
-        }
-    }
-
-    return w.writeArray(resp_values.items);
+    if (removed > 0) noteRemoval(call, hash);
+    try call.reply.integer(removed);
 }
 
 /// HINCRBY key field increment
-/// Increment integer field in a hash by increment
-/// Returns new value as integer
-pub fn cmdHincrby(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len != 4) {
-        return w.writeError("ERR wrong number of arguments for 'hincrby' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const field = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid field"),
-    };
-
-    const incr_str = switch (args[3]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR value is not an integer or out of range"),
-    };
-
-    const increment = numbers.parseInt(i64, incr_str) catch {
-        return w.writeError("ERR value is not an integer or out of range");
-    };
-
-    const new_value = storage.hincrby(allocator, key, field, increment) catch |err| switch (err) {
-        error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-        error.InvalidValue => return w.writeError("ERR hash value is not an integer"),
-        error.Overflow => return w.writeError("ERR increment or decrement would overflow"),
-        else => return err,
-    };
-
-    // Publish notification
-    notifyHashEvent(allocator, storage, ps, db_index, key, "hincrby");
-
-    return w.writeInteger(new_value);
+fn hincrby(call: *Call) !void {
+    const increment = try call.integer(3);
+    const field = get(call, try find(call), call.words[2]);
+    const before = numbers.parseInt(i64, if (field) |found| found.data else "0") catch
+        return call.fail("ERR hash value is not an integer", .{});
+    const after = std.math.add(i64, before, increment) catch
+        return call.fail("ERR increment or decrement would overflow", .{});
+    const text = try std.fmt.allocPrint(call.arena, "{d}", .{after});
+    _ = try putPairs(call, &.{ call.words[2], text }, .keep);
+    noteChange(call, "hincrby");
+    try call.reply.integer(after);
 }
 
 /// HINCRBYFLOAT key field increment
-/// Increment float field in a hash by increment
-/// Returns new value as bulk string
-pub fn cmdHincrbyfloat(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len != 4) {
-        return w.writeError("ERR wrong number of arguments for 'hincrbyfloat' command");
+fn hincrbyfloat(call: *Call) !void {
+    const increment = numbers.parseFloat(numbers.LongFloat, call.words[3]) catch
+        return call.fail("ERR value is not a valid float", .{});
+    if (!std.math.isFinite(increment)) return call.fail("ERR value is NaN or Infinity", .{});
+    const field = get(call, try find(call), call.words[2]);
+    const text_before = if (field) |found| found.data else "0";
+    const before = numbers.parseFloat(numbers.LongFloat, text_before) catch
+        return call.fail("ERR hash value is not a float", .{});
+    const after = before + increment;
+    if (!std.math.isFinite(after)) {
+        return call.fail("ERR increment would produce NaN or Infinity", .{});
     }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const field = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid field"),
-    };
-
-    const incr_str = switch (args[3]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR value is not a valid float"),
-    };
-
-    const increment = numbers.parseFloat(numbers.LongFloat, incr_str) catch {
-        return w.writeError("ERR value is not a valid float");
-    };
-    const sum = storage.hincrbyfloat(allocator, key, field, increment) catch |err| switch (err) {
-        error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-        error.InvalidValue => return w.writeError("ERR hash value is not a float"),
-        error.NanOrInfinity => return w.writeError("ERR increment would produce NaN or Infinity"),
-        else => return err,
-    };
-    notifyHashEvent(allocator, storage, ps, db_index, key, "hincrbyfloat");
-    // A string also in RESP3, as in Redis
-    return w.writeBulkString(sum);
+    var buffer: [numbers.long_text_max]u8 = undefined;
+    const text = numbers.formatLong(&buffer, after);
+    _ = try putPairs(call, &.{ call.words[2], text }, .keep);
+    noteChange(call, "hincrbyfloat");
+    try call.reply.text(text);
 }
 
-/// HSETNX key field value
-/// Set field in hash only if field does not exist
-/// Returns 1 if field was set, 0 if field already existed
-pub fn cmdHsetnx(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len != 4) {
-        return w.writeError("ERR wrong number of arguments for 'hsetnx' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const field = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid field"),
-    };
-
-    const value = switch (args[3]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid value"),
-    };
-
-    const was_set = storage.hsetnx(allocator, key, field, value) catch |err| switch (err) {
-        error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-        else => return err,
-    };
-
-    // Publish notification if field was set
-    if (was_set) {
-        notifyHashEvent(allocator, storage, ps, db_index, key, "hset");
-    }
-
-    return w.writeInteger(if (was_set) 1 else 0);
+/// HEXPIRE key seconds [NX | XX | GT | LT] FIELDS numfields field [field ...]
+///
+/// The reply says for each field: 1 if it will expire then, 0 if the option forbids it, 2 if the
+/// time is over and the field is gone, and -2 if there is no such field.
+fn hexpire(call: *Call) !void {
+    try expireFields(call, .ex);
 }
 
-// Embedded unit tests
-
-test "cmdHset - basic set" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "HSET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-        .{ .bulk_string = "value1" },
-    };
-
-    const response = try cmdHset(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings(":1\r\n", response);
+/// HPEXPIRE key milliseconds [NX | XX | GT | LT] FIELDS numfields field [field ...]
+fn hpexpire(call: *Call) !void {
+    try expireFields(call, .px);
 }
 
-test "cmdHset - multiple fields" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "HSET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-        .{ .bulk_string = "value1" },
-        .{ .bulk_string = "field2" },
-        .{ .bulk_string = "value2" },
-    };
-
-    const response = try cmdHset(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings(":2\r\n", response);
+/// HEXPIREAT key time [NX | XX | GT | LT] FIELDS numfields field [field ...]
+fn hexpireat(call: *Call) !void {
+    try expireFields(call, .exat);
 }
 
-test "cmdHset - update existing field" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Initial set
-    const args1 = [_]RespValue{
-        .{ .bulk_string = "HSET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-        .{ .bulk_string = "value1" },
-    };
-    _ = try cmdHset(allocator, storage, &args1);
-
-    // Update field
-    const args2 = [_]RespValue{
-        .{ .bulk_string = "HSET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-        .{ .bulk_string = "newvalue" },
-    };
-    const response = try cmdHset(allocator, storage, &args2);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings(":0\r\n", response);
+/// HPEXPIREAT key time [NX | XX | GT | LT] FIELDS numfields field [field ...]
+fn hpexpireat(call: *Call) !void {
+    try expireFields(call, .pxat);
 }
 
-test "cmdHget - get existing field" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Set field
-    const set_args = [_]RespValue{
-        .{ .bulk_string = "HSET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-        .{ .bulk_string = "value1" },
-    };
-    _ = try cmdHset(allocator, storage, &set_args);
-
-    // Get field
-    const get_args = [_]RespValue{
-        .{ .bulk_string = "HGET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-    };
-    const response = try cmdHget(allocator, storage, &get_args);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings("$6\r\nvalue1\r\n", response);
-}
-
-test "cmdHget - non-existent field" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "HGET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "nosuchfield" },
-    };
-    const response = try cmdHget(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings("$-1\r\n", response);
-}
-
-test "cmdHdel - delete field" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Set fields
-    const set_args = [_]RespValue{
-        .{ .bulk_string = "HSET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-        .{ .bulk_string = "value1" },
-        .{ .bulk_string = "field2" },
-        .{ .bulk_string = "value2" },
-    };
-    _ = try cmdHset(allocator, storage, &set_args);
-
-    // Delete field
-    const del_args = [_]RespValue{
-        .{ .bulk_string = "HDEL" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-    };
-    const response = try cmdHdel(allocator, storage, &del_args);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings(":1\r\n", response);
-}
-
-test "cmdHgetall - get all fields and values" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Set fields
-    const set_args = [_]RespValue{
-        .{ .bulk_string = "HSET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-        .{ .bulk_string = "value1" },
-        .{ .bulk_string = "field2" },
-        .{ .bulk_string = "value2" },
-    };
-    _ = try cmdHset(allocator, storage, &set_args);
-
-    // Get all
-    const args = [_]RespValue{
-        .{ .bulk_string = "HGETALL" },
-        .{ .bulk_string = "myhash" },
-    };
-    const response = try cmdHgetall(allocator, storage, &args);
-    defer allocator.free(response);
-
-    // Should return array with 4 elements (2 fields + 2 values)
-    try std.testing.expect(std.mem.startsWith(u8, response, "*4\r\n"));
-}
-
-test "cmdHkeys - get all field names" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Set fields
-    const set_args = [_]RespValue{
-        .{ .bulk_string = "HSET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-        .{ .bulk_string = "value1" },
-        .{ .bulk_string = "field2" },
-        .{ .bulk_string = "value2" },
-    };
-    _ = try cmdHset(allocator, storage, &set_args);
-
-    // Get keys
-    const args = [_]RespValue{
-        .{ .bulk_string = "HKEYS" },
-        .{ .bulk_string = "myhash" },
-    };
-    const response = try cmdHkeys(allocator, storage, &args);
-    defer allocator.free(response);
-
-    // Should return array with 2 elements
-    try std.testing.expect(std.mem.startsWith(u8, response, "*2\r\n"));
-}
-
-test "cmdHvals - get all values" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Set fields
-    const set_args = [_]RespValue{
-        .{ .bulk_string = "HSET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-        .{ .bulk_string = "value1" },
-        .{ .bulk_string = "field2" },
-        .{ .bulk_string = "value2" },
-    };
-    _ = try cmdHset(allocator, storage, &set_args);
-
-    // Get values
-    const args = [_]RespValue{
-        .{ .bulk_string = "HVALS" },
-        .{ .bulk_string = "myhash" },
-    };
-    const response = try cmdHvals(allocator, storage, &args);
-    defer allocator.free(response);
-
-    // Should return array with 2 elements
-    try std.testing.expect(std.mem.startsWith(u8, response, "*2\r\n"));
-}
-
-test "cmdHexists - field exists" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Set field
-    const set_args = [_]RespValue{
-        .{ .bulk_string = "HSET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-        .{ .bulk_string = "value1" },
-    };
-    _ = try cmdHset(allocator, storage, &set_args);
-
-    // Check existence
-    const args = [_]RespValue{
-        .{ .bulk_string = "HEXISTS" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-    };
-    const response = try cmdHexists(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings(":1\r\n", response);
-}
-
-test "cmdHexists - field does not exist" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "HEXISTS" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "nosuchfield" },
-    };
-    const response = try cmdHexists(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings(":0\r\n", response);
-}
-
-test "cmdHlen - get hash length" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Set fields
-    const set_args = [_]RespValue{
-        .{ .bulk_string = "HSET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-        .{ .bulk_string = "value1" },
-        .{ .bulk_string = "field2" },
-        .{ .bulk_string = "value2" },
-    };
-    _ = try cmdHset(allocator, storage, &set_args);
-
-    // Get length
-    const args = [_]RespValue{
-        .{ .bulk_string = "HLEN" },
-        .{ .bulk_string = "myhash" },
-    };
-    const response = try cmdHlen(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings(":2\r\n", response);
-}
-
-test "cmdHlen - non-existent key returns 0" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "HLEN" },
-        .{ .bulk_string = "nosuchkey" },
-    };
-    const response = try cmdHlen(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings(":0\r\n", response);
-}
-
-test "cmdHmget - get multiple fields" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const set_args = [_]RespValue{
-        .{ .bulk_string = "HSET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "f1" },
-        .{ .bulk_string = "v1" },
-        .{ .bulk_string = "f2" },
-        .{ .bulk_string = "v2" },
-    };
-    _ = try cmdHset(allocator, storage, &set_args);
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "HMGET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "f1" },
-        .{ .bulk_string = "nosuch" },
-        .{ .bulk_string = "f2" },
-    };
-    const response = try cmdHmget(allocator, storage, &args);
-    defer allocator.free(response);
-
-    // Should be *3 array with v1, nil, v2
-    try std.testing.expect(std.mem.startsWith(u8, response, "*3\r\n"));
-    try std.testing.expect(std.mem.find(u8, response, "$2\r\nv1\r\n") != null);
-    try std.testing.expect(std.mem.find(u8, response, "$-1\r\n") != null);
-    try std.testing.expect(std.mem.find(u8, response, "$2\r\nv2\r\n") != null);
-}
-
-test "cmdHincrby - increment new field" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "HINCRBY" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "counter" },
-        .{ .bulk_string = "5" },
-    };
-    const response = try cmdHincrby(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings(":5\r\n", response);
-}
-
-test "cmdHincrby - increment existing field" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const set_args = [_]RespValue{
-        .{ .bulk_string = "HSET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "counter" },
-        .{ .bulk_string = "10" },
-    };
-    _ = try cmdHset(allocator, storage, &set_args);
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "HINCRBY" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "counter" },
-        .{ .bulk_string = "3" },
-    };
-    const response = try cmdHincrby(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings(":13\r\n", response);
-}
-
-test "cmdHincrby - negative increment" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "HINCRBY" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "counter" },
-        .{ .bulk_string = "-3" },
-    };
-    const response = try cmdHincrby(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings(":-3\r\n", response);
-}
-
-test "cmdHincrby - zero increment should work" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const set_args = [_]RespValue{
-        .{ .bulk_string = "HSET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "counter" },
-        .{ .bulk_string = "42" },
-    };
-    _ = try cmdHset(allocator, storage, &set_args);
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "HINCRBY" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "counter" },
-        .{ .bulk_string = "0" },
-    };
-    const response = try cmdHincrby(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings(":42\r\n", response);
-}
-
-test "cmdHincrby - large positive within range" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const set_args = [_]RespValue{
-        .{ .bulk_string = "HSET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "counter" },
-        .{ .bulk_string = "1000000000" },
-    };
-    _ = try cmdHset(allocator, storage, &set_args);
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "HINCRBY" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "counter" },
-        .{ .bulk_string = "2000000000" },
-    };
-    const response = try cmdHincrby(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings(":3000000000\r\n", response);
-}
-
-test "cmdHincrby - large negative within range" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const set_args = [_]RespValue{
-        .{ .bulk_string = "HSET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "counter" },
-        .{ .bulk_string = "-1000000000" },
-    };
-    _ = try cmdHset(allocator, storage, &set_args);
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "HINCRBY" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "counter" },
-        .{ .bulk_string = "-2000000000" },
-    };
-    const response = try cmdHincrby(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings(":-3000000000\r\n", response);
-}
-
-test "cmdHincrby - overflow near i64::MAX should error" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Set field to a value near i64::MAX
-    // i64::MAX = 9223372036854775807
-    const set_args = [_]RespValue{
-        .{ .bulk_string = "HSET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "counter" },
-        .{ .bulk_string = "9223372036854775707" }, // MAX - 100
-    };
-    _ = try cmdHset(allocator, storage, &set_args);
-
-    // Try to increment by 200, which would overflow
-    const args = [_]RespValue{
-        .{ .bulk_string = "HINCRBY" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "counter" },
-        .{ .bulk_string = "200" },
-    };
-    const response = try cmdHincrby(allocator, storage, &args);
-    defer allocator.free(response);
-
-    // Should return an error about overflow
-    try std.testing.expect(std.mem.startsWith(u8, response, "-"));
-    try std.testing.expect(std.mem.find(u8, response, "overflow") != null or
-        std.mem.find(u8, response, "out of range") != null);
-}
-
-test "cmdHincrby - underflow near i64::MIN should error" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Set field to a value near i64::MIN
-    // i64::MIN = -9223372036854775808
-    const set_args = [_]RespValue{
-        .{ .bulk_string = "HSET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "counter" },
-        .{ .bulk_string = "-9223372036854775708" }, // MIN + 100
-    };
-    _ = try cmdHset(allocator, storage, &set_args);
-
-    // Try to decrement by 200, which would underflow
-    const args = [_]RespValue{
-        .{ .bulk_string = "HINCRBY" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "counter" },
-        .{ .bulk_string = "-200" },
-    };
-    const response = try cmdHincrby(allocator, storage, &args);
-    defer allocator.free(response);
-
-    // Should return an error about overflow/underflow
-    try std.testing.expect(std.mem.startsWith(u8, response, "-"));
-    try std.testing.expect(std.mem.find(u8, response, "overflow") != null or
-        std.mem.find(u8, response, "out of range") != null);
-}
-
-test "cmdHincrbyfloat - increment float field" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "HINCRBYFLOAT" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "score" },
-        .{ .bulk_string = "1.5" },
-    };
-    const response = try cmdHincrbyfloat(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expect(std.mem.startsWith(u8, response, "$"));
-    try std.testing.expect(std.mem.find(u8, response, "1.5") != null);
-}
-
-test "cmdHsetnx - set new field" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "HSETNX" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field" },
-        .{ .bulk_string = "value" },
-    };
-    const response = try cmdHsetnx(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings(":1\r\n", response);
-}
-
-test "cmdHsetnx - field already exists returns 0" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const set_args = [_]RespValue{
-        .{ .bulk_string = "HSET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field" },
-        .{ .bulk_string = "original" },
-    };
-    _ = try cmdHset(allocator, storage, &set_args);
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "HSETNX" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field" },
-        .{ .bulk_string = "newvalue" },
-    };
-    const response = try cmdHsetnx(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings(":0\r\n", response);
-}
-
-test "cmdHgetall - RESP2 returns flat array" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Set up hash with two fields
-    const set_args = [_]RespValue{
-        .{ .bulk_string = "HSET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-        .{ .bulk_string = "value1" },
-        .{ .bulk_string = "field2" },
-        .{ .bulk_string = "value2" },
-    };
-    _ = try cmdHset(allocator, storage, &set_args);
-
-    // HGETALL with RESP2
-    const args = [_]RespValue{
-        .{ .bulk_string = "HGETALL" },
-        .{ .bulk_string = "myhash" },
-    };
-    const response = try cmdHgetall(allocator, storage, &args, .RESP2);
-    defer allocator.free(response);
-
-    // Should return flat array: *4\r\n$6\r\nfield1\r\n$6\r\nvalue1\r\n$6\r\nfield2\r\n$6\r\nvalue2\r\n
-    try std.testing.expect(std.mem.startsWith(u8, response, "*4\r\n"));
-}
-
-test "cmdHgetall - RESP3 returns map" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Set up hash with two fields
-    const set_args = [_]RespValue{
-        .{ .bulk_string = "HSET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-        .{ .bulk_string = "value1" },
-        .{ .bulk_string = "field2" },
-        .{ .bulk_string = "value2" },
-    };
-    _ = try cmdHset(allocator, storage, &set_args);
-
-    // HGETALL with RESP3
-    const args = [_]RespValue{
-        .{ .bulk_string = "HGETALL" },
-        .{ .bulk_string = "myhash" },
-    };
-    const response = try cmdHgetall(allocator, storage, &args, .RESP3);
-    defer allocator.free(response);
-
-    // Should return RESP3 map: %2\r\n...
-    try std.testing.expect(std.mem.startsWith(u8, response, "%2\r\n"));
-}
-
-test "cmdHgetall - RESP3 empty hash returns empty map" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // HGETALL on non-existent key with RESP3
-    const args = [_]RespValue{
-        .{ .bulk_string = "HGETALL" },
-        .{ .bulk_string = "nonexistent" },
-    };
-    const response = try cmdHgetall(allocator, storage, &args, .RESP3);
-    defer allocator.free(response);
-
-    // Should return empty RESP3 map: %0\r\n
-    try std.testing.expectEqualStrings("%0\r\n", response);
-}
-
-/// HSTRLEN key field
-/// Returns the string length of the value associated with field in the hash stored at key.
-/// If the key or the field do not exist, 0 is returned.
-pub fn cmdHstrlen(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len != 3) {
-        return w.writeError("ERR wrong number of arguments for 'hstrlen' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const field = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid field"),
-    };
-
-    const len = storage.hstrlen(key, field) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-        }
-    };
-
-    return w.writeInteger(@intCast(len));
-}
-
-test "cmdHstrlen - returns length of hash field value" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Set a field with a value
-    const set_args = [_]RespValue{
-        .{ .bulk_string = "HSET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-        .{ .bulk_string = "Hello World" },
-    };
-    _ = try cmdHset(allocator, storage, &set_args);
-
-    // Get string length
-    const args = [_]RespValue{
-        .{ .bulk_string = "HSTRLEN" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-    };
-    const response = try cmdHstrlen(allocator, storage, &args);
-    defer allocator.free(response);
-
-    // "Hello World" has 11 characters
-    try std.testing.expectEqualStrings(":11\r\n", response);
-}
-
-test "cmdHstrlen - returns 0 for non-existent field" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "HSTRLEN" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "nonexistent" },
-    };
-    const response = try cmdHstrlen(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings(":0\r\n", response);
-}
-
-test "cmdHstrlen - returns 0 for non-existent key" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "HSTRLEN" },
-        .{ .bulk_string = "nonexistent" },
-        .{ .bulk_string = "field1" },
-    };
-    const response = try cmdHstrlen(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings(":0\r\n", response);
-}
-
-/// HRANDFIELD key [count [WITHVALUES]]
-/// Return random field(s) from a hash.
-/// RESP3 + WITHVALUES: returns map type (%N) instead of flat array (*2N).
-pub fn cmdHrandfield(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, protocol_version: RespProtocol) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 2 or args.len > 4) {
-        return w.writeError("ERR wrong number of arguments for 'hrandfield' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    var count: ?i64 = null;
-    var with_values = false;
-
-    if (args.len >= 3) {
-        count = switch (args[2]) {
-            .bulk_string => |s| numbers.parseInt(i64, s) catch {
-                return w.writeError("ERR value is not an integer or out of range");
-            },
-            else => return w.writeError("ERR value is not an integer or out of range"),
+/// The options of `Storage.mayExpireAt`.
+const Condition = enum(u8) { none = 0, nx = 1, xx = 2, gt = 4, lt = 8 };
+
+fn expireFields(call: *Call, unit: Call.TimeUnit) !void {
+    const expires_at = try parseExpiry(call, 2, unit);
+    const condition: Condition = for ([_]Condition{ .nx, .xx, .gt, .lt }) |condition| {
+        if (call.is(3, @tagName(condition))) break condition;
+    } else .none;
+    const names = try parseNames(call, if (condition == .none) 3 else 4);
+    const hash = try find(call) orelse return replyWithSame(call, names.len, -2);
+    const now_ms = call.storage.nowMs();
+    var expiring: usize = 0;
+    var gone: usize = 0;
+    try call.reply.array(names.len);
+    for (names) |name| {
+        const field = hash.get(name, now_ms) orelse {
+            try call.reply.integer(-2);
+            continue;
         };
-
-        if (args.len == 4) {
-            const opt = switch (args[3]) {
-                .bulk_string => |s| s,
-                else => return w.writeError("ERR syntax error"),
-            };
-
-            if (std.ascii.eqlIgnoreCase(opt, "withvalues")) {
-                with_values = true;
-            } else {
-                return w.writeError("ERR syntax error");
-            }
-        }
-    }
-
-    const result = storage.hrandfield(allocator, key, count, with_values) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
-        }
-    };
-    defer {
-        if (result) |r| allocator.free(r);
-    }
-
-    if (result) |fields| {
-        if (count == null) {
-            // Single field without count
-            if (fields.len > 0) {
-                return w.writeBulkString(fields[0]);
-            } else {
-                return w.writeNull();
-            }
+        if (!Storage.mayExpireAt(field.expires_at, expires_at, @backingInt(condition))) {
+            try call.reply.integer(0);
+        } else if (expires_at <= now_ms) {
+            assert(hash.remove(name, now_ms));
+            gone += 1;
+            try call.reply.integer(2);
         } else {
-            // Multiple fields - return array
-            if (with_values) {
-                if (protocol_version == .RESP3) {
-                    // RESP3: return as map (%N) where N = fields.len / 2
-                    const pair_count = fields.len / 2;
-                    var pairs = try allocator.alloc(MapPair, pair_count);
-                    defer allocator.free(pairs);
-                    for (0..pair_count) |i| {
-                        pairs[i] = MapPair{
-                            .key = RespValue{ .bulk_string = fields[i * 2] },
-                            .value = RespValue{ .bulk_string = fields[i * 2 + 1] },
-                        };
-                    }
-                    return w.writeMap(pairs);
-                }
-                // RESP2: flat array of field-value pairs
-                var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, fields.len);
-                defer resp_values.deinit(allocator);
-
-                for (fields) |field| {
-                    try resp_values.append(allocator, RespValue{ .bulk_string = field });
-                }
-
-                return w.writeArray(resp_values.items);
-            } else {
-                // Return array of fields - convert to RespValue
-                var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, fields.len);
-                defer resp_values.deinit(allocator);
-
-                for (fields) |field| {
-                    try resp_values.append(allocator, RespValue{ .bulk_string = field });
-                }
-
-                return w.writeArray(resp_values.items);
-            }
+            assert(hash.expire(name, expires_at, now_ms));
+            expiring += 1;
+            try call.reply.integer(1);
         }
-    } else {
-        // When count is provided and key doesn't exist, return empty array (not nil).
-        // Matches Redis behavior: HRANDFIELD nonexistent 3 → *0\r\n (empty array).
-        // Without count: HRANDFIELD nonexistent → $-1\r\n (nil bulk string).
-        if (count != null) {
-            return w.writeArray(&[_]RespValue{});
-        }
-        return w.writeNull();
+    }
+    // Redis names the events after HEXPIRE and HDEL, whichever of the commands it was
+    if (expiring > 0) noteChange(call, "hexpire");
+    if (gone > 0) noteRemoval(call, hash);
+}
+
+fn parseExpiry(call: *Call, index: usize, unit: Call.TimeUnit) !i64 {
+    const value = try call.integer(index);
+    if (value < 0) return call.fail("ERR invalid expire time, must be >= 0", .{});
+    // Now is a time too, at which the fields are gone
+    const expires_at = if (value > 0) try call.expiry(index, unit) else switch (unit) {
+        .ex, .px => call.storage.nowMs(),
+        .exat, .pxat => 0,
+    };
+    if (expires_at <= expires_at_max_ms) return expires_at;
+    const name = try std.ascii.allocLowerString(call.arena, call.words[0]);
+    return call.fail("ERR invalid expire time in '{s}' command", .{name});
+}
+
+/// The names after `FIELDS numfields`, which have to be all the rest of the command.
+fn parseNames(call: *Call, index: usize) ![]const []const u8 {
+    return parseFields(call, index, 1);
+}
+
+/// The same if each field has so many words.
+fn parseFields(call: *Call, index: usize, words_count: usize) ![]const []const u8 {
+    if (!call.is(index, "FIELDS") or index + 1 >= call.words.len) {
+        const message = "ERR Mandatory argument FIELDS is missing or not at the right position";
+        return call.fail(message, .{});
+    }
+    const count = try call.integerFrom(index + 1, 1, "Number of fields must be a positive integer");
+    const words = call.words[index + 2 ..];
+    if (words.len % words_count != 0 or words.len / words_count != count) {
+        const message = "ERR The `numfields` parameter must match the number of arguments";
+        return call.fail(message, .{});
+    }
+    return words;
+}
+
+fn replyWithSame(call: *Call, count: usize, value: i64) !void {
+    try call.reply.array(count);
+    for (0..count) |_| try call.reply.integer(value);
+}
+
+/// HPERSIST key FIELDS numfields field [field ...]
+///
+/// The reply says for each field: 1 if it does not expire any more, -1 if it did not before, and
+/// -2 if there is no such field.
+fn hpersist(call: *Call) !void {
+    const names = try parseNames(call, 2);
+    const hash = try find(call) orelse return replyWithSame(call, names.len, -2);
+    try call.reply.array(names.len);
+    for (names) |name| {
+        const field = get(call, hash, name);
+        const answer: i64 = if (field) |found| if (found.expires_at == null) -1 else 1 else -2;
+        try call.reply.integer(answer);
+    }
+    if (persist(call, hash, names)) noteChange(call, "hpersist");
+}
+
+/// Returns whether any of the fields would have expired.
+fn persist(call: *Call, hash: *HashFields, names: []const []const u8) bool {
+    var has_changed = false;
+    for (names) |name| {
+        const field = get(call, hash, name) orelse continue;
+        if (field.expires_at == null) continue;
+        assert(hash.expire(name, null, call.storage.nowMs()));
+        has_changed = true;
+    }
+    return has_changed;
+}
+
+/// HTTL key FIELDS numfields field [field ...]
+///
+/// The reply says for each field how many seconds it has left, where one that has begun counts, or
+/// -1 if it does not expire, and -2 if there is no such field.
+fn httl(call: *Call) !void {
+    try replyWithExpiries(call, .ex);
+}
+
+/// HPTTL key FIELDS numfields field [field ...]
+fn hpttl(call: *Call) !void {
+    try replyWithExpiries(call, .px);
+}
+
+/// HEXPIRETIME key FIELDS numfields field [field ...]
+fn hexpiretime(call: *Call) !void {
+    try replyWithExpiries(call, .exat);
+}
+
+/// HPEXPIRETIME key FIELDS numfields field [field ...]
+fn hpexpiretime(call: *Call) !void {
+    try replyWithExpiries(call, .pxat);
+}
+
+fn replyWithExpiries(call: *Call, unit: Call.TimeUnit) !void {
+    const names = try parseNames(call, 2);
+    const hash = try read(call);
+    const base_ms = switch (unit) {
+        .ex, .px => call.storage.nowMs(),
+        .exat, .pxat => 0,
+    };
+    try call.reply.array(names.len);
+    for (names) |name| {
+        const field = get(call, hash, name) orelse {
+            try call.reply.integer(-2);
+            continue;
+        };
+        const time_ms = if (field.expires_at) |expires_at| expires_at - base_ms else {
+            try call.reply.integer(-1);
+            continue;
+        };
+        try call.reply.integer(switch (unit) {
+            .ex, .exat => @divFloor(time_ms + 999, 1000),
+            .px, .pxat => time_ms,
+        });
     }
 }
 
 /// HGETDEL key FIELDS numfields field [field ...]
-/// Atomically gets hash field values and deletes the fields
-/// Returns array of values (nil for non-existent fields)
-pub fn cmdHgetdel(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 4) {
-        return w.writeError("ERR wrong number of arguments for 'hgetdel' command");
+fn hgetdel(call: *Call) !void {
+    const names = try parseNames(call, 2);
+    const hash = try find(call);
+    try call.reply.array(names.len);
+    var removed: usize = 0;
+    for (names) |name| {
+        try replyWithValue(call, get(call, hash, name));
+        if (hash) |found| removed += @intFromBool(found.remove(name, call.storage.nowMs()));
     }
+    if (removed > 0) noteRemoval(call, hash.?);
+}
 
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
+const Options = struct {
+    condition: enum { none, missing, exists } = .none,
+    expiry: union(enum) { none, keep, persist, at_ms: i64 } = .none,
+    /// Where FIELDS stands.
+    end: usize,
+};
 
-    // Parse FIELDS keyword
-    const fields_keyword = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR syntax error"),
-    };
-    if (!std.ascii.eqlIgnoreCase(fields_keyword, "FIELDS")) {
-        return w.writeError("ERR syntax error");
-    }
-
-    const numfields_str = switch (args[3]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid numfields"),
-    };
-    const numfields = numbers.parseCount(numfields_str) catch {
-        return w.writeError("ERR value is not an integer or out of range");
-    };
-
-    if (args.len != 4 + numfields) {
-        return w.writeError("ERR wrong number of arguments for 'hgetdel' command");
-    }
-
-    // Extract fields
-    var fields = try std.ArrayList([]const u8).initCapacity(allocator, numfields);
-    defer fields.deinit(allocator);
-
-    for (4..4 + numfields) |i| {
-        const field = switch (args[i]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid field"),
-        };
-        try fields.append(allocator, field);
-    }
-
-    // Execute HGETDEL
-    const values = storage.hgetdel(allocator, key, fields.items) catch |err| switch (err) {
-        error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-        else => return err,
-    };
-    defer {
-        for (values) |val| {
-            if (val) |v| allocator.free(v);
+/// The options in front of FIELDS.
+fn parseOptions(call: *Call, kind: enum { get, set }) !Options {
+    var options: Options = .{ .end = 2 };
+    while (options.end < call.words.len and !call.is(options.end, "FIELDS")) : (options.end += 1) {
+        const index = options.end;
+        if (kind == .set and (call.is(index, "FNX") or call.is(index, "FXX"))) {
+            if (options.condition != .none) {
+                return call.fail("ERR Only one of FXX or FNX arguments can be specified", .{});
+            }
+            options.condition = if (call.is(index, "FNX")) .missing else .exists;
+            continue;
         }
-        allocator.free(values);
-    }
-
-    // Count how many fields were deleted (non-null values mean field existed)
-    var deleted_count: usize = 0;
-    for (values) |val| {
-        if (val != null) deleted_count += 1;
-    }
-
-    // Publish notification if fields were deleted
-    if (deleted_count > 0) {
-        notifyHashEvent(allocator, storage, ps, db_index, key, "hdel");
-    }
-
-    var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, values.len);
-    defer resp_values.deinit(allocator);
-
-    for (values) |val| {
-        if (val) |v| {
-            try resp_values.append(allocator, RespValue{ .bulk_string = v });
+        const is_word = call.is(index, if (kind == .set) "KEEPTTL" else "PERSIST");
+        const unit = Call.TimeUnit.parse(call.words[index]);
+        if (!is_word and unit == null) return call.failSyntax();
+        if (options.expiry != .none) {
+            return call.fail("ERR Only one of EX, PX, EXAT, PXAT or {s} arguments can be " ++
+                "specified", .{if (kind == .set) "KEEPTTL" else "PERSIST"});
+        }
+        if (unit) |found| {
+            if (index + 1 == call.words.len) return call.failSyntax();
+            options.expiry = .{ .at_ms = try parseExpiry(call, index + 1, found) };
+            options.end += 1;
         } else {
-            try resp_values.append(allocator, RespValue{ .null_bulk_string = {} });
+            options.expiry = if (kind == .set) .keep else .persist;
         }
     }
-
-    return w.writeArray(resp_values.items);
+    return options;
 }
 
-/// HGETEX key [EX|PX|EXAT|PXAT|PERSIST] FIELDS numfields field [field ...]
-/// Atomically gets hash field values and sets/updates field expiration
-/// Returns array of values (nil for non-existent fields)
-pub fn cmdHgetex(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 4) {
-        return w.writeError("ERR wrong number of arguments for 'hgetex' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
+/// HGETEX key [EX seconds | PX milliseconds | EXAT time | PXAT time | PERSIST] FIELDS numfields
+/// field [field ...]
+fn hgetex(call: *Call) !void {
+    const options = try parseOptions(call, .get);
+    const names = try parseNames(call, options.end);
+    const hash = try find(call) orelse {
+        try call.reply.array(names.len);
+        for (names) |_| try call.reply.nothing();
+        return;
     };
+    try call.reply.array(names.len);
+    for (names) |name| try replyWithValue(call, get(call, hash, name));
+    switch (options.expiry) {
+        .none, .keep => {},
+        .persist => if (persist(call, hash, names)) noteChange(call, "hpersist"),
+        .at_ms => |expires_at| {
+            const now_ms = call.storage.nowMs();
+            const is_over = expires_at <= now_ms;
+            var changed: usize = 0;
+            for (names) |name| changed += @intFromBool(if (is_over)
+                hash.remove(name, now_ms)
+            else
+                hash.expire(name, expires_at, now_ms));
+            if (changed == 0) return;
+            if (is_over) noteRemoval(call, hash) else noteChange(call, "hexpire");
+        },
+    }
+}
 
-    var arg_idx: usize = 2;
-    var expires_at_ms: ?i64 = null;
-    var has_expiration_option = false;
-
-    // Parse optional expiration options
-    while (arg_idx < args.len) {
-        const arg = switch (args[arg_idx]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR syntax error"),
-        };
-
-        if (std.ascii.eqlIgnoreCase(arg, "FIELDS")) {
-            break; // Found FIELDS keyword, stop parsing options
+/// HSETEX key [FNX | FXX] [EX seconds | PX milliseconds | EXAT time | PXAT time | KEEPTTL] FIELDS
+/// numfields field value [field value ...]
+fn hsetex(call: *Call) !void {
+    const options = try parseOptions(call, .set);
+    const pairs = try parseFields(call, options.end, 2);
+    const hash = try find(call);
+    if (options.condition != .none) {
+        const is_wanted = options.condition == .exists;
+        for (0..pairs.len / 2) |index| {
+            const is_there = get(call, hash, pairs[2 * index]) != null;
+            if (is_there != is_wanted) return call.reply.yes(false);
         }
-
-        if (std.ascii.eqlIgnoreCase(arg, "EX") or std.ascii.eqlIgnoreCase(arg, "PX") or
-            std.ascii.eqlIgnoreCase(arg, "EXAT") or std.ascii.eqlIgnoreCase(arg, "PXAT") or
-            std.ascii.eqlIgnoreCase(arg, "PERSIST"))
-        {
-            if (has_expiration_option) {
-                return w.writeError("ERR EX, PX, EXAT, PXAT, and PERSIST are mutually exclusive");
+    }
+    switch (options.expiry) {
+        .none, .persist => _ = try putPairs(call, pairs, .{ .at_ms = null }),
+        .keep => _ = try putPairs(call, pairs, .keep),
+        .at_ms => |expires_at| {
+            if (expires_at <= call.storage.nowMs()) {
+                if (hash) |found| removeNames(call, found, pairs);
+                return call.reply.yes(true);
             }
-            has_expiration_option = true;
-
-            if (std.ascii.eqlIgnoreCase(arg, "PERSIST")) {
-                expires_at_ms = null;
-                arg_idx += 1;
-            } else {
-                if (arg_idx + 1 >= args.len) {
-                    return w.writeError("ERR syntax error");
-                }
-
-                const time_str = switch (args[arg_idx + 1]) {
-                    .bulk_string => |s| s,
-                    else => return w.writeError("ERR syntax error"),
-                };
-
-                const time_value = numbers.parseInt(i64, time_str) catch {
-                    return w.writeError("ERR value is not an integer or out of range");
-                };
-
-                if (time_value < 0) {
-                    return w.writeError("ERR invalid expire time");
-                }
-
-                // EX, PX, EXAT and PXAT: the first two count from now, the first letter is the unit
-                const base_ms = if (arg.len == 2) storage.nowMs() else 0;
-                const unit_ms: i64 = if (std.ascii.toLower(arg[0]) == 'e') 1000 else 1;
-                expires_at_ms = numbers.expiryMs(base_ms, time_value, unit_ms) catch
-                    return w.writeError("ERR invalid expire time");
-
-                arg_idx += 2;
-            }
-        } else {
-            return w.writeError("ERR syntax error");
-        }
+            _ = try putPairs(call, pairs, .{ .at_ms = expires_at });
+        },
     }
+    noteChange(call, "hset");
+    if (options.expiry == .at_ms) noteChange(call, "hexpire");
+    try call.reply.yes(true);
+}
 
-    // Parse FIELDS keyword
-    if (arg_idx >= args.len) {
-        return w.writeError("ERR syntax error");
+/// The fields of the pairs would be gone at once, so take away those that are there.
+fn removeNames(call: *Call, hash: *HashFields, pairs: []const []const u8) void {
+    var removed: usize = 0;
+    for (0..pairs.len / 2) |index| {
+        removed += @intFromBool(hash.remove(pairs[2 * index], call.storage.nowMs()));
     }
-
-    const fields_keyword = switch (args[arg_idx]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR syntax error"),
-    };
-    if (!std.ascii.eqlIgnoreCase(fields_keyword, "FIELDS")) {
-        return w.writeError("ERR syntax error");
-    }
-    arg_idx += 1;
-
-    if (arg_idx >= args.len) {
-        return w.writeError("ERR wrong number of arguments for 'hgetex' command");
-    }
-
-    const numfields_str = switch (args[arg_idx]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid numfields"),
-    };
-    const numfields = numbers.parseCount(numfields_str) catch {
-        return w.writeError("ERR value is not an integer or out of range");
-    };
-    arg_idx += 1;
-
-    if (args.len != arg_idx + numfields) {
-        return w.writeError("ERR wrong number of arguments for 'hgetex' command");
-    }
-
-    // Extract fields
-    var fields = try std.ArrayList([]const u8).initCapacity(allocator, numfields);
-    defer fields.deinit(allocator);
-
-    for (arg_idx..arg_idx + numfields) |i| {
-        const field = switch (args[i]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid field"),
-        };
-        try fields.append(allocator, field);
-    }
-
-    // Execute HGETEX
-    const values = storage.hgetex(allocator, key, fields.items, expires_at_ms) catch |err| switch (err) {
-        error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-        else => return err,
-    };
-    defer {
-        for (values) |val| {
-            if (val) |v| allocator.free(v);
-        }
-        allocator.free(values);
-    }
-
-    // Publish notification if expiration was modified and fields exist
-    if (has_expiration_option) {
-        var exists_count: usize = 0;
-        for (values) |val| {
-            if (val != null) exists_count += 1;
-        }
-        if (exists_count > 0) {
-            notifyHashEvent(allocator, storage, ps, db_index, key, "hgetex");
-        }
-    }
-
-    var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, values.len);
-    defer resp_values.deinit(allocator);
-
-    for (values) |val| {
-        if (val) |v| {
-            try resp_values.append(allocator, RespValue{ .bulk_string = v });
-        } else {
-            try resp_values.append(allocator, RespValue{ .null_bulk_string = {} });
-        }
-    }
-
-    return w.writeArray(resp_values.items);
-}
-
-/// HSETEX key [FNX|FXX] [EX|PX|EXAT|PXAT|KEEPTTL] FIELDS numfields field value [field value ...]
-/// Atomically sets hash fields with values and expiration
-/// Returns 1 if all fields were set, 0 if conditional (fnx/fxx) failed
-pub fn cmdHsetex(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 5) {
-        return w.writeError("ERR wrong number of arguments for 'hsetex' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    var arg_idx: usize = 2;
-    var fnx = false;
-    var fxx = false;
-    var keep_ttl = false;
-    var expires_at_ms: ?i64 = null;
-    var has_conditional = false;
-    var has_expiration_option = false;
-
-    // Parse optional flags and expiration options
-    while (arg_idx < args.len) {
-        const arg = switch (args[arg_idx]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR syntax error"),
-        };
-
-        if (std.ascii.eqlIgnoreCase(arg, "FIELDS")) {
-            break; // Found FIELDS keyword, stop parsing options
-        }
-
-        if (std.ascii.eqlIgnoreCase(arg, "FNX")) {
-            if (has_conditional) {
-                return w.writeError("ERR FNX and FXX are mutually exclusive");
-            }
-            fnx = true;
-            has_conditional = true;
-            arg_idx += 1;
-        } else if (std.ascii.eqlIgnoreCase(arg, "FXX")) {
-            if (has_conditional) {
-                return w.writeError("ERR FNX and FXX are mutually exclusive");
-            }
-            fxx = true;
-            has_conditional = true;
-            arg_idx += 1;
-        } else if (std.ascii.eqlIgnoreCase(arg, "EX") or std.ascii.eqlIgnoreCase(arg, "PX") or
-            std.ascii.eqlIgnoreCase(arg, "EXAT") or std.ascii.eqlIgnoreCase(arg, "PXAT") or
-            std.ascii.eqlIgnoreCase(arg, "KEEPTTL"))
-        {
-            if (has_expiration_option) {
-                return w.writeError("ERR EX, PX, EXAT, PXAT, and KEEPTTL are mutually exclusive");
-            }
-            has_expiration_option = true;
-
-            if (std.ascii.eqlIgnoreCase(arg, "KEEPTTL")) {
-                keep_ttl = true;
-                arg_idx += 1;
-            } else {
-                if (arg_idx + 1 >= args.len) {
-                    return w.writeError("ERR syntax error");
-                }
-
-                const time_str = switch (args[arg_idx + 1]) {
-                    .bulk_string => |s| s,
-                    else => return w.writeError("ERR syntax error"),
-                };
-
-                const time_value = numbers.parseInt(i64, time_str) catch {
-                    return w.writeError("ERR value is not an integer or out of range");
-                };
-
-                if (time_value < 0) {
-                    return w.writeError("ERR invalid expire time");
-                }
-
-                // EX, PX, EXAT and PXAT: the first two count from now, the first letter is the unit
-                const base_ms = if (arg.len == 2) storage.nowMs() else 0;
-                const unit_ms: i64 = if (std.ascii.toLower(arg[0]) == 'e') 1000 else 1;
-                expires_at_ms = numbers.expiryMs(base_ms, time_value, unit_ms) catch
-                    return w.writeError("ERR invalid expire time");
-
-                arg_idx += 2;
-            }
-        } else {
-            return w.writeError("ERR syntax error");
-        }
-    }
-
-    // Parse FIELDS keyword
-    if (arg_idx >= args.len) {
-        return w.writeError("ERR syntax error");
-    }
-
-    const fields_keyword = switch (args[arg_idx]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR syntax error"),
-    };
-    if (!std.ascii.eqlIgnoreCase(fields_keyword, "FIELDS")) {
-        return w.writeError("ERR syntax error");
-    }
-    arg_idx += 1;
-
-    if (arg_idx >= args.len) {
-        return w.writeError("ERR wrong number of arguments for 'hsetex' command");
-    }
-
-    const numfields_str = switch (args[arg_idx]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid numfields"),
-    };
-    const numfields = numbers.parseCount(numfields_str) catch {
-        return w.writeError("ERR value is not an integer or out of range");
-    };
-    arg_idx += 1;
-
-    if (args.len != arg_idx + (numfields * 2)) {
-        return w.writeError("ERR wrong number of arguments for 'hsetex' command");
-    }
-
-    // Extract fields and values
-    var fields = try std.ArrayList([]const u8).initCapacity(allocator, numfields);
-    defer fields.deinit(allocator);
-
-    var values = try std.ArrayList([]const u8).initCapacity(allocator, numfields);
-    defer values.deinit(allocator);
-
-    for (0..numfields) |i| {
-        const field = switch (args[arg_idx + (i * 2)]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid field"),
-        };
-        try fields.append(allocator, field);
-
-        const value = switch (args[arg_idx + (i * 2) + 1]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid value"),
-        };
-        try values.append(allocator, value);
-    }
-
-    // Execute HSETEX
-    const result = storage.hsetex(key, fields.items, values.items, fnx, fxx, keep_ttl, expires_at_ms, null) catch |err| switch (err) {
-        error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-        else => return err,
-    };
-
-    // Publish notification if fields were set
-    if (result > 0) {
-        notifyHashEvent(allocator, storage, ps, db_index, key, "hset");
-    }
-
-    return w.writeInteger(result);
-}
-
-test "cmdHrandfield - returns single random field" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Set up hash with fields
-    const set_args = [_]RespValue{
-        .{ .bulk_string = "HSET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-        .{ .bulk_string = "value1" },
-        .{ .bulk_string = "field2" },
-        .{ .bulk_string = "value2" },
-        .{ .bulk_string = "field3" },
-        .{ .bulk_string = "value3" },
-    };
-    _ = try cmdHset(allocator, storage, &set_args);
-
-    // Get single random field
-    const args = [_]RespValue{
-        .{ .bulk_string = "HRANDFIELD" },
-        .{ .bulk_string = "myhash" },
-    };
-    const response = try cmdHrandfield(allocator, storage, &args, .RESP2);
-    defer allocator.free(response);
-
-    // Should return a bulk string (one of the fields)
-    try std.testing.expect(std.mem.startsWith(u8, response, "$"));
-}
-
-test "cmdHrandfield - returns multiple random fields with count" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Set up hash with fields
-    const set_args = [_]RespValue{
-        .{ .bulk_string = "HSET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-        .{ .bulk_string = "value1" },
-        .{ .bulk_string = "field2" },
-        .{ .bulk_string = "value2" },
-        .{ .bulk_string = "field3" },
-        .{ .bulk_string = "value3" },
-    };
-    _ = try cmdHset(allocator, storage, &set_args);
-
-    // Get 2 random fields
-    const args = [_]RespValue{
-        .{ .bulk_string = "HRANDFIELD" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "2" },
-    };
-    const response = try cmdHrandfield(allocator, storage, &args, .RESP2);
-    defer allocator.free(response);
-
-    // Should return an array
-    try std.testing.expect(std.mem.startsWith(u8, response, "*"));
-}
-
-test "cmdHrandfield - returns null for non-existent key" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "HRANDFIELD" },
-        .{ .bulk_string = "nonexistent" },
-    };
-    const response = try cmdHrandfield(allocator, storage, &args, .RESP2);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings("$-1\r\n", response);
-}
-
-test "cmdHrandfield - returns empty array for non-existent key with count" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // HRANDFIELD nonexistent 3 → empty array *0\r\n (not nil)
-    const args = [_]RespValue{
-        .{ .bulk_string = "HRANDFIELD" },
-        .{ .bulk_string = "nonexistent" },
-        .{ .bulk_string = "3" },
-    };
-    const response = try cmdHrandfield(allocator, storage, &args, .RESP2);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings("*0\r\n", response);
-}
-
-test "cmdHrandfield - returns empty array for non-existent key with negative count" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // HRANDFIELD nonexistent -3 → empty array *0\r\n (not nil)
-    const args = [_]RespValue{
-        .{ .bulk_string = "HRANDFIELD" },
-        .{ .bulk_string = "nonexistent" },
-        .{ .bulk_string = "-3" },
-    };
-    const response = try cmdHrandfield(allocator, storage, &args, .RESP2);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings("*0\r\n", response);
-}
-
-test "cmdHrandfield - returns empty array for non-existent key with count 0" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // HRANDFIELD nonexistent 0 → empty array *0\r\n (not nil)
-    const args = [_]RespValue{
-        .{ .bulk_string = "HRANDFIELD" },
-        .{ .bulk_string = "nonexistent" },
-        .{ .bulk_string = "0" },
-    };
-    const response = try cmdHrandfield(allocator, storage, &args, .RESP2);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings("*0\r\n", response);
-}
-
-test "cmdHrandfield - returns empty array for non-existent key with WITHVALUES" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // HRANDFIELD nonexistent 3 WITHVALUES → empty array *0\r\n (not nil)
-    const args = [_]RespValue{
-        .{ .bulk_string = "HRANDFIELD" },
-        .{ .bulk_string = "nonexistent" },
-        .{ .bulk_string = "3" },
-        .{ .bulk_string = "WITHVALUES" },
-    };
-    const response = try cmdHrandfield(allocator, storage, &args, .RESP2);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings("*0\r\n", response);
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// Iteration 52: HGETDEL, HGETEX, HSETEX Tests
-// ═══════════════════════════════════════════════════════════════════════════
-
-test "cmdHgetdel - basic operation" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Setup: create hash
-    const set_args = [_]RespValue{
-        .{ .bulk_string = "HSET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-        .{ .bulk_string = "value1" },
-        .{ .bulk_string = "field2" },
-        .{ .bulk_string = "value2" },
-    };
-    _ = try cmdHset(allocator, storage, &set_args);
-
-    // Execute HGETDEL
-    const args = [_]RespValue{
-        .{ .bulk_string = "HGETDEL" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "FIELDS" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "field1" },
-    };
-    const response = try cmdHgetdel(allocator, storage, &args);
-    defer allocator.free(response);
-
-    // Should return array with value1
-    try std.testing.expect(std.mem.find(u8, response, "value1") != null);
-
-    // Verify field was deleted
-    const get_args = [_]RespValue{
-        .{ .bulk_string = "HGET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-    };
-    const get_response = try cmdHget(allocator, storage, &get_args);
-    defer allocator.free(get_response);
-    try std.testing.expectEqualStrings("$-1\r\n", get_response);
-
-    // Verify other field still exists
-    const get2_args = [_]RespValue{
-        .{ .bulk_string = "HGET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field2" },
-    };
-    const get2_response = try cmdHget(allocator, storage, &get2_args);
-    defer allocator.free(get2_response);
-    try std.testing.expect(std.mem.find(u8, get2_response, "value2") != null);
-}
-
-test "cmdHgetdel - deletes key when all fields removed" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Setup: create hash with one field
-    const set_args = [_]RespValue{
-        .{ .bulk_string = "HSET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-        .{ .bulk_string = "value1" },
-    };
-    _ = try cmdHset(allocator, storage, &set_args);
-
-    // Execute HGETDEL on the only field
-    const args = [_]RespValue{
-        .{ .bulk_string = "HGETDEL" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "FIELDS" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "field1" },
-    };
-    const response = try cmdHgetdel(allocator, storage, &args);
-    defer allocator.free(response);
-
-    // Verify key no longer exists via HLEN
-    const len_args = [_]RespValue{
-        .{ .bulk_string = "HLEN" },
-        .{ .bulk_string = "myhash" },
-    };
-    const len_response = try cmdHlen(allocator, storage, &len_args);
-    defer allocator.free(len_response);
-    try std.testing.expectEqualStrings(":0\r\n", len_response);
-}
-
-test "cmdHgetex - sets expiration with EX" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Setup: create hash
-    const set_args = [_]RespValue{
-        .{ .bulk_string = "HSET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-        .{ .bulk_string = "value1" },
-    };
-    _ = try cmdHset(allocator, storage, &set_args);
-
-    // Execute HGETEX with EX
-    const args = [_]RespValue{
-        .{ .bulk_string = "HGETEX" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "EX" },
-        .{ .bulk_string = "60" },
-        .{ .bulk_string = "FIELDS" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "field1" },
-    };
-    const response = try cmdHgetex(allocator, storage, &args);
-    defer allocator.free(response);
-
-    // Should return value1
-    try std.testing.expect(std.mem.find(u8, response, "value1") != null);
-
-    // Verify field has TTL
-    const ttl_args = [_]RespValue{
-        .{ .bulk_string = "HPTTL" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "FIELDS" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "field1" },
-    };
-    const ttl_response = try cmdHpttl(allocator, storage, &ttl_args);
-    defer allocator.free(ttl_response);
-    // Should have positive TTL (around 60000ms)
-    try std.testing.expect(std.mem.find(u8, ttl_response, ":") != null);
-}
-
-test "cmdHgetex - PERSIST removes expiration" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Setup: create hash with field expiration
-    const set_args = [_]RespValue{
-        .{ .bulk_string = "HSET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-        .{ .bulk_string = "value1" },
-    };
-    _ = try cmdHset(allocator, storage, &set_args);
-
-    const expire_args = [_]RespValue{
-        .{ .bulk_string = "HEXPIRE" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "60" },
-        .{ .bulk_string = "FIELDS" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "field1" },
-    };
-    _ = try cmdHexpire(allocator, storage, &expire_args);
-
-    // Execute HGETEX with PERSIST
-    const args = [_]RespValue{
-        .{ .bulk_string = "HGETEX" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "PERSIST" },
-        .{ .bulk_string = "FIELDS" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "field1" },
-    };
-    const response = try cmdHgetex(allocator, storage, &args);
-    defer allocator.free(response);
-
-    // Verify field has no TTL
-    const ttl_args = [_]RespValue{
-        .{ .bulk_string = "HTTL" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "FIELDS" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "field1" },
-    };
-    const ttl_response = try cmdHttpl(allocator, storage, &ttl_args);
-    defer allocator.free(ttl_response);
-    // Should return -1 (no expiry)
-    try std.testing.expect(std.mem.find(u8, ttl_response, ":-1") != null);
-}
-
-test "cmdHsetex - basic operation with EX" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Execute HSETEX
-    const args = [_]RespValue{
-        .{ .bulk_string = "HSETEX" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "EX" },
-        .{ .bulk_string = "60" },
-        .{ .bulk_string = "FIELDS" },
-        .{ .bulk_string = "2" },
-        .{ .bulk_string = "field1" },
-        .{ .bulk_string = "value1" },
-        .{ .bulk_string = "field2" },
-        .{ .bulk_string = "value2" },
-    };
-    const response = try cmdHsetex(allocator, storage, &args);
-    defer allocator.free(response);
-
-    // Should return :1 (all set)
-    try std.testing.expectEqualStrings(":1\r\n", response);
-
-    // Verify values are set
-    const get_args = [_]RespValue{
-        .{ .bulk_string = "HGET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-    };
-    const get_response = try cmdHget(allocator, storage, &get_args);
-    defer allocator.free(get_response);
-    try std.testing.expect(std.mem.find(u8, get_response, "value1") != null);
-
-    // Verify fields have TTL
-    const ttl_args = [_]RespValue{
-        .{ .bulk_string = "HPTTL" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "FIELDS" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "field1" },
-    };
-    const ttl_response = try cmdHpttl(allocator, storage, &ttl_args);
-    defer allocator.free(ttl_response);
-    try std.testing.expect(std.mem.find(u8, ttl_response, ":") != null);
-}
-
-test "cmdHsetex - FNX succeeds when fields don't exist" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Execute HSETEX with FNX (field-not-exists)
-    const args = [_]RespValue{
-        .{ .bulk_string = "HSETEX" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "FNX" },
-        .{ .bulk_string = "FIELDS" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "field1" },
-        .{ .bulk_string = "value1" },
-    };
-    const response = try cmdHsetex(allocator, storage, &args);
-    defer allocator.free(response);
-
-    // Should return :1 (success)
-    try std.testing.expectEqualStrings(":1\r\n", response);
-}
-
-test "cmdHsetex - FNX fails when field exists" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Setup: create hash with field
-    const set_args = [_]RespValue{
-        .{ .bulk_string = "HSET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-        .{ .bulk_string = "value1" },
-    };
-    _ = try cmdHset(allocator, storage, &set_args);
-
-    // Execute HSETEX with FNX (should fail)
-    const args = [_]RespValue{
-        .{ .bulk_string = "HSETEX" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "FNX" },
-        .{ .bulk_string = "FIELDS" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "field1" },
-        .{ .bulk_string = "newvalue" },
-    };
-    const response = try cmdHsetex(allocator, storage, &args);
-    defer allocator.free(response);
-
-    // Should return :0 (failed)
-    try std.testing.expectEqualStrings(":0\r\n", response);
-
-    // Verify original value unchanged
-    const get_args = [_]RespValue{
-        .{ .bulk_string = "HGET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-    };
-    const get_response = try cmdHget(allocator, storage, &get_args);
-    defer allocator.free(get_response);
-    try std.testing.expect(std.mem.find(u8, get_response, "value1") != null);
-}
-
-test "cmdHsetex - FXX succeeds when field exists" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Setup: create hash with field
-    const set_args = [_]RespValue{
-        .{ .bulk_string = "HSET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-        .{ .bulk_string = "value1" },
-    };
-    _ = try cmdHset(allocator, storage, &set_args);
-
-    // Execute HSETEX with FXX (field-exists-exists)
-    const args = [_]RespValue{
-        .{ .bulk_string = "HSETEX" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "FXX" },
-        .{ .bulk_string = "FIELDS" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "field1" },
-        .{ .bulk_string = "newvalue" },
-    };
-    const response = try cmdHsetex(allocator, storage, &args);
-    defer allocator.free(response);
-
-    // Should return :1 (success)
-    try std.testing.expectEqualStrings(":1\r\n", response);
-
-    // Verify value was updated
-    const get_args = [_]RespValue{
-        .{ .bulk_string = "HGET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-    };
-    const get_response = try cmdHget(allocator, storage, &get_args);
-    defer allocator.free(get_response);
-    try std.testing.expect(std.mem.find(u8, get_response, "newvalue") != null);
-}
-
-test "cmdHsetex - FXX fails when field doesn't exist" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Execute HSETEX with FXX on non-existent field (should fail)
-    const args = [_]RespValue{
-        .{ .bulk_string = "HSETEX" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "FXX" },
-        .{ .bulk_string = "FIELDS" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "field1" },
-        .{ .bulk_string = "value1" },
-    };
-    const response = try cmdHsetex(allocator, storage, &args);
-    defer allocator.free(response);
-
-    // Should return :0 (failed)
-    try std.testing.expectEqualStrings(":0\r\n", response);
-
-    // Verify field was not created
-    const get_args = [_]RespValue{
-        .{ .bulk_string = "HGET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-    };
-    const get_response = try cmdHget(allocator, storage, &get_args);
-    defer allocator.free(get_response);
-    try std.testing.expectEqualStrings("$-1\r\n", get_response);
-}
-
-test "cmdHsetex - KEEPTTL preserves existing field TTL" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Setup: create hash with field and expiration
-    const set_args = [_]RespValue{
-        .{ .bulk_string = "HSET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-        .{ .bulk_string = "value1" },
-    };
-    _ = try cmdHset(allocator, storage, &set_args);
-
-    const expire_args = [_]RespValue{
-        .{ .bulk_string = "HEXPIRE" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "60" },
-        .{ .bulk_string = "FIELDS" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "field1" },
-    };
-    _ = try cmdHexpire(allocator, storage, &expire_args);
-
-    // Get TTL before update
-    const ttl_before_args = [_]RespValue{
-        .{ .bulk_string = "HTTL" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "FIELDS" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "field1" },
-    };
-    const ttl_before = try cmdHttpl(allocator, storage, &ttl_before_args);
-    defer allocator.free(ttl_before);
-
-    // Execute HSETEX with KEEPTTL
-    const args = [_]RespValue{
-        .{ .bulk_string = "HSETEX" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "KEEPTTL" },
-        .{ .bulk_string = "FIELDS" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "field1" },
-        .{ .bulk_string = "newvalue" },
-    };
-    const response = try cmdHsetex(allocator, storage, &args);
-    defer allocator.free(response);
-
-    // Should return :1
-    try std.testing.expectEqualStrings(":1\r\n", response);
-
-    // Verify value was updated
-    const get_args = [_]RespValue{
-        .{ .bulk_string = "HGET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-    };
-    const get_response = try cmdHget(allocator, storage, &get_args);
-    defer allocator.free(get_response);
-    try std.testing.expect(std.mem.find(u8, get_response, "newvalue") != null);
-
-    // Verify TTL was preserved (should still be around 60)
-    const ttl_after_args = [_]RespValue{
-        .{ .bulk_string = "HTTL" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "FIELDS" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "field1" },
-    };
-    const ttl_after = try cmdHttpl(allocator, storage, &ttl_after_args);
-    defer allocator.free(ttl_after);
-
-    // Should have positive TTL
-    try std.testing.expect(std.mem.find(u8, ttl_after, ":") != null);
-    try std.testing.expect(!std.mem.eql(u8, ttl_after, ":-1\r\n"));
-}
-// Temporary test file for HMSET - will be appended to hashes.zig
-
-test "HMSET basic" {
-    const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // HMSET myhash field1 value1 field2 value2
-    const args = [_]RespValue{
-        .{ .bulk_string = "HMSET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-        .{ .bulk_string = "value1" },
-        .{ .bulk_string = "field2" },
-        .{ .bulk_string = "value2" },
-    };
-    const response = try cmdHmset(allocator, &storage, &args);
-    defer allocator.free(response);
-
-    // HMSET returns "+OK\r\n"
-    try std.testing.expectEqualStrings("+OK\r\n", response);
-
-    // Verify fields were set
-    const get_args1 = [_]RespValue{
-        .{ .bulk_string = "HGET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field1" },
-    };
-    const get1 = try cmdHget(allocator, &storage, &get_args1);
-    defer allocator.free(get1);
-    try std.testing.expect(std.mem.find(u8, get1, "value1") != null);
-
-    const get_args2 = [_]RespValue{
-        .{ .bulk_string = "HGET" },
-        .{ .bulk_string = "myhash" },
-        .{ .bulk_string = "field2" },
-    };
-    const get2 = try cmdHget(allocator, &storage, &get_args2);
-    defer allocator.free(get2);
-    try std.testing.expect(std.mem.find(u8, get2, "value2") != null);
-}
-
-test "HMSET wrong type" {
-    const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Set a string key
-    _ = try storage.set("mykey", "value", null);
-
-    // Try HMSET on string key
-    const args = [_]RespValue{
-        .{ .bulk_string = "HMSET" },
-        .{ .bulk_string = "mykey" },
-        .{ .bulk_string = "field1" },
-        .{ .bulk_string = "value1" },
-    };
-    const response = try cmdHmset(allocator, &storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expect(std.mem.find(u8, response, "WRONGTYPE") != null);
+    if (removed > 0) noteRemoval(call, hash);
 }

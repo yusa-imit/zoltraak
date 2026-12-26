@@ -89,7 +89,7 @@ pub const aof_failing_message =
 /// The commands that take a `Call`. The others get their arguments one by one.
 const calls: std.StaticStringMap(call_mod.Command) = .initComptime(
     string_values.commands ++ bits.commands ++ sets.commands ++ lists.commands ++
-        sorted_sets.commands ++ geo_cmds.commands,
+        sorted_sets.commands ++ geo_cmds.commands ++ hashes.commands,
 );
 
 /// Get the RESP protocol version for a client (defaults to RESP2 if not found)
@@ -923,80 +923,6 @@ pub fn executeCommand(
             break :blk try keys_cmds.cmdMove(allocator, storage, array, databases, num_databases, selected_db);
         }
         // Hash commands
-        else if (std.mem.eql(u8, cmd_upper, "HSET")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try hashes.cmdHset(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "HMSET")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try hashes.cmdHmset(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "HGET")) {
-            break :blk try hashes.cmdHget(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "HDEL")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try hashes.cmdHdel(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "HGETALL")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try hashes.cmdHgetall(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "HKEYS")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try hashes.cmdHkeys(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "HVALS")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try hashes.cmdHvals(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "HEXISTS")) {
-            break :blk try hashes.cmdHexists(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "HLEN")) {
-            break :blk try hashes.cmdHlen(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "HMGET")) {
-            break :blk try hashes.cmdHmget(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "HINCRBY")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try hashes.cmdHincrby(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "HINCRBYFLOAT")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try hashes.cmdHincrbyfloat(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "HSETNX")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try hashes.cmdHsetnx(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "HSTRLEN")) {
-            break :blk try hashes.cmdHstrlen(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "HRANDFIELD")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try hashes.cmdHrandfield(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "HEXPIRE")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try hashes.cmdHexpire(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "HPEXPIRE")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try hashes.cmdHpexpire(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "HEXPIREAT")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try hashes.cmdHexpireat(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "HPEXPIREAT")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try hashes.cmdHpexpireat(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "HPERSIST")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try hashes.cmdHpersist(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "HTTL")) {
-            break :blk try hashes.cmdHttpl(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "HPTTL")) {
-            break :blk try hashes.cmdHpttl(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "HEXPIRETIME")) {
-            break :blk try hashes.cmdHexpiretime(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "HPEXPIRETIME")) {
-            break :blk try hashes.cmdHpexpiretime(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "HGETDEL")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try hashes.cmdHgetdel(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "HGETEX")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try hashes.cmdHgetex(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "HSETEX")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try hashes.cmdHsetex(allocator, storage, array, ps, selected_db);
-        }
-        // SCAN family commands
         else if (std.mem.eql(u8, cmd_upper, "SCAN")) {
             const protocol_version = getClientProtocol(client_registry, client_id);
             break :blk try keys_cmds.cmdScan(allocator, storage, array, protocol_version);

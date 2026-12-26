@@ -75,7 +75,20 @@ pub const Call = struct {
         return @intCast(value);
     }
 
-    pub const TimeUnit = enum { ex, px, exat, pxat };
+    pub const TimeUnit = enum {
+        ex,
+        px,
+        exat,
+        pxat,
+
+        /// Null if the word is none of them.
+        pub fn parse(word: []const u8) ?TimeUnit {
+            for (std.enums.values(TimeUnit)) |unit| {
+                if (std.ascii.eqlIgnoreCase(word, @tagName(unit))) return unit;
+            }
+            return null;
+        }
+    };
 
     /// When a key expires, in milliseconds since 1970: after so many seconds (`ex`) or milliseconds
     /// (`px`), or at such a time.
@@ -154,6 +167,26 @@ pub const Call = struct {
         }
         const keys = self.words[keys_start..end];
         return .{ .keys = keys, .is_last = self.is(end, last), .count = pop_count };
+    }
+
+    /// The count of a command that takes elements by chance.
+    pub fn choiceCount(self: *Call, index: usize) Error!i64 {
+        const value = try self.integer(index);
+        // To ask for more than that, each as often as it comes, would only use up the memory
+        if (value < -(1 << 24)) return self.fail("ERR value is out of range", .{});
+        return value;
+    }
+
+    /// The numbers below `end` that such a command takes: so many different ones, if there are, or
+    /// with a count below zero any ones, which may be the same.
+    pub fn choosePlaces(self: *Call, end: usize, choice: i64) ![]const usize {
+        const amount: usize = std.math.cast(usize, @abs(choice)) orelse std.math.maxInt(usize);
+        if (choice >= 0) return self.randomPlaces(end, @min(end, amount));
+        var source: std.Random.IoSource = .{ .io = self.storage.io };
+        const random = source.interface();
+        const places = try self.arena.alloc(usize, amount);
+        for (places) |*place| place.* = random.uintLessThan(usize, end);
+        return places;
     }
 
     /// `amount` different numbers below `end`.
