@@ -185,6 +185,12 @@ fn findSet(call: *Call, key: []const u8) !?*SortedMembers {
     return &value.data;
 }
 
+/// The same for a command that does not change it.
+fn readSet(call: *Call, key: []const u8) !?*const SortedMembers {
+    const value = try call.storage.read(key, .sorted_set) orelse return null;
+    return &value.data;
+}
+
 /// Say that a command has taken members away, and remove the key with the last one.
 fn noteRemoval(call: *Call, event: []const u8, key: []const u8, set: *const SortedMembers) void {
     call.noteChange(.sorted_set, event, key);
@@ -204,19 +210,19 @@ fn zrem(call: *Call) !void {
 
 /// ZCARD key
 fn zcard(call: *Call) !void {
-    const set = try findSet(call, call.key()) orelse return call.reply.integer(0);
+    const set = try readSet(call, call.key()) orelse return call.reply.integer(0);
     try call.reply.integer(set.count());
 }
 
 /// ZSCORE key member
 fn zscore(call: *Call) !void {
-    const set = try findSet(call, call.key()) orelse return call.reply.nothing();
+    const set = try readSet(call, call.key()) orelse return call.reply.nothing();
     try replyScore(call, set.scoreOf(call.words[2]));
 }
 
 /// ZMSCORE key member [member ...]
 fn zmscore(call: *Call) !void {
-    const set = try findSet(call, call.key());
+    const set = try readSet(call, call.key());
     const members = call.words[2..];
     try call.reply.array(members.len);
     for (members) |member| {
@@ -245,7 +251,7 @@ fn rank(call: *Call, is_reverse: bool) !void {
         return call.fail("ERR wrong number of arguments for '{s}' command", .{name});
     }
     if (with_score and !call.is(3, "WITHSCORE")) return call.failSyntax();
-    const set = try findSet(call, call.key());
+    const set = try readSet(call, call.key());
     const place = (if (set) |present| present.placeOf(call.words[2]) else null) orelse
         return if (with_score) call.reply.noArray() else call.reply.nothing();
     if (with_score) try call.reply.array(2);
@@ -266,7 +272,7 @@ fn zlexcount(call: *Call) !void {
 }
 
 fn replyCount(call: *Call, limits: Limits) !void {
-    const set = try findSet(call, call.key()) orelse return call.reply.integer(0);
+    const set = try readSet(call, call.key()) orelse return call.reply.integer(0);
     try call.reply.integer(limits.of(set, false).count());
 }
 
@@ -370,7 +376,7 @@ fn zrevrangebylex(call: *Call) !void {
 
 fn range(call: *Call, defaults: Query) !void {
     const query, const limits = try parseQuery(call, 2, defaults);
-    const set = try findSet(call, call.key()) orelse return call.reply.array(0);
+    const set = try readSet(call, call.key()) orelse return call.reply.array(0);
     const entries = select(set, query, limits);
     try replyPairs(call, entries.len, query.with_scores);
     for (0..entries.len) |i| {
@@ -448,7 +454,7 @@ fn select(set: *const SortedMembers, query: Query, limits: Limits) []const Entry
 /// ZRANGESTORE destination source start stop [BYSCORE|BYLEX] [REV] [LIMIT offset count]
 fn zrangestore(call: *Call) !void {
     const query, const limits = try parseQuery(call, 3, .{ .is_open = true });
-    const set = try findSet(call, call.words[2]);
+    const set = try readSet(call, call.words[2]);
     const entries = if (set) |present| select(present, query, limits) else &.{};
     try store(call, call.key(), entries, "zrangestore");
 }
@@ -469,7 +475,7 @@ pub fn store(
         const value: Value = .{ .sorted_set = .{ .data = members, .expires_at = null } };
         try call.storage.put(destination, value);
         call.noteChange(.sorted_set, event, destination);
-    } else if (call.storage.exists(destination)) {
+    } else if (call.storage.data.contains(destination)) {
         call.removeKey(destination);
     }
 }
@@ -609,7 +615,7 @@ fn waitToPop(call: *Call, is_last: bool) !void {
 /// ZRANDMEMBER key [count [WITHSCORES]]
 fn zrandmember(call: *Call) !void {
     if (call.words.len == 2) {
-        const set = try findSet(call, call.key()) orelse return call.reply.nothing();
+        const set = try readSet(call, call.key()) orelse return call.reply.nothing();
         const places = try call.randomPlaces(set.count(), 1);
         return call.reply.text(set.entries.items[places[0]].member);
     }
@@ -617,7 +623,7 @@ fn zrandmember(call: *Call) !void {
     const with_scores = call.is(3, "WITHSCORES");
     if (call.words.len > 4 or (call.words.len == 4 and !with_scores)) return call.failSyntax();
     if (count < -repeats_max) return call.fail("ERR value is out of range", .{});
-    const set = try findSet(call, call.key()) orelse return call.reply.array(0);
+    const set = try readSet(call, call.key()) orelse return call.reply.array(0);
     const entries = set.entries.items;
     if (count < 0) {
         var source: std.Random.IoSource = .{ .io = call.storage.io };
@@ -798,7 +804,7 @@ fn parseCombination(
 }
 
 fn findSource(call: *Call, key: []const u8) !Source {
-    if (call.storage.find(key, .set)) |set| {
+    if (call.storage.read(key, .set)) |set| {
         const present = set orelse return .{ .members = .none };
         return .{ .members = .{ .set = &present.data } };
     } else |_| {}

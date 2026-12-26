@@ -96,6 +96,13 @@ pub fn indexRange(first: i64, last: i64, len: usize) struct { start: usize, end:
     return .{ .start = @intCast(from), .end = @intCast(to + 1) };
 }
 
+/// The same for the bytes or bits of a string, where a last one before the start is the first one:
+/// from 0 to -100 there is one.
+pub fn stringRange(first: i64, last: i64, len: usize) @TypeOf(indexRange(0, 0, 0)) {
+    const length: i64 = @intCast(len);
+    return indexRange(first, if (last < 0) @max(last + length, 0) else last, len);
+}
+
 /// The time that is `value` units after `base_ms`: the present, or 0 for a Unix time.
 pub fn expiryMs(base_ms: i64, value: i64, unit_ms: i64) error{InvalidExpire}!i64 {
     const duration_ms = std.math.mul(i64, value, unit_ms) catch return error.InvalidExpire;

@@ -104,13 +104,13 @@ fn lset(call: *Call) !void {
 
 /// LLEN key
 fn llen(call: *Call) !void {
-    const list = try call.storage.find(call.key(), .list) orelse return call.reply.integer(0);
+    const list = try call.storage.read(call.key(), .list) orelse return call.reply.integer(0);
     try call.reply.integer(list.data.count());
 }
 
 /// LINDEX key index
 fn lindex(call: *Call) !void {
-    const list = try call.storage.find(call.key(), .list) orelse return call.reply.nothing();
+    const list = try call.storage.read(call.key(), .list) orelse return call.reply.nothing();
     const place = list.data.place(try call.integer(2)) orelse return call.reply.nothing();
     try call.reply.text(list.data.at(place));
 }
@@ -119,7 +119,7 @@ fn lindex(call: *Call) !void {
 fn lrange(call: *Call) !void {
     const first = try call.integer(2);
     const last = try call.integer(3);
-    const list = try call.storage.find(call.key(), .list) orelse return call.reply.array(0);
+    const list = try call.storage.read(call.key(), .list) orelse return call.reply.array(0);
     const range = numbers.indexRange(first, last, list.data.count());
     try call.reply.array(range.end - range.start);
     for (range.start..range.end) |index| try call.reply.text(list.data.at(index));
@@ -176,7 +176,7 @@ fn lpos(call: *Call) !void {
             compared_max = try call.count(index + 1, "MAXLEN can't be negative");
         } else return call.failSyntax();
     }
-    const list = try call.storage.find(call.key(), .list) orelse
+    const list = try call.storage.read(call.key(), .list) orelse
         return if (count == null) call.reply.nothing() else call.reply.array(0);
 
     // Zero stands for all

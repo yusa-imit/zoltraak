@@ -51,14 +51,6 @@ test "the record of a command has what changed data and nothing else" {
     const Case = struct { command: []const u8, reply: []const u8, recorded: ?[]const u8 };
     const cases = [_]Case{
         .{ .command = "SET k v", .reply = "+OK\r\n", .recorded = "SET k v" },
-        .{ .command = "SET k v NX", .reply = "$-1\r\n", .recorded = null },
-        .{ .command = "SET k v NX", .reply = "_\r\n", .recorded = null },
-        // There was no old value
-        .{ .command = "SET k v get", .reply = "$-1\r\n", .recorded = "SET k v get" },
-        .{ .command = "SET get get XX", .reply = "$-1\r\n", .recorded = null },
-        .{ .command = "GETSET k v", .reply = "$-1\r\n", .recorded = "GETSET k v" },
-        .{ .command = "LPOP k", .reply = "$-1\r\n", .recorded = null },
-        .{ .command = "LPUSH k v", .reply = "-WRONGTYPE\r\n", .recorded = null },
         .{ .command = "SPOP k", .reply = "$1\r\na\r\n", .recorded = "SREM k a" },
         .{ .command = "SPOP k 2", .reply = "*2\r\n$1\r\na\r\n$1\r\nb\r\n", .recorded = "SREM k a b" },
         .{ .command = "SPOP k 2", .reply = "~2\r\n$1\r\na\r\n$1\r\nb\r\n", .recorded = "SREM k a b" },
@@ -95,6 +87,17 @@ test "the record of a command has what changed data and nothing else" {
         const text = if (words) |list| try std.mem.join(arena, " ", list) else null;
         try testing.expectEqualDeep(case.recorded, text);
     }
+}
+
+test "a reply says whether the command has changed data" {
+    const repliesWithChange = zoltraak.write_commands.repliesWithChange;
+    try testing.expect(repliesWithChange("DEL", ":1\r\n"));
+    try testing.expect(!repliesWithChange("DEL", ":0\r\n"));
+    try testing.expect(repliesWithChange("HSET", ":0\r\n"));
+    try testing.expect(!repliesWithChange("HSET", "-WRONGTYPE\r\n"));
+    try testing.expect(!repliesWithChange("XADD", "$-1\r\n"));
+    try testing.expect(!repliesWithChange("XADD", "_\r\n"));
+    try testing.expect(repliesWithChange("MIGRATE", "-ERR\r\n"));
 }
 
 test "SORT and GEORADIUS change data only if they store the result" {

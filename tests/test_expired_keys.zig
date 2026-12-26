@@ -343,14 +343,14 @@ test "a replica keeps an expired key that a client reads until its primary has c
     turn.clock.stopped_ms = 1000;
     try storage.set("counter", "5", 2000);
 
-    // A client reads it too late, but the primary has raised it in time
+    // A client reads it too late, but the primary has still used it in time
     turn.clock.stopped_ms = 3000;
     turn.keeps_expired = true;
     try testing.expectEqual(null, storage.get("counter"));
     try testing.expect(!storage.exists("counter"));
     turn.keeps_expired = false;
     turn.clock.stopped_ms = 1500;
-    try testing.expectEqual(@as(i64, 6), try storage.incrby("counter", 1));
+    try testing.expectEqualStrings("5", (try storage.find("counter", .string)).?.data);
 
     // Whatever takes its place does not wait for the primary
     turn.clock.stopped_ms = 3000;

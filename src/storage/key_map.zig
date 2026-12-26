@@ -89,13 +89,15 @@ pub const KeyMap = struct {
         const owned_key = try gpa.dupe(u8, key);
         errdefer gpa.free(owned_key);
         try self.map.putNoClobber(owned_key, value);
+        self.owner().notify(.new, "new", owned_key);
         return self.map.getPtr(key).?;
     }
 
     /// Add a key that is not there. It belongs to the map from now on.
     pub fn put(self: *KeyMap, key: []const u8, value: Value) !void {
         self.removeExpired(key);
-        return self.map.putNoClobber(key, value);
+        try self.map.putNoClobber(key, value);
+        self.owner().notify(.new, "new", key);
     }
 
     /// The key must not be there, not even as one that has expired.
