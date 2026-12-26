@@ -14,6 +14,7 @@ const notifications = @import("../storage/notifications.zig");
 const numbers = @import("../utils/numbers.zig");
 const PubSub = @import("../storage/pubsub.zig").PubSub;
 const Reply = @import("../protocol/reply.zig").Reply;
+const Session = @import("strings.zig").Session;
 
 const Allocator = std.mem.Allocator;
 const Storage = memory.Storage;
@@ -27,10 +28,13 @@ pub const Command = *const fn (*Call) anyerror!void;
 pub const Client = struct {
     id: u64,
     is_resp3: bool,
-    /// Whether EXEC runs the command.
+    /// Whether EXEC or a script runs the command.
     is_in_exec: bool,
+    is_in_script: bool,
     /// What this client and all others listen to.
     pubsub: *PubSub,
+    /// For the commands of a script.
+    session: *const Session,
 };
 
 pub const Call = struct {

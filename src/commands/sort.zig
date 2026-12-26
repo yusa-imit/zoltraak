@@ -104,8 +104,9 @@ fn readElements(call: *Call, options: *Options) ![][]const u8 {
         },
         .set => |*set| {
             if (!options.is_sorted) {
-                // What is stored must not depend on the order inside the set
-                options.is_sorted = options.destination != null;
+                // What is stored must not depend on the order inside the set, and a script may do
+                // anything with it
+                options.is_sorted = options.destination != null or call.client.is_in_script;
                 options.has_texts = options.has_texts or options.is_sorted;
                 options.weights = null;
                 // A set has no order that could be turned round

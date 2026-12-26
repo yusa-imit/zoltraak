@@ -1,918 +1,412 @@
+//! The commands to run scripts and to keep them.
+//!
+//! A script runs its commands as the client that has sent it, with the same user, but with a
+//! database and a protocol of its own. No other command runs before it ends. If that takes too
+//! long, others are told so instead of having to wait, and may ask it to end with SCRIPT KILL.
+
 const std = @import("std");
-const numbers = @import("../utils/numbers.zig");
-const Allocator = std.mem.Allocator;
+const clock = @import("../utils/clock.zig");
+const command_table = @import("command_table.zig");
+const engine_mod = @import("../scripting/engine.zig");
+const scripts_mod = @import("../scripting/scripts.zig");
+const strings = @import("strings.zig");
+const write_commands = @import("write_commands.zig");
+const Call = @import("call.zig").Call;
+const Command = @import("call.zig").Command;
 const Storage = @import("../storage/memory.zig").Storage;
-const ScriptStore = @import("../storage/scripting.zig").ScriptStore;
-const writer_mod = @import("../protocol/writer.zig");
-const ListWriter = @import("../utils/list_writer.zig").ListWriter;
-const Writer = writer_mod.Writer;
-const LuaEngine = @import("../scripting/lua_engine.zig").LuaEngine;
-const RedisContext = @import("../scripting/redis_api.zig").RedisContext;
-const Aof = @import("../storage/aof.zig").Aof;
-const PubSub = @import("../storage/pubsub.zig").PubSub;
-const TxState = @import("../commands/transactions.zig").TxState;
-const ReplicationState = @import("../storage/replication.zig").ReplicationState;
-const ClientRegistry = @import("../commands/client.zig").ClientRegistry;
+const TxState = @import("transactions.zig").TxState;
 
-/// EVAL script numkeys key [key ...] arg [arg ...]
-/// Execute a Lua script server side
-pub fn cmdEval(
-    allocator: Allocator,
-    storage: *Storage,
-    script_store: *ScriptStore,
-    args: []const []const u8,
-    resp_version: u8,
-    aof: ?*Aof,
-    ps: *PubSub,
-    subscriber_id: u64,
-    tx: *TxState,
-    repl: ?*ReplicationState,
-    my_port: u16,
-    replica_stream: ?std.Io.net.Stream,
-    replica_idx: ?usize,
-    client_registry: *ClientRegistry,
-    client_id: u64,
-    shutdown_state: ?*@import("../server.zig").ShutdownState,
-    databases: []Storage,
-    num_databases: u16,
-) ![]const u8 {
-    _ = resp_version;
+const Flag = scripts_mod.Flag;
+const Host = engine_mod.Host;
+const Script = scripts_mod.Script;
 
-    var w = Writer.init(allocator);
-    defer w.deinit();
+pub const commands = [_]struct { []const u8, Command }{
+    .{ "EVAL", eval },
+    .{ "EVALSHA", evalSha },
+    .{ "EVAL_RO", evalRo },
+    .{ "EVALSHA_RO", evalShaRo },
+    .{ "SCRIPT", script },
+};
 
-    if (args.len < 2) {
-        return w.writeError("ERR wrong number of arguments for 'eval' command");
-    }
+/// How much memory one command of a script leaves allocated for the next one.
+const scratch_kept_max: usize = 64 * 1024;
 
-    const script = args[0];
-    const numkeys_str = args[1];
-
-    // Parse numkeys
-    const numkeys = numbers.parseCount(numkeys_str) catch {
-        return w.writeError("ERR value is not an integer or out of range");
-    };
-
-    // Validate argument count
-    if (args.len < 2 + numkeys) {
-        return w.writeError("ERR Number of keys can't be greater than number of args");
-    }
-
-    // Extract KEYS and ARGV
-    const keys_start = 2;
-    const keys_end = 2 + numkeys;
-    const argv_start = keys_end;
-
-    const keys = args[keys_start..keys_end];
-    const argv = args[argv_start..];
-
-    // Cache the script
-    const sha1 = try script_store.loadScript(script);
-    defer script_store.allocator.free(sha1);
-
-    // Create RedisContext with all required parameters
-    var redis_ctx = RedisContext{
-        .allocator = allocator,
-        .storage = storage,
-        .aof = aof,
-        .ps = ps,
-        .subscriber_id = subscriber_id,
-        .tx = tx,
-        .repl = repl,
-        .my_port = my_port,
-        .replica_stream = replica_stream,
-        .replica_idx = replica_idx,
-        .client_registry = client_registry,
-        .client_id = client_id,
-        .script_store = script_store,
-        .shutdown_state = shutdown_state,
-        .databases = databases,
-        .num_databases = num_databases,
-    };
-
-    // Get lua-time-limit from config
-    const timeout_ms = blk: {
-        storage.config.mutex.lockUncancelable(storage.config.io);
-        defer storage.config.mutex.unlock(storage.config.io);
-        const timeout_val = storage.config.params.get("lua-time-limit") orelse break :blk 5000; // default 5000ms
-        break :blk timeout_val.int;
-    };
-
-    // Create Lua engine with redis.call/pcall enabled
-    var lua_engine = try LuaEngine.init(allocator, storage.io, &redis_ctx, timeout_ms);
-    defer lua_engine.deinit();
-
-    // eval() now returns RESP2-formatted bytes directly
-    return try lua_engine.eval(script, numkeys, keys, argv);
+/// EVAL script numkeys [key ...] [arg ...]
+fn eval(call: *Call) !void {
+    try evaluate(call, false, false);
 }
 
-/// EVALSHA sha1 numkeys key [key ...] arg [arg ...]
-/// Execute a Lua script server side by SHA1 digest
-pub fn cmdEvalSHA(
-    allocator: Allocator,
-    storage: *Storage,
-    script_store: *ScriptStore,
-    args: []const []const u8,
-    resp_version: u8,
-    aof: ?*Aof,
-    ps: *PubSub,
-    subscriber_id: u64,
-    tx: *TxState,
-    repl: ?*ReplicationState,
-    my_port: u16,
-    replica_stream: ?std.Io.net.Stream,
-    replica_idx: ?usize,
-    client_registry: *ClientRegistry,
-    client_id: u64,
-    shutdown_state: ?*@import("../server.zig").ShutdownState,
-    databases: []Storage,
-    num_databases: u16,
-) ![]const u8 {
-    _ = resp_version;
+/// EVALSHA sha1 numkeys [key ...] [arg ...]
+fn evalSha(call: *Call) !void {
+    try evaluate(call, true, false);
+}
 
-    var w = Writer.init(allocator);
-    defer w.deinit();
+/// EVAL_RO script numkeys [key ...] [arg ...]: the script may change nothing.
+fn evalRo(call: *Call) !void {
+    try evaluate(call, false, true);
+}
 
-    if (args.len < 2) {
-        return w.writeError("ERR wrong number of arguments for 'evalsha' command");
+/// EVALSHA_RO sha1 numkeys [key ...] [arg ...]
+fn evalShaRo(call: *Call) !void {
+    try evaluate(call, true, true);
+}
+
+fn evaluate(call: *Call, is_by_digest: bool, is_read_only: bool) !void {
+    const keys_count = try call.integer(2);
+    const arguments = call.words[3..];
+    if (keys_count > arguments.len) {
+        return call.fail("ERR Number of keys can't be greater than number of args", .{});
     }
+    if (keys_count < 0) return call.fail("ERR Number of keys can't be negative", .{});
+    const chosen = if (is_by_digest)
+        call.client.session.script_store.find(call.words[1]) orelse
+            return call.fail("NOSCRIPT No matching script. Please use EVAL.", .{})
+    else
+        try load(call, call.words[1]);
+    if (chosen.flags) |flags| try checkServer(call, flags, is_read_only);
 
-    const sha1 = args[0];
-    const numkeys_str = args[1];
+    const no_writes = if (chosen.flags) |flags| flags.contains(.@"no-writes") else false;
+    const count: usize = @intCast(keys_count);
+    try run(call, chosen, arguments[0..count], arguments[count..], is_read_only or no_writes);
+}
 
-    // Validate SHA1 format (40 hex characters)
-    if (sha1.len != 40) {
-        return w.writeError("ERR Invalid SHA1 digest");
+/// A script that says what it does is refused before it starts, if it could not go on.
+fn checkServer(call: *Call, flags: std.EnumSet(Flag), is_read_only: bool) !void {
+    const session = call.client.session;
+    if (flags.contains(.@"no-cluster") and call.storage.cluster.enabled) {
+        return call.fail("ERR Can not run script on cluster, 'no-cluster' flag is set.", .{});
     }
-    for (sha1) |c| {
-        if (!std.ascii.isHex(c)) {
-            return w.writeError("ERR Invalid SHA1 digest");
+    if (flags.contains(.@"no-writes")) return;
+    if (session.repl) |repl| if (repl.role == .replica) {
+        return call.fail("READONLY Can not run script with write flag on readonly replica.", .{});
+    };
+    if (session.aof) |aof| if (aof.failing) {
+        return call.fail("{s}", .{strings.aof_failing_message});
+    };
+    if (is_read_only) {
+        return call.fail("ERR Can not execute a script with write flag using *_ro command.", .{});
+    }
+}
+
+/// The script with that text, which is compiled if it is new.
+fn load(call: *Call, text: []const u8) !Script {
+    const store = call.client.session.script_store;
+    const digest = engine_mod.digest(text);
+    if (store.find(&digest)) |known| return known;
+
+    // The line break stays, so that the numbers of the lines are right in messages
+    const first_line_len = std.mem.findScalar(u8, text, '\n') orelse text.len;
+    const has_flags = std.mem.startsWith(u8, text, "#!");
+    const flags = if (has_flags) try parseFlags(call, text, first_line_len) else null;
+    const code = text[if (has_flags) first_line_len else 0..];
+    var problem: []const u8 = "";
+    const engine = try store.getEngine();
+    const function = engine.compile(code, &problem) catch
+        return call.fail("ERR Error compiling script (new function): {s}", .{problem});
+    const compiled: Script = .{
+        .function = function,
+        .digest = digest,
+        .is_line = first_line_len == text.len,
+        .flags = flags,
+    };
+    try store.add(compiled);
+    return compiled;
+}
+
+/// The first line of a script: "#!lua flags=no-writes,allow-stale".
+fn parseFlags(call: *Call, text: []const u8, line_len: usize) !std.EnumSet(Flag) {
+    if (line_len == text.len) return call.fail("ERR Invalid script shebang", .{});
+    var parts = std.mem.tokenizeAny(u8, text[0..line_len], " \t\r\x0b\x0c");
+    const engine_name = parts.next().?; // "#!" at least
+    if (!std.mem.eql(u8, engine_name, "#!lua")) {
+        return call.fail("ERR Unexpected engine in script shebang: {s}", .{engine_name});
+    }
+    var flags: std.EnumSet(Flag) = .empty;
+    while (parts.next()) |part| {
+        if (!std.mem.startsWith(u8, part, "flags=")) {
+            return call.fail("ERR Unknown lua shebang option: {s}", .{part});
+        }
+        const list = part["flags=".len..];
+        var names = std.mem.splitScalar(u8, list, ',');
+        while (names.next()) |name| {
+            if (list.len == 0) break;
+            flags.insert(std.meta.stringToEnum(Flag, name) orelse
+                return call.fail("ERR Unexpected flag in script shebang: {s}", .{name}));
         }
     }
-
-    // Check if script exists
-    const script = script_store.getScript(sha1) orelse {
-        return w.writeError("NOSCRIPT No matching script. Please use EVAL.");
-    };
-
-    // Parse numkeys
-    const numkeys = numbers.parseCount(numkeys_str) catch {
-        return w.writeError("ERR value is not an integer or out of range");
-    };
-
-    // Validate argument count
-    if (args.len < 2 + numkeys) {
-        return w.writeError("ERR Number of keys can't be greater than number of args");
-    }
-
-    // Extract KEYS and ARGV
-    const keys_start = 2;
-    const keys_end = 2 + numkeys;
-    const argv_start = keys_end;
-
-    const keys = args[keys_start..keys_end];
-    const argv = args[argv_start..];
-
-    // Create RedisContext with all required parameters
-    var redis_ctx = RedisContext{
-        .allocator = allocator,
-        .storage = storage,
-        .aof = aof,
-        .ps = ps,
-        .subscriber_id = subscriber_id,
-        .tx = tx,
-        .repl = repl,
-        .my_port = my_port,
-        .replica_stream = replica_stream,
-        .replica_idx = replica_idx,
-        .client_registry = client_registry,
-        .client_id = client_id,
-        .script_store = script_store,
-        .shutdown_state = shutdown_state,
-        .databases = databases,
-        .num_databases = num_databases,
-    };
-
-    // Get lua-time-limit from config
-    const timeout_ms = blk: {
-        storage.config.mutex.lockUncancelable(storage.config.io);
-        defer storage.config.mutex.unlock(storage.config.io);
-        const timeout_val = storage.config.params.get("lua-time-limit") orelse break :blk 5000; // default 5000ms
-        break :blk timeout_val.int;
-    };
-
-    // Create Lua engine with redis.call/pcall enabled
-    var lua_engine = try LuaEngine.init(allocator, storage.io, &redis_ctx, timeout_ms);
-    defer lua_engine.deinit();
-
-    return try lua_engine.eval(script, numkeys, keys, argv);
+    return flags;
 }
 
-/// EVAL_RO script numkeys key [key ...] arg [arg ...]
-/// Execute a read-only Lua script server side (Redis 7.0+).
-/// Identical to EVAL but blocks write commands within the script.
-pub fn cmdEvalRo(
-    allocator: Allocator,
-    storage: *Storage,
-    script_store: *ScriptStore,
-    args: []const []const u8,
-    resp_version: u8,
-    aof: ?*Aof,
-    ps: *PubSub,
-    subscriber_id: u64,
-    tx: *TxState,
-    repl: ?*ReplicationState,
-    my_port: u16,
-    replica_stream: ?std.Io.net.Stream,
-    replica_idx: ?usize,
-    client_registry: *ClientRegistry,
-    client_id: u64,
-    shutdown_state: ?*@import("../server.zig").ShutdownState,
-    databases: []Storage,
-    num_databases: u16,
-) ![]const u8 {
-    _ = resp_version;
+fn run(
+    call: *Call,
+    chosen: Script,
+    keys: []const []const u8,
+    arguments: []const []const u8,
+    is_read_only: bool,
+) !void {
+    const session = call.client.session;
+    const registry = session.client_registry;
+    // The next command of the client goes on where it was
+    const database_before = registry.getSelectedDb(session.client_id);
+    const protocol_before = registry.getProtocol(session.client_id);
+    defer registry.setSelectedDb(session.client_id, database_before);
+    defer registry.setProtocol(session.client_id, protocol_before);
 
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 2) {
-        return w.writeError("ERR wrong number of arguments for 'eval_ro' command");
-    }
-
-    const script = args[0];
-    const numkeys_str = args[1];
-
-    const numkeys = numbers.parseCount(numkeys_str) catch {
-        return w.writeError("ERR value is not an integer or out of range");
+    const io = call.storage.io;
+    var runner: Runner = .{
+        .call = call,
+        .is_read_only = is_read_only,
+        .database_before = database_before,
+        .start_ms = clock.awake_ms(io),
+        .tx = .init(call.arena),
+        .scratch = .init(call.reply.gpa),
+        .digest = chosen.digest,
     };
+    runner.tx.is_in_exec = true;
+    runner.tx.is_in_script = true;
+    defer runner.tx.deinit();
+    defer runner.scratch.deinit();
 
-    if (args.len < 2 + numkeys) {
-        return w.writeError("ERR Number of keys can't be greater than number of args");
-    }
-
-    const keys = args[2 .. 2 + numkeys];
-    const argv = args[2 + numkeys ..];
-
-    const sha1 = try script_store.loadScript(script);
-    defer script_store.allocator.free(sha1);
-
-    var redis_ctx = RedisContext{
-        .allocator = allocator,
-        .storage = storage,
-        .aof = aof,
-        .ps = ps,
-        .subscriber_id = subscriber_id,
-        .tx = tx,
-        .repl = repl,
-        .my_port = my_port,
-        .replica_stream = replica_stream,
-        .replica_idx = replica_idx,
-        .client_registry = client_registry,
-        .client_id = client_id,
-        .script_store = script_store,
-        .shutdown_state = shutdown_state,
-        .databases = databases,
-        .num_databases = num_databases,
-        .read_only = true,
-    };
-
-    const timeout_ms = blk: {
-        storage.config.mutex.lockUncancelable(storage.config.io);
-        defer storage.config.mutex.unlock(storage.config.io);
-        const timeout_val = storage.config.params.get("lua-time-limit") orelse break :blk 5000;
-        break :blk timeout_val.int;
-    };
-
-    var lua_engine = try LuaEngine.init(allocator, storage.io, &redis_ctx, timeout_ms);
-    defer lua_engine.deinit();
-
-    return try lua_engine.eval(script, numkeys, keys, argv);
+    const store = session.script_store;
+    std.debug.assert(store.running == null); // no script runs another
+    store.running = &runner.running;
+    defer store.running = null;
+    if (call.storage.turn) |turn| turn.may_wait = false;
+    defer if (call.storage.turn) |turn| turn.stopLending();
+    const engine = try store.getEngine();
+    try engine.run(.{
+        .function = chosen.function,
+        .digest = &chosen.digest,
+        .is_line = chosen.is_line,
+        .keys = keys,
+        .arguments = arguments,
+    }, runner.host(), &call.reply);
 }
 
-/// EVALSHA_RO sha1 numkeys key [key ...] arg [arg ...]
-/// Execute a cached read-only Lua script by SHA1 (Redis 7.0+).
-/// Identical to EVALSHA but blocks write commands within the script.
-pub fn cmdEvalShaRo(
-    allocator: Allocator,
-    storage: *Storage,
-    script_store: *ScriptStore,
-    args: []const []const u8,
-    resp_version: u8,
-    aof: ?*Aof,
-    ps: *PubSub,
-    subscriber_id: u64,
-    tx: *TxState,
-    repl: ?*ReplicationState,
-    my_port: u16,
-    replica_stream: ?std.Io.net.Stream,
-    replica_idx: ?usize,
-    client_registry: *ClientRegistry,
-    client_id: u64,
-    shutdown_state: ?*@import("../server.zig").ShutdownState,
-    databases: []Storage,
-    num_databases: u16,
-) ![]const u8 {
-    _ = resp_version;
+/// Runs the commands of a script.
+const Runner = struct {
+    call: *Call,
+    is_read_only: bool,
+    /// The number of the database that the client has selected.
+    database_before: u16,
+    start_ms: i64,
+    tx: TxState,
+    /// For one command at a time.
+    scratch: std.heap.ArenaAllocator,
+    digest: scripts_mod.Digest,
+    running: scripts_mod.Running = .{},
 
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 2) {
-        return w.writeError("ERR wrong number of arguments for 'evalsha_ro' command");
+    fn host(self: *Runner) Host {
+        return .{ .context = self, .call = callCommand, .mayCall = mayCall, .pause = pause };
     }
 
-    const sha1 = args[0];
-    const numkeys_str = args[1];
-
-    if (sha1.len != 40) {
-        return w.writeError("ERR Invalid SHA1 digest");
+    fn callCommand(context: *anyopaque, words: []const []const u8, is_resp3: bool) []const u8 {
+        const self: *Runner = @ptrCast(@alignCast(context));
+        _ = self.scratch.reset(.{ .retain_with_limit = scratch_kept_max });
+        return self.tryCall(words, is_resp3) catch |err| {
+            std.log.warn("A command of a script failed: {t}", .{err});
+            return "-ERR Internal server error\r\n";
+        };
     }
-    for (sha1) |c| {
-        if (!std.ascii.isHex(c)) {
-            return w.writeError("ERR Invalid SHA1 digest");
+
+    fn tryCall(self: *Runner, words: []const []const u8, is_resp3: bool) ![]const u8 {
+        const info = command_table.find(words[0]) orelse
+            return "-ERR Unknown Redis command called from script\r\n";
+        if (!info.takes(words.len)) {
+            return "-ERR Wrong number of args calling Redis command from script\r\n";
         }
-    }
-
-    const script = script_store.getScript(sha1) orelse {
-        return w.writeError("NOSCRIPT No matching script. Please use EVAL.");
-    };
-
-    const numkeys = numbers.parseCount(numkeys_str) catch {
-        return w.writeError("ERR value is not an integer or out of range");
-    };
-
-    if (args.len < 2 + numkeys) {
-        return w.writeError("ERR Number of keys can't be greater than number of args");
-    }
-
-    const keys = args[2 .. 2 + numkeys];
-    const argv = args[2 + numkeys ..];
-
-    var redis_ctx = RedisContext{
-        .allocator = allocator,
-        .storage = storage,
-        .aof = aof,
-        .ps = ps,
-        .subscriber_id = subscriber_id,
-        .tx = tx,
-        .repl = repl,
-        .my_port = my_port,
-        .replica_stream = replica_stream,
-        .replica_idx = replica_idx,
-        .client_registry = client_registry,
-        .client_id = client_id,
-        .script_store = script_store,
-        .shutdown_state = shutdown_state,
-        .databases = databases,
-        .num_databases = num_databases,
-        .read_only = true,
-    };
-
-    const timeout_ms = blk: {
-        storage.config.mutex.lockUncancelable(storage.config.io);
-        defer storage.config.mutex.unlock(storage.config.io);
-        const timeout_val = storage.config.params.get("lua-time-limit") orelse break :blk 5000;
-        break :blk timeout_val.int;
-    };
-
-    var lua_engine = try LuaEngine.init(allocator, storage.io, &redis_ctx, timeout_ms);
-    defer lua_engine.deinit();
-
-    return try lua_engine.eval(script, numkeys, keys, argv);
-}
-
-/// SCRIPT LOAD script
-/// Load a script into the script cache
-pub fn cmdScriptLoad(
-    allocator: Allocator,
-    script_store: *ScriptStore,
-    args: []const []const u8,
-) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len != 1) {
-        return w.writeError("ERR wrong number of arguments for 'script|load' command");
-    }
-
-    const script = args[0];
-    const sha1 = try script_store.loadScript(script);
-    defer script_store.allocator.free(sha1);
-
-    return w.writeBulkString(sha1);
-}
-
-/// SCRIPT EXISTS sha1 [sha1 ...]
-/// Check if scripts exist in the script cache
-pub fn cmdScriptExists(
-    allocator: Allocator,
-    script_store: *ScriptStore,
-    args: []const []const u8,
-) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len == 0) {
-        return w.writeError("ERR wrong number of arguments for 'script|exists' command");
-    }
-
-    var result = std.ArrayList(u8).empty;
-    const array_writer = ListWriter.init(&result, allocator);
-
-    // Write array header
-    try array_writer.print("*{d}\r\n", .{args.len});
-
-    // Check each SHA1
-    for (args) |sha1| {
-        const exists = script_store.exists(sha1);
-        const value: i64 = if (exists) 1 else 0;
-        try array_writer.print(":{d}\r\n", .{value});
-    }
-
-    return result.toOwnedSlice(allocator);
-}
-
-/// SCRIPT FLUSH [ASYNC|SYNC]
-/// Remove all scripts from the script cache
-pub fn cmdScriptFlush(
-    allocator: Allocator,
-    script_store: *ScriptStore,
-    args: []const []const u8,
-) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    // Validate optional ASYNC/SYNC argument
-    if (args.len > 1) {
-        return w.writeError("ERR wrong number of arguments for 'script|flush' command");
-    }
-
-    if (args.len == 1) {
-        const mode = args[0];
-        if (!std.mem.eql(u8, mode, "ASYNC") and !std.mem.eql(u8, mode, "SYNC") and
-            !std.mem.eql(u8, mode, "async") and !std.mem.eql(u8, mode, "sync"))
-        {
-            return w.writeError("ERR syntax error");
+        if (isRefused(info, words)) return "-ERR This Redis command is not allowed from script\r\n";
+        if (waitsForData(info, words)) return std.fmt.allocPrint(
+            self.scratch.allocator(),
+            "-ERR {s} command is not allowed with BLOCK option from scripts\r\n",
+            .{words[0]},
+        );
+        if (self.is_read_only and mayChange(info)) {
+            return "-ERR Write commands are not allowed from read-only scripts.\r\n";
         }
+        if (info.hasFlag("write")) self.running.has_written = true;
+
+        const session = self.call.client.session;
+        const registry = session.client_registry;
+        registry.setProtocol(session.client_id, if (is_resp3) .RESP3 else .RESP2);
+        const start_us = clock.awake_us(self.call.storage.io);
+        const storage = self.selected();
+        const reply = try session.run(self.scratch.allocator(), storage, words, &self.tx);
+        const elapsed_us = clock.awake_us(self.call.storage.io) - start_us;
+        storage.recordCommandStat(words[0], @intCast(@max(0, elapsed_us)));
+        return reply;
     }
 
-    script_store.flush();
-    return w.writeSimpleString("OK");
+    /// The database in which the next command runs: another one after a SELECT.
+    fn selected(self: *Runner) *Storage {
+        const session = self.call.client.session;
+        const index = session.client_registry.getSelectedDb(session.client_id);
+        if (index == self.database_before or index >= self.call.databases.len) {
+            return self.call.storage;
+        }
+        return &self.call.databases[index];
+    }
+
+    fn mayCall(context: *anyopaque, words: []const []const u8) ?bool {
+        const self: *Runner = @ptrCast(@alignCast(context));
+        if (command_table.find(words[0]) == null) return null;
+        _ = self.scratch.reset(.{ .retain_with_limit = scratch_kept_max });
+        const session = self.call.client.session;
+        return session.mayRun(self.scratch.allocator(), self.call.storage, words) catch false;
+    }
+
+    /// If the script has run for too long, let others know, and see whether it has to end.
+    fn pause(context: *anyopaque) bool {
+        const self: *Runner = @ptrCast(@alignCast(context));
+        const storage = self.call.storage;
+        const turn = storage.turn orelse return false;
+        if (!turn.isLent()) {
+            const elapsed_ms = clock.awake_ms(storage.io) - self.start_ms;
+            const limit_ms = timeLimitMs(storage);
+            if (limit_ms <= 0 or elapsed_ms < limit_ms) return false;
+            std.log.warn("Slow script detected: still in execution after {d} milliseconds. " ++
+                "You can try killing the script using the SCRIPT KILL command. " ++
+                "Script name is: {s}.", .{ elapsed_ms, self.digest });
+            turn.startLending();
+        }
+        turn.lend();
+        const is_stopping = if (self.call.client.session.shutdown_state) |state|
+            state.isRequested()
+        else
+            false;
+        return self.running.is_killed or is_stopping;
+    }
+};
+
+fn timeLimitMs(storage: *Storage) i64 {
+    var value = storage.config.get("lua-time-limit") catch return 5000;
+    defer value.deinit(storage.config.allocator);
+    return if (value == .int) value.int else 5000;
 }
 
-/// SCRIPT KILL
-/// Terminate a currently executing script
-/// Returns error if no script is running
-pub fn cmdScriptKill(
-    allocator: Allocator,
-    script_store: *ScriptStore,
-) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    // Request script termination
-    // The actual termination happens in the Lua debug hook
-    script_store.requestKill();
-
-    // NOTE: In a real implementation, we would check if a script is actually running
-    // and return an error if not. For now, we always return OK since we don't
-    // track script execution state globally. The kill flag will be checked on
-    // the next hook invocation.
-    return w.writeSimpleString("OK");
+/// Whether a command makes no sense in a script, or would not end with it.
+fn isRefused(info: *const command_table.Command, words: []const []const u8) bool {
+    if (info.hasFlag("noscript")) return true;
+    if (words.len < 2 or std.ascii.eqlIgnoreCase(words[1], "help")) return false;
+    // Of these the subcommands decide
+    if (std.mem.eql(u8, info.name, "cluster")) return std.ascii.eqlIgnoreCase(words[1], "reset");
+    const containers = [_][]const u8{
+        "acl", "client", "config", "function", "latency", "module", "script",
+    };
+    for (containers) |container| {
+        if (std.mem.eql(u8, info.name, container)) return true;
+    }
+    return false;
 }
 
-/// SCRIPT HELP
-/// Show help for SCRIPT command
-pub fn cmdScriptHelp(allocator: Allocator) ![]const u8 {
-    const help_lines = [_][]const u8{
+fn waitsForData(info: *const command_table.Command, words: []const []const u8) bool {
+    if (!std.mem.startsWith(u8, info.name, "xread")) return false;
+    // The options are in front of the streams, and each but NOACK has a value
+    var index: usize = if (std.mem.eql(u8, info.name, "xread")) 1 else 4;
+    while (index < words.len) : (index += 2) {
+        if (std.ascii.eqlIgnoreCase(words[index], "BLOCK")) return true;
+        if (std.ascii.eqlIgnoreCase(words[index], "STREAMS")) return false;
+        if (std.ascii.eqlIgnoreCase(words[index], "NOACK")) index -= 1;
+    }
+    return false;
+}
+
+/// Whether a command changes data here or at the replicas.
+fn mayChange(info: *const command_table.Command) bool {
+    for ([_][]const u8{ "pfcount", "publish", "spublish" }) |name| {
+        if (std.mem.eql(u8, info.name, name)) return true;
+    }
+    return info.hasFlag("write");
+}
+
+/// SCRIPT EXISTS | FLUSH | KILL | LOAD | DEBUG | HELP
+fn script(call: *Call) !void {
+    const Subcommand = struct { []const u8, usize, usize, Command };
+    const subcommands = [_]Subcommand{
+        .{ "DEBUG", 3, 3, scriptDebug },
+        .{ "EXISTS", 3, std.math.maxInt(usize), scriptExists },
+        .{ "FLUSH", 2, std.math.maxInt(usize), scriptFlush },
+        .{ "HELP", 2, 2, scriptHelp },
+        .{ "KILL", 2, 2, scriptKill },
+        .{ "LOAD", 3, 3, scriptLoad },
+    };
+    for (subcommands) |subcommand| {
+        const name, const least, const most, const command = subcommand;
+        if (!call.is(1, name)) continue;
+        if (call.words.len >= least and call.words.len <= most) return command(call);
+        var lower: [8]u8 = undefined;
+        return call.fail("ERR wrong number of arguments for 'script|{s}' command", .{
+            std.ascii.lowerString(&lower, name),
+        });
+    }
+    return call.fail("ERR unknown subcommand '{s}'. Try SCRIPT HELP.", .{
+        call.words[1][0..@min(call.words[1].len, 128)],
+    });
+}
+
+fn scriptLoad(call: *Call) !void {
+    const loaded = try load(call, call.words[2]);
+    try call.reply.text(&loaded.digest);
+}
+
+fn scriptExists(call: *Call) !void {
+    try call.reply.array(call.words.len - 2);
+    for (call.words[2..]) |digest| {
+        try call.reply.yes(call.client.session.script_store.find(digest) != null);
+    }
+}
+
+/// Whether the memory is freed at once or later makes no difference here.
+fn scriptFlush(call: *Call) !void {
+    const is_known = call.words.len == 2 or
+        call.words.len == 3 and (call.is(2, "SYNC") or call.is(2, "ASYNC"));
+    if (!is_known) return call.fail("ERR SCRIPT FLUSH only support SYNC|ASYNC option", .{});
+    call.client.session.script_store.flush();
+    try call.reply.ok();
+}
+
+/// This can only come while a script lends the turn, or there is none.
+fn scriptKill(call: *Call) !void {
+    const running = call.client.session.script_store.running orelse
+        return call.fail("NOTBUSY No scripts in execution right now.", .{});
+    if (running.has_written) {
+        return call.fail("UNKILLABLE Sorry the script already executed write commands against " ++
+            "the dataset. You can either wait the script termination or kill the server in a " ++
+            "hard way using the SHUTDOWN NOSAVE command.", .{});
+    }
+    running.is_killed = true;
+    try call.reply.ok();
+}
+
+/// There is no debugger for scripts, so none can be switched on.
+fn scriptDebug(call: *Call) !void {
+    if (call.is(2, "NO")) return call.reply.ok();
+    if (call.is(2, "YES") or call.is(2, "SYNC")) {
+        return call.fail("ERR this server has no debugger for scripts", .{});
+    }
+    return call.fail("ERR Use SCRIPT DEBUG YES/SYNC/NO", .{});
+}
+
+fn scriptHelp(call: *Call) !void {
+    const lines = [_][]const u8{
         "SCRIPT <subcommand> [<arg> [value] [opt] ...]. Subcommands are:",
+        "DEBUG (YES|SYNC|NO)",
+        "    Set the debug mode for subsequent scripts executed.",
+        "EXISTS <sha1> [<sha1> ...]",
+        "    Return information about the existence of the scripts in the script cache.",
+        "FLUSH [ASYNC|SYNC]",
+        "    Flush the Lua scripts cache. Very dangerous on replicas.",
+        "    When called without the optional mode argument, the behavior is determined by the",
+        "    lazyfree-lazy-user-flush configuration directive. Valid modes are:",
+        "    * ASYNC: Asynchronously flush the scripts cache.",
+        "    * SYNC: Synchronously flush the scripts cache.",
+        "KILL",
+        "    Kill the currently executing Lua script.",
         "LOAD <script>",
         "    Load a script into the scripts cache without executing it.",
-        "EXISTS <sha1> [<sha1> ...]",
-        "    Check existence of scripts in the script cache.",
-        "FLUSH [ASYNC|SYNC]",
-        "    Remove all scripts from the script cache.",
-        "KILL",
-        "    Kill the currently executing script.",
         "HELP",
-        "    Print this help.",
+        "    Prints this help.",
     };
-
-    var result = std.ArrayList(u8).empty;
-    const array_writer = ListWriter.init(&result, allocator);
-
-    try array_writer.print("*{d}\r\n", .{help_lines.len});
-    for (help_lines) |line| {
-        try array_writer.print("${d}\r\n{s}\r\n", .{ line.len, line });
-    }
-
-    return result.toOwnedSlice(allocator);
-}
-
-test "cmdScriptLoad" {
-    const allocator = std.testing.allocator;
-    var script_store = ScriptStore.init(allocator);
-    defer script_store.deinit();
-
-    const script = "return redis.call('get', KEYS[1])";
-    const args = [_][]const u8{script};
-
-    const response = try cmdScriptLoad(allocator, &script_store, &args);
-    defer allocator.free(response);
-
-    // Should return a bulk string with SHA1 (40 hex chars)
-    try std.testing.expect(std.mem.startsWith(u8, response, "$40\r\n"));
-}
-
-test "cmdScriptExists" {
-    const allocator = std.testing.allocator;
-    var script_store = ScriptStore.init(allocator);
-    defer script_store.deinit();
-
-    const script = "return 42";
-    const sha1 = try script_store.loadScript(script);
-    defer allocator.free(sha1);
-
-    const args = [_][]const u8{ sha1, "nonexistent" };
-    const response = try cmdScriptExists(allocator, &script_store, &args);
-    defer allocator.free(response);
-
-    // Should return array with [1, 0]
-    try std.testing.expect(std.mem.startsWith(u8, response, "*2\r\n:1\r\n:0\r\n"));
-}
-
-test "cmdScriptFlush" {
-    const allocator = std.testing.allocator;
-    var script_store = ScriptStore.init(allocator);
-    defer script_store.deinit();
-
-    const script = "return ARGV[1]";
-    const sha1 = try script_store.loadScript(script);
-    defer allocator.free(sha1);
-
-    try std.testing.expect(script_store.exists(sha1));
-
-    const args = [_][]const u8{};
-    const response = try cmdScriptFlush(allocator, &script_store, &args);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings("+OK\r\n", response);
-    try std.testing.expect(!script_store.exists(sha1));
-}
-
-test "cmdEval basic" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-    var script_store = ScriptStore.init(allocator);
-    defer script_store.deinit();
-
-    // Create stub parameters for testing
-    var ps = try PubSub.init(allocator);
-    defer ps.deinit();
-    var tx = TxState.init();
-    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
-    defer client_registry.deinit();
-
-    const script = "return 42";
-    const args = [_][]const u8{ script, "0" };
-
-    const response = try cmdEval(allocator, &storage, &script_store, &args, 2, null, &ps, 0, &tx, null, 6379, null, null, &client_registry, 0, null);
-    defer allocator.free(response);
-
-    // Real Lua engine returns "42"
-    try std.testing.expectEqualStrings("$2\r\n42\r\n", response);
-}
-
-test "cmdEval with KEYS" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-    var script_store = ScriptStore.init(allocator);
-    defer script_store.deinit();
-
-    // Create stub parameters
-    var ps = try PubSub.init(allocator);
-    defer ps.deinit();
-    var tx = TxState.init();
-    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
-    defer client_registry.deinit();
-
-    const script = "return KEYS[1]";
-    const args = [_][]const u8{ script, "1", "mykey" };
-
-    const response = try cmdEval(allocator, &storage, &script_store, &args, 2, null, &ps, 0, &tx, null, 6379, null, null, &client_registry, 0, null);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings("$5\r\nmykey\r\n", response);
-}
-
-test "cmdEval with ARGV" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-    var script_store = ScriptStore.init(allocator);
-    defer script_store.deinit();
-
-    // Create stub parameters
-    var ps = try PubSub.init(allocator);
-    defer ps.deinit();
-    var tx = TxState.init();
-    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
-    defer client_registry.deinit();
-
-    const script = "return ARGV[1] .. ' ' .. ARGV[2]";
-    const args = [_][]const u8{ script, "0", "hello", "world" };
-
-    const response = try cmdEval(allocator, &storage, &script_store, &args, 2, null, &ps, 0, &tx, null, 6379, null, null, &client_registry, 0, null);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings("$11\r\nhello world\r\n", response);
-}
-
-test "cmdEvalSHA nonexistent script" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-    var script_store = ScriptStore.init(allocator);
-    defer script_store.deinit();
-
-    // Create stub parameters
-    var ps = try PubSub.init(allocator);
-    defer ps.deinit();
-    var tx = TxState.init();
-    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
-    defer client_registry.deinit();
-
-    const fake_sha1 = "0123456789abcdef0123456789abcdef01234567";
-    const args = [_][]const u8{ fake_sha1, "0" };
-
-    const response = try cmdEvalSHA(allocator, &storage, &script_store, &args, 2, null, &ps, 0, &tx, null, 6379, null, null, &client_registry, 0, null);
-    defer allocator.free(response);
-
-    try std.testing.expect(std.mem.startsWith(u8, response, "-NOSCRIPT"));
-}
-
-test "redis.call executes real Redis commands" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-    var script_store = ScriptStore.init(allocator);
-    defer script_store.deinit();
-
-    // Create stub parameters
-    var ps = try PubSub.init(allocator);
-    defer ps.deinit();
-    var tx = TxState.init();
-    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
-    defer client_registry.deinit();
-
-    // Script that uses redis.call to SET and GET a key
-    const script =
-        \\redis.call('SET', 'mykey', 'myvalue')
-        \\return redis.call('GET', 'mykey')
-    ;
-    const args = [_][]const u8{ script, "0" };
-
-    const response = try cmdEval(allocator, &storage, &script_store, &args, 2, null, &ps, 0, &tx, null, 6379, null, null, &client_registry, 0, null);
-    defer allocator.free(response);
-
-    // Should return "myvalue"
-    try std.testing.expectEqualStrings("$7\r\nmyvalue\r\n", response);
-}
-
-test "redis.call with multiple arguments" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-    var script_store = ScriptStore.init(allocator);
-    defer script_store.deinit();
-
-    // Create stub parameters
-    var ps = try PubSub.init(allocator);
-    defer ps.deinit();
-    var tx = TxState.init();
-    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
-    defer client_registry.deinit();
-
-    // Script that uses redis.call to RPUSH multiple values
-    const script =
-        \\redis.call('RPUSH', 'mylist', 'a', 'b', 'c')
-        \\return redis.call('LRANGE', 'mylist', '0', '-1')
-    ;
-    const args = [_][]const u8{ script, "0" };
-
-    const response = try cmdEval(allocator, &storage, &script_store, &args, 2, null, &ps, 0, &tx, null, 6379, null, null, &client_registry, 0, null);
-    defer allocator.free(response);
-
-    // Should return array ['a', 'b', 'c']
-    try std.testing.expect(std.mem.find(u8, response, "a") != null);
-    try std.testing.expect(std.mem.find(u8, response, "b") != null);
-    try std.testing.expect(std.mem.find(u8, response, "c") != null);
-}
-
-test "redis.pcall catches errors" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-    var script_store = ScriptStore.init(allocator);
-    defer script_store.deinit();
-
-    // Create stub parameters
-    var ps = try PubSub.init(allocator);
-    defer ps.deinit();
-    var tx = TxState.init();
-    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
-    defer client_registry.deinit();
-
-    // Script that uses redis.pcall with invalid command
-    const script =
-        \\local result = redis.pcall('INVALIDCMD', 'key')
-        \\if result.err then
-        \\  return 'error caught'
-        \\else
-        \\  return 'no error'
-        \\end
-    ;
-    const args = [_][]const u8{ script, "0" };
-
-    const response = try cmdEval(allocator, &storage, &script_store, &args, 2, null, &ps, 0, &tx, null, 6379, null, null, &client_registry, 0, null);
-    defer allocator.free(response);
-
-    // Should return "error caught"
-    try std.testing.expect(std.mem.find(u8, response, "error caught") != null);
-}
-
-test "redis.call with numeric return values" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-    var script_store = ScriptStore.init(allocator);
-    defer script_store.deinit();
-
-    // Create stub parameters
-    var ps = try PubSub.init(allocator);
-    defer ps.deinit();
-    var tx = TxState.init();
-    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
-    defer client_registry.deinit();
-
-    // Script that uses redis.call to INCR and returns the integer
-    const script =
-        \\redis.call('SET', 'counter', '0')
-        \\local val = redis.call('INCR', 'counter')
-        \\return val
-    ;
-    const args = [_][]const u8{ script, "0" };
-
-    const response = try cmdEval(allocator, &storage, &script_store, &args, 2, null, &ps, 0, &tx, null, 6379, null, null, &client_registry, 0, null);
-    defer allocator.free(response);
-
-    // Should return integer 1
-    try std.testing.expect(std.mem.find(u8, response, "1") != null);
-}
-
-test "cmdScriptKill sets kill flag" {
-    const allocator = std.testing.allocator;
-    var script_store = ScriptStore.init(allocator);
-    defer script_store.deinit();
-
-    // Initially kill flag should be false
-    try std.testing.expect(!script_store.isKillRequested());
-
-    // Call SCRIPT KILL
-    const response = try cmdScriptKill(allocator, &script_store);
-    defer allocator.free(response);
-
-    // Should return OK
-    try std.testing.expectEqualStrings("+OK\r\n", response);
-
-    // Kill flag should now be true
-    try std.testing.expect(script_store.isKillRequested());
-
-    // Clear the flag
-    script_store.clearKill();
-    try std.testing.expect(!script_store.isKillRequested());
-}
-
-test "cmdEvalRo executes read-only script" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-    var script_store = ScriptStore.init(allocator);
-    defer script_store.deinit();
-    var ps = try PubSub.init(allocator);
-    defer ps.deinit();
-    var tx = TxState.init();
-    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
-    defer client_registry.deinit();
-
-    const databases = [_]Storage{};
-    const script = "return 'hello'";
-    const args = [_][]const u8{ script, "0" };
-
-    const response = try cmdEvalRo(allocator, &storage, &script_store, &args, 2, null, &ps, 0, &tx, null, 6379, null, null, &client_registry, 0, null, &databases, 0);
-    defer allocator.free(response);
-
-    try std.testing.expect(std.mem.find(u8, response, "hello") != null);
-}
-
-test "cmdEvalRo blocks write commands" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-    var script_store = ScriptStore.init(allocator);
-    defer script_store.deinit();
-    var ps = try PubSub.init(allocator);
-    defer ps.deinit();
-    var tx = TxState.init();
-    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
-    defer client_registry.deinit();
-
-    const databases = [_]Storage{};
-    // SET is a write command — should be blocked in read-only mode
-    const script = "redis.call('SET', 'key', 'val') return 1";
-    const args = [_][]const u8{ script, "0" };
-
-    const response = try cmdEvalRo(allocator, &storage, &script_store, &args, 2, null, &ps, 0, &tx, null, 6379, null, null, &client_registry, 0, null, &databases, 0);
-    defer allocator.free(response);
-
-    // Write command blocked — response should contain an error
-    try std.testing.expect(std.mem.find(u8, response, "ERR") != null or
-        std.mem.find(u8, response, "Write") != null);
-}
-
-test "cmdEvalShaRo executes cached script in read-only mode" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-    var script_store = ScriptStore.init(allocator);
-    defer script_store.deinit();
-    var ps = try PubSub.init(allocator);
-    defer ps.deinit();
-    var tx = TxState.init();
-    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
-    defer client_registry.deinit();
-
-    const databases = [_]Storage{};
-
-    // First load the script
-    const script = "return 42";
-    const sha1_owned = try script_store.loadScript(script);
-    defer allocator.free(sha1_owned);
-    const sha1 = sha1_owned;
-
-    const args = [_][]const u8{ sha1, "0" };
-    const response = try cmdEvalShaRo(allocator, &storage, &script_store, &args, 2, null, &ps, 0, &tx, null, 6379, null, null, &client_registry, 0, null, &databases, 0);
-    defer allocator.free(response);
-
-    try std.testing.expect(std.mem.find(u8, response, "42") != null);
-}
-
-test "cmdEvalShaRo returns NOSCRIPT for unknown sha" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-    var script_store = ScriptStore.init(allocator);
-    defer script_store.deinit();
-    var ps = try PubSub.init(allocator);
-    defer ps.deinit();
-    var tx = TxState.init();
-    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
-    defer client_registry.deinit();
-
-    const databases = [_]Storage{};
-    const fake_sha = "0000000000000000000000000000000000000000";
-    const args = [_][]const u8{ fake_sha, "0" };
-
-    const response = try cmdEvalShaRo(allocator, &storage, &script_store, &args, 2, null, &ps, 0, &tx, null, 6379, null, null, &client_registry, 0, null, &databases, 0);
-    defer allocator.free(response);
-
-    try std.testing.expect(std.mem.find(u8, response, "NOSCRIPT") != null);
-}
-
-test "cmdEvalRo allows read-only commands" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-    var script_store = ScriptStore.init(allocator);
-    defer script_store.deinit();
-    var ps = try PubSub.init(allocator);
-    defer ps.deinit();
-    var tx = TxState.init();
-    var client_registry = try ClientRegistry.init(allocator, std.testing.io);
-    defer client_registry.deinit();
-
-    // Pre-populate a key for reading
-    _ = try storage.set("rokey", "rovalue", null);
-
-    const databases = [_]Storage{};
-    const script = "return redis.call('GET', 'rokey')";
-    const args = [_][]const u8{ script, "1", "rokey" };
-
-    const response = try cmdEvalRo(allocator, &storage, &script_store, &args, 2, null, &ps, 0, &tx, null, 6379, null, null, &client_registry, 0, null, &databases, 0);
-    defer allocator.free(response);
-
-    try std.testing.expect(std.mem.find(u8, response, "rovalue") != null);
+    try call.reply.array(lines.len);
+    for (lines) |line| try call.reply.word(line);
 }

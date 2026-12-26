@@ -37,7 +37,7 @@ pub const stream_id = @import("storage/stream_id.zig");
 pub const acl_commands = @import("commands/acl.zig");
 pub const acl_storage = @import("storage/acl.zig");
 pub const auth_commands = @import("commands/auth.zig");
-pub const scripting_storage = @import("storage/scripting.zig");
+pub const scripting_storage = @import("scripting/scripts.zig");
 pub const transactions_commands = @import("commands/transactions.zig");
 pub const utility_commands = @import("commands/utility.zig");
 pub const write_commands = @import("commands/write_commands.zig");
@@ -283,7 +283,7 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("commands/command_keys.zig");
     _ = @import("storage/latency.zig");
     _ = @import("storage/cms.zig");
-    _ = @import("storage/scripting.zig");
+    _ = @import("scripting/scripts.zig");
     _ = @import("storage/json_value.zig");
     _ = @import("storage/vector.zig");
     _ = @import("storage/defrag.zig");
@@ -308,6 +308,12 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("network/resp3_nulls.zig");
     _ = @import("network/tls.zig");
     _ = @import("scripting/lua_array.zig");
+    _ = @import("scripting/lua_cjson.zig");
+    _ = @import("storage/hash_fields.zig");
+    _ = @import("storage/id_map.zig");
+    _ = @import("storage/producers.zig");
+    _ = @import("storage/stream_id.zig");
+    _ = @import("utils/map_scan.zig");
 }
 
 // Minimal test to ensure modules compile

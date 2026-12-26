@@ -33,6 +33,11 @@ pub const LUA_ERRSYNTAX: c_int = 3;
 pub const LUA_ERRMEM: c_int = 4;
 pub const LUA_ERRERR: c_int = 5;
 
+/// Where the values are that a function in C was made with.
+pub fn lua_upvalueindex(index: c_int) c_int {
+    return LUA_GLOBALSINDEX - index;
+}
+
 // LuaJIT-specific function (creates a new Lua state)
 pub extern "c" fn luaL_newstate() ?*lua_State;
 
@@ -98,6 +103,34 @@ pub inline fn lua_newtable(L: *lua_State) void {
 pub extern "c" fn luaL_openlibs(L: *lua_State) void;
 pub extern "c" fn luaL_loadstring(L: *lua_State, s: [*:0]const u8) c_int;
 pub extern "c" fn luaL_loadbuffer(L: *lua_State, buff: [*]const u8, sz: usize, name: [*:0]const u8) c_int;
+
+/// The name of `mode` is "t" for text only: LuaJIT does not check whether bytecode is sound.
+pub extern "c" fn luaL_loadbufferx(
+    L: *lua_State,
+    buff: [*]const u8,
+    sz: usize,
+    name: [*:0]const u8,
+    mode: [*:0]const u8,
+) c_int;
+
+/// Keep the value on top of the stack in the table at `index`, and get its number there.
+pub extern "c" fn luaL_ref(L: *lua_State, index: c_int) c_int;
+
+// The libraries, one by one
+pub extern "c" fn luaopen_base(L: *lua_State) c_int;
+pub extern "c" fn luaopen_table(L: *lua_State) c_int;
+pub extern "c" fn luaopen_string(L: *lua_State) c_int;
+pub extern "c" fn luaopen_math(L: *lua_State) c_int;
+pub extern "c" fn luaopen_bit(L: *lua_State) c_int;
+pub extern "c" fn luaopen_debug(L: *lua_State) c_int;
+
+// Garbage collection
+pub const LUA_GCSTEP: c_int = 5;
+pub extern "c" fn lua_gc(L: *lua_State, what: c_int, data: c_int) c_int;
+
+/// With `mode` LUAJIT_MODE_ENGINE and without LUAJIT_MODE_ON, nothing is compiled any more.
+pub const LUAJIT_MODE_ENGINE: c_int = 0;
+pub extern "c" fn luaJIT_setmode(L: *lua_State, index: c_int, mode: c_int) c_int;
 
 // Call/execute
 pub extern "c" fn lua_pcall(L: *lua_State, nargs: c_int, nresults: c_int, errfunc: c_int) c_int;

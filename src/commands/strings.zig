@@ -38,7 +38,7 @@ const introspection_cmds = @import("introspection.zig");
 const info_cmds = @import("info.zig");
 const server_cmds = @import("server_commands.zig");
 const scripting_cmds = @import("scripting.zig");
-const scripting_mod = @import("../storage/scripting.zig");
+const scripting_mod = @import("../scripting/scripts.zig");
 const acl_cmds = @import("acl.zig");
 const auth_cmds = @import("auth.zig");
 const cluster_cmds = @import("cluster.zig");
@@ -96,7 +96,7 @@ const calls: std.StaticStringMap(call_mod.Command) = .initComptime(
         sorted_sets.commands ++ geo_cmds.commands ++ hashes.commands ++ hyperloglogs.commands ++
         keys_cmds.commands ++ object_cmds.commands ++ scans.commands ++ sort_cmds.commands ++
         streams.commands ++ stream_groups.commands ++ stream_info.commands ++
-        pubsub_cmds.commands,
+        pubsub_cmds.commands ++ scripting_cmds.commands,
 );
 
 /// Get the RESP protocol version for a client (defaults to RESP2 if not found)
@@ -409,6 +409,77 @@ fn shownToMonitors(name: []const u8) bool {
     return true;
 }
 
+/// What the commands of a script need besides their words: all that the command had which started
+/// the script.
+pub const Session = struct {
+    aof: ?*Aof,
+    ps: *PubSub,
+    subscriber_id: u64,
+    repl: ?*ReplicationState,
+    my_port: u16,
+    client_registry: *ClientRegistry,
+    client_id: u64,
+    script_store: *ScriptStore,
+    shutdown_state: ?*@import("../server.zig").ShutdownState,
+    databases: []Storage,
+    num_databases: u16,
+
+    /// Run a command in `storage`, and return its reply.
+    pub fn run(
+        self: *const Session,
+        gpa: std.mem.Allocator,
+        storage: *Storage,
+        words: []const []const u8,
+        tx: *TxState,
+    ) anyerror![]const u8 {
+        const values = try gpa.alloc(RespValue, words.len);
+        defer gpa.free(values);
+        for (words, values) |word, *value| value.* = .{ .bulk_string = word };
+        return executeCommand(
+            gpa,
+            storage,
+            .{ .array = values },
+            self.aof,
+            self.ps,
+            self.subscriber_id,
+            tx,
+            self.repl,
+            self.my_port,
+            null,
+            null,
+            self.client_registry,
+            self.client_id,
+            self.script_store,
+            self.shutdown_state,
+            self.databases,
+            self.num_databases,
+        );
+    }
+
+    /// Whether the client may run a command.
+    pub fn mayRun(
+        self: *const Session,
+        gpa: std.mem.Allocator,
+        storage: *Storage,
+        words: []const []const u8,
+    ) !bool {
+        const acl_store = storage.acl orelse return true;
+        const username = try self.client_registry.getAuthenticatedUser(self.client_id, gpa);
+        defer gpa.free(username);
+        const user = acl_store.getUser(username) orelse return false;
+        const name = try std.ascii.allocUpperString(gpa, words[0]);
+        defer gpa.free(name);
+        if (!user.hasCommandPermission(name)) return false;
+
+        const values = try gpa.alloc(RespValue, words.len);
+        defer gpa.free(values);
+        for (words, values) |word, *value| value.* = .{ .bulk_string = word };
+        const problem = try checkKeyPermissions(gpa, user, name, values) orelse return true;
+        gpa.free(problem);
+        return false;
+    }
+};
+
 /// Execute a RESP command and return the serialized response.
 /// Caller owns returned memory and must free it.
 /// If `aof` is non-null, write commands are appended to it after successful execution.
@@ -561,6 +632,11 @@ pub fn executeCommand(
         }
     }
 
+    const is_lent = if (storage.turn) |turn| turn.isLent() else false;
+    if (is_lent and !tx.is_in_script and !mayRunBesideScript(words)) {
+        return refuseBesideScript(allocator, tx, cmd_upper);
+    }
+
     // ── MONITOR: Broadcast command to monitoring clients ──────────────────────
     // Broadcast to all monitoring clients BEFORE execution. A command in a MULTI block runs with
     // EXEC, so it is not shown before that.
@@ -579,13 +655,16 @@ pub fn executeCommand(
         }
 
         // Get current timestamp
-        const now = clock.unix_ms(storage.io);
-        const timestamp_sec = @divTrunc(now, 1000);
-        const timestamp_usec = @mod(now, 1000) * 1000;
+        const now_us = clock.unix_us(storage.io);
+        const timestamp_sec = @divFloor(now_us, 1_000_000);
+        const timestamp_usec: u64 = @intCast(@mod(now_us, 1_000_000));
 
         // Get client address from registry
-        const client_addr = client_registry.getClientAddr(client_id, allocator) catch
-            try allocator.dupe(u8, "127.0.0.1:0");
+        const client_addr = if (tx.is_in_script)
+            try allocator.dupe(u8, "lua")
+        else
+            client_registry.getClientAddr(client_id, allocator) catch
+                try allocator.dupe(u8, "127.0.0.1:0");
         defer allocator.free(client_addr);
 
         // Get selected database for this client
@@ -777,10 +856,25 @@ pub fn executeCommand(
             break :blk try module_cmd.cmdfunc(allocator, storage, array);
         }
         if (calls.get(cmd_upper)) |command| {
+            const session: Session = .{
+                .aof = aof,
+                .ps = ps,
+                .subscriber_id = subscriber_id,
+                .repl = repl,
+                .my_port = my_port,
+                .client_registry = client_registry,
+                .client_id = client_id,
+                .script_store = script_store,
+                .shutdown_state = shutdown_state,
+                .databases = databases,
+                .num_databases = num_databases,
+            };
             const client: call_mod.Client = .{
+                .session = &session,
                 .id = subscriber_id,
                 .is_resp3 = client_registry.getProtocol(client_id) == .RESP3,
                 .is_in_exec = tx.is_in_exec,
+                .is_in_script = tx.is_in_script,
                 .pubsub = ps,
             };
             const outcome = try call_mod.run(allocator, command, databases, storage, words, client);
@@ -1072,68 +1166,6 @@ pub fn executeCommand(
             break :blk try introspection_cmds.cmdLatency(allocator, storage, args, protocol_version);
         } else if (std.mem.eql(u8, cmd_upper, "HOTKEYS")) {
             break :blk try hotkeys_cmds.cmdHotkeys(allocator, storage, array[1..]);
-        }
-        // Scripting commands
-        else if (std.mem.eql(u8, cmd_upper, "EVAL")) {
-            const args = try extractBulkStrings(allocator, array[1..]);
-            defer allocator.free(args);
-            const resp_version = @backingInt(getClientProtocol(client_registry, client_id));
-            break :blk try scripting_cmds.cmdEval(allocator, storage, script_store, args, resp_version, aof, ps, subscriber_id, tx, repl, my_port, replica_stream, replica_idx, client_registry, client_id, shutdown_state, databases, num_databases);
-        } else if (std.mem.eql(u8, cmd_upper, "EVALSHA")) {
-            const args = try extractBulkStrings(allocator, array[1..]);
-            defer allocator.free(args);
-            const resp_version = @backingInt(getClientProtocol(client_registry, client_id));
-            break :blk try scripting_cmds.cmdEvalSHA(allocator, storage, script_store, args, resp_version, aof, ps, subscriber_id, tx, repl, my_port, replica_stream, replica_idx, client_registry, client_id, shutdown_state, databases, num_databases);
-        } else if (std.mem.eql(u8, cmd_upper, "EVAL_RO")) {
-            const args = try extractBulkStrings(allocator, array[1..]);
-            defer allocator.free(args);
-            const resp_version = @backingInt(getClientProtocol(client_registry, client_id));
-            break :blk try scripting_cmds.cmdEvalRo(allocator, storage, script_store, args, resp_version, aof, ps, subscriber_id, tx, repl, my_port, replica_stream, replica_idx, client_registry, client_id, shutdown_state, databases, num_databases);
-        } else if (std.mem.eql(u8, cmd_upper, "EVALSHA_RO")) {
-            const args = try extractBulkStrings(allocator, array[1..]);
-            defer allocator.free(args);
-            const resp_version = @backingInt(getClientProtocol(client_registry, client_id));
-            break :blk try scripting_cmds.cmdEvalShaRo(allocator, storage, script_store, args, resp_version, aof, ps, subscriber_id, tx, repl, my_port, replica_stream, replica_idx, client_registry, client_id, shutdown_state, databases, num_databases);
-        } else if (std.mem.eql(u8, cmd_upper, "SCRIPT")) {
-            if (array.len < 2) {
-                var w = Writer.init(allocator);
-                defer w.deinit();
-                break :blk try w.writeError("ERR wrong number of arguments for 'script' command");
-            }
-            const subcmd = switch (array[1]) {
-                .bulk_string => |s| s,
-                else => {
-                    var w = Writer.init(allocator);
-                    defer w.deinit();
-                    break :blk try w.writeError("ERR invalid subcommand format");
-                },
-            };
-            const subcmd_upper = try std.ascii.allocUpperString(allocator, subcmd);
-            defer allocator.free(subcmd_upper);
-
-            if (std.mem.eql(u8, subcmd_upper, "LOAD")) {
-                const args = try extractBulkStrings(allocator, array[2..]);
-                defer allocator.free(args);
-                break :blk try scripting_cmds.cmdScriptLoad(allocator, script_store, args);
-            } else if (std.mem.eql(u8, subcmd_upper, "EXISTS")) {
-                const args = try extractBulkStrings(allocator, array[2..]);
-                defer allocator.free(args);
-                break :blk try scripting_cmds.cmdScriptExists(allocator, script_store, args);
-            } else if (std.mem.eql(u8, subcmd_upper, "FLUSH")) {
-                const args = try extractBulkStrings(allocator, array[2..]);
-                defer allocator.free(args);
-                break :blk try scripting_cmds.cmdScriptFlush(allocator, script_store, args);
-            } else if (std.mem.eql(u8, subcmd_upper, "KILL")) {
-                break :blk try scripting_cmds.cmdScriptKill(allocator, script_store);
-            } else if (std.mem.eql(u8, subcmd_upper, "HELP")) {
-                break :blk try scripting_cmds.cmdScriptHelp(allocator);
-            } else {
-                var w = Writer.init(allocator);
-                defer w.deinit();
-                var buf: [256]u8 = undefined;
-                const err_msg = try std.fmt.bufPrint(&buf, "ERR unknown SCRIPT subcommand '{s}'", .{subcmd});
-                break :blk try w.writeError(err_msg);
-            }
         }
         // Redis Functions commands
         else if (std.mem.eql(u8, cmd_upper, "FUNCTION")) {
@@ -2647,6 +2679,27 @@ fn runsInBlock(name: []const u8) bool {
         if (std.mem.eql(u8, name, candidate)) return true;
     }
     return false;
+}
+
+/// Whether a command may run while a script lends the turn: it does not look at any data, or ends
+/// the script.
+fn mayRunBesideScript(words: []const []const u8) bool {
+    const info = command_table.find(words[0]) orelse return false;
+    if (std.mem.eql(u8, info.name, "shutdown")) {
+        return words.len == 2 and std.ascii.eqlIgnoreCase(words[1], "NOSAVE");
+    }
+    if (std.mem.eql(u8, info.name, "script")) {
+        return words.len >= 2 and std.ascii.eqlIgnoreCase(words[1], "KILL");
+    }
+    return info.hasFlag("allow_busy");
+}
+
+fn refuseBesideScript(gpa: std.mem.Allocator, tx: *TxState, name: []const u8) ![]const u8 {
+    const message = "BUSY Redis is busy running a script. " ++
+        "You can only call SCRIPT KILL or SHUTDOWN NOSAVE.\r\n";
+    if (!std.mem.eql(u8, name, "EXEC")) return gpa.dupe(u8, "-" ++ message);
+    tx.reset();
+    return gpa.dupe(u8, "-EXECABORT Transaction discarded because of: " ++ message);
 }
 
 fn replyUnknownCommand(gpa: std.mem.Allocator, words: []const []const u8) ![]const u8 {

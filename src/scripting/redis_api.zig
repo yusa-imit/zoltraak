@@ -17,7 +17,7 @@ const PubSub = @import("../storage/pubsub.zig").PubSub;
 const TxState = @import("../commands/transactions.zig").TxState;
 const ReplicationState = @import("../storage/replication.zig").ReplicationState;
 const ClientRegistry = @import("../commands/client.zig").ClientRegistry;
-const ScriptStore = @import("../storage/scripting.zig").ScriptStore;
+const ScriptStore = @import("scripts.zig").ScriptStore;
 
 /// Context passed to redis.call() and redis.pcall() C callbacks
 /// Stored in Lua registry for access from C functions

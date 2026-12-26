@@ -8,7 +8,7 @@ const aof_mod = @import("storage/aof.zig");
 const pubsub_mod = @import("storage/pubsub.zig");
 const repl_mod = @import("storage/replication.zig");
 const client_mod = @import("commands/client.zig");
-const scripting_mod = @import("storage/scripting.zig");
+const scripting_mod = @import("scripting/scripts.zig");
 const cluster_mod = @import("storage/cluster.zig");
 const command_table = @import("commands/command_table.zig");
 const resp3_nulls = @import("network/resp3_nulls.zig");
@@ -638,7 +638,7 @@ pub const Server = struct {
         var laddr_buf: [256]u8 = undefined;
         const laddr_str = std.fmt.bufPrint(&laddr_buf, "{s}:{d}", .{ self.config.host, self.config.port }) catch "unknown";
 
-        try self.turn.take();
+        try self.turn.takeOrBorrow();
         defer self.turn.pass();
         self.stats.recordConnection();
         self.databases[0].incrementConnectionsReceived();
@@ -751,7 +751,7 @@ pub const Server = struct {
         const io = self.io;
         const arena = connection.arena.allocator();
         const outbox = connection.outbox.?;
-        try self.turn.take();
+        try self.turn.takeOrBorrow();
         defer self.turn.pass();
         if (connection.killed or !self.running.load(.monotonic)) return .disconnect;
 
@@ -786,7 +786,8 @@ pub const Server = struct {
         };
         const elapsed_us: u64 = @intCast(@max(0, clock.awake_us(io) - start_us));
         self.recordStats(connection.id, storage, words, reply, elapsed_us);
-        if (self.shutdown_state.isRequested()) self.performShutdown() catch {
+        const has_to_stop = self.shutdown_state.isRequested() and self.running.load(.monotonic);
+        if (has_to_stop) self.performShutdown() catch {
             reply = "-ERR Errors trying to SHUTDOWN. Check logs.\r\n";
         };
         // HELLO has changed it before its own reply
@@ -891,11 +892,14 @@ pub const Server = struct {
         // a file write that is cut short would lose data
         const protection = self.io.swapCancelProtection(.blocked);
         defer _ = self.io.swapCancelProtection(protection);
-        // If the file could not be written before, it may be possible now
-        if (self.aof) |aof| if (aof.failing) aof.commit(self.databases) catch {};
-
-        self.turn.startCommand(.{ .id = source.id, .stream = source.stream });
-        self.turn.keeps_expired = self.repl.role == .replica;
+        // A script that lends the turn is not done yet: all that concerns the data waits for it
+        const is_lent = self.turn.isLent();
+        if (!is_lent) {
+            // If the file could not be written before, it may be possible now
+            if (self.aof) |aof| if (aof.failing) aof.commit(self.databases) catch {};
+            self.turn.startCommand(.{ .id = source.id, .stream = source.stream });
+            self.turn.keeps_expired = self.repl.role == .replica;
+        }
         const result = commands.executeCommand(
             arena,
             storage,
@@ -915,6 +919,8 @@ pub const Server = struct {
             self.databases,
             self.num_databases,
         );
+        // SHUTDOWN NOSAVE has ended a script halfway, which must not count
+        if (is_lent or !self.running.load(.monotonic)) return result;
         // Also after an error: a script may have changed data before it failed
         if (self.aof) |aof| if (aof.dirty) aof.commit(self.databases) catch {
             return "-" ++ commands.aof_failing_message ++ "\r\n";

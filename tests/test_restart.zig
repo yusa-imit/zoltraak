@@ -56,6 +56,13 @@ test "data is the same after each way to stop, also next to SAVE and BGREWRITEAO
             "SELECT 2",
             "EVAL redis.call('INCR',KEYS[1])redis.call('RPUSH',KEYS[2],'a')return(1) 2 n l",
         } },
+        // After the script the client goes on in the database that it has selected itself
+        .{ .stop = .kill, .lines = &.{
+            "SELECT 2",
+            "EVAL redis.call('SELECT',5)redis.call('INCR',KEYS[1])redis.call('SELECT',2)" ++
+                "redis.call('INCR',KEYS[1])redis.call('SELECT',7)redis.call('INCR',KEYS[1]) 1 n",
+            "INCR n",
+        } },
         // An error in a script does not undo what it did before
         .{ .stop = .kill, .lines = &.{
             "SET s text", "!EVAL redis.call('INCR',KEYS[1])redis.call('INCR',KEYS[2]) 2 n s",
@@ -86,6 +93,30 @@ test "data is the same after each way to stop, also next to SAVE and BGREWRITEAO
         try server.expectSameAfter(case.stop);
         try server.expectSameAfter(.kill);
     }
+}
+
+test "nothing remains of a script that SHUTDOWN NOSAVE has ended" {
+    var server: Process = undefined;
+    try server.init();
+    defer server.deinit();
+    for ([_][]const u8{ "CONFIG SET lua-time-limit 10", "SET k before" }) |line| {
+        try server.run(line);
+    }
+    const before = try stored_data.read(server.client);
+    defer testing.allocator.free(before);
+
+    const other = try server.connect();
+    defer other.close(testing.io);
+    var writer = other.writer(testing.io, &.{});
+    try writer.interface.writeAll("EVAL \"redis.call('SET', 'k', 'half') while true do end\" 0\r\n");
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    while (try stored_data.send(server.client, arena_state.allocator(), "PING") != .error_string) {
+        try testing.io.sleep(.fromMilliseconds(5), .awake);
+    }
+    try server.stop(.shutdown_nosave);
+    try server.start();
+    try server.expectState(before);
 }
 
 test "a replica that has become a primary keeps its data after a crash" {

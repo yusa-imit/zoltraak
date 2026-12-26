@@ -135,17 +135,6 @@ pub const LuaEngine = struct {
         if (engine_ptr) |ptr| {
             const engine: *LuaEngine = @ptrCast(@alignCast(ptr));
 
-            // Check if SCRIPT KILL was requested
-            if (engine.redis_ctx) |ctx| {
-                if (ctx.script_store.isKillRequested()) {
-                    // Clear the kill flag before terminating
-                    ctx.script_store.clearKill();
-                    // Terminate script with error
-                    lua.lua_pushstring(L, "ERR script killed by user");
-                    _ = lua.lua_error(L);
-                }
-            }
-
             // Check if deadline exceeded
             if (engine.deadline_ns > 0) {
                 const now_ns = clock.awake_ns(engine.io);
