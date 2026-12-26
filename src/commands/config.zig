@@ -5,6 +5,7 @@ const glob = @import("../utils/glob.zig");
 const memory = @import("../storage/memory.zig");
 const scripting = @import("scripting.zig");
 const settings = @import("../storage/settings.zig");
+const settings_file = @import("../storage/settings_file.zig");
 const Call = @import("call.zig").Call;
 const Command = @import("call.zig").Command;
 
@@ -109,8 +110,9 @@ fn problemText(call: *Call, name: []const u8, problem: settings.Problem) ![]cons
     return writer.written();
 }
 
-/// Give a setting its new value, and have it take effect.
-fn change(storage: *memory.Storage, name: []const u8, value: []const u8) !void {
+/// Give a setting its new value, and have it take effect. Whoever calls it has the command turn, or
+/// a server that does not serve yet.
+pub fn change(storage: *memory.Storage, name: []const u8, value: []const u8) !void {
     try storage.config.set(name, value);
     if (std.ascii.eqlIgnoreCase(name, "requirepass")) {
         // It is the password of the default user
@@ -122,8 +124,18 @@ fn change(storage: *memory.Storage, name: []const u8, value: []const u8) !void {
 }
 
 /// CONFIG REWRITE
+/// Brings the file up to date that the server was started with.
 fn rewrite(call: *Call) !void {
-    return call.fail("ERR The server is running without a config file", .{});
+    const path = call.storage.server.settings_path orelse
+        return call.fail("ERR The server is running without a config file", .{});
+    var current: [settings.all.len][]const u8 = undefined;
+    for (&settings.all, &current) |*setting, *text| text.* = try valueOf(call, setting.name);
+    var problem: std.Io.Writer.Allocating = .init(call.arena);
+    const io = call.storage.io;
+    const is_done = settings_file.rewrite(call.arena, io, path, &current, &problem.writer) catch |err|
+        return call.fail("ERR Rewriting config file: {t}", .{err});
+    if (!is_done) return call.fail("ERR Rewriting config file: {s}", .{problem.written()});
+    try call.reply.ok();
 }
 
 /// CONFIG RESETSTAT

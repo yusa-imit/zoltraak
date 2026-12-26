@@ -2,11 +2,13 @@
 //! are from 7.2, as OBJECT ENCODING knows small sets as that version does.
 //!
 //! CONFIG GET shows all of them, so that a client finds what it looks for. CONFIG SET changes only
-//! those in `live`. The others say what the server does, and to set another value is an error
-//! instead of a promise that nobody keeps.
+//! those in `live`, and the server can be started with those and the ones in `at_start`. The others
+//! say what the server does, and to set another value is an error instead of a promise that nobody
+//! keeps.
 
 const std = @import("std");
 const eviction = @import("eviction.zig");
+const OutputLimits = @import("../network/output_limits.zig").OutputLimits;
 const notifications = @import("notifications.zig");
 const numbers = @import("../utils/numbers.zig");
 const SyncMode = @import("aof.zig").SyncMode;
@@ -26,6 +28,8 @@ pub const Kind = union(enum) {
     events,
     /// See output_limits.zig. The text may leave out classes that stay as they are.
     output_limits,
+    /// A host and a port, or an empty text.
+    address,
     text,
 };
 
@@ -34,8 +38,14 @@ pub const Use = enum {
     live,
     /// It is as it was when the server started, in Redis too.
     at_start,
+    /// The same, but this server cannot be started with another value.
+    immutable,
     /// Redis has a choice here, and this server has none.
     fixed,
+
+    pub fn isChosen(self: Use) bool {
+        return self == .live or self == .at_start;
+    }
 };
 
 pub const Setting = struct {
@@ -60,6 +70,15 @@ pub const Value = union(enum) {
         }
     }
 
+    /// Both are values of the same setting.
+    pub fn eql(self: Value, other: Value) bool {
+        return switch (self) {
+            .flag => |is_on| is_on == other.flag,
+            .number => |number| number == other.number,
+            .text => |text| std.mem.eql(u8, text, other.text),
+        };
+    }
+
     pub fn deinit(self: Value, gpa: Allocator) void {
         if (self == .text) gpa.free(self.text);
     }
@@ -75,6 +94,7 @@ pub const Problem = error{
     WrongCount,
     UnknownClass,
     InvalidLimit,
+    NoAddress,
     AtStart,
     Fixed,
 };
@@ -139,12 +159,19 @@ const live = [_]Entry{
 
 const at_start = [_]Entry{
     .{ "aclfile", .text, "" },
+    .{ "bind", .text, "127.0.0.1" },
+    .{ "dir", .text, "" },
+    .{ "port", port, "6379" },
+    .{ "replicaof", .address, "" },
+    .{ "tcp-backlog", count_32, "511" },
+};
+
+const immutable = [_]Entry{
     .{ "always-show-logo", .flag, "no" },
     .{ "aof_rewrite_cpulist", .text, "" },
     .{ "appenddirname", .text, "" },
     .{ "appendfilename", .text, "appendonly.aof" },
     .{ "bgsave_cpulist", .text, "" },
-    .{ "bind", .text, "" },
     .{ "bio_cpulist", .text, "" },
     .{ "cluster-config-file", .text, "nodes.conf" },
     .{ "cluster-enabled", .flag, "no" },
@@ -152,7 +179,6 @@ const at_start = [_]Entry{
     .{ "daemonize", .flag, "no" },
     .{ "databases", from_one, "16" },
     .{ "dbfilename", .text, "dump.rdb" },
-    .{ "dir", .text, "" },
     .{ "disable-thp", .flag, "no" },
     .{ "enable-debug-command", .{ .choice = &.{ "no", "yes", "local" } }, "yes" },
     .{ "enable-module-command", .{ .choice = &.{ "no", "yes", "local" } }, "no" },
@@ -161,9 +187,7 @@ const at_start = [_]Entry{
     .{ "io-threads-do-reads", .flag, "no" },
     .{ "logfile", .text, "" },
     .{ "pidfile", .text, "" },
-    .{ "port", port, "6379" },
     .{ "rdbchecksum", .flag, "yes" },
-    .{ "replicaof", .text, "" },
     .{ "server_cpulist", .text, "" },
     .{ "set-proc-title", .flag, "no" },
     .{ "socket-mark-id", count, "0" },
@@ -171,7 +195,6 @@ const at_start = [_]Entry{
     .{ "syslog-enabled", .flag, "no" },
     .{ "syslog-facility", .text, "local0" },
     .{ "syslog-ident", .text, "redis" },
-    .{ "tcp-backlog", count_32, "511" },
     .{ "unixsocket", .text, "" },
     .{ "unixsocketperm", count, "0" },
 };
@@ -301,9 +324,12 @@ const old_names = [_][2][]const u8{
 
 pub const all = blk: {
     @setEvalBranchQuota(20_000);
-    var settings: [live.len + at_start.len + fixed.len]Setting = undefined;
+    var settings: [live.len + at_start.len + immutable.len + fixed.len]Setting = undefined;
     var len = 0;
-    for (.{ live, at_start, fixed }, .{ Use.live, Use.at_start, Use.fixed }) |entries, use| {
+    for (
+        .{ live, at_start, immutable, fixed },
+        .{ Use.live, Use.at_start, Use.immutable, Use.fixed },
+    ) |entries, use| {
         for (entries) |entry| {
             const name, const kind, const default = entry;
             settings[len] = .{
@@ -374,8 +400,54 @@ pub fn parse(gpa: Allocator, kind: Kind, text: []const u8) (Problem || error{Out
             const flags = notifications.parse(text) orelse return error.NoEvent;
             return .{ .text = try std.fmt.allocPrint(gpa, "{f}", .{flags}) };
         },
-        .output_limits, .text => return .{ .text = try gpa.dupe(u8, text) },
+        .output_limits => {
+            var limits: OutputLimits = .{};
+            try limits.change(text);
+            return .{ .text = try std.fmt.allocPrint(gpa, "{f}", .{limits}) };
+        },
+        .address => {
+            if (text.len == 0) return .{ .text = "" };
+            const address = Address.parse(text) orelse return error.NoAddress;
+            return .{ .text = try std.fmt.allocPrint(gpa, "{f}", .{address}) };
+        },
+        .text => return .{ .text = try gpa.dupe(u8, text) },
     }
+}
+
+pub const Address = struct {
+    host: []const u8,
+    port: u16,
+
+    /// `host port` as in Redis, or `host:port`.
+    pub fn parse(text: []const u8) ?Address {
+        const place = std.mem.findScalarLast(u8, text, ' ') orelse
+            std.mem.findScalarLast(u8, text, ':') orelse return null;
+        const host = std.mem.trim(u8, text[0..place], " ");
+        const port_number = numbers.parseInt(u16, text[place + 1 ..]) catch return null;
+        if (host.len == 0 or port_number == 0) return null;
+        return .{ .host = host, .port = port_number };
+    }
+
+    pub fn format(self: Address, writer: *std.Io.Writer) !void {
+        try writer.print("{s} {d}", .{ self.host, self.port });
+    }
+};
+
+/// Whether the server can be started with this value.
+pub fn checkAtStart(gpa: Allocator, setting: *const Setting, text: []const u8) !void {
+    const value = try parse(gpa, setting.kind, text);
+    defer value.deinit(gpa);
+    if (setting.use.isChosen()) return;
+    if (!try areSame(gpa, setting, text, setting.default)) return error.Fixed;
+}
+
+/// Whether two texts are the same value of a setting, such as 1kb and 1024.
+pub fn areSame(gpa: Allocator, setting: *const Setting, a: []const u8, b: []const u8) !bool {
+    const a_value = try parse(gpa, setting.kind, a);
+    defer a_value.deinit(gpa);
+    const b_value = try parse(gpa, setting.kind, b);
+    defer b_value.deinit(gpa);
+    return a_value.eql(b_value);
 }
 
 /// Say what is wrong, in the words of Redis where it has some.
@@ -387,7 +459,7 @@ pub fn explain(setting: *const Setting, problem: Problem, writer: *std.Io.Writer
             const range = switch (setting.kind) {
                 .number => |range| range,
                 .size => |least| [2]i64{ least, std.math.maxInt(i64) },
-                .flag, .choice, .events, .output_limits, .text => unreachable, // without a range
+                .flag, .choice, .events, .output_limits, .address, .text => unreachable, // no range
             };
             try writer.print("argument must be between {d} and {d} inclusive", .{
                 range[0], range[1],
@@ -413,6 +485,7 @@ pub fn explain(setting: *const Setting, problem: Problem, writer: *std.Io.Writer
         error.InvalidLimit => try writer.writeAll(
             "Error in hard, soft or soft_seconds setting in buffer limit configuration.",
         ),
+        error.NoAddress => try writer.writeAll("argument must be a host and a port"),
         error.AtStart => try writer.writeAll("can't set immutable config"),
         error.Fixed => try writer.print(
             "it is always '{s}' in this server, which has nothing to choose there",

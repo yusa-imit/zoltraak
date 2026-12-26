@@ -5473,44 +5473,6 @@ test "CONFIG SET - boolean parameter" {
     try testing.expect(std.mem.indexOf(u8, get_no, "no") != null);
 }
 
-test "CONFIG REWRITE - creates config file" {
-    var server = try TestServer.start(testing.allocator);
-    defer server.stop();
-
-    var client = try RespClient.init(testing.allocator, "127.0.0.1", 6379);
-    defer client.deinit();
-
-    // Set a parameter first
-    const set_response = try client.sendCommand(&[_][]const u8{ "CONFIG", "SET", "maxmemory", "4096" });
-    defer testing.allocator.free(set_response);
-
-    // Rewrite config
-    const rewrite_response = try client.sendCommand(&[_][]const u8{ "CONFIG", "REWRITE" });
-    defer testing.allocator.free(rewrite_response);
-    try testing.expectEqualStrings("+OK\r\n", rewrite_response);
-
-    // Verify file was created
-    const file = std.Io.Dir.cwd().openFile(std.testing.io, "zoltraak.conf", .{}) catch |err| {
-        std.debug.print("Failed to open config file: {}\n", .{err});
-        return err;
-    };
-    defer {
-        file.close(testing.io);
-        std.Io.Dir.cwd().deleteFile(std.testing.io, "zoltraak.conf") catch {};
-    }
-
-    const content = try std.Io.Dir.cwd().readFileAlloc(
-        testing.io,
-        "zoltraak.conf",
-        testing.allocator,
-        .limited(1024 * 1024),
-    );
-    defer testing.allocator.free(content);
-
-    try testing.expect(std.mem.indexOf(u8, content, "maxmemory") != null);
-    try testing.expect(std.mem.indexOf(u8, content, "4096") != null);
-}
-
 // ============================================================================
 // COMMAND Introspection Tests (Iteration 15)
 // ============================================================================

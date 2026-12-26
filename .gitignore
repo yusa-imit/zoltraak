@@ -14,6 +14,5 @@ appendonlydir/
 streams_advanced
 test_output.log
 test_results.log
-zoltraak.conf
 .iteration
 /test

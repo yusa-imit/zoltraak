@@ -45,9 +45,14 @@ pub fn replaceFile(io: std.Io, path: []const u8, bytes: []const u8) !void {
     var tmp_buf: [512]u8 = undefined;
     const tmp_path = try std.fmt.bufPrint(&tmp_buf, "{s}.tmp", .{path});
     const cwd = std.Io.Dir.cwd();
+    const old_permissions = if (cwd.statFile(io, path, .{})) |stat| stat.permissions else |_| null;
     {
-        const file = try cwd.createFile(io, tmp_path, .{});
+        const file = try cwd.createFile(io, tmp_path, .{
+            .permissions = old_permissions orelse .default_file,
+        });
         defer file.close(io);
+        // What only some may read stays so: files with passwords come here too
+        if (old_permissions) |permissions| try file.setPermissions(io, permissions);
         try file.writeStreamingAll(io, bytes);
         try file.sync(io);
     }

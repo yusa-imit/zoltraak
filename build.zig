@@ -19,6 +19,12 @@ pub fn build(b: *std.Build) void {
     });
     const zuda_mod = zuda_dep.module("zuda");
 
+    const sigil_dep = b.dependency("sigil", .{
+        .target = target,
+        .optimize = optimize,
+    });
+    const sigil_mod = sigil_dep.module("sigil");
+
     // Create main module for sharing across tests
     const zoltraak_mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
@@ -27,6 +33,7 @@ pub fn build(b: *std.Build) void {
     });
     zoltraak_mod.addImport("sailor", sailor_mod);
     zoltraak_mod.addImport("zuda", zuda_mod);
+    zoltraak_mod.addImport("sigil", sigil_mod);
 
     // Force async unwind tables on Linux: LuaJIT's lua_error() performs a
     // longjmp/unwind that must cross our Zig-compiled C callback frames
@@ -95,6 +102,7 @@ pub fn build(b: *std.Build) void {
     });
     unit_tests.root_module.addImport("sailor", sailor_mod);
     unit_tests.root_module.addImport("zuda", zuda_mod);
+    unit_tests.root_module.addImport("sigil", sigil_mod);
     if (target.result.os.tag == .linux) {
         unit_tests.root_module.unwind_tables = .async;
     }

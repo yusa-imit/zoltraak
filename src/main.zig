@@ -1,7 +1,9 @@
 const std = @import("std");
 const builtin = @import("builtin");
-const sailor = @import("sailor");
+const config_commands = @import("commands/config.zig");
+const options_mod = @import("options.zig");
 const server_mod = @import("server.zig");
+const settings = @import("storage/settings.zig");
 const system_heap = @import("utils/system_heap.zig");
 
 /// Each client has a thread, and the standard library gives each thread 256 KiB to report a stack
@@ -56,159 +58,50 @@ pub const cuckoo_storage = @import("storage/cuckoo.zig");
 pub const ClientRegistry = client.ClientRegistry;
 pub const BlockingQueue = blocking.BlockingQueue;
 
+const Options = options_mod.Options;
 const Server = server_mod.Server;
-const Config = server_mod.Config;
 
-/// Usage text buffer size; the rendered text is well under 1 KiB for any sane program name.
-const usage_size_max = 1024;
-
-/// Render usage information into `buf`. Returns `error.NoSpaceLeft` when `buf` is too small.
-fn usageText(buf: []u8, program_name: []const u8) std.fmt.BufPrintError![]const u8 {
-    return std.fmt.bufPrint(buf,
-        \\Usage: {[name]s} [OPTIONS]
-        \\
-        \\Options:
-        \\  --host HOST                Bind address (default: 127.0.0.1)
-        \\  -p, --port PORT            Listen port (default: 6379)
-        \\  --replicaof HOST:PORT      Replicate from primary at HOST:PORT
-        \\  --aclfile PATH             File with the users, see ACL SAVE
-        \\  -h, --help                 Show this help message
-        \\
-        \\Examples:
-        \\  {[name]s} --host 0.0.0.0 --port 6380
-        \\  {[name]s} --port 6380 --replicaof 127.0.0.1:6379
-        \\
-    , .{ .name = program_name });
-}
-
-/// Print usage information to stderr. Help output is the program's own product, not a
-/// diagnostic, so it bypasses `std.log` (which would prefix every line with a level).
-fn printUsage(io: std.Io, program_name: []const u8) void {
-    var buf: [usage_size_max]u8 = undefined;
-    const text = usageText(&buf, program_name) catch |err| switch (err) {
-        error.NoSpaceLeft => {
-            std.log.err("usage text exceeds {d} bytes", .{usage_size_max});
-            return;
-        },
+/// Read the words after the name of the program, or end it after saying what is wrong with them.
+fn readOptions(arena: std.mem.Allocator, io: std.Io, args: std.process.Args) !Options {
+    const all_words = try args.toSlice(arena);
+    const words = all_words[@min(1, all_words.len)..];
+    var problem: std.Io.Writer.Allocating = .init(arena);
+    const options = try Options.read(arena, io, words, &problem.writer) orelse {
+        std.log.err("{s}", .{problem.written()});
+        std.process.exit(1);
     };
-    std.Io.File.stderr().writeStreamingAll(io, text) catch |err| {
-        std.log.err("could not write usage text: {s}", .{@errorName(err)});
-    };
-}
-
-/// Parsed command-line arguments, including owned strings that must be freed.
-const ParsedArgs = struct {
-    config: Config,
-    /// Owned copy of --host value (or null if default was used)
-    host_owned: ?[]u8,
-    /// Owned copy of --replicaof host (or null if not provided)
-    replicaof_host_owned: ?[]u8,
-    /// Owned copy of --aclfile (or null if not provided)
-    acl_path_owned: ?[]u8,
-
-    fn deinit(self: *ParsedArgs, allocator: std.mem.Allocator) void {
-        if (self.host_owned) |h| allocator.free(h);
-        if (self.replicaof_host_owned) |h| allocator.free(h);
-        if (self.acl_path_owned) |path| allocator.free(path);
-    }
-};
-
-/// Parse command-line arguments into a Config.
-fn parseArgs(
-    allocator: std.mem.Allocator,
-    io: std.Io,
-    process_args: std.process.Args,
-) !ParsedArgs {
-    // Define flags using sailor
-    const flags = [_]sailor.arg.FlagDef{
-        .{ .name = "help", .short = 'h', .type = .bool, .help = "Show this help message" },
-        .{ .name = "host", .type = .string, .default = "127.0.0.1", .help = "Bind address (default: 127.0.0.1)" },
-        .{ .name = "port", .short = 'p', .type = .int, .default = "6379", .help = "Listen port (default: 6379)" },
-        .{ .name = "replicaof", .type = .string, .help = "Replicate from primary at HOST:PORT (format: HOST:PORT)" },
-        .{ .name = "aclfile", .type = .string, .help = "File with the users, see ACL SAVE" },
-    };
-
-    // Initialize parser
-    var parser = sailor.arg.Parser(&flags).init(allocator);
-    defer parser.deinit();
-
-    // Get args (skip program name)
-    var args = try process_args.iterateAllocator(allocator);
-    defer args.deinit();
-    _ = args.next(); // Skip program name
-
-    // Collect args into slice
-    var arg_list = std.ArrayList([]const u8).empty;
-    defer arg_list.deinit(allocator);
-    while (args.next()) |arg| {
-        try arg_list.append(allocator, arg);
-    }
-
-    // Parse with sailor
-    parser.parse(arg_list.items) catch |err| {
-        if (err == error.UnknownFlag) {
-            std.log.err("unknown option", .{});
-            std.log.info("use --help for usage information", .{});
-            return error.InvalidArgument;
-        }
-        std.log.err("invalid options: {t}", .{err});
-        return error.InvalidArgument;
-    };
-
-    // Check for --help
-    if (parser.getBool("help", false)) {
-        printUsage(io, "zoltraak");
+    if (options.wants_help) {
+        try std.Io.File.stdout().writeStreamingAll(io, options_mod.usage);
         std.process.exit(0);
     }
+    return options;
+}
 
-    var parsed = ParsedArgs{
-        .config = Config{},
-        .host_owned = null,
-        .replicaof_host_owned = null,
-        .acl_path_owned = null,
-    };
-
-    // Get host
-    const host = parser.getString("host", "127.0.0.1");
-    parsed.host_owned = try allocator.dupe(u8, host);
-    parsed.config.host = parsed.host_owned.?;
-
-    // Get port
-    parsed.config.port = std.math.cast(u16, parser.getInt("port", 6379)) orelse {
-        std.log.err("--port must be between 0 and 65535", .{});
-        return error.InvalidArgument;
-    };
-
-    if (parser.get("aclfile")) |path| {
-        const text = try path.asString();
-        parsed.acl_path_owned = try allocator.dupe(u8, text);
-        if (text.len > 0) parsed.config.acl_path = parsed.acl_path_owned;
+/// The settings that a server is created with.
+fn serverConfig(options: *const Options) server_mod.Config {
+    var config: server_mod.Config = .{ .acl_path = options.textOf("aclfile") };
+    if (options.textOf("bind")) |host| config.host = host;
+    if (options.textOf("port")) |port| {
+        config.port = std.fmt.parseInt(u16, port, 10) catch unreachable; // it has been checked
     }
-
-    // Handle --replicaof if provided
-    if (parser.get("replicaof")) |replica_val| {
-        const replica_str = try replica_val.asString();
-
-        // Parse HOST:PORT format
-        if (std.mem.find(u8, replica_str, ":")) |colon_pos| {
-            const host_part = replica_str[0..colon_pos];
-            const port_part = replica_str[colon_pos + 1 ..];
-
-            const port = std.fmt.parseInt(u16, port_part, 10) catch {
-                std.log.err("invalid port in --replicaof '{s}'", .{replica_str});
-                return error.InvalidArgument;
-            };
-
-            parsed.replicaof_host_owned = try allocator.dupe(u8, host_part);
-            parsed.config.replicaof_host = parsed.replicaof_host_owned.?;
-            parsed.config.replicaof_port = port;
-        } else {
-            std.log.err("--replicaof requires HOST:PORT format (e.g., 127.0.0.1:6379)", .{});
-            return error.InvalidArgument;
-        }
+    if (options.textOf("replicaof")) |text| {
+        const primary = settings.Address.parse(text).?; // checked as well
+        config.replicaof_host = primary.host;
+        config.replicaof_port = primary.port;
     }
+    return config;
+}
 
-    return parsed;
+/// Give a server that does not serve yet the other settings.
+fn applySettings(server_instance: *Server, options: *const Options) !void {
+    const state = server_instance.state;
+    state.settings_path = options.path;
+    if (options.textOf("tcp-backlog")) |text| try state.config.setAtStart("tcp-backlog", text);
+    for (&settings.all, options.given.texts) |*setting, text| {
+        if (setting.use != .live) continue;
+        const database = &server_instance.databases[0];
+        try config_commands.change(database, setting.name, text orelse continue);
+    }
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -218,16 +111,14 @@ pub fn main(init: std.process.Init) !void {
     const allocator = init.gpa;
     system_heap.haveOne();
 
-    // Parse command-line arguments
-    var parsed = parseArgs(allocator, io, init.minimal.args) catch |err| {
-        if (err == error.InvalidArgument) {
-            std.process.exit(1);
-        }
-        return err;
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const options = try readOptions(arena_state.allocator(), io, init.minimal.args);
+    if (options.textOf("dir")) |path| std.process.setCurrentPath(io, path) catch |err| {
+        std.log.err("could not go to the directory {s}: {t}", .{ path, err });
+        std.process.exit(1);
     };
-    defer parsed.deinit(allocator);
-
-    const config = parsed.config;
+    const config = serverConfig(&options);
 
     // Each client needs a file
     std.process.raiseFileDescriptorLimit();
@@ -236,6 +127,8 @@ pub fn main(init: std.process.Init) !void {
     var server_instance = try Server.init(allocator, io, config);
     defer server_instance.deinit();
 
+    // The file with the users comes later: it counts more than the password
+    try applySettings(server_instance, &options);
     // Any error has been logged. A replica too starts with its own data, which has to be there if
     // the primary cannot be reached or if the replica takes its place.
     restore.restoreUsers(server_instance) catch std.process.exit(1);
@@ -275,22 +168,6 @@ pub fn main(init: std.process.Init) !void {
     };
 }
 
-test "usageText - names every option and substitutes the program name" {
-    var buf: [1024]u8 = undefined;
-    const text = try usageText(&buf, "zoltraak-test");
-    try std.testing.expect(std.mem.startsWith(u8, text, "Usage: zoltraak-test [OPTIONS]\n"));
-    for ([_][]const u8{ "--host HOST", "-p, --port PORT", "--replicaof HOST:PORT", "--aclfile PATH", "-h, --help" }) |opt| {
-        try std.testing.expect(std.mem.find(u8, text, opt) != null);
-    }
-    try std.testing.expect(std.mem.find(u8, text, "{s}") == null);
-    try std.testing.expect(std.mem.endsWith(u8, text, "--replicaof 127.0.0.1:6379\n"));
-}
-
-test "usageText - buffer too small returns NoSpaceLeft" {
-    var buf: [16]u8 = undefined;
-    try std.testing.expectError(error.NoSpaceLeft, usageText(&buf, "zoltraak"));
-}
-
 // Zig only runs `test` blocks of files that something analyzes; these two were imported but
 // their tests never ran, so name them here. Wire further files in one at a time: most other
 // files carry stale tests that do not compile yet.
@@ -301,6 +178,8 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("storage/listpack.zig");
     _ = @import("storage/counted_memory.zig");
     _ = @import("storage/slowlog.zig");
+    _ = @import("options.zig");
+    _ = @import("storage/settings_file.zig");
     _ = @import("storage/intset.zig");
     _ = @import("storage/set_members.zig");
     _ = @import("storage/sorted_members.zig");
