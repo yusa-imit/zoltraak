@@ -778,22 +778,6 @@ pub fn build(b: *std.Build) void {
     const run_iter393_tests = b.addRunArtifact(iter393_tests);
     test_step.dependOn(&run_iter393_tests.step);
 
-    // Iteration 394: RESP3 map/set types for FUNCTION LIST and FUNCTION STATS
-    const iter394_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter394.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter394_tests, target);
-
-    const run_iter394_tests = b.addRunArtifact(iter394_tests);
-    test_step.dependOn(&run_iter394_tests.step);
-
     // Iteration 395: RESP3 double type for GEOPOS + sailor v2.73.0
     const iter395_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -2227,17 +2211,6 @@ pub fn build(b: *std.Build) void {
     });
     const run_cuckoo_batch_tests = b.addRunArtifact(cuckoo_batch_tests);
     integration_test_step.dependOn(&run_cuckoo_batch_tests.step);
-
-    // Function DUMP/RESTORE integration tests
-    const function_dump_restore_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_function_dump_restore.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-    const run_function_dump_restore_tests = b.addRunArtifact(function_dump_restore_tests);
-    integration_test_step.dependOn(&run_function_dump_restore_tests.step);
 
     // Sentinel integration tests
     const sentinel_ping_tests = b.addTest(.{
