@@ -91,10 +91,10 @@ pub fn cmdReset(
 
     // 1. Discard MULTI transaction if active
     tx_state.reset();
+    client_registry.updateTxCounts(client_id, -1, 0);
 
     // 2. Unsubscribe from all channels (regular + pattern + sharded)
-    // Note: PubSub.unsubscribeAll will handle all subscription types
-    try ps.unsubscribeAll(client_id);
+    ps.remove(client_id);
 
     // 3. Remove connection name
     try client_registry.setClientName(client_id, "");

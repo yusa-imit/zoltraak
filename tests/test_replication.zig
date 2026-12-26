@@ -202,6 +202,27 @@ test "a client that blocks on a replica gets what the primary sends" {
         "*2\r\n$5\r\nfield\r\n$5\r\nvalue\r\n");
 }
 
+test "a client that listens at a replica gets what is published at the primary" {
+    var primary: Node = undefined;
+    try primary.start(null);
+    defer primary.stop();
+    var replica: Node = undefined;
+    try replica.start(primary.port);
+    defer replica.stop();
+    const listener = try replica.connect();
+    defer listener.close(testing.io);
+    try exchange(listener, "SUBSCRIBE x\r\n", "*3\r\n$9\r\nsubscribe\r\n$1\r\nx\r\n:1\r\n");
+    try exchange(listener, "SSUBSCRIBE x\r\n", "*3\r\n$10\r\nssubscribe\r\n$1\r\nx\r\n:1\r\n");
+    try primary.run(&.{
+        .{ "PUBLISH x one", ":0\r\n" },
+        .{ "MULTI", "+OK\r\n" },
+        .{ "SPUBLISH x two", "+QUEUED\r\n" },
+        .{ "EXEC", "*1\r\n:0\r\n" },
+    });
+    try expect_reply(listener, "*3\r\n$7\r\nmessage\r\n$1\r\nx\r\n$3\r\none\r\n" ++
+        "*3\r\n$8\r\nsmessage\r\n$1\r\nx\r\n$3\r\ntwo\r\n");
+}
+
 test "REPLICAOF replaces the data, moves to another primary, and NO ONE ends it" {
     var first: Node = undefined;
     try first.start(null);

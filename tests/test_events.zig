@@ -124,7 +124,27 @@ const cases = [_]Case{
     .{ "FLUSHDB", &.{} },
 };
 
+/// Redis itself has no JSON. The names are those of its module.
+const json_cases = [_]Case{
+    .{ "JSON.SET j $ {\"a\":[1,2],\"n\":1,\"s\":\"x\",\"b\":true}", &.{.{ "json.set", "j" }} },
+    .{ "JSON.SET j $ {} NX", &.{} },
+    .{ "JSON.SET none $ {} XX", &.{} },
+    .{ "JSON.NUMINCRBY j $.n 1", &.{.{ "json.numincrby", "j" }} },
+    .{ "JSON.TOGGLE j $.b", &.{.{ "json.toggle", "j" }} },
+    .{ "JSON.ARRAPPEND j $.a 3", &.{.{ "json.arrappend", "j" }} },
+    .{ "JSON.DEL j", &.{.{ "json.del", "j" }} },
+    .{ "JSON.DEL none", &.{} },
+};
+
 test "commands lead to the events of Redis" {
+    try expectEvents(&cases);
+}
+
+test "commands for JSON have events of their own" {
+    try expectEvents(&json_cases);
+}
+
+fn expectEvents(cases_expected: []const Case) !void {
     var running: Running = undefined;
     try running.start();
     defer running.deinit();
@@ -140,7 +160,7 @@ test "commands lead to the events of Redis" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    for (cases) |case| {
+    for (cases_expected) |case| {
         const command, const events = case;
         errdefer std.debug.print("{s}\n", .{command});
         const reply = try stored_data.send(client, arena, command);

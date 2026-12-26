@@ -679,9 +679,7 @@ pub const Server = struct {
         defer self.turn.pass();
         _ = self.connections.remove(connection.id);
         connection.tx.deinit();
-        self.pubsub.unsubscribeAll(connection.id) catch {
-            std.log.warn("Out of memory: a client that is gone keeps its subscriptions", .{});
-        };
+        self.pubsub.remove(connection.id);
         self.client_registry.unregisterClient(connection.id);
     }
 
@@ -811,9 +809,9 @@ pub const Server = struct {
     /// some as well. They follow the reply to its command, and go with that.
     fn deliver(self: *Server, source: ?*Connection) void {
         while (self.pubsub.takeReceiver()) |id| {
-            defer self.pubsub.drainMessages(id);
+            defer self.pubsub.drain(id);
             const target = self.connections.get(id) orelse continue;
-            self.push(source, target, self.pubsub.pendingMessages(id));
+            self.push(source, target, &.{self.pubsub.messages(id)});
         }
         while (self.client_registry.takePushTarget()) |id| {
             const messages = self.client_registry.takePendingInvalidations(id) orelse continue;

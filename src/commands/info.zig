@@ -467,13 +467,13 @@ fn buildStatsSection(
     try bw.print("keyspace_misses:{d}\r\n", .{storage.getKeyspaceMisses()});
     // Pub/Sub channel and pattern counts from live state
     if (storage.pubsub_state) |ps| {
-        try bw.print("pubsub_channels:{d}\r\n", .{ps.totalChannelCount()});
-        try bw.print("pubsub_patterns:{d}\r\n", .{ps.totalPatternCount()});
-        try bw.print("pubsub_shardchannels:{d}\r\n", .{ps.totalShardChannelCount()});
+        try bw.print("pubsub_channels:{d}\r\n", .{ps.allNames(.channel).len});
+        try bw.print("pubsub_patterns:{d}\r\n", .{ps.allNames(.pattern).len});
+        try bw.print("pubsubshard_channels:{d}\r\n", .{ps.allNames(.shard).len});
     } else {
         try bw.writeAll("pubsub_channels:0\r\n");
         try bw.writeAll("pubsub_patterns:0\r\n");
-        try bw.writeAll("pubsub_shardchannels:0\r\n");
+        try bw.writeAll("pubsubshard_channels:0\r\n");
     }
     try bw.writeAll("latest_fork_usec:0\r\n");
     try bw.writeAll("total_forks:0\r\n");
@@ -2368,7 +2368,7 @@ test "INFO stats section includes Redis 7.2+ fields" {
     try std.testing.expect(std.mem.find(u8, result, "total_net_repl_input_bytes:0") != null);
     try std.testing.expect(std.mem.find(u8, result, "expired_stale_perc:0.00") != null);
     try std.testing.expect(std.mem.find(u8, result, "evicted_clients:0") != null);
-    try std.testing.expect(std.mem.find(u8, result, "pubsub_shardchannels:0") != null);
+    try std.testing.expect(std.mem.find(u8, result, "pubsubshard_channels:0") != null);
     try std.testing.expect(std.mem.find(u8, result, "total_forks:0") != null);
     try std.testing.expect(std.mem.find(u8, result, "active_defrag_compactions:0") != null);
     try std.testing.expect(std.mem.find(u8, result, "tracking_table_size:0") != null);

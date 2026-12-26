@@ -238,10 +238,6 @@ test "iter352 - CLIENT INFO shows real sub counts" {
     const sub1 = try execCmd(allocator, storage, &registry, sub_client_id, &ps, 18, &.{ "SUBSCRIBE", "ch1", "ch2" });
     defer allocator.free(sub1);
 
-    // Verify subscription counts via PubSub state
-    try testing.expectEqual(@as(usize, 2), ps.channelCount(18));
-    try testing.expectEqual(@as(usize, 0), ps.patternCount(18));
-
     // Use monitor client (subscriber_id=180, no subscriptions) to call CLIENT LIST
     // which shows all clients including the subscribed one
     const list_result = try execCmd(allocator, storage, &registry, monitor_id, &ps, 180, &.{ "CLIENT", "LIST" });

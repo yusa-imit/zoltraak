@@ -209,6 +209,18 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - `XINFO GROUPS` leaves deleted entries out of the lag.
 - All commands for streams answer what Redis does, errors, events and RESP3 included. `XACK`,
   `XDEL` and `XCLAIM` are about as fast in a long stream as in a short one.
+- A client gets a message once for each channel and pattern that it listens to. It got one in all, and
+  none for a pattern if it also listened to the channel. `PUBLISH` counts them all.
+- `SUBSCRIBE`, `UNSUBSCRIBE` and their relatives say to how many channels and patterns together a
+  client still listens. They counted each kind alone, so a client took the 0 for the end of it all
+  and later messages for the replies to its commands.
+- `SUNSUBSCRIBE` without a channel ends all of them. It ended none.
+- Clients that listen at a replica get what is published at its primary.
+- In RESP3 a client may send any command while it listens, and gets the kind of a message as a text.
+  In RESP2 it gets the error of Redis.
+- `CLIENT KILL TYPE pubsub` ends those that listen, `TYPE normal` leaves them alone, and `USER` goes
+  by the name. `CLIENT LIST` shows `flags=P` for them.
+- `RESET` and `QUIT` run at once in a `MULTI` block. They waited for `EXEC`.
 - `EXEC` runs nothing if a command before it was refused, because of its name or the number of its
   words. It ran the others.
 - `CLIENT TRACKING` notes the keys of every command that reads, and tells about them when any

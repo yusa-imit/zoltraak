@@ -46,6 +46,8 @@ pub const TxState = struct {
     dirty: bool,
     /// Whether a command of the block could not be queued, so that EXEC must run none of them.
     has_refused: bool = false,
+    /// Whether this is for the commands that EXEC runs, and not for those of a client.
+    is_in_exec: bool = false,
 
     pub fn init(allocator: std.mem.Allocator) TxState {
         return TxState{
