@@ -365,21 +365,6 @@ pub fn build(b: *std.Build) void {
     const run_iter344_tests = b.addRunArtifact(iter344_tests);
     test_step.dependOn(&run_iter344_tests.step);
 
-    const iter352_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter352.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter352_tests, target);
-
-    const run_iter352_tests = b.addRunArtifact(iter352_tests);
-    test_step.dependOn(&run_iter352_tests.step);
-
     // Iteration 354: Missing CONFIG parameters (client-output-buffer-limit etc.)
     const iter354_tests = b.addTest(.{
         .root_module = b.createModule(.{

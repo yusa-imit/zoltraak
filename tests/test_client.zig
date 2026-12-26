@@ -906,6 +906,40 @@ test "a client is described by a line, which is a text for people in RESP3" {
     }
 }
 
+test "the line of a client tells to how much it listens" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    var listener: Peer = undefined;
+    try listener.start(&running);
+    defer listener.stream.close(testing.io);
+    var peer: Peer = undefined;
+    try peer.start(&running);
+    defer peer.stream.close(testing.io);
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const listeners = "CLIENT LIST TYPE pubsub";
+    try testing.expectEqualStrings("", try peer.ask(arena, listeners));
+    for ([_][2][]const u8{
+        .{ "SUBSCRIBE a", " flags=P db=0 sub=1 psub=0 ssub=0 " },
+        .{ "SUBSCRIBE b", " flags=P db=0 sub=2 psub=0 ssub=0 " },
+        .{ "PSUBSCRIBE c*", " flags=P db=0 sub=2 psub=1 ssub=0 " },
+        .{ "SSUBSCRIBE d", " flags=P db=0 sub=2 psub=1 ssub=1 " },
+        .{ "UNSUBSCRIBE b", " flags=P db=0 sub=1 psub=1 ssub=1 " },
+    }) |case| {
+        _ = try listener.ask(arena, case[0]);
+        const line = try peer.ask(arena, listeners);
+        errdefer std.debug.print("after {s}: {s}", .{ case[0], line });
+        try testing.expect(std.mem.find(u8, line, case[1]) != null);
+        try testing.expectEqual(1, std.mem.countScalar(u8, line, '\n'));
+    }
+    const others = try peer.ask(arena, "CLIENT LIST TYPE normal");
+    try testing.expect(std.mem.find(u8, others, " flags=N db=0 sub=0 psub=0 ssub=0 ") != null);
+    try testing.expectEqual(1, std.mem.countScalar(u8, others, '\n'));
+}
+
 test "MONITOR shows what clients send, but no passwords" {
     var running: Running = undefined;
     try running.start();
