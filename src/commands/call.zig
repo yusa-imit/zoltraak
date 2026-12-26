@@ -24,7 +24,9 @@ pub const Command = *const fn (*Call) anyerror!void;
 
 pub const Call = struct {
     arena: Allocator,
+    /// The database of the client, which is one of `databases`.
     storage: *Storage,
+    databases: []Storage,
     /// The first one is the name of the command.
     words: []const []const u8,
     reply: Reply,
@@ -56,6 +58,13 @@ pub const Call = struct {
     pub fn integer(self: *Call, index: usize) Error!i64 {
         return numbers.parseInt(i64, self.words[index]) catch
             self.fail("ERR value is not an integer or out of range", .{});
+    }
+
+    /// The database whose number a word is.
+    pub fn database(self: *Call, index: usize) Error!*Storage {
+        const place = std.math.cast(usize, try self.integer(index)) orelse self.databases.len;
+        if (place < self.databases.len) return &self.databases[place];
+        return self.fail("ERR DB index is out of range", .{});
     }
 
     /// An integer that is zero or more. `message` is for one below that.
@@ -124,9 +133,7 @@ pub const Call = struct {
     /// Remove a key that has nothing in it any more, or that something else takes the place of.
     pub fn removeKey(self: *Call, removed_key: []const u8) void {
         self.has_changed = true;
-        self.storage.destroyKey(removed_key);
-        self.storage.noteChange(removed_key);
-        self.storage.notify(.generic, "del", removed_key);
+        self.storage.removeKey(removed_key);
     }
 
     /// The timeout of a command that waits, in milliseconds.
@@ -215,6 +222,7 @@ pub const Outcome = struct { reply: []const u8, has_changed: bool };
 pub fn run(
     gpa: Allocator,
     command: Command,
+    databases: []Storage,
     storage: *Storage,
     words: []const []const u8,
     is_resp3: bool,
@@ -224,6 +232,7 @@ pub fn run(
     var call: Call = .{
         .arena = arena_state.allocator(),
         .storage = storage,
+        .databases = databases,
         .words = words,
         .reply = .{ .gpa = gpa, .is_resp3 = is_resp3 },
     };

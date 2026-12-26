@@ -107,18 +107,28 @@ pub const KeyMap = struct {
 
     pub fn fetchRemove(self: *KeyMap, key: []const u8) ?KV {
         _ = self.getEntry(key) orelse return null;
+        self.owner().forgetKey(key);
         return self.map.fetchRemove(key);
     }
 
     /// Remove an entry that the caller has found, or has just made: then it may have no value yet,
     /// so this does not look at it.
     pub fn remove(self: *KeyMap, key: []const u8) bool {
+        self.owner().forgetKey(key);
         return self.map.remove(key);
     }
 
     /// As `remove`.
     pub fn removeByPtr(self: *KeyMap, key_ptr: *[]const u8) void {
+        self.owner().forgetKey(key_ptr.*);
         self.map.removeByPtr(key_ptr);
+    }
+
+    /// Take all keys and leave none.
+    pub fn takeAll(self: *KeyMap) Map {
+        const all = self.map;
+        self.map = .init(all.allocator);
+        return all;
     }
 
     pub fn iterator(self: *const KeyMap) Iterator {

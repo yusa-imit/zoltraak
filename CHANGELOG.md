@@ -181,6 +181,20 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   200,000. A HyperLogLog from an older file counts right again too, if it has no more than about
   100,000 elements. Older versions cannot read the snapshots of this one.
 - `PFMERGE` keeps what its destination has counted before, and its expiry. It dropped both.
+- `SCAN`, `HSCAN`, `SSCAN` and `ZSCAN` find everything that stays from the first step to the last.
+  They counted places in a hash map, so to delete some keys during a scan hid others from it.
+- `COPY` keeps the consumer groups of a stream, and `DUMP`, `RESTORE` and `MIGRATE` keep them and the
+  expiry of each field of a hash. `RESTORE` checks a value of a type that Redis has before it takes
+  it, and one with a time in the past removes the key.
+- `MOVE` moves values of every type. It said 0 for all but strings.
+- `FLUSHALL` empties all databases. It emptied the one of the client.
+- Count-min sketches, t-digests and vector sets can expire. `EXPIRE` said so and did nothing.
+- `SORT` is an error if an element is no number, and does not take it for 0. It follows `DESC` with
+  `BY nosort` too, and `GET` finds nil and not an empty text where there is nothing.
+- `TTL`, `EXPIRE`, `RENAME`, `KEYS`, `OBJECT` and all others for keys of any type answer what Redis
+  does, errors and keyspace events included. `KEYS` and the scans reply with arrays in RESP3 too.
+- The server forgets what it knew about a key that is deleted. It kept its name for `OBJECT VERSION`,
+  so names that came and went took more and more memory.
 - `EXEC` runs nothing if a command before it was refused, because of its name or the number of its
   words. It ran the others.
 - `CLIENT TRACKING` notes the keys of every command that reads, and tells about them when any

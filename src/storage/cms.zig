@@ -8,6 +8,7 @@ pub const CountMinSketchValue = struct {
     width: u32, // Number of counters per hash function
     depth: u32, // Number of hash functions
     counters: [][]u64, // 2D array: counters[depth][width]
+    expires_at: ?i64 = null,
     allocator: Allocator,
 
     /// Initialize Count-Min Sketch with explicit dimensions.

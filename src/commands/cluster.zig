@@ -1222,7 +1222,7 @@ pub fn cmdMigrate(
     var existing_keys = try std.ArrayList([]const u8).initCapacity(allocator, migrate_keys.items.len);
     defer existing_keys.deinit(allocator);
     for (migrate_keys.items) |key| {
-        if (storage.exists(key)) {
+        if (storage.data.contains(key)) {
             try existing_keys.append(allocator, key);
         }
     }
@@ -1281,8 +1281,8 @@ pub fn cmdMigrate(
         const dump = (storage.dumpValue(allocator, key) catch null) orelse continue;
         defer allocator.free(dump);
 
-        const ttl_remaining = storage.getTtlMs(key);
-        const ttl_arg: i64 = if (ttl_remaining > 0) ttl_remaining else 0;
+        const expires_at = storage.data.getPtr(key).?.getExpiration();
+        const ttl_arg: i64 = if (expires_at) |time_ms| time_ms - storage.nowMs() else 0;
         var ttl_buf: [24]u8 = undefined;
         const ttl_str = std.fmt.bufPrint(
             &ttl_buf,
@@ -1312,7 +1312,7 @@ pub fn cmdMigrate(
 
     // Successfully transferred keys are removed from the source unless COPY was requested.
     if (!copy and migrated_keys.items.len > 0) {
-        _ = storage.del(migrated_keys.items);
+        for (migrated_keys.items) |key| storage.removeKey(key);
     }
 
     if (first_error) |msg| {
@@ -2413,7 +2413,7 @@ test "cmdMigrate - transfers key over real TCP connection and deletes source" {
     thread.join();
 
     try std.testing.expectEqualStrings("+OK\r\n", result);
-    try std.testing.expect(!storage.exists("mykey"));
+    try std.testing.expect(!storage.data.contains("mykey"));
 }
 
 test "cmdMigrate - with COPY option keeps the source key" {
@@ -2439,7 +2439,7 @@ test "cmdMigrate - with COPY option keeps the source key" {
     thread.join();
 
     try std.testing.expectEqualStrings("+OK\r\n", result);
-    try std.testing.expect(storage.exists("mykey"));
+    try std.testing.expect(storage.data.contains("mykey"));
 }
 
 test "cmdMigrate - with REPLACE option forwards the flag to RESTORE" {
@@ -2493,9 +2493,9 @@ test "cmdMigrate - KEYS option with multiple keys" {
     thread.join();
 
     try std.testing.expectEqualStrings("+OK\r\n", result);
-    try std.testing.expect(!storage.exists("key1"));
-    try std.testing.expect(!storage.exists("key2"));
-    try std.testing.expect(!storage.exists("key3"));
+    try std.testing.expect(!storage.data.contains("key1"));
+    try std.testing.expect(!storage.data.contains("key2"));
+    try std.testing.expect(!storage.data.contains("key3"));
 }
 
 test "cmdMigrate - AUTH option sends AUTH before SELECT/RESTORE" {
@@ -2573,7 +2573,7 @@ test "cmdMigrate - target BUSYKEY error leaves key on source" {
 
     try std.testing.expect(std.mem.startsWith(u8, result, "-ERR"));
     try std.testing.expect(std.mem.find(u8, result, "BUSYKEYERR") != null);
-    try std.testing.expect(storage.exists("mykey"));
+    try std.testing.expect(storage.data.contains("mykey"));
 }
 
 test "cmdMigrate - connection refused returns IOERR" {
@@ -2596,7 +2596,7 @@ test "cmdMigrate - connection refused returns IOERR" {
     defer allocator.free(result);
 
     try std.testing.expect(std.mem.startsWith(u8, result, "-IOERR"));
-    try std.testing.expect(storage.exists("mykey"));
+    try std.testing.expect(storage.data.contains("mykey"));
 }
 
 test "cmdClusterFailover - wrong arguments" {

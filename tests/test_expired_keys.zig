@@ -347,7 +347,7 @@ test "a replica keeps an expired key that a client reads until its primary has c
     turn.clock.stopped_ms = 3000;
     turn.keeps_expired = true;
     try testing.expectEqual(null, storage.get("counter"));
-    try testing.expect(!storage.exists("counter"));
+    try testing.expect(!storage.data.contains("counter"));
     turn.keeps_expired = false;
     turn.clock.stopped_ms = 1500;
     try testing.expectEqualStrings("5", (try storage.find("counter", .string)).?.data);
@@ -378,7 +378,7 @@ test "a snapshot whose keys expire later loads without them" {
     const fields = &(try storage.find("hash", .hash)).?.data;
     for ([_][]const u8{ "f", "g" }) |name| try testing.expect(fields.expire(name, 1500, 1000));
     _ = try storage.rpush("stays", &.{"a"}, null);
-    for (names) |name| try testing.expect(storage.setExpiry(name, 2000, 0));
+    for (names) |name| storage.data.getPtr(name).?.setExpiration(2000);
     const bytes = try zoltraak.persistence.Persistence.saveToBytes(storage[0..1], gpa);
     defer gpa.free(bytes);
 
@@ -387,12 +387,12 @@ test "a snapshot whose keys expire later loads without them" {
         defer loaded.deinit();
         turn.clock.stopped_ms = time_ms;
         loaded.turn = &turn;
-        const count = try zoltraak.persistence.Persistence.loadFromBytes(loaded[0..1], bytes, gpa);
+        const count = try zoltraak.persistence.Persistence.loadFromBytes(loaded[0..1], bytes);
         const count_expected: usize = if (time_ms < 2000) names.len + 1 else 1;
         try testing.expectEqual(count_expected, count);
         try testing.expectEqual(count_expected, loaded.data.count());
         for (names) |name| {
-            try testing.expectEqual(time_ms < 2000, loaded.exists(name));
+            try testing.expectEqual(time_ms < 2000, loaded.data.contains(name));
         }
     }
 }

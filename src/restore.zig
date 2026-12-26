@@ -104,11 +104,8 @@ fn restoreFile(server: *Server, reader: aof.Reader, base: aof.Base, file: std.Io
     server.turn.clock.stopped_ms = base.time_ms;
     defer server.turn.clock.go();
     const path = aof.default_path;
-    const key_count = Persistence.loadFromBytes(
-        server.databases,
-        base.snapshot,
-        server.allocator,
-    ) catch |err| return failDamaged(err, 0);
+    const key_count = Persistence.loadFromBytes(server.databases, base.snapshot) catch |err|
+        return failDamaged(err, 0);
     const command_count = try replay(server, .{
         .data = reader.data[0..extent.end],
         .pos = reader.pos,
@@ -159,6 +156,10 @@ fn replay(server: *Server, reader_start: aof.Reader, old_keys: ?*OldKeys) !u64 {
         // `extent` has checked that each transaction is there as a whole
         if (std.mem.eql(u8, name, "MULTI") or std.mem.eql(u8, name, "EXEC")) continue;
 
+        if (old_keys != null and std.ascii.eqlIgnoreCase(name, "FLUSHALL")) {
+            // It left the other databases alone then
+            words[0].bulk_string = "FLUSHDB";
+        }
         const reply = try server.applyCommand(arena, .{ .array = words }, &tx, client_id, time_ms);
         if (std.mem.startsWith(u8, reply, "-")) {
             if (failed_count == 0) std.log.warn("{s} from {s} failed: {s}", .{
@@ -232,7 +233,7 @@ const OldKeys = struct {
             if (std.ascii.eqlIgnoreCase(command[0].bulk_string, name)) break true;
         } else false;
         for (try namedKeys(arena, command)) |key| {
-            if (!deletes and !self.storage.exists(key)) continue;
+            if (!deletes and !self.storage.data.contains(key)) continue;
             var entry = self.data.fetchRemove(key) orelse continue;
             self.free(entry.key, &entry.value);
         }

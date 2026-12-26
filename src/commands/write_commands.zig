@@ -49,10 +49,7 @@ const names =
 const write_commands = nameSet(names);
 
 /// The commands that count what they have changed, so that zero says that they have done nothing.
-const zero_says_unchanged = nameSet(
-    \\COPY DEL EXPIRE EXPIREAT MOVE PERSIST PEXPIRE PEXPIREAT RENAMENX UNLINK XACK
-    \\XDEL XTRIM
-);
+const zero_says_unchanged = nameSet("XACK XDEL XTRIM");
 
 /// The commands that pop from the first of their keys that has something, and reply with its name.
 const pops_from_one = nameSet("BLMPOP BLPOP BRPOP BZMPOP BZPOPMAX BZPOPMIN LMPOP ZMPOP");
@@ -185,7 +182,7 @@ fn recordMigrate(
     var gone = std.ArrayList([]const u8).empty;
     try gone.append(arena, "DEL");
     for (keys) |key| {
-        if (!storage.exists(key)) try gone.append(arena, key);
+        if (!storage.data.contains(key)) try gone.append(arena, key);
     }
     return if (gone.items.len > 1) gone.items else null;
 }

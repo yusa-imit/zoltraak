@@ -448,8 +448,8 @@ pub const ReplicationState = struct {
         }
 
         // 7. Load RDB into the databases
-        for (databases) |*db| db.flushAll();
-        _ = try Persistence.loadFromBytes(databases, rdb_data, std.heap.page_allocator);
+        for (databases) |*storage| storage.destroyAll(.now);
+        _ = try Persistence.loadFromBytes(databases, rdb_data);
 
         self.primary_stream = stream;
         self.primary_link_up = true;

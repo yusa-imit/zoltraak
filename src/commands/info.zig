@@ -2377,17 +2377,6 @@ test "INFO stats section includes Redis 7.2+ fields" {
     try std.testing.expect(std.mem.find(u8, result, "lazyfreed_objects:0") != null);
 }
 
-test "LazyFreeTask getFreedCount increments on free_key work" {
-    const allocator = std.testing.allocator;
-    const lazyfree_mod = @import("../storage/lazyfree.zig");
-
-    var task = try lazyfree_mod.LazyFreeTask.init(allocator, std.testing.io);
-    defer task.deinit();
-
-    // Initial count should be 0
-    try std.testing.expectEqual(@as(u64, 0), task.getFreedCount());
-}
-
 test "INFO cpu section includes Redis 7.0+ main thread fields" {
     const allocator = std.testing.allocator;
     var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");

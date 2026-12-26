@@ -329,6 +329,70 @@ pub fn build(b: *std.Build) void {
     const run_client_tracking_table_tests = b.addRunArtifact(client_tracking_table_tests);
     test_step.dependOn(&run_client_tracking_table_tests.step);
 
+    // The commands for keys of any type
+    const keys_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_keys.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(keys_tests, target);
+
+    const run_keys_tests = b.addRunArtifact(keys_tests);
+    test_step.dependOn(&run_keys_tests.step);
+
+    // SCAN and its relatives
+    const scan_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_scans.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(scan_tests, target);
+
+    const run_scan_tests = b.addRunArtifact(scan_tests);
+    test_step.dependOn(&run_scan_tests.step);
+
+    // SORT, over TCP
+    const sort_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_sort.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(sort_tests, target);
+
+    const run_sort_tests = b.addRunArtifact(sort_tests);
+    test_step.dependOn(&run_sort_tests.step);
+
+    // Values of every type through DUMP, COPY and a snapshot
+    const value_codec_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_value_codec.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(value_codec_tests, target);
+
+    const run_value_codec_tests = b.addRunArtifact(value_codec_tests);
+    test_step.dependOn(&run_value_codec_tests.step);
+
     // The commands that count different elements
     const hyperloglog_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -393,54 +457,6 @@ pub fn build(b: *std.Build) void {
     const run_xrange_content_tests = b.addRunArtifact(xrange_content_tests);
     test_step.dependOn(&run_xrange_content_tests.step);
 
-    // SCAN cursor bulk string format tests (Iteration 337)
-    const scan_cursor_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_scan_cursor.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(scan_cursor_tests, target);
-
-    const run_scan_cursor_tests = b.addRunArtifact(scan_cursor_tests);
-    test_step.dependOn(&run_scan_cursor_tests.step);
-
-    // TTL round-to-nearest (Iteration 338)
-    const iter338_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter338.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter338_tests, target);
-
-    const run_iter338_tests = b.addRunArtifact(iter338_tests);
-    test_step.dependOn(&run_iter338_tests.step);
-
-    // Iteration 339: OBJECT ENCODING for lists — byte-limit semantics
-    const iter339_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter339.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter339_tests, target);
-
-    const run_iter339_tests = b.addRunArtifact(iter339_tests);
-    test_step.dependOn(&run_iter339_tests.step);
-
     // Iteration 341: SORT/XPENDING non-existent key response fixes
     const iter341_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -472,22 +488,6 @@ pub fn build(b: *std.Build) void {
 
     const run_iter344_tests = b.addRunArtifact(iter344_tests);
     test_step.dependOn(&run_iter344_tests.step);
-
-    // Iteration 345: RENAME same-key use-after-free fix + sailor v2.30.0
-    const iter345_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter345.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter345_tests, target);
-
-    const run_iter345_tests = b.addRunArtifact(iter345_tests);
-    test_step.dependOn(&run_iter345_tests.step);
 
     // Iteration 346: XREAD/XREADGROUP BLOCK null array response fix
     const iter346_tests = b.addTest(.{
@@ -974,37 +974,6 @@ pub fn build(b: *std.Build) void {
     const run_iter381_tests = b.addRunArtifact(iter381_tests);
     test_step.dependOn(&run_iter381_tests.step);
 
-    // Iteration 382: sailor v2.62.0 + RESP3 map type for ZSCAN
-    const iter382_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter382.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter382_tests, target);
-
-    const run_iter382_tests = b.addRunArtifact(iter382_tests);
-    test_step.dependOn(&run_iter382_tests.step);
-
-    const iter383_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter383.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter383_tests, target);
-
-    const run_iter383_tests = b.addRunArtifact(iter383_tests);
-    test_step.dependOn(&run_iter383_tests.step);
-
     // Iteration 384: sailor v2.64.0 + RESP3 map type for XINFO GROUPS/CONSUMERS
     const iter384_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -1051,22 +1020,6 @@ pub fn build(b: *std.Build) void {
 
     const run_iter386_tests = b.addRunArtifact(iter386_tests);
     test_step.dependOn(&run_iter386_tests.step);
-
-    // Iteration 387: RESP3 set type for KEYS + RESP3 double type for GEORADIUS/GEOSEARCH WITHDIST/WITHCOORD
-    const iter387_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter387.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter387_tests, target);
-
-    const run_iter387_tests = b.addRunArtifact(iter387_tests);
-    test_step.dependOn(&run_iter387_tests.step);
 
     // What the server says about its commands, over TCP
     const command_table_tests = b.addTest(.{
@@ -1358,23 +1311,6 @@ pub fn build(b: *std.Build) void {
 
     const run_iter406_tests = b.addRunArtifact(iter406_tests);
     test_step.dependOn(&run_iter406_tests.step);
-
-    // Iteration 407: EXPIRE/PEXPIRE/EXPIREAT/PEXPIREAT NX/XX/GT/LT compatibility validation
-    const iter407_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter407.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-                .{ .name = "sailor", .module = sailor_mod },
-            },
-        }),
-    });
-    link_luajit(iter407_tests, target);
-
-    const run_iter407_tests = b.addRunArtifact(iter407_tests);
-    test_step.dependOn(&run_iter407_tests.step);
 
     // Iteration 408: sailor v2.83.0 + CandlestickChart TUI widget
     const iter408_tests = b.addTest(.{
@@ -1673,23 +1609,6 @@ pub fn build(b: *std.Build) void {
 
     const run_iter437_tests = b.addRunArtifact(iter437_tests);
     test_step.dependOn(&run_iter437_tests.step);
-
-    // Iteration 441: DUMP/RESTORE type-byte collision + missing serialization fix
-    const iter441_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter441.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-                .{ .name = "sailor", .module = sailor_mod },
-            },
-        }),
-    });
-    link_luajit(iter441_tests, target);
-
-    const run_iter441_tests = b.addRunArtifact(iter441_tests);
-    test_step.dependOn(&run_iter441_tests.step);
 
     // Iteration 442: AOF rewrite (BGREWRITEAOF) data loss for stream/HyperLogLog/JSON/
     // timeseries/bloom/cuckoo/count-min-sketch/top-k/t-digest/vector-set keys
@@ -2984,16 +2903,6 @@ pub fn build(b: *std.Build) void {
     });
     const run_eviction_integration_tests = b.addRunArtifact(eviction_integration_tests);
     integration_test_step.dependOn(&run_eviction_integration_tests.step);
-
-    const lazyfree_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_lazyfree.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-    const run_lazyfree_tests = b.addRunArtifact(lazyfree_tests);
-    integration_test_step.dependOn(&run_lazyfree_tests.step);
 
     const deprecated_aliases_tests = b.addTest(.{
         .root_module = b.createModule(.{

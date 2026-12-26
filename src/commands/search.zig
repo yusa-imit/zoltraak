@@ -230,8 +230,7 @@ pub fn cmdFtDropindex(storage: *Storage, arena: std.mem.Allocator, args: []const
 
     // Collect keys matching the index's prefix + type filter (same matching
     // rule the index used while live, see SearchIndex.collectMatches) while
-    // still holding the lock, then release before calling storage.del() —
-    // storage.mutex is non-reentrant.
+    // still holding the lock, then release: to remove a key ends the iterator.
     var keys_to_delete: std.ArrayList([]const u8) = .empty;
     defer keys_to_delete.deinit(arena);
 
@@ -256,9 +255,7 @@ pub fn cmdFtDropindex(storage: *Storage, arena: std.mem.Allocator, args: []const
 
     storage.mutex.unlock(storage.io);
 
-    if (keys_to_delete.items.len > 0) {
-        _ = storage.del(keys_to_delete.items);
-    }
+    for (keys_to_delete.items) |key| storage.removeKey(key);
 
     return RespValue{ .simple_string = "OK" };
 }
