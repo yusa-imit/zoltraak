@@ -2,38 +2,8 @@ const std = @import("std");
 const glob = @import("../utils/glob.zig");
 const eviction = @import("eviction.zig");
 const notifications = @import("notifications.zig");
-
-/// Parse a memory size value with optional unit suffix.
-/// Supports: plain integers, and suffixes b, k/kb, m/mb, g/gb, t/tb (case-insensitive).
-/// Returns bytes as i64. Returns error.InvalidValue for unparseable input.
-pub fn parseMemoryValue(s: []const u8) !i64 {
-    if (s.len == 0) return error.InvalidValue;
-    const lower = blk: {
-        var buf: [64]u8 = undefined;
-        if (s.len > buf.len) break :blk s;
-        break :blk std.ascii.lowerString(&buf, s);
-    };
-    // Find where digits end and suffix begins
-    var i: usize = 0;
-    if (i < lower.len and (lower[i] == '-' or lower[i] == '+')) i += 1;
-    while (i < lower.len and lower[i] >= '0' and lower[i] <= '9') i += 1;
-    const num_part = lower[0..i];
-    const suf_part = lower[i..];
-    const base = std.fmt.parseInt(i64, num_part, 10) catch return error.InvalidValue;
-    const multiplier: i64 = if (suf_part.len == 0 or std.mem.eql(u8, suf_part, "b"))
-        1
-    else if (std.mem.eql(u8, suf_part, "k") or std.mem.eql(u8, suf_part, "kb"))
-        1024
-    else if (std.mem.eql(u8, suf_part, "m") or std.mem.eql(u8, suf_part, "mb"))
-        1024 * 1024
-    else if (std.mem.eql(u8, suf_part, "g") or std.mem.eql(u8, suf_part, "gb"))
-        1024 * 1024 * 1024
-    else if (std.mem.eql(u8, suf_part, "t") or std.mem.eql(u8, suf_part, "tb"))
-        1024 * 1024 * 1024 * 1024
-    else
-        return error.InvalidValue;
-    return std.math.mul(i64, base, multiplier) catch return error.InvalidValue;
-}
+const numbers = @import("../utils/numbers.zig");
+const OutputLimits = @import("../network/output_limits.zig").OutputLimits;
 
 /// Alias pairs for CONFIG parameters.
 /// When setting one parameter, its peer is automatically synced.
@@ -128,6 +98,8 @@ pub const Config = struct {
     notification_flags: u16 = 0,
     /// The settings about `maxmemory`, for every command too.
     limits: eviction.Limits = .{},
+    /// What `client-output-buffer-limit` says.
+    output_limits: OutputLimits = .{},
 
     /// Initialize configuration with Redis-compatible defaults
     pub fn init(allocator: std.mem.Allocator, io: std.Io, port: u16, bind: []const u8) !*Config {
@@ -566,32 +538,9 @@ pub const Config = struct {
             std.mem.eql(u8, name, "slave-ignore-maxmemory"))
         {
             self.limits.is_for_primary_only = value.bool;
+        } else if (std.mem.eql(u8, name, "client-output-buffer-limit")) {
+            self.output_limits.change(value.string) catch unreachable; // `setString` has checked it
         }
-    }
-
-    pub const ClientClass = enum { normal, slave, pubsub };
-
-    /// How many bytes may wait to be sent to a client before it is cut off: the hard limit of
-    /// `client-output-buffer-limit`. Null for any number.
-    pub fn outputBufferLimit(self: *Config, class: ClientClass) ?u64 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const value = self.params.get("client-output-buffer-limit") orelse return null;
-        // <class> <hard limit> <soft limit> <soft seconds>, once for each class
-        var words = std.mem.tokenizeScalar(u8, value.string, ' ');
-        while (words.next()) |name| {
-            const limit = words.next() orelse return null;
-            _ = words.next();
-            _ = words.next();
-            // Redis calls the class "replica" as well
-            const is_class = std.ascii.eqlIgnoreCase(name, @tagName(class)) or
-                (class == .slave and std.ascii.eqlIgnoreCase(name, "replica"));
-            if (!is_class) continue;
-            const bytes = parseMemoryValue(limit) catch return null;
-            return if (bytes > 0) @intCast(bytes) else null;
-        }
-        return null;
     }
 
     /// Get configuration parameter value as typed ConfigValue (alias for get)
@@ -696,108 +645,87 @@ pub const Config = struct {
 
         const name_lower = try std.ascii.allocLowerString(self.allocator, param_name);
         defer self.allocator.free(name_lower);
-
-        // Find metadata for validation
-        var meta: ?*ConfigParam = null;
-        for (self.metadata.items) |*m| {
-            if (std.mem.eql(u8, m.name, name_lower)) {
-                meta = m;
-                break;
-            }
-        }
-
-        const m = meta orelse return error.UnknownParameter;
-
-        // Check read-only
-        if (m.read_only) {
-            return error.ReadOnlyParameter;
-        }
-
-        // Get current value to determine type
-        const current = self.params.get(name_lower) orelse return error.UnknownParameter;
-
-        // Parse new value based on current type
-        const new_value = switch (current) {
-            .string => blk: {
-                if (std.mem.eql(u8, name_lower, "maxmemory-policy")) {
-                    const policy = eviction.Policy.parse(value_str) orelse
-                        return error.InvalidValue;
-                    const name = try self.allocator.dupe(u8, @tagName(policy));
-                    break :blk ConfigValue{ .string = name };
-                }
-                const dup = try self.allocator.dupe(u8, value_str);
-
-                // Validate specific string parameters
-                if (std.mem.eql(u8, name_lower, "appendfsync")) {
-                    const valid_modes = [_][]const u8{ "always", "everysec", "no" };
-                    var valid = false;
-                    for (valid_modes) |mode| {
-                        if (std.mem.eql(u8, dup, mode)) {
-                            valid = true;
-                            break;
-                        }
-                    }
-                    if (!valid) {
-                        self.allocator.free(dup);
-                        return error.InvalidValue;
-                    }
-                }
-
-                break :blk ConfigValue{ .string = dup };
-            },
-            .int => blk: {
-                // Memory parameters accept size suffixes (kb, mb, gb, tb)
-                const is_memory_param = std.mem.eql(u8, name_lower, "maxmemory") or
-                    std.mem.eql(u8, name_lower, "proto-max-bulk-len") or
-                    std.mem.eql(u8, name_lower, "client-query-buffer-limit") or
-                    std.mem.eql(u8, name_lower, "repl-backlog-size");
-                const parsed = if (is_memory_param)
-                    parseMemoryValue(value_str) catch return error.InvalidValue
-                else
-                    std.fmt.parseInt(i64, value_str, 10) catch return error.InvalidValue;
-                // Validate range for specific parameters
-                if (std.mem.eql(u8, name_lower, "maxmemory") or
-                    std.mem.eql(u8, name_lower, "timeout") or
-                    std.mem.eql(u8, name_lower, "tcp-keepalive"))
-                {
-                    if (parsed < 0) return error.InvalidValue;
-                } else if (std.mem.eql(u8, name_lower, "maxmemory-samples")) {
-                    if (parsed < 1 or parsed > std.math.maxInt(i32)) return error.InvalidValue;
-                } else if (std.mem.eql(u8, name_lower, "maxmemory-eviction-tenacity")) {
-                    if (parsed < 0 or parsed > 100) return error.InvalidValue;
-                } else if (std.mem.eql(u8, name_lower, "lfu-log-factor") or
-                    std.mem.eql(u8, name_lower, "lfu-decay-time"))
-                {
-                    if (parsed < 0 or parsed > std.math.maxInt(i32)) return error.InvalidValue;
-                } else if (std.mem.eql(u8, name_lower, "hz")) {
-                    // Hz must be between 1 and 500
-                    if (parsed < 1 or parsed > 500) return error.InvalidValue;
-                } else if (std.mem.eql(u8, name_lower, "maxclients")) {
-                    // Maxclients must be at least 1
-                    if (parsed < 1) return error.InvalidValue;
-                }
-                break :blk ConfigValue{ .int = parsed };
-            },
-            .bool => blk: {
-                const lower = try std.ascii.allocLowerString(self.allocator, value_str);
-                defer self.allocator.free(lower);
-
-                const parsed = if (std.mem.eql(u8, lower, "yes") or std.mem.eql(u8, lower, "true") or std.mem.eql(u8, lower, "1"))
-                    true
-                else if (std.mem.eql(u8, lower, "no") or std.mem.eql(u8, lower, "false") or std.mem.eql(u8, lower, "0"))
-                    false
-                else
-                    return error.InvalidValue;
-
-                break :blk ConfigValue{ .bool = parsed };
-            },
-        };
-
-        errdefer {
-            var unused = new_value;
-            unused.deinit(self.allocator);
-        }
+        var new_value = try self.parse(name_lower, value_str);
+        errdefer new_value.deinit(self.allocator);
         try self.replace(name_lower, new_value);
+    }
+
+    /// Whether `setAsString` would take this value.
+    pub fn check(self: *Config, param_name: []const u8, value_str: []const u8) !void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+
+        const name_lower = try std.ascii.allocLowerString(self.allocator, param_name);
+        defer self.allocator.free(name_lower);
+        var value = try self.parse(name_lower, value_str);
+        value.deinit(self.allocator);
+    }
+
+    /// The value that `text` stands for, of the type that the parameter has.
+    fn parse(self: *Config, name: []const u8, text: []const u8) !ConfigValue {
+        const meta = for (self.metadata.items) |*meta| {
+            if (std.mem.eql(u8, meta.name, name)) break meta;
+        } else return error.UnknownParameter;
+        if (meta.read_only) return error.ReadOnlyParameter;
+        const current = self.params.get(name) orelse return error.UnknownParameter;
+        return switch (current) {
+            .string => .{ .string = try self.parseText(name, text) },
+            .int => .{ .int = try parseInteger(name, text) },
+            .bool => .{ .bool = try parseBool(text) },
+        };
+    }
+
+    fn parseText(self: *Config, name: []const u8, text: []const u8) ![]const u8 {
+        if (std.mem.eql(u8, name, "maxmemory-policy")) {
+            const policy = eviction.Policy.parse(text) orelse return error.InvalidValue;
+            return self.allocator.dupe(u8, @tagName(policy));
+        }
+        if (std.mem.eql(u8, name, "client-output-buffer-limit")) {
+            var limits = self.output_limits;
+            limits.change(text) catch return error.InvalidValue;
+            return std.fmt.allocPrint(self.allocator, "{f}", .{limits});
+        }
+        if (std.mem.eql(u8, name, "appendfsync")) {
+            for ([_][]const u8{ "always", "everysec", "no" }) |mode| {
+                if (std.mem.eql(u8, text, mode)) break;
+            } else return error.InvalidValue;
+        }
+        return self.allocator.dupe(u8, text);
+    }
+
+    fn parseInteger(name: []const u8, text: []const u8) !i64 {
+        const sizes = [_][]const u8{
+            "maxmemory",         "proto-max-bulk-len", "client-query-buffer-limit",
+            "repl-backlog-size",
+        };
+        for (sizes) |size| if (std.mem.eql(u8, name, size)) {
+            return numbers.parseSize(text) catch error.InvalidValue;
+        };
+        const value = std.fmt.parseInt(i64, text, 10) catch return error.InvalidValue;
+        const ranges = [_]struct { []const u8, i64, i64 }{
+            .{ "timeout", 0, std.math.maxInt(i64) },
+            .{ "tcp-keepalive", 0, std.math.maxInt(i64) },
+            .{ "maxmemory-samples", 1, std.math.maxInt(i32) },
+            .{ "maxmemory-eviction-tenacity", 0, 100 },
+            .{ "lfu-log-factor", 0, std.math.maxInt(i32) },
+            .{ "lfu-decay-time", 0, std.math.maxInt(i32) },
+            .{ "hz", 1, 500 },
+            .{ "maxclients", 1, std.math.maxInt(i64) },
+        };
+        for (ranges) |range| if (std.mem.eql(u8, name, range[0])) {
+            if (value < range[1] or value > range[2]) return error.InvalidValue;
+        };
+        return value;
+    }
+
+    fn parseBool(text: []const u8) !bool {
+        for ([_][]const u8{ "yes", "true", "1" }) |yes| {
+            if (std.ascii.eqlIgnoreCase(text, yes)) return true;
+        }
+        for ([_][]const u8{ "no", "false", "0" }) |no| {
+            if (std.ascii.eqlIgnoreCase(text, no)) return false;
+        }
+        return error.InvalidValue;
     }
 
     /// Get all parameter names matching glob pattern
@@ -1144,33 +1072,6 @@ test "Config.set validates lfu-decay-time (non-negative)" {
 
     // Invalid: -1
     try std.testing.expectError(error.InvalidValue, config.set("lfu-decay-time", "-1"));
-}
-
-test "parseMemoryValue - plain integers" {
-    try std.testing.expectEqual(@as(i64, 0), try parseMemoryValue("0"));
-    try std.testing.expectEqual(@as(i64, 1024), try parseMemoryValue("1024"));
-    try std.testing.expectEqual(@as(i64, 536870912), try parseMemoryValue("536870912"));
-}
-
-test "parseMemoryValue - size suffixes" {
-    try std.testing.expectEqual(@as(i64, 1024), try parseMemoryValue("1kb"));
-    try std.testing.expectEqual(@as(i64, 1024), try parseMemoryValue("1KB"));
-    try std.testing.expectEqual(@as(i64, 1024), try parseMemoryValue("1k"));
-    try std.testing.expectEqual(@as(i64, 1024 * 1024), try parseMemoryValue("1mb"));
-    try std.testing.expectEqual(@as(i64, 1024 * 1024), try parseMemoryValue("1MB"));
-    try std.testing.expectEqual(@as(i64, 1024 * 1024), try parseMemoryValue("1m"));
-    try std.testing.expectEqual(@as(i64, 1024 * 1024 * 1024), try parseMemoryValue("1gb"));
-    try std.testing.expectEqual(@as(i64, 1024 * 1024 * 1024), try parseMemoryValue("1GB"));
-    try std.testing.expectEqual(@as(i64, 1024 * 1024 * 1024), try parseMemoryValue("1g"));
-    try std.testing.expectEqual(@as(i64, 100 * 1024 * 1024), try parseMemoryValue("100mb"));
-    try std.testing.expectEqual(@as(i64, 512 * 1024 * 1024), try parseMemoryValue("512mb"));
-}
-
-test "parseMemoryValue - invalid input" {
-    try std.testing.expectError(error.InvalidValue, parseMemoryValue(""));
-    try std.testing.expectError(error.InvalidValue, parseMemoryValue("abc"));
-    try std.testing.expectError(error.InvalidValue, parseMemoryValue("1xb"));
-    try std.testing.expectError(error.InvalidValue, parseMemoryValue("mb"));
 }
 
 test "Config.set hz parameter" {

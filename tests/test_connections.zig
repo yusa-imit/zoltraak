@@ -10,6 +10,7 @@ const Running = running_server.Running;
 const exchange = running_server.exchange;
 const expect_disconnected = running_server.expect_disconnected;
 const expect_reply = running_server.expect_reply;
+const streams = @import("stream_helpers.zig");
 const write_all = running_server.write_all;
 
 /// Upper bound on 1 ms polls while waiting for something in the server.
@@ -468,16 +469,42 @@ test "SHUTDOWN ends a server with clients in every state" {
     try running.expect_stopped();
 }
 
-test "client-output-buffer-limit has a hard limit for each class of clients" {
-    const Config = @import("zoltraak").storage.Config;
-    const config = try Config.init(testing.allocator, testing.io, 6379, "127.0.0.1");
-    defer config.deinit();
-    try testing.expectEqual(@as(?u64, null), config.outputBufferLimit(.normal));
-    try testing.expectEqual(@as(?u64, 268435456), config.outputBufferLimit(.slave));
-    try testing.expectEqual(@as(?u64, 33554432), config.outputBufferLimit(.pubsub));
+test "CONFIG SET changes all settings or none" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    const failed = "-ERR CONFIG SET failed (possibly related to argument ";
+    const changes = [_][2][]const u8{
+        .{ "maxmemory 1gb hz 20", "+OK\r\n" },
+        .{ "maxmemory 5 foo 1", failed ++ "'foo') - there is no such setting\r\n" },
+        .{ "hz 5 port 1", failed ++ "'port') - can't set immutable config\r\n" },
+        .{ "maxmemory 5 hz 0", failed ++ "'hz') - the setting cannot have this value\r\n" },
+        .{ "maxmemory 5 MaxMemory 6", failed ++ "'MaxMemory') - duplicate parameter\r\n" },
+    };
+    for (changes) |change| {
+        var request_buf: [128]u8 = undefined;
+        const request = try std.fmt.bufPrint(&request_buf, "CONFIG SET {s}\r\n", .{change[0]});
+        try exchange(client, request, change[1]);
+    }
+    const maxmemory = "*2\r\n$9\r\nmaxmemory\r\n$10\r\n1073741824\r\n";
+    try exchange(client, "CONFIG GET maxmemory\r\n", maxmemory);
+    try exchange(client, "CONFIG GET hz\r\n", "*2\r\n$2\r\nhz\r\n$2\r\n20\r\n");
+}
 
-    const limits = "pubsub 1mb 0 0 replica 0 0 0";
-    try config.setAsString("client-output-buffer-limit", limits);
-    try testing.expectEqual(@as(?u64, 1024 * 1024), config.outputBufferLimit(.pubsub));
-    try testing.expectEqual(@as(?u64, null), config.outputBufferLimit(.slave));
+test "the time of a command does not include what it has waited" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    try exchange(client, "BLPOP l 0.2\r\n", "*-1\r\n");
+    try write_all(client, "INFO commandstats\r\n");
+    var buffer: [4096]u8 = undefined;
+    const reply = buffer[0..try streams.read_some(client, &buffer)];
+    const start = "cmdstat_blpop:calls=1,usec=";
+    const after = reply[(std.mem.find(u8, reply, start) orelse return error.NoSuchLine) + start.len ..];
+    const digits = after[0..std.mem.findScalar(u8, after, ',').?];
+    try testing.expect(try std.fmt.parseInt(u32, digits, 10) < 100_000);
 }

@@ -122,7 +122,7 @@
     },
     .{
         .file = "storage/config.zig",
-        .long_lines = 185,
+        .long_lines = 183,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -677,11 +677,6 @@
         .file = "storage/config.zig",
         .name = "init",
         .lines = 335,
-    },
-    .{
-        .file = "storage/config.zig",
-        .name = "setString",
-        .lines = 109,
     },
     .{
         .file = "storage/jsonpath.zig",

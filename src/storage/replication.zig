@@ -4,6 +4,7 @@ const clock = @import("../utils/clock.zig");
 const persistence_mod = @import("persistence.zig");
 const memory_mod = @import("memory.zig");
 const CommandTurn = @import("command_turn.zig").CommandTurn;
+const Limit = @import("../network/output_limits.zig").Limit;
 const Outbox = @import("../network/outbox.zig").Outbox;
 
 const Persistence = persistence_mod.Persistence;
@@ -72,8 +73,8 @@ pub const ReplicaInfo = struct {
     /// What goes to the replica. It belongs to the task that serves the connection, which calls
     /// `removeReplica` before it destroys it. Null only in tests that send nothing.
     outbox: ?*Outbox = null,
-    /// How many bytes may wait to be sent, the snapshot not counted. Null for any number.
-    backlog_max: ?u64 = null,
+    /// How many bytes may wait to be sent, the snapshot not counted
+    limit: Limit = .none,
     /// How long the snapshot was that the replica got when it connected
     snapshot_len: u64 = 0,
     /// Port the replica told us via REPLCONF listening-port
@@ -234,12 +235,12 @@ pub const ReplicationState = struct {
         self: *ReplicationState,
         outbox: *Outbox,
         port: u16,
-        backlog_max: ?u64,
+        limit: Limit,
     ) !void {
         try self.replicas.append(self.allocator, ReplicaInfo{
             .stream = outbox.stream,
             .outbox = outbox,
-            .backlog_max = backlog_max,
+            .limit = limit,
             .port = port,
             .repl_offset = 0,
             .state = .handshake,
@@ -385,8 +386,7 @@ pub const ReplicationState = struct {
                 continue;
             }
             const outbox = replica.outbox.?;
-            const max = replica.backlog_max;
-            outbox.append(data, if (max) |len| len +| replica.snapshot_len else null);
+            outbox.append(data, replica.limit.above(replica.snapshot_len));
             outbox.flush();
             if (outbox.isBroken()) {
                 std.log.warn("Replication: lost a replica", .{});
@@ -420,8 +420,8 @@ pub const ReplicationState = struct {
             "+FULLRESYNC {s} {d}\r\n${d}\r\n",
             .{ self.replid, self.repl_offset, rdb.len },
         );
-        outbox.append(header, null);
-        outbox.append(rdb, null);
+        outbox.append(header, .none);
+        outbox.append(rdb, .none);
         outbox.flush();
         replica.snapshot_len = rdb.len;
     }

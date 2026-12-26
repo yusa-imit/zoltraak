@@ -162,95 +162,86 @@ fn cmdConfigGet(
 }
 
 /// CONFIG SET parameter value [parameter value ...]
-/// Returns +OK on success, error on failure
+/// Changes all of them or, if one is wrong, none.
 fn cmdConfigSet(
     allocator: std.mem.Allocator,
     storage: *Storage,
     args: []const RespValue,
 ) ![]const u8 {
-    if (args.len < 4 or (args.len - 2) % 2 != 0) {
-        var w = Writer.init(allocator);
-        defer w.deinit();
-        return w.writeError("ERR wrong number of arguments for 'config set' command");
-    }
-
-    // Process each parameter/value pair
-    var idx: usize = 2;
-    while (idx < args.len) : (idx += 2) {
-        const param_name = switch (args[idx]) {
-            .bulk_string => |s| s,
-            else => {
-                var w = Writer.init(allocator);
-                defer w.deinit();
-                return w.writeError("ERR invalid parameter name format");
-            },
-        };
-
-        const value = switch (args[idx + 1]) {
-            .bulk_string => |s| s,
-            else => {
-                var w = Writer.init(allocator);
-                defer w.deinit();
-                return w.writeError("ERR invalid parameter value format");
-            },
-        };
-
-        // Case-insensitive comparison for parameter routing
-        const param_lower = try std.ascii.allocLowerString(allocator, param_name);
-        defer allocator.free(param_lower);
-
-        // Route TLS parameters to TlsConfig, others to Config
-        if (std.mem.startsWith(u8, param_lower, "tls-")) {
-            // Update TLS config
-            storage.server.tls_config.setParameter(allocator, param_lower, value) catch |err| {
-                var w = Writer.init(allocator);
-                defer w.deinit();
-
-                const err_msg = switch (err) {
-                    error.UnknownParameter => "ERR Unsupported CONFIG parameter",
-                    error.InvalidAuthClientsMode => "ERR Invalid tls-auth-clients value (must be yes/no/optional)",
-                    error.Overflow, error.InvalidCharacter => "ERR Invalid integer value",
-                    else => "ERR Failed to set parameter",
-                };
-                return w.writeError(err_msg);
-            };
-        } else {
-            // Update general config
-            storage.config.set(param_lower, value) catch |err| {
-                var w = Writer.init(allocator);
-                defer w.deinit();
-
-                const err_msg = switch (err) {
-                    error.UnknownParameter => "ERR Unsupported CONFIG parameter",
-                    error.ReadOnlyParameter => "ERR Unsupported CONFIG parameter (read-only)",
-                    error.InvalidValue => "ERR Invalid argument",
-                    else => "ERR Failed to set parameter",
-                };
-                return w.writeError(err_msg);
-            };
-        }
-
-        // Handle side effects for specific parameters
-        if (std.mem.eql(u8, param_lower, "lazyfree-lazy-expire") or
-            std.mem.eql(u8, param_lower, "lazyfree-lazy-eviction") or
-            std.mem.eql(u8, param_lower, "lazyfree-lazy-server-del"))
-        {
-            // Update lazyfree atomic flags so hot paths skip config lookup
-            const enabled = std.mem.eql(u8, value, "yes") or
-                std.mem.eql(u8, value, "1") or
-                std.mem.eql(u8, value, "true");
-            storage.updateLazyfreeFlags(param_lower, enabled);
-        } else if (std.mem.eql(u8, param_lower, "requirepass")) {
-            // It is the password of the default user
-            try storage.server.users.setDefaultPassword(value);
-        } else if (std.mem.eql(u8, param_lower, "acl-pubsub-default")) {
-            storage.server.users.new_channels_are_all = std.mem.eql(u8, value, "allchannels");
-        }
-    }
-
     var w = Writer.init(allocator);
     defer w.deinit();
+    if (args.len < 4 or args.len % 2 != 0) {
+        return w.writeError("ERR wrong number of arguments for 'config set' command");
+    }
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const words = try protocol.texts(arena, args[2..]);
+
+    var i: usize = 0;
+    while (i < words.len) : (i += 2) {
+        const problem = try findProblem(storage, words[0..i], words[i], words[i + 1]) orelse continue;
+        return w.writeError(try std.fmt.allocPrint(
+            arena,
+            "ERR CONFIG SET failed (possibly related to argument '{s}') - {s}",
+            .{ words[i], problem },
+        ));
+    }
+    i = 0;
+    while (i < words.len) : (i += 2) {
+        const name = try std.ascii.allocLowerString(arena, words[i]);
+        changeSetting(allocator, storage, name, words[i + 1]) catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            return w.writeError("ERR Failed to set parameter");
+        };
+    }
     return w.writeSimpleString("OK");
+}
+
+/// What is wrong with a change, if anything. `earlier` has the changes before it.
+fn findProblem(
+    storage: *Storage,
+    earlier: []const []const u8,
+    name: []const u8,
+    value: []const u8,
+) !?[]const u8 {
+    for (earlier, 0..) |word, i| {
+        if (i % 2 == 0 and std.ascii.eqlIgnoreCase(word, name)) return "duplicate parameter";
+    }
+    // `changeSetting` finds out what is wrong with these
+    if (std.ascii.startsWithIgnoreCase(name, "tls-")) return null;
+    storage.config.check(name, value) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.UnknownParameter => "there is no such setting",
+        error.ReadOnlyParameter => "can't set immutable config",
+        error.InvalidValue => "the setting cannot have this value",
+    };
+    return null;
+}
+
+/// Give a setting a new value, and have it take effect.
+fn changeSetting(
+    allocator: std.mem.Allocator,
+    storage: *Storage,
+    name: []const u8,
+    value: []const u8,
+) !void {
+    if (std.mem.startsWith(u8, name, "tls-")) {
+        return storage.server.tls_config.setParameter(allocator, name, value);
+    }
+    try storage.config.setAsString(name, value);
+    if (std.mem.eql(u8, name, "lazyfree-lazy-expire") or
+        std.mem.eql(u8, name, "lazyfree-lazy-eviction") or
+        std.mem.eql(u8, name, "lazyfree-lazy-server-del"))
+    {
+        // Update lazyfree atomic flags so hot paths skip config lookup
+        storage.updateLazyfreeFlags(name, storage.config.isOn(name));
+    } else if (std.mem.eql(u8, name, "requirepass")) {
+        // It is the password of the default user
+        try storage.server.users.setDefaultPassword(value);
+    } else if (std.mem.eql(u8, name, "acl-pubsub-default")) {
+        storage.server.users.new_channels_are_all = std.mem.eql(u8, value, "allchannels");
+    }
 }
 
 /// CONFIG REWRITE
