@@ -375,7 +375,7 @@
     },
     .{
         .file = "storage/memory.zig",
-        .long_lines = 117,
+        .long_lines = 116,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -847,17 +847,6 @@
         .header_missing = true,
     },
     .{
-        .file = "commands/hyperloglog.zig",
-        .long_lines = 4,
-        .debug_print = 0,
-        .time_calls = 0,
-        .catch_unreachable = 0,
-        .else_unreachable = 0,
-        .io_constructed = 0,
-        .usize_wire = 0,
-        .header_missing = true,
-    },
-    .{
         .file = "commands/strings.zig",
         .long_lines = 142,
         .debug_print = 0,
@@ -1008,12 +997,12 @@
     .{
         .file = "storage/memory.zig",
         .name = "dumpValueLocked",
-        .lines = 139,
+        .lines = 136,
     },
     .{
         .file = "storage/memory.zig",
         .name = "restoreValue",
-        .lines = 259,
+        .lines = 257,
     },
     .{
         .file = "storage/acl.zig",

@@ -172,6 +172,12 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   client waited for the third.
 - All commands of lists and sets but `SSCAN` answer what Redis does, errors and keyspace events
   included: `LMPOP` with `COUNT` twice, `LPOS` with `MAXLEN`, `SMOVE` inside one key and many more.
+- A small key takes some hundred bytes of memory. It took 22 KB, because every value had room for the
+  registers of a HyperLogLog in it.
+- `PFCOUNT` is right for more than 20,000 elements. It said 250,000 for 50,000 of them, and 0 for
+  200,000. A HyperLogLog from an older file counts right again too, if it has no more than about
+  100,000 elements. Older versions cannot read the snapshots of this one.
+- `PFMERGE` keeps what its destination has counted before, and its expiry. It dropped both.
 - `EXEC` runs nothing if a command before it was refused, because of its name or the number of its
   words. It ran the others.
 - `CLIENT TRACKING` notes the keys of every command that reads, and tells about them when any

@@ -794,7 +794,7 @@ fn estimateValueMemory(value: storage_mod.Value) usize {
         .hash => |hash| hash.data.storedCount() * 16,
         .sorted_set => |zset| zset.data.count() * 24,
         .stream => |stream| stream.entries.items.len * 64,
-        .hyperloglog => 12288, // 16384 registers * 6 bits = 12288 bytes
+        .hyperloglog => @sizeOf(storage_mod.HyperLogLog.Registers),
         .json => |j| blk: {
             _ = j;
             break :blk 256; // Rough JSON tree estimate

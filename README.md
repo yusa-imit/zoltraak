@@ -443,9 +443,9 @@ slow, blocked or does not read its replies delays nobody else.
 
 | Command | Syntax | Description |
 |---------|--------|-------------|
-| PFADD | `PFADD key element [element ...]` | Add elements to HyperLogLog, returns 1 if at least one register was updated |
+| PFADD | `PFADD key [element ...]` | Add elements to HyperLogLog, returns 1 if at least one register was updated |
 | PFCOUNT | `PFCOUNT key [key ...]` | Return the approximated cardinality of the set(s) observed by HyperLogLog (can merge multiple keys) |
-| PFMERGE | `PFMERGE destkey sourcekey [sourcekey ...]` | Merge multiple HyperLogLog values into a single one at destkey |
+| PFMERGE | `PFMERGE destkey [sourcekey ...]` | Add what the sources have counted to the HyperLogLog at destkey |
 
 ### Server Introspection Commands (Iterations 29–30)
 

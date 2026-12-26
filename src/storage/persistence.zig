@@ -16,7 +16,8 @@
 //! is its length in 4 bytes and then its bytes.
 //!
 //! Version 2 added the expiry of each hash field, the consumer groups of a stream and its
-//! idempotent producers. Version 1 is still read.
+//! idempotent producers. Version 3 has the right ranks in a HyperLogLog. Older versions are still
+//! read.
 //!
 //! Allocation: a snapshot is built and read in memory as a whole.
 
@@ -27,6 +28,7 @@ const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
 const Allocator = std.mem.Allocator;
 const HashFields = @import("hash_fields.zig").HashFields;
+const HyperLogLog = @import("hyper_log_log.zig").HyperLogLog;
 const Storage = memory.Storage;
 const Value = memory.Value;
 
@@ -34,10 +36,13 @@ const Value = memory.Value;
 pub const default_path = "dump.rdb";
 
 const magic = "ZOLTRAAK";
-const version_current: u8 = 2;
+const version_current: u8 = 3;
 
 /// First version with field expiries, consumer groups and idempotent producers.
 const version_groups: u8 = 2;
+
+/// First version where the ranks in a HyperLogLog are right.
+const version_ranks: u8 = 3;
 
 const database_selector: u8 = 0xFE;
 const end_marker: u8 = 0xFF;
@@ -287,7 +292,7 @@ fn writeValue(w: ListWriter, value: *const Value, now: i64, allocator: Allocator
             try writeStreamGroups(w, s);
             try writeStreamProducers(w, s);
         },
-        .hyperloglog => |*hll| try writeBlob(w, &hll.registers),
+        .hyperloglog => |*hll| try writeBlob(w, hll.data.registers),
         .json => |j| {
             const text = try j.root.stringify(j.allocator);
             defer j.allocator.free(text);
@@ -407,13 +412,8 @@ fn readValue(
             return;
         },
         .stream => .{ .stream = try readStream(reader, gpa, expires_at) },
-        .hyperloglog => blk: {
-            const registers = try reader.blob();
-            var hll = Value.HyperLogLogValue.init();
-            if (registers.len != hll.registers.len) return error.InvalidRdbFile;
-            @memcpy(&hll.registers, registers);
-            hll.expires_at = expires_at;
-            break :blk .{ .hyperloglog = hll };
+        .hyperloglog => .{
+            .hyperloglog = .{ .data = try readRegisters(reader, gpa), .expires_at = expires_at },
         },
         .json => .{ .json = .{
             .root = try json_value.JsonNode.parse(gpa, try reader.blob()),
@@ -444,6 +444,14 @@ fn putValue(storage: *Storage, key: []const u8, value: Value) !void {
     const key_owned = try gpa.dupe(u8, key);
     errdefer gpa.free(key_owned);
     try storage.data.putNoClobber(key_owned, value_owned);
+}
+
+fn readRegisters(reader: *Reader, gpa: Allocator) !HyperLogLog {
+    var set = try HyperLogLog.init(gpa);
+    errdefer set.deinit(gpa);
+    set.copyFrom(try reader.blob()) catch return error.InvalidRdbFile;
+    if (reader.version < version_ranks) set.repair();
+    return set;
 }
 
 fn readFields(reader: *Reader, gpa: Allocator) !HashFields {
