@@ -22,7 +22,10 @@ pub fn send(client: Io.net.Stream, arena: Allocator, line: []const u8) !RespValu
     var writer = client.writer(testing.io, &.{});
     try writer.interface.writeAll(request);
 
-    var reader = client.reader(testing.io, try arena.alloc(u8, 1 << 20));
+    // The reply is a copy, so that many of them fit into the arena
+    const buffer = try testing.allocator.alloc(u8, 1 << 20);
+    defer testing.allocator.free(buffer);
+    var reader = client.reader(testing.io, buffer);
     while (true) {
         try reader.interface.fillMore();
         var parser = zoltraak.protocol.Parser.init(arena);

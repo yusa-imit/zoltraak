@@ -4,6 +4,7 @@ const std = @import("std");
 const testing = std.testing;
 const running_server = @import("running_server.zig");
 const stored_data = @import("stored_data.zig");
+const write_script = @import("write_script.zig");
 const zoltraak = @import("zoltraak");
 
 const CommandTurn = zoltraak.command_turn.CommandTurn;
@@ -11,18 +12,23 @@ const Io = std.Io;
 const Running = running_server.Running;
 const Storage = zoltraak.storage.Storage;
 
-/// What makes the key `K`, one line per type. Commands are separated by `;`, words by spaces.
-const setups =
-    \\SET K 5
-    \\RPUSH K a b c
-    \\SADD K a b 1
-    \\HSET K f 1 g 2
-    \\ZADD K 1 a 2 b
-    \\XADD K 1-1 f v;XGROUP CREATE K grp 0
-    \\PFADD K a b c
-    \\JSON.SET K $ {"a":1}
-    \\BF.ADD K a
-;
+/// What makes the key `K` so that it expires, or some of its fields do, and what makes a key that
+/// lacks from the start what has expired. Commands are separated by `;`, words by spaces.
+const setups = [_]Setup{
+    .{ .expiring = "SET K 5;PEXPIRE K 1" },
+    .{ .expiring = "RPUSH K a b c;PEXPIRE K 1" },
+    .{ .expiring = "SADD K a b 1;PEXPIRE K 1" },
+    .{ .expiring = "HSET K f 1 g 2;PEXPIRE K 1" },
+    .{ .expiring = "ZADD K 1 a 2 b;PEXPIRE K 1" },
+    .{ .expiring = "XADD K 1-1 f v;XGROUP CREATE K grp 0;PEXPIRE K 1" },
+    .{ .expiring = "PFADD K a b c;PEXPIRE K 1" },
+    .{ .expiring = "JSON.SET K $ {\"a\":1};PEXPIRE K 1" },
+    .{ .expiring = "BF.ADD K a;PEXPIRE K 1" },
+    .{ .expiring = "HSET K f 1 g 2;HPEXPIRE K 1 FIELDS 2 f g" },
+    .{ .expiring = "HSET K f 1 g 2;HPEXPIRE K 1 FIELDS 1 f", .missing = "HSET K g 2" },
+};
+
+const Setup = struct { expiring: []const u8, missing: []const u8 = "" };
 
 /// Commands that read or change `K`, which may take part in them along with other keys. Inside a
 /// word `^` stands for a space.
@@ -100,7 +106,19 @@ const commands =
     \\HVALS K
     \\HRANDFIELD K
     \\HSCAN K 0
-    \\HEXPIRE K 100 FIELDS 1 f
+    \\HGETALL K
+    \\HPEXPIREAT K 9999999999999 NX FIELDS 2 f g
+    \\HPEXPIREAT K 9999999999999 LT FIELDS 1 f
+    \\HEXPIREAT K 99999999999 XX FIELDS 1 f
+    \\HPERSIST K FIELDS 2 f g
+    \\HTTL K FIELDS 2 f g
+    \\HPEXPIRETIME K FIELDS 2 f g
+    \\HGETDEL K FIELDS 2 f g
+    \\HGETEX K PERSIST FIELDS 2 f g
+    \\HSETEX K FNX FIELDS 1 f 9
+    \\HSETEX K FXX FIELDS 1 f 9
+    \\HSETEX K KEEPTTL FIELDS 1 f 9
+    \\SORT K BY nosort GET K->f
     \\ZADD K 5 x
     \\ZADD K XX 5 a
     \\ZADD K INCR 1 a
@@ -154,8 +172,8 @@ const commands =
     \\EXISTS K
     \\TOUCH K
     \\TYPE K
-    \\EXPIRE K 100
-    \\EXPIRE K 100 NX
+    \\EXPIREAT K 99999999999
+    \\EXPIREAT K 99999999999 NX
     \\PERSIST K
     \\TTL K
     \\EXPIRETIME K
@@ -180,7 +198,7 @@ const others = [_][2][]const u8{
     .{ "TEXT", "SET TEXT o" },
 };
 
-test "every command treats a key that has expired as one that is not there" {
+test "every command treats what has expired as if it were not there" {
     var running: Running = undefined;
     try running.start();
     defer running.deinit();
@@ -190,28 +208,30 @@ test "every command treats a key that has expired as one that is not there" {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
-    // Database 0 has keys that expire, database 1 lacks them. All the rest is the same.
+    // Database 0 has what expires, database 1 lacks it. All the rest is the same.
     var cases = Cases{};
     while (cases.next()) |case| {
-        var steps = std.mem.splitScalar(u8, case.setup, ';');
-        while (steps.next()) |step| _ = try sendFor(client, arena, step, case.index);
-        const expiry = try sendFor(client, arena, "PEXPIRE K 1", case.index);
-        try testing.expectEqual(@as(i64, 1), expiry.integer);
-        try makeOthers(client, arena, case);
+        try prepare(client, arena, case, case.setup.expiring);
+        _ = arena_state.reset(.retain_capacity);
     }
     _ = try stored_data.send(client, arena, "SELECT 1");
     cases = .{};
-    while (cases.next()) |case| try makeOthers(client, arena, case);
+    while (cases.next()) |case| {
+        try prepare(client, arena, case, case.setup.missing);
+        _ = arena_state.reset(.retain_capacity);
+    }
     try testing.io.sleep(.fromMilliseconds(5), .awake);
 
     cases = .{};
     while (cases.next()) |case| {
+        // Each reply takes a megabyte to read
+        defer _ = arena_state.reset(.retain_capacity);
         const missing = try sendFor(client, arena, case.command, case.index);
         _ = try stored_data.send(client, arena, "SELECT 0");
         const expired = try sendFor(client, arena, case.command, case.index);
         _ = try stored_data.send(client, arena, "SELECT 1");
         testing.expectEqualDeep(missing, expired) catch |err| {
-            std.debug.print("{s} after {s}\n", .{ case.command, case.setup });
+            std.debug.print("{s} after {s}\n", .{ case.command, case.setup.expiring });
             return err;
         };
     }
@@ -221,29 +241,41 @@ test "every command treats a key that has expired as one that is not there" {
     try expectSameKeys(data[start_of_missing..], data[0..start_of_missing]);
 }
 
-/// Every command, for every type that the key had.
+/// Every command after every setup.
 const Cases = struct {
-    setups: std.mem.SplitIterator(u8, .scalar) = std.mem.splitScalar(u8, setups, '\n'),
+    setup_index: usize = 0,
     commands: std.mem.SplitIterator(u8, .scalar) = std.mem.splitScalar(u8, commands, '\n'),
-    setup: ?[]const u8 = null,
     index: usize = 0,
 
-    const Case = struct { index: usize, setup: []const u8, command: []const u8 };
+    const Case = struct { index: usize, setup: Setup, command: []const u8 };
 
     fn next(self: *Cases) ?Case {
-        const setup = self.setup orelse self.setups.next() orelse return null;
-        self.setup = setup;
-        const command = self.commands.next() orelse {
-            self.setup = null;
+        if (self.commands.peek() == null) {
+            self.setup_index += 1;
             self.commands.reset();
-            return self.next();
+        }
+        if (self.setup_index == setups.len) return null;
+        defer self.index += 1;
+        return .{
+            .index = self.index,
+            .setup = setups[self.setup_index],
+            .command = self.commands.next().?,
         };
-        self.index += 1;
-        return .{ .index = self.index, .setup = setup, .command = command };
     }
 };
 
-fn makeOthers(client: Io.net.Stream, arena: std.mem.Allocator, case: Cases.Case) !void {
+/// Make the key and the other keys that the command of a case names.
+fn prepare(
+    client: Io.net.Stream,
+    arena: std.mem.Allocator,
+    case: Cases.Case,
+    setup: []const u8,
+) !void {
+    var steps = std.mem.tokenizeScalar(u8, setup, ';');
+    while (steps.next()) |step| {
+        const reply = try sendFor(client, arena, step, case.index);
+        try testing.expect(reply != .error_string);
+    }
     for (others) |other| {
         var words = std.mem.splitScalar(u8, case.command, ' ');
         _ = words.next(); // The name of the command
@@ -343,7 +375,8 @@ test "a snapshot whose keys expire later loads without them" {
     _ = try storage.sadd("set", &.{ "a", "b" }, null);
     _ = try storage.zadd("sorted", &.{ 1, 2 }, &.{ "a", "b" }, 0, null);
     _ = try storage.hset("hash", &.{ "f", "g" }, &.{ "1", "2" }, null);
-    _ = try storage.hexpire("hash", &.{ "f", "g" }, 1500, 0);
+    var results: [2]i64 = undefined;
+    try storage.hexpire("hash", &.{ "f", "g" }, 1500, 0, &results);
     _ = try storage.rpush("stays", &.{"a"}, null);
     for (names) |name| try testing.expect(storage.setExpiry(name, 2000, 0));
     const bytes = try zoltraak.persistence.Persistence.saveToBytes(storage[0..1], gpa);
@@ -361,5 +394,42 @@ test "a snapshot whose keys expire later loads without them" {
         for (names) |name| {
             try testing.expectEqual(time_ms < 2000, loaded.exists(name));
         }
+    }
+}
+
+test "a field of a hash that gets a new value keeps its expiry only where Redis keeps it" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    for ([_][2][]const u8{
+        .{ "HSET h f 1 g 2", ":2\r\n" },
+        .{ "HEXPIRE h 100 FIELDS 3 f x g", "*3\r\n:1\r\n:-2\r\n:1\r\n" },
+        .{ "HTTL h FIELDS 1 f", "*1\r\n:100\r\n" },
+        .{ "HINCRBY h f 1", ":2\r\n" },
+        .{ "HTTL h FIELDS 1 f", "*1\r\n:100\r\n" },
+        .{ "HSET h f 3", ":0\r\n" },
+        .{ "HTTL h FIELDS 2 f g", "*2\r\n:-1\r\n:100\r\n" },
+        .{ "HEXPIRE h 50 GT FIELDS 2 f g", "*2\r\n:0\r\n:0\r\n" },
+        .{ "HEXPIRE h 50 LT FIELDS 2 f g", "*2\r\n:1\r\n:1\r\n" },
+        .{ "HEXPIRE h 60 NX FIELDS 1 f", "*1\r\n:0\r\n" },
+        .{ "HPERSIST h FIELDS 3 f f x", "*3\r\n:1\r\n:-1\r\n:-2\r\n" },
+        .{ "HEXPIREAT h 1 FIELDS 1 f", "*1\r\n:2\r\n" },
+        .{ "HGETALL h", "*2\r\n$1\r\ng\r\n$1\r\n2\r\n" },
+        .{ "HPEXPIRE h 0 FIELDS 1 g", "*1\r\n:2\r\n" },
+        .{ "EXISTS h", ":0\r\n" },
+        .{
+            "HEXPIRE h 9223372036854775807 FIELDS 1 f",
+            "-ERR invalid expire time in 'hexpire' command\r\n",
+        },
+        .{
+            "HEXPIRE h 1 FIELDS 2 f",
+            "-ERR The `numfields` parameter must match the number of arguments\r\n",
+        },
+    }) |step| {
+        var request_buf: [256]u8 = undefined;
+        const request = try write_script.encode(&request_buf, step[0], "");
+        try running_server.exchange(client, request, step[1]);
     }
 }

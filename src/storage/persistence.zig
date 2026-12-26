@@ -26,6 +26,7 @@ const json_value = @import("json_value.zig");
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
 const Allocator = std.mem.Allocator;
+const HashFields = @import("hash_fields.zig").HashFields;
 const Storage = memory.Storage;
 const Value = memory.Value;
 
@@ -253,11 +254,11 @@ fn writeDatabase(
         try w.writeByte(@backingInt(type_byte));
         try writeExpiry(w, value.getExpiration());
         try writeBlob(w, entry.key_ptr.*);
-        try writeValue(w, value, allocator);
+        try writeValue(w, value, now, allocator);
     }
 }
 
-fn writeValue(w: ListWriter, value: *const Value, allocator: Allocator) !void {
+fn writeValue(w: ListWriter, value: *const Value, now: i64, allocator: Allocator) !void {
     switch (value.*) {
         .string => |s| try writeBlob(w, s.data),
         .list => |l| {
@@ -266,12 +267,12 @@ fn writeValue(w: ListWriter, value: *const Value, allocator: Allocator) !void {
         },
         .set => |*s| try writeSet(w, s),
         .hash => |h| {
-            try w.writeInt(u32, @intCast(h.data.count()), .little);
-            var it = h.data.iterator();
-            while (it.next()) |field| {
-                try writeBlob(w, field.key_ptr.*);
-                try writeBlob(w, field.value_ptr.data);
-                try writeExpiry(w, field.value_ptr.expires_at);
+            try w.writeInt(u32, @intCast(h.data.count(now)), .little);
+            var it = h.data.iterator(now);
+            while (it.next()) |entry| {
+                try writeBlob(w, entry.name);
+                try writeBlob(w, entry.field.data);
+                try writeExpiry(w, entry.field.expires_at);
             }
         },
         .sorted_set => |z| {
@@ -405,7 +406,7 @@ fn readValue(
             }
             return;
         },
-        .hash => return readHash(reader, storage, key, expires_at),
+        .hash => .{ .hash = .{ .data = try readFields(reader, gpa), .expires_at = expires_at } },
         .sorted_set => {
             for (0..try reader.int(u32)) |_| {
                 const score: f64 = @bitCast(try reader.int(u64));
@@ -453,22 +454,17 @@ fn putValue(storage: *Storage, key: []const u8, value: Value) !void {
     try storage.data.putNoClobber(key_owned, value_owned);
 }
 
-fn readHash(reader: *Reader, storage: *Storage, key: []const u8, expires_at: ?i64) !void {
+fn readFields(reader: *Reader, gpa: Allocator) !HashFields {
+    var fields = HashFields.init(gpa);
+    errdefer fields.deinit();
     for (0..try reader.int(u32)) |_| {
-        const field = try reader.blob();
-        // The key itself expires only after this, so that it is there until all is read
-        _ = try storage.hset(key, &.{field}, &.{try reader.blob()}, null);
-        if (reader.version < version_groups) continue;
-        const field_expires_at = try reader.expiry() orelse continue;
-
-        storage.mutex.lockUncancelable(storage.io);
-        defer storage.mutex.unlock(storage.io);
-        const hash = &storage.data.getPtr(key).?.hash;
-        hash.data.getPtr(field).?.expires_at = field_expires_at;
+        const name = try reader.blob();
+        const data = try reader.blob();
+        const expires_at = if (reader.version < version_groups) null else try reader.expiry();
+        // A field that has expired since goes when someone looks for the hash
+        _ = try fields.put(name, data, .{ .at_ms = expires_at }, 0);
     }
-    storage.mutex.lockUncancelable(storage.io);
-    defer storage.mutex.unlock(storage.io);
-    if (storage.data.getPtr(key)) |value| value.hash.expires_at = expires_at;
+    return fields;
 }
 
 fn readStream(reader: *Reader, gpa: Allocator, expires_at: ?i64) !Value.StreamValue {

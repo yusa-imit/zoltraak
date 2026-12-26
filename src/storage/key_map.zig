@@ -2,7 +2,7 @@
 //!
 //! A key that has expired is not there. Whoever looks for it gets rid of it, whatever the command
 //! and the type of the value are, so that no command has to think of it. Only an iterator still
-//! comes across keys that have expired.
+//! comes across keys that have expired. A hash whose fields have all expired is not there either.
 //!
 //! On a replica, a client that looks for such a key does not find it either, but it stays: what
 //! the primary did to it before it expired may be still on the way, and needs it. Only what takes
@@ -39,8 +39,11 @@ pub const KeyMap = struct {
     pub fn getEntry(self: *KeyMap, key: []const u8) ?Entry {
         const entry = self.map.getEntry(key) orelse return null;
         const storage = self.owner();
-        if (!hasExpired(storage, entry)) return entry;
         const is_kept = if (storage.turn) |turn| turn.keeps_expired else false;
+        if (!hasExpired(storage, entry)) {
+            if (entry.value_ptr.* == .hash and !is_kept) storage.expireFields(entry);
+            return entry;
+        }
         if (!is_kept) storage.expireEntry(entry);
         return null;
     }
@@ -50,8 +53,10 @@ pub const KeyMap = struct {
     }
 
     fn hasExpired(storage: *const Storage, entry: Entry) bool {
-        const expires_at = entry.value_ptr.getExpiration() orelse return false;
-        return expires_at <= storage.nowMs();
+        const value = entry.value_ptr;
+        // Most keys never expire, and need no look at the clock
+        if (value.getExpiration() == null and value.* != .hash) return false;
+        return value.isExpired(storage.nowMs());
     }
 
     /// Make place for a key, also where one that has expired would stay.
