@@ -15,6 +15,7 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
+const posix = std.posix;
 const Io = std.Io;
 const Stream = Io.net.Stream;
 
@@ -123,12 +124,28 @@ pub fn is_closed(stream: Stream) bool {
 }
 
 /// Send small writes at once instead of waiting for the peer to confirm the one before, and find
-/// out when a peer is gone that never said so. A socket that has no such options works without.
-pub fn set_client_options(stream: Stream) void {
-    const on = std.mem.toBytes(@as(c_int, 1));
-    const posix = std.posix;
-    posix.setsockopt(stream.socket.handle, posix.IPPROTO.TCP, posix.TCP.NODELAY, &on) catch {};
-    posix.setsockopt(stream.socket.handle, posix.SOL.SOCKET, posix.SO.KEEPALIVE, &on) catch {};
+/// out when a peer is gone that never said so: after `silence_max_s` seconds without a sign of it
+/// the system asks, and gives it up after about as long again. 0 stands for never. A socket that
+/// has no such options works without.
+pub fn set_client_options(stream: Stream, silence_max_s: u32) void {
+    const tcp = posix.IPPROTO.TCP;
+    set_option(stream, tcp, posix.TCP.NODELAY, 1);
+    if (silence_max_s == 0) return;
+    set_option(stream, posix.SOL.SOCKET, posix.SO.KEEPALIVE, 1);
+    const silence_s: c_int = @intCast(@min(silence_max_s, std.math.maxInt(c_int)));
+    if (@hasDecl(posix.TCP, "KEEPIDLE")) {
+        set_option(stream, tcp, posix.TCP.KEEPIDLE, silence_s);
+    } else if (@hasDecl(posix.TCP, "KEEPALIVE")) {
+        set_option(stream, tcp, posix.TCP.KEEPALIVE, silence_s);
+    }
+    if (@hasDecl(posix.TCP, "KEEPINTVL") and @hasDecl(posix.TCP, "KEEPCNT")) {
+        set_option(stream, tcp, posix.TCP.KEEPINTVL, @max(1, @divFloor(silence_s, 3)));
+        set_option(stream, tcp, posix.TCP.KEEPCNT, 3);
+    }
+}
+
+fn set_option(stream: Stream, level: i32, option: u32, value: c_int) void {
+    posix.setsockopt(stream.socket.handle, level, option, &std.mem.toBytes(value)) catch {};
 }
 
 const Pair = struct {
@@ -215,7 +232,7 @@ test "write_ready stops when the socket is full, and says when the peer is gone"
     const io = std.testing.io;
     var pair = try Pair.open(io);
     defer pair.close(io);
-    set_client_options(pair.near);
+    set_client_options(pair.near, 300);
 
     const gpa = std.testing.allocator;
     const flood = try gpa.alloc(u8, 32 * 1024 * 1024);

@@ -393,6 +393,57 @@ test "WAIT counts the replicas that have the writes of the client" {
     try primary.wait_for(&.{"WAIT 0 0"}, ":0\r\n");
 }
 
+test "min-replicas-to-write refuses writes while fewer replicas keep up" {
+    var primary: Node = undefined;
+    try primary.start(null);
+    defer primary.stop();
+    const refusal = "-NOREPLICAS Not enough good replicas to write.";
+    const line = refusal ++ "\r\n";
+    const discarded = "-EXECABORT Transaction discarded because of";
+    const client = try primary.connect();
+    defer client.close(testing.io);
+    try exchange(client, "SET s 1\r\nMULTI\r\nINCR s\r\n", "+OK\r\n+OK\r\n+QUEUED\r\n");
+    const setting = "*2\r\n$21\r\nmin-replicas-to-write\r\n$1\r\n1\r\n";
+    try primary.run(&.{
+        .{ "CONFIG SET min-slaves-to-write 1", "+OK\r\n" },
+        .{ "CONFIG GET min-replicas-to-write", setting },
+        .{ "SET s 2", line },
+        .{ "FLUSHALL", line },
+        .{ "GET s", "$1\r\n1\r\n" },
+        .{ "PUBLISH news a", ":0\r\n" },
+        .{ "EVAL return^redis.pcall('SET','s','2') 0", line },
+        .{ "EVAL return^redis.call('GET','s') 0", "$1\r\n1\r\n" },
+        .{ "EVAL #!lua|return^1 0", line },
+        .{ "EVAL #!lua^flags=no-writes|return^1 0", ":1\r\n" },
+        .{ "MULTI", "+OK\r\n" },
+        .{ "SET s 2", line },
+        .{ "EXEC", discarded ++ " previous errors.\r\n" },
+    });
+    try exchange(client, "EXEC\r\n", discarded ++ ": " ++ refusal[1..] ++ "\r\n");
+
+    var replica: Node = undefined;
+    try replica.start(primary.port);
+    defer replica.stop();
+    try primary.wait_for(&.{"SET s 2"}, "+OK\r\n");
+    // What the replica does not have it need not say either: it only takes what its primary sends
+    try replica.run(&.{.{ "CONFIG SET min-replicas-to-write 1", "+OK\r\n" }});
+    try primary.run(&.{ .{ "INCR s", ":3\r\n" }, .{ "WAIT 1 0", ":1\r\n" } });
+    try replica.wait_for(&.{"GET s"}, "$1\r\n3\r\n");
+    try primary.run(&.{.{ "CONFIG SET min-replicas-max-lag 1", "+OK\r\n" }});
+    {
+        // It says nothing meanwhile
+        replica.server.turn.takeUncancelable();
+        defer replica.server.turn.pass();
+        try primary.wait_for(&.{"SET s 4"}, line);
+        try primary.run(&.{
+            .{ "CONFIG SET min-replicas-max-lag 0", "+OK\r\n" },
+            .{ "SET s 4", "+OK\r\n" },
+            .{ "CONFIG SET min-replicas-max-lag 1", "+OK\r\n" },
+        });
+    }
+    try primary.wait_for(&.{"SET s 5"}, "+OK\r\n");
+}
+
 test "REPLICAOF with a primary that does not answer holds up nobody" {
     const address = try Io.net.IpAddress.parse("127.0.0.1", 0);
     var silent = try address.listen(testing.io, .{});

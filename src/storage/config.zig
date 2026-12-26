@@ -4,6 +4,7 @@ const eviction = @import("eviction.zig");
 const notifications = @import("notifications.zig");
 const numbers = @import("../utils/numbers.zig");
 const OutputLimits = @import("../network/output_limits.zig").OutputLimits;
+const ReplicasNeeded = @import("replication.zig").ReplicasNeeded;
 
 /// Alias pairs for CONFIG parameters.
 /// When setting one parameter, its peer is automatically synced.
@@ -25,8 +26,6 @@ const ALIAS_PAIRS = [_][2][]const u8{
     .{ "repl-ping-slave-period", "repl-ping-replica-period" },
     .{ "min-slaves-to-write", "min-replicas-to-write" },
     .{ "min-slaves-max-lag", "min-replicas-max-lag" },
-    .{ "repl-min-slaves-to-write", "min-replicas-to-write" },
-    .{ "repl-min-slaves-max-lag", "min-replicas-max-lag" },
     .{ "slave-ignore-maxmemory", "replica-ignore-maxmemory" },
 };
 
@@ -100,6 +99,10 @@ pub const Config = struct {
     limits: eviction.Limits = .{},
     /// What `client-output-buffer-limit` says.
     output_limits: OutputLimits = .{},
+    /// How many replicas there have to be for a command that writes.
+    replicas_needed: ReplicasNeeded = .{},
+    /// After how many seconds a client goes that does nothing. 0 stands for never.
+    idle_max_s: u32 = 0,
 
     /// Initialize configuration with Redis-compatible defaults
     pub fn init(allocator: std.mem.Allocator, io: std.Io, port: u16, bind: []const u8) !*Config {
@@ -330,8 +333,6 @@ pub const Config = struct {
             // Lua / scripting
             // lua-replicate-commands is defined in the Lua section above
             .{ .name = "busy-reply-threshold", .value = .{ .int = 5000 }, .read_only = false }, // ms before replying with BUSY during script
-            .{ .name = "repl-min-slaves-to-write", .value = .{ .int = 0 }, .read_only = false }, // Alias for min-replicas-to-write
-            .{ .name = "repl-min-slaves-max-lag", .value = .{ .int = 10 }, .read_only = false }, // Alias for min-replicas-max-lag
 
             // Quicklist / stream node encoding
             .{ .name = "list-compress-depth", .value = .{ .int = 0 }, .read_only = false }, // Number of quicklist node levels to leave uncompressed (0 = none)
@@ -540,6 +541,16 @@ pub const Config = struct {
             self.limits.is_for_primary_only = value.bool;
         } else if (std.mem.eql(u8, name, "client-output-buffer-limit")) {
             self.output_limits.change(value.string) catch unreachable; // `setString` has checked it
+        } else if (std.mem.eql(u8, name, "min-replicas-to-write") or
+            std.mem.eql(u8, name, "min-slaves-to-write"))
+        {
+            self.replicas_needed.count = std.math.lossyCast(u32, value.int);
+        } else if (std.mem.eql(u8, name, "min-replicas-max-lag") or
+            std.mem.eql(u8, name, "min-slaves-max-lag"))
+        {
+            self.replicas_needed.lag_max_s = std.math.lossyCast(u32, value.int);
+        } else if (std.mem.eql(u8, name, "timeout")) {
+            self.idle_max_s = std.math.lossyCast(u32, value.int);
         }
     }
 
@@ -703,8 +714,12 @@ pub const Config = struct {
         };
         const value = std.fmt.parseInt(i64, text, 10) catch return error.InvalidValue;
         const ranges = [_]struct { []const u8, i64, i64 }{
-            .{ "timeout", 0, std.math.maxInt(i64) },
-            .{ "tcp-keepalive", 0, std.math.maxInt(i64) },
+            .{ "timeout", 0, std.math.maxInt(i32) },
+            .{ "tcp-keepalive", 0, std.math.maxInt(i32) },
+            .{ "min-replicas-to-write", 0, std.math.maxInt(i32) },
+            .{ "min-replicas-max-lag", 0, std.math.maxInt(i32) },
+            .{ "min-slaves-to-write", 0, std.math.maxInt(i32) },
+            .{ "min-slaves-max-lag", 0, std.math.maxInt(i32) },
             .{ "maxmemory-samples", 1, std.math.maxInt(i32) },
             .{ "maxmemory-eviction-tenacity", 0, 100 },
             .{ "lfu-log-factor", 0, std.math.maxInt(i32) },

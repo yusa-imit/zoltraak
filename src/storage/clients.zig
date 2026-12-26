@@ -326,6 +326,14 @@ pub const ClientRegistry = struct {
         return if (self.clients.getPtr(client_id)) |client| client.listens() else false;
     }
 
+    /// Whether the client gets messages that it has asked for once, so it need not send anything.
+    pub fn onlyReceives(self: *ClientRegistry, client_id: u64) bool {
+        self.lock();
+        defer self.unlock();
+        const client = self.clients.getPtr(client_id) orelse return false;
+        return client.listens() or client.is_monitoring;
+    }
+
     /// A client has sent a command. `name` is from the table of commands.
     pub fn noteCommand(self: *ClientRegistry, client_id: u64, name: []const u8) void {
         self.lock();

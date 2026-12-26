@@ -106,6 +106,11 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   it.
 - The time that a blocking command waits does not count as time that it runs, as in
   `INFO commandstats`.
+- The replies to commands that a client has sent together with a blocking one come before that waits.
+  A client that pipelined `LPUSH` and `BLPOP` got the first reply when the second one had ended.
+- `min-replicas-to-write` and `min-replicas-max-lag` refuse writes while too few replicas keep up,
+  `timeout` ends the connections of clients that do nothing, and `tcp-keepalive` says when the system
+  asks whether a client is still there. `CONFIG SET` took all of them, and nothing changed.
 - `WAIT` counts the replicas that have the writes of the client. It was always 0. With a timeout of
   0 it waits as long as it takes.
 - A replica refuses to be the primary of another one, with an error. It gave it its data, but

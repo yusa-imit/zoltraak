@@ -484,6 +484,10 @@ fn buildReplicationSection(
                 @divFloor(now_ms - (r.heard_ms orelse now_ms), 1000),
             });
         }
+        const needed = storage.config.replicas_needed;
+        if (!needed.isNone()) {
+            try bw.print("min_slaves_good_slaves:{d}\r\n", .{repl.countGoodReplicas(needed)});
+        }
         // master_failover_state: Redis 7.x field (no-failover for standalone/no active failover)
         try bw.print("master_failover_state:{s}\r\n", .{repl.failover_state.toString()});
     } else {

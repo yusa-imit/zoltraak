@@ -560,6 +560,9 @@ pub const Server = struct {
         tx: commands.TxState,
         /// What the client has sent and the server has not run yet
         requests: RequestReader,
+        /// When the client has sent something last, or a command of it has ended. In milliseconds
+        /// of the awake clock.
+        active_ms: std.atomic.Value(i64),
         /// Bytes of replies since the last time that they were sent
         unsent_len: usize = 0,
         /// For one command at a time
@@ -583,7 +586,8 @@ pub const Server = struct {
 
     /// Serve one client until it disconnects or the server stops.
     fn serveStream(self: *Server, stream: std.Io.net.Stream) std.Io.Cancelable!void {
-        stream_io.set_client_options(stream);
+        const silence_max_s = std.math.lossyCast(u32, self.setting("tcp-keepalive", 300));
+        stream_io.set_client_options(stream, silence_max_s);
         const outbox = Outbox.create(self.allocator, self.io, stream) catch {
             std.log.warn("Refused a client: out of memory", .{});
             return stream.close(self.io);
@@ -592,6 +596,7 @@ pub const Server = struct {
             .outbox = outbox,
             .tx = .init(self.allocator),
             .requests = .init(self.allocator),
+            .active_ms = .init(clock.awake_ms(self.io)),
             .arena = .init(self.allocator),
         };
         defer connection.deinit();
@@ -680,6 +685,7 @@ pub const Server = struct {
                 return std.log.warn("Read error: {any}", .{err});
             };
             if (len == 0) return;
+            connection.active_ms.store(clock.awake_ms(self.io), .monotonic);
             connection.requests.advance(len);
             if (try self.runRequests(connection) == .disconnect) return;
         }
@@ -758,15 +764,17 @@ pub const Server = struct {
         const arena = connection.arena.allocator();
         const outbox = connection.outbox;
         const texts = try protocol.texts(arena, words);
+        const info = command_table.findCalled(texts);
+        // The client may only send what the command waits for once it has the replies before
+        const may_wait = info != null and info.?.mayWait();
+        if (may_wait and connection.unsent_len > 0) self.sendReplies(connection);
         try self.awaitPause(connection, texts);
         try self.turn.takeOrBorrow();
         defer self.turn.pass();
         if (connection.killed or !self.running.load(.monotonic)) return .disconnect;
 
         const name = texts[0];
-        if (command_table.findCalled(texts)) |info| {
-            self.client_registry.noteCommand(connection.id, info.name);
-        }
+        if (info) |command| self.client_registry.noteCommand(connection.id, command.name);
         const is_psync = std.ascii.eqlIgnoreCase(name, "PSYNC");
         var replica_index: ?usize = null;
         if (is_psync) {
@@ -793,7 +801,9 @@ pub const Server = struct {
                 break :blk "-ERR Internal server error\r\n";
             },
         };
-        const elapsed_us: u64 = @intCast(@max(0, clock.awake_us(io) - self.turn.started_us));
+        const now_us = clock.awake_us(io);
+        connection.active_ms.store(@divFloor(now_us, 1000), .monotonic);
+        const elapsed_us: u64 = @intCast(@max(0, now_us - self.turn.started_us));
         self.recordStats(storage, words, reply, elapsed_us);
         const has_to_stop = self.shutdown_state.isRequested() and self.running.load(.monotonic);
         if (has_to_stop) self.performShutdown() catch {
@@ -1005,9 +1015,28 @@ pub const Server = struct {
     const clean_turn_us = 1000;
     const clean_turns_max = 25;
 
-    fn tendReplicas(self: *Server) std.Io.Cancelable!void {
-        try self.turn.take();
-        defer self.turn.pass();
+    /// End the connections of clients that have done nothing for so long that `timeout` is over.
+    /// Those who wait or listen stay.
+    fn dropIdleClients(self: *Server) void {
+        const idle_max_s = self.state.config.idle_max_s;
+        // A client whose command CLIENT PAUSE holds back is not idle either
+        if (idle_max_s == 0 or self.client_registry.isPaused(true)) return;
+        const now_ms = clock.awake_ms(self.io);
+        var connections = self.connections.valueIterator();
+        while (connections.next()) |entry| {
+            const connection = entry.*;
+            const idle_ms = now_ms - connection.active_ms.load(.monotonic);
+            if (@divFloor(idle_ms, 1000) <= idle_max_s) continue;
+            if (connection.is_replica or connection.killed) continue;
+            if (self.turn.isWaiting(connection.id) or connection.outbox.backlogLen() > 0) continue;
+            if (self.client_registry.onlyReceives(connection.id)) continue;
+            std.log.info("Disconnected a client that did nothing for {d} ms", .{idle_ms});
+            connection.killed = true;
+            connection.outbox.disconnect();
+        }
+    }
+
+    fn tendReplicas(self: *Server) void {
         if (self.repl.replicas.items.len == 0) return;
         const now_ms = clock.awake_ms(self.io);
         const timeout_s = @max(1, self.setting("repl-timeout", 60));
@@ -1022,7 +1051,12 @@ pub const Server = struct {
         var cleaner: Cleaner = .{};
         while (true) {
             self.io.sleep(.fromMilliseconds(clean_interval_ms), .awake) catch return;
-            self.tendReplicas() catch return;
+            {
+                self.turn.take() catch return;
+                defer self.turn.pass();
+                self.tendReplicas();
+                self.dropIdleClients();
+            }
             for (0..clean_turns_max) |_| {
                 self.turn.take() catch return;
                 defer self.turn.pass();

@@ -37,6 +37,11 @@ pub const Command = struct {
         return false;
     }
 
+    /// Whether the command may wait, for data or for replicas.
+    pub fn mayWait(self: *const Command) bool {
+        return self.hasFlag("blocking") or std.mem.startsWith(u8, self.name, "wait");
+    }
+
     /// Whether a command can have that many words, its name included.
     pub fn takes(self: *const Command, words_count: usize) bool {
         if (self.arity >= 0) return words_count == self.arity;

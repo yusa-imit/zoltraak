@@ -93,6 +93,7 @@ pub fn checkServer(call: *Call, flags: Flags, is_read_only: bool) !void {
     if (session.aof) |aof| if (aof.failing) {
         return call.fail("{s}", .{strings.aof_failing_message});
     };
+    if (lacksReplicas(call)) return call.fail("{s}", .{strings.too_few_replicas_message});
     const turn = call.storage.turn;
     if (turn != null and turn.?.has_no_room and !flags.contains(.@"allow-oom")) {
         return call.fail(memory_limit.message, .{});
@@ -100,6 +101,12 @@ pub fn checkServer(call: *Call, flags: Flags, is_read_only: bool) !void {
     if (is_read_only) {
         return call.fail("ERR Can not execute a script with write flag using *_ro command.", .{});
     }
+}
+
+/// Whether nothing may write because there are too few replicas.
+fn lacksReplicas(call: *const Call) bool {
+    const repl = call.client.session.repl orelse return false;
+    return !repl.hasReplicasToWrite(call.storage.config.replicas_needed);
 }
 
 /// The script with that text, which is compiled if it is new.
@@ -248,7 +255,12 @@ const Runner = struct {
             const turn = self.call.storage.turn;
             if (turn != null and turn.?.has_no_room) return "-" ++ memory_limit.message ++ "\r\n";
         }
-        if (info.hasFlag("write")) self.running.has_written = true;
+        if (info.hasFlag("write")) {
+            if (!self.running.has_written and lacksReplicas(self.call)) {
+                return "-" ++ strings.too_few_replicas_message ++ "\r\n";
+            }
+            self.running.has_written = true;
+        }
 
         const session = self.call.client.session;
         const registry = session.client_registry;
