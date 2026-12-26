@@ -11,6 +11,10 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 
 ### Added
 
+- A file with settings, in TOML: `zoltraak zoltraak.toml`. The server does not start if a line is wrong
+  or unknown, and says which. `CONFIG REWRITE` brings the file up to date, and leaves its comments.
+  It is read with [sigil](https://github.com/yusa-imit/sigil).
+- Every setting is an option of the command line too, such as `--requirepass`, `--maxmemory` and `--dir`.
 - `src/protocol/parser.zig` (plan 001 item 10, assertion baseline, scoped this cycle to this
   module): Tiger Style pre/post-condition assertions on every public and private function (35
   asserts, up from 0), plus a new `ParseError.LengthTooLarge` variant enforcing `bulk_len_max`
@@ -52,6 +56,8 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 
 ### Fixed
 
+- `ACL SAVE` and `SAVE` leave the permissions of a file that is there already. A file with users that
+  only its owner could read became one that everybody can.
 - `RESTORE` with a value that someone has made up or damaged does no harm for any type. A Bloom or
   cuckoo filter, a count-min sketch, a top-k, a t-digest, a vector set or a time series could end
   the server, at once or with a later command.
@@ -376,8 +382,10 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   The defaults are those of Redis as well: `hash-max-listpack-entries` is 512 and not 128, so
   `OBJECT ENCODING` says `listpack` of larger hashes.
 - `CONFIG SET` gives the errors of Redis, takes a wrong letter in `notify-keyspace-events` as one,
-  and shows a setting once however many patterns fit it. `CONFIG REWRITE` is an error until the
-  server reads a file; it wrote `zoltraak.conf`, which nothing read.
+  and shows a setting once however many patterns fit it. `CONFIG REWRITE` no longer writes
+  `zoltraak.conf`, which nothing read.
+- An argument that is no option keeps the server from starting. It was ignored, so that
+  `zoltraak redis.conf` started a server without the password in that file.
 - **Requires Zig 0.17.1** (was 0.15), with sailor v4.0.0 and zuda v3.0.0. `main` takes its `std.Io`
   from `std.process.Init` and hands it to `Server`, `Storage` and the other long-lived owners,
   which cache it; nothing in `src/` constructs one. Files, sockets, clocks, sleeps, locks and

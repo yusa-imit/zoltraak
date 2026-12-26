@@ -8,6 +8,11 @@
             .url = "https://github.com/yusa-imit/sailor/archive/refs/tags/v4.0.0.tar.gz",
             .hash = "sailor-4.0.0-53_z3GIUVwAna274L31SiGJnj8YNOWcVw3liLHimKpSr",
         },
+        .sigil = .{
+            // No release of it has the lines of unknown keys yet, so this is a commit of its main
+            .url = "https://github.com/yusa-imit/sigil/archive/b4ca0e94f4e7980ef853cbe460c9db9e7cebe343.tar.gz",
+            .hash = "sigil-0.6.0-sG1-Gp9RGQDS-589PFY7h9USur4P3mDPmOcatN9C64wO",
+        },
         .zuda = .{
             .url = "https://github.com/yusa-imit/zuda/archive/refs/tags/v3.0.0.tar.gz",
             .hash = "zuda-3.0.0-ih6_-IH_7gA5ftCT_qUbUANpGG2cwK_KBx2S-FXg4Hao",

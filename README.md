@@ -15,8 +15,8 @@ Redis and to Zoltraak and compares each reply and what is stored.
 
 - **One server.** There is no cluster and no Sentinel. Their commands answer for a server that stands
   alone, and `CLUSTER MEET` or `CLUSTER ADDSLOTS` say `OK` and connect nothing.
-- **No TLS and no config file.** `CONFIG REWRITE` is an error, and a password that stays after a restart has
-  to be in the ACL file, see [Users](#users).
+- **No TLS.** Between machines, put a tunnel around it.
+- **The file with settings is TOML**, and not a `redis.conf`. See [Settings](#settings) for how to move one.
 - **After a power failure the last second of writes can be missing**, unless `appendfsync` is `always`.
   See [Data on disk](#data-on-disk).
 - **Files and values are not those of Redis.** `dump.rdb`, `appendonly.aof` and the answer of `DUMP` have
@@ -60,7 +60,8 @@ OK
 
 ### Data on disk
 
-The server keeps its data in the directory where it was started, so give each server its own.
+The server keeps its data in the directory where it was started, or in the one of `--dir`, so give each
+server its own.
 
 - `appendonly.aof` starts with a snapshot, and every command that changed data since follows it.
   A client gets its reply after the change is in this file, and the server reads the file when it
@@ -106,12 +107,38 @@ takes the place of a primary that is gone: send `REPLICAOF NO ONE` to the replic
 
 `ACL SETUSER` makes users and says what they may do, with the rules of Redis 7.0. They stay after a
 restart only in a file: start the server with `--aclfile PATH`, where the file exists already (it may
-be empty), and use `ACL SAVE` after a change. `CONFIG SET requirepass` sets the password of the user
-`default` until the server stops.
+be empty), and use `ACL SAVE` after a change. `requirepass` in the [settings](#settings) is the password of
+the user `default`, unless there is a file with users, which counts more.
 
 ### Settings
 
-`CONFIG SET` changes these until the server stops:
+A setting can be in the command line or in a file, which comes first there. The command line counts more:
+
+```bash
+zoltraak zoltraak.toml --port 6380
+```
+
+The file is [TOML](https://toml.io), one line for each setting. This is one:
+
+```toml
+bind = "0.0.0.0"
+requirepass = "a long password"
+dir = "/var/lib/zoltraak"
+maxmemory = "1gb"
+maxmemory-policy = "allkeys-lru"
+lazyfree-lazy-user-del = true
+```
+
+The server does not start if a setting is unknown or wrong, and says in which line it is. `CONFIG REWRITE`
+writes the present values into the file, and leaves its comments and the lines that are still right.
+
+A line of `redis.conf` such as `maxmemory 1gb` becomes `maxmemory = "1gb"`: an `=` in the middle, and quotes
+around whatever is no number, `true` or `false`. Leave out the settings that the server refuses. The users
+of `user` lines go into a file of their own, see [Users](#users), and there is no `include`,
+`loadmodule` or `rename-command`.
+
+The server is started with these, and they stay as they are: `port`, `bind`, `dir`, `aclfile`, `replicaof`
+and `tcp-backlog`. `CONFIG SET` changes these as well:
 
 - memory: `maxmemory`, `maxmemory-policy`, `maxmemory-samples`, `maxmemory-eviction-tenacity`,
   `lfu-log-factor`, `lfu-decay-time`, `replica-ignore-maxmemory`, `proto-max-bulk-len`,
@@ -128,7 +155,7 @@ be empty), and use `ACL SAVE` after a change. `CONFIG SET requirepass` sets the 
   `-max-listpack-entries` and `-max-listpack-value` of `hash`, `set` and `zset`
 
 `CONFIG GET` shows the others of Redis 7.0 with what this server does, such as `appendonly yes` and
-`protected-mode no`. `CONFIG SET` takes that value, and refuses another.
+`protected-mode no`. They can be set to that value, and to no other.
 
 ## Commands
 

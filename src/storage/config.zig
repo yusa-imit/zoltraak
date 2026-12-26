@@ -149,25 +149,18 @@ pub const Config = struct {
 
     fn newValue(self: *Config, place: usize, new_text: []const u8) !settings.Value {
         const setting = &settings.all[place];
-        if (setting.use == .at_start) return error.AtStart;
+        if (setting.use == .at_start or setting.use == .immutable) return error.AtStart;
         const value = try self.parse(setting, new_text);
         errdefer value.deinit(self.allocator);
-        if (setting.use == .fixed and !isSame(value, self.values[place])) return error.Fixed;
+        if (setting.use == .fixed and !value.eql(self.values[place])) return error.Fixed;
         return value;
-    }
-
-    fn isSame(a: settings.Value, b: settings.Value) bool {
-        return switch (a) {
-            .flag => |is_on| is_on == b.flag,
-            .number => |number| number == b.number,
-            .text => |a_text| std.mem.eql(u8, a_text, b.text),
-        };
     }
 
     fn parse(self: *Config, setting: *const settings.Setting, new_text: []const u8) !settings.Value {
         if (setting.kind != .output_limits) {
             return settings.parse(self.allocator, setting.kind, new_text);
         }
+        // It may leave out classes, which stay as they are now
         var limits = self.output_limits;
         try limits.change(new_text);
         return .{ .text = try std.fmt.allocPrint(self.allocator, "{f}", .{limits}) };
