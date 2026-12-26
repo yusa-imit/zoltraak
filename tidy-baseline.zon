@@ -100,7 +100,7 @@
     },
     .{
         .file = "storage/topk.zig",
-        .long_lines = 6,
+        .long_lines = 4,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -144,7 +144,7 @@
     },
     .{
         .file = "storage/vector.zig",
-        .long_lines = 3,
+        .long_lines = 1,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -232,7 +232,7 @@
     },
     .{
         .file = "storage/timeseries.zig",
-        .long_lines = 16,
+        .long_lines = 12,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -364,7 +364,7 @@
     },
     .{
         .file = "storage/bloom.zig",
-        .long_lines = 8,
+        .long_lines = 7,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -518,7 +518,7 @@
     },
     .{
         .file = "commands/timeseries.zig",
-        .long_lines = 56,
+        .long_lines = 55,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -699,11 +699,6 @@
         .lines = 114,
     },
     .{
-        .file = "storage/timeseries.zig",
-        .name = "rdbDeserialize",
-        .lines = 132,
-    },
-    .{
         .file = "storage/listpack.zig",
         .name = "decodeEntry",
         .lines = 83,
@@ -746,7 +741,7 @@
     .{
         .file = "commands/topk.zig",
         .name = "cmdTopkIncrby",
-        .lines = 97,
+        .lines = 96,
     },
     .{
         .file = "commands/search.zig",
@@ -797,16 +792,6 @@
         .file = "commands/tdigest.zig",
         .name = "cmdTdigestMerge",
         .lines = 114,
-    },
-    .{
-        .file = "commands/tdigest.zig",
-        .name = "cmdTdigestQuantile",
-        .lines = 76,
-    },
-    .{
-        .file = "commands/tdigest.zig",
-        .name = "cmdTdigestCdf",
-        .lines = 75,
     },
     .{
         .file = "commands/tdigest.zig",

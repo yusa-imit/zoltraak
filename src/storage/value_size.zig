@@ -53,8 +53,12 @@ fn sizeOfData(value: *const Value) u64 {
             }
             break :sum total;
         },
-        .count_min_sketch => |*sketch| sketch.depth * sizeOf(sketch.width * 8),
-        .top_k => |*top| top.depth * sizeOf(top.width * 16) + top.k * 64,
+        .count_min_sketch => |*sketch| sketch.depth * sizeOf(@as(usize, sketch.width) * 8),
+        .top_k => |*top| sum: {
+            // The most frequent items are there one by one, up to `k` of them
+            const cells = top.depth * sizeOf(@as(usize, top.width) * 16);
+            break :sum cells + top.heap.items.len * 64;
+        },
         .t_digest => |*digest| sizeOf(digest.centroids.capacity * 16),
         .vector_set => |*set| set.vectors.count() * (sizeOf(set.dimensionality * 4) + 256),
     };

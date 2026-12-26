@@ -220,79 +220,44 @@ pub const VectorSetValue = struct {
         return buf.toOwnedSlice(allocator);
     }
 
-    /// Reconstruct a vector set (metadata + entries + attributes) from
-    /// `rdbSerialize` output. Vector sets don't carry key-level expiration
-    /// (see `Value.getExpiration`), so unlike bloom/cuckoo/top-k there is no
-    /// `expires_at` parameter.
+    /// Read what `rdbSerialize` wrote. Vector sets have no expiry of their own (see
+    /// `Value.getExpiration`).
     pub fn rdbDeserialize(allocator: Allocator, data: []const u8) !VectorSetValue {
-        var pos: usize = 0;
-        const header_size = 8 + 1 + 1 + 4;
-        if (data.len < header_size) return error.InvalidRdbFile;
-
-        const dim = std.mem.readInt(u64, data[pos..][0..8], .little);
-        pos += 8;
-        const metric = std.enums.fromInt(DistanceMetric, data[pos]) orelse return error.InvalidRdbFile;
-        pos += 1;
-        const quantization = std.enums.fromInt(QuantizationType, data[pos]) orelse return error.InvalidRdbFile;
-        pos += 1;
-        const vector_count = std.mem.readInt(u32, data[pos..][0..4], .little);
-        pos += 4;
-
-        if (dim == 0) return error.InvalidRdbFile;
+        var reader: std.Io.Reader = .fixed(data);
+        const dim = try reader.takeInt(u64, .little);
+        if (dim > std.math.maxInt(u32)) return error.InvalidRdbFile;
+        const metric = std.enums.fromInt(DistanceMetric, try reader.takeByte()) orelse
+            return error.InvalidRdbFile;
+        const quantization = std.enums.fromInt(QuantizationType, try reader.takeByte()) orelse
+            return error.InvalidRdbFile;
 
         var set = try VectorSetValue.init(allocator, dim, metric);
         errdefer set.deinit();
         set.quantization = quantization;
-
-        for (0..vector_count) |_| {
-            if (pos + 4 > data.len) return error.InvalidRdbFile;
-            const id_len = std.mem.readInt(u32, data[pos..][0..4], .little);
-            pos += 4;
-            if (pos + id_len > data.len) return error.InvalidRdbFile;
-            const id = data[pos..][0..id_len];
-            pos += id_len;
-
-            if (pos + 4 > data.len) return error.InvalidRdbFile;
-            const embedding_len = std.mem.readInt(u32, data[pos..][0..4], .little);
-            pos += 4;
-            if (pos + @as(usize, embedding_len) * 4 > data.len) return error.InvalidRdbFile;
-            const embedding = try allocator.alloc(f32, embedding_len);
-            defer allocator.free(embedding);
-            for (embedding) |*f| {
-                f.* = @bitCast(std.mem.readInt(u32, data[pos..][0..4], .little));
-                pos += 4;
-            }
-
-            const entry = try allocator.create(VectorEntry);
-            errdefer allocator.destroy(entry);
-            entry.* = try VectorEntry.init(allocator, id, embedding);
-            errdefer entry.deinit();
-
-            if (pos + 4 > data.len) return error.InvalidRdbFile;
-            const attr_count = std.mem.readInt(u32, data[pos..][0..4], .little);
-            pos += 4;
-            for (0..attr_count) |_| {
-                if (pos + 4 > data.len) return error.InvalidRdbFile;
-                const klen = std.mem.readInt(u32, data[pos..][0..4], .little);
-                pos += 4;
-                if (pos + klen > data.len) return error.InvalidRdbFile;
-                const key = data[pos..][0..klen];
-                pos += klen;
-
-                if (pos + 4 > data.len) return error.InvalidRdbFile;
-                const vlen = std.mem.readInt(u32, data[pos..][0..4], .little);
-                pos += 4;
-                if (pos + vlen > data.len) return error.InvalidRdbFile;
-                const value = data[pos..][0..vlen];
-                pos += vlen;
-
-                try entry.setAttribute(key, value);
-            }
-
-            try set.vectors.put(entry.id, entry);
-        }
-
+        for (0..try reader.takeInt(u32, .little)) |_| try set.readEntry(&reader);
         return set;
+    }
+
+    fn readEntry(self: *VectorSetValue, reader: *std.Io.Reader) !void {
+        const id = try reader.take(try reader.takeInt(u32, .little));
+        if (self.vectors.contains(id)) return error.InvalidRdbFile;
+        const dim = try reader.takeInt(u32, .little);
+        if (dim != self.dimensionality) return error.InvalidRdbFile;
+        if (dim > reader.bufferedLen() / @sizeOf(f32)) return error.InvalidRdbFile;
+        const embedding = try self.allocator.alloc(f32, dim);
+        defer self.allocator.free(embedding);
+        for (embedding) |*number| number.* = @bitCast(try reader.takeInt(u32, .little));
+
+        const entry = try self.allocator.create(VectorEntry);
+        errdefer self.allocator.destroy(entry);
+        entry.* = try VectorEntry.init(self.allocator, id, embedding);
+        errdefer entry.deinit();
+        for (0..try reader.takeInt(u32, .little)) |_| {
+            const key = try reader.take(try reader.takeInt(u32, .little));
+            const value = try reader.take(try reader.takeInt(u32, .little));
+            try entry.setAttribute(key, value);
+        }
+        try self.vectors.put(entry.id, entry);
     }
 
     /// Add a vector to the set

@@ -18,11 +18,36 @@ pub const JsonNode = union(enum) {
         defer parsed.deinit();
 
         // Convert std.json.Value to JsonNode
-        return try convertFromStdJson(allocator, parsed.value);
+        return try convertFromStdJson(allocator, parsed.value, depth_max);
+    }
+
+    /// Values within values that are taken. What walks through a document calls itself for each
+    /// level, so more of them would not fit on the stack.
+    pub const depth_max = 1000;
+
+    /// A text and a number have a depth of 1, and so has a list with nothing in it.
+    pub fn depth(self: *const JsonNode) usize {
+        var deepest: usize = 0;
+        switch (self.*) {
+            .null, .bool, .number, .string => {},
+            .array => |*array| for (array.items) |item| {
+                deepest = @max(deepest, item.depth());
+            },
+            .object => |*object| {
+                var values = object.valueIterator();
+                while (values.next()) |value| deepest = @max(deepest, value.*.depth());
+            },
+        }
+        return deepest + 1;
     }
 
     /// Convert std.json.Value to JsonNode
-    fn convertFromStdJson(allocator: std.mem.Allocator, value: std.json.Value) !*JsonNode {
+    fn convertFromStdJson(
+        allocator: std.mem.Allocator,
+        value: std.json.Value,
+        levels: usize,
+    ) !*JsonNode {
+        if (levels == 0) return error.TooDeep;
         const node = try allocator.create(JsonNode);
         errdefer allocator.destroy(node);
 
@@ -50,7 +75,7 @@ pub const JsonNode = union(enum) {
                 }
 
                 for (arr.items) |item| {
-                    const child = try convertFromStdJson(allocator, item);
+                    const child = try convertFromStdJson(allocator, item, levels - 1);
                     try list.append(allocator, child);
                 }
                 break :blk JsonNode{ .array = list };
@@ -71,7 +96,7 @@ pub const JsonNode = union(enum) {
                 while (it.next()) |entry| {
                     const owned_key = try allocator.dupe(u8, entry.key_ptr.*);
                     errdefer allocator.free(owned_key);
-                    const child = try convertFromStdJson(allocator, entry.value_ptr.*);
+                    const child = try convertFromStdJson(allocator, entry.value_ptr.*, levels - 1);
                     errdefer {
                         child.deinit(allocator);
                         allocator.destroy(child);

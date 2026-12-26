@@ -54,6 +54,8 @@ fn notifyJsonEvent(
     notifications_mod.notify(allocator, config, pubsub_state, db_index, .module, key, event);
 }
 
+const too_deep: RespValue = .{ .error_string = "ERR the document would be too deep" };
+
 /// JSON.SET key path value [NX|XX]
 /// Sets a JSON value at the specified path
 pub fn cmdJsonSet(
@@ -2547,6 +2549,9 @@ pub fn cmdJsonArrappend(
 
     // Evaluate path to find the target arrays
     const json_val = &entry.?.json;
+    for (values_to_append.items) |value| {
+        if (path.isTooDeep(json_val.root, value)) return too_deep;
+    }
     var results = try path.evaluate(json_val.root, allocator);
     defer results.deinit(allocator);
 
@@ -2701,6 +2706,9 @@ pub fn cmdJsonArrinsert(
 
     // Evaluate path to find the target arrays
     const json_val = &entry.?.json;
+    for (values_to_insert.items) |value| {
+        if (path.isTooDeep(json_val.root, value)) return too_deep;
+    }
     var results = try path.evaluate(json_val.root, allocator);
     defer results.deinit(allocator);
 
@@ -3992,6 +4000,12 @@ pub fn cmdJsonMerge(
         patch_node.deinit(storage.allocator);
         storage.allocator.destroy(patch_node);
         return RespValue{ .error_string = "WRONGTYPE Operation against a key holding the wrong kind of value" };
+    }
+
+    if (path.isTooDeep(entry.?.json.root, patch_node)) {
+        patch_node.deinit(storage.allocator);
+        storage.allocator.destroy(patch_node);
+        return too_deep;
     }
 
     // For root path ($), merge directly with root

@@ -10,6 +10,7 @@ pub const CuckooError = error{
     InvalidExpansion,
     FilterFull,
     InvalidRdbData,
+    TooLarge,
 };
 
 /// MurmurHash3 hash function - reused from bloom filter
@@ -225,6 +226,9 @@ pub const SubFilter = struct {
     }
 };
 
+/// These take 2 to 3 GB. Without a limit one command could take all the memory of the machine.
+const buckets_max = 1 << 25;
+
 /// Cuckoo filter value for Redis storage
 pub const CuckooFilterValue = struct {
     capacity: u64,
@@ -251,6 +255,7 @@ pub const CuckooFilterValue = struct {
         // Round capacity up to next power of 2 for num_buckets
         const num_buckets = std.math.ceilPowerOfTwo(u64, capacity) catch
             return CuckooError.InvalidCapacity;
+        if (num_buckets > buckets_max) return CuckooError.TooLarge;
 
         var filters = try std.ArrayList(SubFilter).initCapacity(allocator, 1);
         errdefer filters.deinit(allocator);
@@ -350,77 +355,63 @@ pub const CuckooFilterValue = struct {
         return buf.toOwnedSlice(allocator);
     }
 
-    /// Reconstruct a Cuckoo filter from `rdbSerialize` output.
-    pub fn rdbDeserialize(allocator: std.mem.Allocator, data: []const u8, expires_at: ?i64) !CuckooFilterValue {
-        var pos: usize = 0;
-        const header_size = 8 + 4 + 2 + 2 + 8;
-        if (data.len < header_size) return CuckooError.InvalidRdbData;
-
-        const capacity = std.mem.readInt(u64, data[pos..][0..8], .little);
-        pos += 8;
-        const bucketsize = std.mem.readInt(u32, data[pos..][0..4], .little);
-        pos += 4;
-        const max_iterations = std.mem.readInt(u16, data[pos..][0..2], .little);
-        pos += 2;
-        const expansion = std.mem.readInt(u16, data[pos..][0..2], .little);
-        pos += 2;
-        const num_filters = std.mem.readInt(u64, data[pos..][0..8], .little);
-        pos += 8;
-
-        var filters = try std.ArrayList(SubFilter).initCapacity(allocator, num_filters);
-        errdefer {
-            for (filters.items) |*filter| filter.deinit();
-            filters.deinit(allocator);
+    /// Read what `rdbSerialize` wrote.
+    pub fn rdbDeserialize(
+        allocator: std.mem.Allocator,
+        data: []const u8,
+        expires_at: ?i64,
+    ) !CuckooFilterValue {
+        var reader: std.Io.Reader = .fixed(data);
+        var filter = try readHeader(allocator, &reader);
+        errdefer filter.deinit();
+        filter.expires_at = expires_at;
+        const filter_count = try reader.takeInt(u64, .little);
+        if (filter_count == 0) return CuckooError.InvalidRdbData;
+        for (0..filter_count) |_| {
+            try filter.filters.ensureUnusedCapacity(allocator, 1);
+            filter.filters.appendAssumeCapacity(try readBuckets(allocator, &reader));
         }
+        return filter;
+    }
 
-        for (0..num_filters) |_| {
-            if (pos + 8 > data.len) return CuckooError.InvalidRdbData;
-            const num_buckets = std.mem.readInt(u64, data[pos..][0..8], .little);
-            pos += 8;
-
-            const buckets = try allocator.alloc(Bucket, num_buckets);
-            errdefer allocator.free(buckets);
-            var initialized: usize = 0;
-            errdefer {
-                for (buckets[0..initialized]) |*bucket| bucket.deinit();
-            }
-
-            for (0..num_buckets) |i| {
-                if (pos + 4 + 4 > data.len) return CuckooError.InvalidRdbData;
-                const bcapacity = std.mem.readInt(u32, data[pos..][0..4], .little);
-                pos += 4;
-                const bcount = std.mem.readInt(u32, data[pos..][0..4], .little);
-                pos += 4;
-                if (pos + bcapacity > data.len) return CuckooError.InvalidRdbData;
-
-                const fingerprints = try allocator.dupe(u8, data[pos .. pos + bcapacity]);
-                pos += bcapacity;
-
-                buckets[i] = .{
-                    .fingerprints = fingerprints,
-                    .count = bcount,
-                    .capacity = bcapacity,
-                    .allocator = allocator,
-                };
-                initialized += 1;
-            }
-
-            filters.appendAssumeCapacity(.{
-                .buckets = buckets,
-                .num_buckets = num_buckets,
-                .allocator = allocator,
-            });
-        }
-
-        return .{
-            .capacity = capacity,
-            .bucketsize = bucketsize,
-            .max_iterations = max_iterations,
-            .expansion = expansion,
-            .filters = filters,
+    /// A filter with the settings that both kinds of dump start with, and nothing in it yet.
+    fn readHeader(allocator: std.mem.Allocator, reader: *std.Io.Reader) !CuckooFilterValue {
+        const filter: CuckooFilterValue = .{
+            .capacity = try reader.takeInt(u64, .little),
+            .bucketsize = try reader.takeInt(u32, .little),
+            .max_iterations = try reader.takeInt(u16, .little),
+            .expansion = try reader.takeInt(u16, .little),
+            .filters = .empty,
             .allocator = allocator,
-            .expires_at = expires_at,
+            .expires_at = null,
         };
+        if (filter.capacity == 0 or filter.capacity > std.math.maxInt(i64)) return error.InvalidData;
+        if (filter.max_iterations == 0) return error.InvalidData;
+        if (filter.bucketsize == 0 or filter.bucketsize > 255) return error.InvalidData;
+        return filter;
+    }
+
+    fn readBuckets(allocator: std.mem.Allocator, reader: *std.Io.Reader) !SubFilter {
+        const bucket_count = try reader.takeInt(u64, .little);
+        if (@popCount(bucket_count) != 1) return CuckooError.InvalidRdbData;
+        // Every bucket takes 8 bytes at least, so a short dump cannot ask for much memory
+        if (bucket_count > reader.bufferedLen() / 8) return CuckooError.InvalidRdbData;
+
+        const buckets = try allocator.alloc(Bucket, bucket_count);
+        errdefer allocator.free(buckets);
+        for (buckets, 0..) |*bucket, done| {
+            errdefer for (buckets[0..done]) |*other| other.deinit();
+            const capacity = try reader.takeInt(u32, .little);
+            const used = try reader.takeInt(u32, .little);
+            if (used > capacity) return CuckooError.InvalidRdbData;
+            bucket.* = .{
+                .fingerprints = try allocator.dupe(u8, try reader.take(capacity)),
+                .count = used,
+                .capacity = capacity,
+                .allocator = allocator,
+            };
+        }
+        return .{ .buckets = buckets, .num_buckets = bucket_count, .allocator = allocator };
     }
 
     /// Check if item exists in the filter
@@ -697,38 +688,24 @@ pub const CuckooFilterValue = struct {
     /// Become the filter in `dump`. If that holds none, this one stays as it is.
     fn readDump(self: *CuckooFilterValue, gpa: std.mem.Allocator, dump: []const u8) !void {
         var reader: std.Io.Reader = .fixed(dump);
-        const capacity = try reader.takeInt(u64, .little);
-        const bucketsize = try reader.takeInt(u32, .little);
-        const max_iterations = try reader.takeInt(u16, .little);
-        const expansion = try reader.takeInt(u16, .little);
+        var filter = try readHeader(gpa, &reader);
+        errdefer filter.deinit();
         const filter_count = try reader.takeInt(u64, .little);
-        if (capacity == 0 or max_iterations == 0) return error.InvalidData;
-        if (bucketsize == 0 or bucketsize > 255) return error.InvalidData;
         if (filter_count == 0) return error.InvalidData;
-
-        var filters: std.ArrayList(SubFilter) = .empty;
-        errdefer {
-            for (filters.items) |*filter| filter.deinit();
-            filters.deinit(gpa);
-        }
         for (0..filter_count) |_| {
-            try filters.ensureUnusedCapacity(gpa, 1);
-            filters.appendAssumeCapacity(try readSubFilter(gpa, &reader));
+            try filter.filters.ensureUnusedCapacity(gpa, 1);
+            filter.filters.appendAssumeCapacity(try readSubFilter(gpa, &reader));
         }
 
-        for (self.filters.items) |*filter| filter.deinit();
-        self.filters.deinit(self.allocator);
-        self.filters = filters;
-        self.capacity = capacity;
-        self.bucketsize = bucketsize;
-        self.max_iterations = max_iterations;
-        self.expansion = expansion;
+        filter.expires_at = self.expires_at;
+        self.deinit();
+        self.* = filter;
     }
 
     fn readSubFilter(gpa: std.mem.Allocator, reader: *std.Io.Reader) !SubFilter {
         const bucket_count = try reader.takeInt(u64, .little);
         const bucketsize = try reader.takeInt(u32, .little);
-        if (!std.math.isPowerOfTwo(bucket_count)) return error.InvalidData;
+        if (@popCount(bucket_count) != 1) return error.InvalidData;
         if (bucketsize == 0 or bucketsize > 255) return error.InvalidData;
         // Every bucket takes 4 bytes at least, so a short dump cannot ask for much memory
         if (bucket_count > reader.bufferedLen() / 4) return error.InvalidData;
