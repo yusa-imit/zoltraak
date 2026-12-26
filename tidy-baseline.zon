@@ -375,7 +375,7 @@
     },
     .{
         .file = "storage/memory.zig",
-        .long_lines = 194,
+        .long_lines = 191,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 2,
@@ -1074,12 +1074,12 @@
     .{
         .file = "storage/memory.zig",
         .name = "dumpValueLocked",
-        .lines = 159,
+        .lines = 157,
     },
     .{
         .file = "storage/memory.zig",
         .name = "restoreValue",
-        .lines = 289,
+        .lines = 286,
     },
     .{
         .file = "storage/memory.zig",

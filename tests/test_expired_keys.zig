@@ -1,0 +1,365 @@
+//! A key that has expired is not there, for every command and every type of value.
+
+const std = @import("std");
+const testing = std.testing;
+const running_server = @import("running_server.zig");
+const stored_data = @import("stored_data.zig");
+const zoltraak = @import("zoltraak");
+
+const CommandTurn = zoltraak.command_turn.CommandTurn;
+const Io = std.Io;
+const Running = running_server.Running;
+const Storage = zoltraak.storage.Storage;
+
+/// What makes the key `K`, one line per type. Commands are separated by `;`, words by spaces.
+const setups =
+    \\SET K 5
+    \\RPUSH K a b c
+    \\SADD K a b 1
+    \\HSET K f 1 g 2
+    \\ZADD K 1 a 2 b
+    \\XADD K 1-1 f v;XGROUP CREATE K grp 0
+    \\PFADD K a b c
+    \\JSON.SET K $ {"a":1}
+    \\BF.ADD K a
+;
+
+/// Commands that read or change `K`, which may take part in them along with other keys. Inside a
+/// word `^` stands for a space.
+const commands =
+    \\SET K v
+    \\SET K v NX
+    \\SET K v XX
+    \\SET K v GET
+    \\SET K v KEEPTTL
+    \\GETSET K v
+    \\GETDEL K
+    \\GETEX K PERSIST
+    \\SETNX K v
+    \\MSETNX K v
+    \\MSET K v
+    \\APPEND K v
+    \\INCR K
+    \\DECRBY K 2
+    \\INCRBYFLOAT K 1.5
+    \\SETRANGE K 1 zz
+    \\SETBIT K 1 1
+    \\BITFIELD K SET u8 0 65
+    \\BITOP NOT K K
+    \\STRLEN K
+    \\GETRANGE K 0 -1
+    \\GETBIT K 1
+    \\BITCOUNT K
+    \\LCS K K
+    \\LPUSH K x y
+    \\RPUSH K x y
+    \\LPUSHX K x
+    \\RPUSHX K x
+    \\LPOP K
+    \\RPOP K 2
+    \\LREM K 0 a
+    \\LSET K 0 z
+    \\LTRIM K 0 0
+    \\LINSERT K BEFORE a z
+    \\LMOVE K TO LEFT RIGHT
+    \\LMOVE LIST K LEFT RIGHT
+    \\RPOPLPUSH K K
+    \\LMPOP 1 K LEFT
+    \\BLPOP K 0.001
+    \\LLEN K
+    \\LINDEX K 0
+    \\LPOS K a
+    \\LRANGE K 0 -1
+    \\SADD K x y
+    \\SREM K a
+    \\SPOP K
+    \\SMOVE K TO a
+    \\SMOVE SET K m
+    \\SINTERSTORE K SET SET
+    \\SINTERSTORE TO K SET
+    \\SUNIONSTORE TO K SET
+    \\SDIFFSTORE TO SET K
+    \\SCARD K
+    \\SISMEMBER K a
+    \\SMISMEMBER K a b
+    \\SRANDMEMBER K 2
+    \\SINTERCARD 1 K
+    \\SSCAN K 0
+    \\HSET K f 9
+    \\HMSET K x 9
+    \\HSETNX K f 9
+    \\HINCRBY K f 1
+    \\HINCRBYFLOAT K f 1.5
+    \\HDEL K f
+    \\HGET K f
+    \\HMGET K f g
+    \\HLEN K
+    \\HSTRLEN K f
+    \\HEXISTS K f
+    \\HKEYS K
+    \\HVALS K
+    \\HRANDFIELD K
+    \\HSCAN K 0
+    \\HEXPIRE K 100 FIELDS 1 f
+    \\ZADD K 5 x
+    \\ZADD K XX 5 a
+    \\ZADD K INCR 1 a
+    \\ZINCRBY K 1 a
+    \\ZREM K a
+    \\ZPOPMIN K
+    \\ZMPOP 1 K MIN
+    \\ZREMRANGEBYRANK K 0 0
+    \\ZREMRANGEBYSCORE K 0 9
+    \\ZUNIONSTORE K 1 SORTED
+    \\ZUNIONSTORE TO 2 K SORTED
+    \\ZINTERSTORE TO 2 K SORTED
+    \\ZDIFFSTORE TO 2 SORTED K
+    \\ZRANGESTORE TO K 0 -1
+    \\ZRANGESTORE K SORTED 0 -1
+    \\ZCARD K
+    \\ZSCORE K a
+    \\ZRANK K a
+    \\ZCOUNT K -inf +inf
+    \\ZRANGE K 0 -1
+    \\ZRANDMEMBER K
+    \\ZUNION 2 K SORTED
+    \\ZINTERCARD 2 K SORTED
+    \\ZSCAN K 0
+    \\GEOADD K 1 2 x
+    \\GEOPOS K a
+    \\PFADD K x
+    \\PFCOUNT K
+    \\PFMERGE TO K LOG
+    \\XADD K 5-1 a b
+    \\XADD K NOMKSTREAM 5-1 a b
+    \\XLEN K
+    \\XRANGE K - +
+    \\XREAD COUNT 1 STREAMS K 0
+    \\XDEL K 1-1
+    \\XTRIM K MAXLEN 0
+    \\XGROUP CREATE K g2 0
+    \\XGROUP CREATE K g2 0 MKSTREAM
+    \\XGROUP DESTROY K grp
+    \\XREADGROUP GROUP grp c STREAMS K >
+    \\XACK K grp 1-1
+    \\XPENDING K grp
+    \\XINFO STREAM K
+    \\JSON.SET K $ 1
+    \\JSON.GET K
+    \\JSON.DEL K
+    \\BF.ADD K x
+    \\BF.EXISTS K a
+    \\DEL K
+    \\UNLINK K
+    \\EXISTS K
+    \\TOUCH K
+    \\TYPE K
+    \\EXPIRE K 100
+    \\EXPIRE K 100 NX
+    \\PERSIST K
+    \\TTL K
+    \\EXPIRETIME K
+    \\RENAME K TO
+    \\RENAMENX TEXT K
+    \\COPY K TO
+    \\COPY TEXT K
+    \\MOVE K 9
+    \\DUMP K
+    \\OBJECT ENCODING K
+    \\SORT K ALPHA STORE TO
+    \\EVAL return^redis.call('SADD',KEYS[1],'z') 1 K
+    \\EVAL return^redis.call('EXISTS',KEYS[1]) 1 K
+;
+
+/// The other keys that a command may name.
+const others = [_][2][]const u8{
+    .{ "LIST", "RPUSH LIST m n" },
+    .{ "SET", "SADD SET m n a" },
+    .{ "SORTED", "ZADD SORTED 1 m 2 a" },
+    .{ "LOG", "PFADD LOG q" },
+    .{ "TEXT", "SET TEXT o" },
+};
+
+test "every command treats a key that has expired as one that is not there" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    // Database 0 has keys that expire, database 1 lacks them. All the rest is the same.
+    var cases = Cases{};
+    while (cases.next()) |case| {
+        var steps = std.mem.splitScalar(u8, case.setup, ';');
+        while (steps.next()) |step| _ = try sendFor(client, arena, step, case.index);
+        const expiry = try sendFor(client, arena, "PEXPIRE K 1", case.index);
+        try testing.expectEqual(@as(i64, 1), expiry.integer);
+        try makeOthers(client, arena, case);
+    }
+    _ = try stored_data.send(client, arena, "SELECT 1");
+    cases = .{};
+    while (cases.next()) |case| try makeOthers(client, arena, case);
+    try testing.io.sleep(.fromMilliseconds(5), .awake);
+
+    cases = .{};
+    while (cases.next()) |case| {
+        const missing = try sendFor(client, arena, case.command, case.index);
+        _ = try stored_data.send(client, arena, "SELECT 0");
+        const expired = try sendFor(client, arena, case.command, case.index);
+        _ = try stored_data.send(client, arena, "SELECT 1");
+        testing.expectEqualDeep(missing, expired) catch |err| {
+            std.debug.print("{s} after {s}\n", .{ case.command, case.setup });
+            return err;
+        };
+    }
+    const data = try stored_data.read(client);
+    defer testing.allocator.free(data);
+    const start_of_missing = std.mem.indexOf(u8, data, "\n1 ").? + 1;
+    try expectSameKeys(data[start_of_missing..], data[0..start_of_missing]);
+}
+
+/// Every command, for every type that the key had.
+const Cases = struct {
+    setups: std.mem.SplitIterator(u8, .scalar) = std.mem.splitScalar(u8, setups, '\n'),
+    commands: std.mem.SplitIterator(u8, .scalar) = std.mem.splitScalar(u8, commands, '\n'),
+    setup: ?[]const u8 = null,
+    index: usize = 0,
+
+    const Case = struct { index: usize, setup: []const u8, command: []const u8 };
+
+    fn next(self: *Cases) ?Case {
+        const setup = self.setup orelse self.setups.next() orelse return null;
+        self.setup = setup;
+        const command = self.commands.next() orelse {
+            self.setup = null;
+            self.commands.reset();
+            return self.next();
+        };
+        self.index += 1;
+        return .{ .index = self.index, .setup = setup, .command = command };
+    }
+};
+
+fn makeOthers(client: Io.net.Stream, arena: std.mem.Allocator, case: Cases.Case) !void {
+    for (others) |other| {
+        var words = std.mem.splitScalar(u8, case.command, ' ');
+        _ = words.next(); // The name of the command
+        const is_named = while (words.next()) |word| {
+            if (std.mem.eql(u8, word, other[0])) break true;
+        } else false;
+        if (is_named) _ = try sendFor(client, arena, other[1], case.index);
+    }
+}
+
+/// Send a command whose keys get the number of a case, so that no case has a key of another.
+fn sendFor(
+    client: Io.net.Stream,
+    arena: std.mem.Allocator,
+    line: []const u8,
+    index: usize,
+) !zoltraak.protocol.RespValue {
+    var numbered = std.ArrayList(u8).empty;
+    var words = std.mem.splitScalar(u8, line, ' ');
+    try numbered.appendSlice(arena, words.next().?);
+    while (words.next()) |word| {
+        try numbered.print(arena, " {s}", .{word});
+        const is_key = for ([_][]const u8{ "K", "TO" }) |name| {
+            if (std.mem.eql(u8, word, name)) break true;
+        } else for (others) |other| {
+            if (std.mem.eql(u8, word, other[0])) break true;
+        } else false;
+        if (is_key) try numbered.print(arena, "{d}", .{index});
+    }
+    return stored_data.send(client, arena, numbered.items);
+}
+
+/// Each line begins with the number of a database, which is not compared.
+fn expectSameKeys(expected: []const u8, actual: []const u8) !void {
+    var expected_lines = std.mem.splitScalar(u8, expected, '\n');
+    var actual_lines = std.mem.splitScalar(u8, actual, '\n');
+    while (expected_lines.next()) |line| {
+        const other = actual_lines.next() orelse "";
+        try testing.expectEqualStrings(line[@min(line.len, 2)..], other[@min(other.len, 2)..]);
+    }
+    try testing.expectEqual(null, actual_lines.next());
+}
+
+test "SET with a time that has passed deletes the key" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for ([_][]const u8{ "SET a v EXAT 1000", "SET a v", "SET a v PXAT 1000" }) |line| {
+        try testing.expectEqualStrings("OK", (try stored_data.send(client, arena, line)).simple_string);
+    }
+    try testing.expectEqual(@as(i64, 0), (try stored_data.send(client, arena, "DBSIZE")).integer);
+}
+
+test "a replica keeps an expired key that a client reads until its primary has changed it" {
+    const gpa = testing.allocator;
+    const storage = try Storage.init(gpa, testing.io, 6379, "127.0.0.1");
+    defer storage.deinit();
+    var turn: CommandTurn = .{ .io = testing.io, .is_taken = true };
+    storage.turn = &turn;
+    turn.clock.stopped_ms = 1000;
+    try storage.set("counter", "5", 2000);
+
+    // A client reads it too late, but the primary has raised it in time
+    turn.clock.stopped_ms = 3000;
+    turn.keeps_expired = true;
+    try testing.expectEqual(null, storage.get("counter"));
+    try testing.expect(!storage.exists("counter"));
+    turn.keeps_expired = false;
+    turn.clock.stopped_ms = 1500;
+    try testing.expectEqual(@as(i64, 6), try storage.incrby("counter", 1));
+
+    // Whatever takes its place does not wait for the primary
+    turn.clock.stopped_ms = 3000;
+    turn.keeps_expired = true;
+    try storage.set("counter", "7", null);
+    turn.keeps_expired = false;
+    turn.clock.stopped_ms = 1500;
+    try testing.expectEqualStrings("7", storage.get("counter").?);
+    try testing.expectEqual(@as(usize, 1), storage.data.count());
+}
+
+test "a snapshot whose keys expire later loads without them" {
+    const gpa = testing.allocator;
+    const names = [_][]const u8{ "string", "list", "set", "sorted", "hash" };
+    var turn: CommandTurn = .{ .io = testing.io, .is_taken = true };
+    turn.clock.stopped_ms = 1000;
+    const storage = try Storage.init(gpa, testing.io, 6379, "127.0.0.1");
+    defer storage.deinit();
+    storage.turn = &turn;
+    try storage.set("string", "v", null);
+    _ = try storage.rpush("list", &.{ "a", "b" }, null);
+    _ = try storage.sadd("set", &.{ "a", "b" }, null);
+    _ = try storage.zadd("sorted", &.{ 1, 2 }, &.{ "a", "b" }, 0, null);
+    _ = try storage.hset("hash", &.{ "f", "g" }, &.{ "1", "2" }, null);
+    _ = try storage.hexpire("hash", &.{ "f", "g" }, 1500, 0);
+    _ = try storage.rpush("stays", &.{"a"}, null);
+    for (names) |name| try testing.expect(storage.setExpiry(name, 2000, 0));
+    const bytes = try zoltraak.persistence.Persistence.saveToBytes(storage[0..1], gpa);
+    defer gpa.free(bytes);
+
+    for ([_]i64{ 1000, 2000 }) |time_ms| {
+        const loaded = try Storage.init(gpa, testing.io, 6379, "127.0.0.1");
+        defer loaded.deinit();
+        turn.clock.stopped_ms = time_ms;
+        loaded.turn = &turn;
+        const count = try zoltraak.persistence.Persistence.loadFromBytes(loaded[0..1], bytes, gpa);
+        const count_expected: usize = if (time_ms < 2000) names.len + 1 else 1;
+        try testing.expectEqual(count_expected, count);
+        try testing.expectEqual(count_expected, loaded.data.count());
+        for (names) |name| {
+            try testing.expectEqual(time_ms < 2000, loaded.exists(name));
+        }
+    }
+}
