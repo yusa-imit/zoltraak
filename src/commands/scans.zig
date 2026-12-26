@@ -13,6 +13,7 @@ const typeName = @import("keys.zig").typeName;
 const Call = @import("call.zig").Call;
 const Command = @import("call.zig").Command;
 
+const Map = @import("../storage/key_map.zig").Map;
 const Value = memory.Value;
 
 pub const commands = [_]struct { []const u8, Command }{
@@ -80,7 +81,7 @@ fn scan(call: *Call) !void {
     var cursor = start;
     // Where there are few keys the steps find nothing for a while
     for (0..options.count *| 10) |_| {
-        cursor = try map_scan.step(map.unmanaged, map.ctx, cursor, &visitor);
+        cursor = try map_scan.step(map.places, std.hash_map.StringContext{}, cursor, &visitor);
         if (cursor == 0 or visitor.count >= options.count) break;
     }
     var found: std.ArrayList([]const u8) = .empty;
@@ -104,9 +105,9 @@ const KeyVisitor = struct {
     keys: std.ArrayList([]const u8) = .empty,
     expired_keys: std.ArrayList([]const u8) = .empty,
 
-    pub fn visit(self: *KeyVisitor, key: []const u8, value: *const Value) !void {
+    pub fn visit(self: *KeyVisitor, key: []const u8, place: *const Map.Place) !void {
         self.count += 1;
-        const has_expired = value.isExpired(self.now_ms);
+        const has_expired = place.slot.value.isExpired(self.now_ms);
         try (if (has_expired) &self.expired_keys else &self.keys).append(self.arena, key);
     }
 };

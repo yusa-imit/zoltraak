@@ -1,4 +1,5 @@
 const std = @import("std");
+const assert = std.debug.assert;
 const persistence_mod = @import("persistence.zig");
 const memory_mod = @import("memory.zig");
 const stream_io = @import("../network/stream_io.zig");
@@ -111,6 +112,10 @@ pub const ReplicationState = struct {
     /// Time of the last command that the replicas have got; null when they still have to be told
     /// (primary-side only)
     propagated_time_ms: ?i64 = null,
+
+    /// All commands that the primary ran before this time have run here too. Null until it has
+    /// told one (replica-side only)
+    applied_until_ms: ?i64 = null,
 
     /// Whether the replica-to-primary link is healthy
     primary_link_up: bool,
@@ -251,19 +256,7 @@ pub const ReplicationState = struct {
     /// Also increments `repl_offset` by the bytes sent.
     pub fn propagate(self: *ReplicationState, db: u16, time_ms: i64, data: []const u8) void {
         if (self.role != .primary) return;
-
-        if (self.propagated_time_ms != time_ms) {
-            var time_buf: [96]u8 = undefined;
-            const time = std.fmt.bufPrint(
-                &time_buf,
-                "*3\r\n$8\r\nREPLCONF\r\n$4\r\nTIME\r\n${d}\r\n{d}\r\n",
-                .{ std.fmt.count("{d}", .{time_ms}), time_ms },
-            ) catch |err| switch (err) {
-                error.NoSpaceLeft => @panic("time_buf holds any time"),
-            };
-            self.sendToReplicas(time);
-            self.propagated_time_ms = time_ms;
-        }
+        self.propagateTime(time_ms);
 
         if (self.propagated_db != db) {
             var select_buf: [64]u8 = undefined;
@@ -278,6 +271,24 @@ pub const ReplicationState = struct {
             self.propagated_db = db;
         }
         self.sendToReplicas(data);
+    }
+
+    /// Tell the replicas what time it is for the commands that follow. They have had all commands
+    /// before that time then, so what has expired by it is of no use to them any more.
+    pub fn propagateTime(self: *ReplicationState, time_ms: i64) void {
+        assert(self.role == .primary);
+        if (self.propagated_time_ms != time_ms) {
+            var time_buf: [96]u8 = undefined;
+            const time = std.fmt.bufPrint(
+                &time_buf,
+                "*3\r\n$8\r\nREPLCONF\r\n$4\r\nTIME\r\n${d}\r\n{d}\r\n",
+                .{ std.fmt.count("{d}", .{time_ms}), time_ms },
+            ) catch |err| switch (err) {
+                error.NoSpaceLeft => @panic("time_buf holds any time"),
+            };
+            self.sendToReplicas(time);
+            self.propagated_time_ms = time_ms;
+        }
     }
 
     fn sendToReplicas(self: *ReplicationState, data: []const u8) void {
@@ -455,6 +466,7 @@ pub const ReplicationState = struct {
 
         self.primary_stream = stream;
         self.primary_link_up = true;
+        self.applied_until_ms = null;
         self.repl_offset = offset;
 
         std.log.info("Replication: connected to primary {s}:{d}, RDB loaded ({d} bytes)", .{

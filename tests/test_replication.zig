@@ -274,6 +274,25 @@ test "a client that PSYNC turns away is not registered as a replica" {
     try testing.expectEqual(@as(usize, 0), primary.server.repl.replicas.items.len);
 }
 
+test "a replica gives up what has expired once its primary has" {
+    var primary: Node = undefined;
+    try primary.start(null);
+    defer primary.stop();
+    var replica: Node = undefined;
+    try replica.start(primary.port);
+    defer replica.stop();
+    try primary.run(&.{
+        .{ "SET stays 1", "+OK\r\n" },
+        .{ "SET a 1 PX 300", "+OK\r\n" },
+        .{ "SET b 1 PX 300", "+OK\r\n" },
+        .{ "HSETEX c PX 300 FIELDS 1 f v", ":1\r\n" },
+    });
+    // DBSIZE looks at no key, so nobody asks for the others
+    try replica.wait_for(&.{"DBSIZE"}, ":4\r\n");
+    try replica.wait_for(&.{"DBSIZE"}, ":1\r\n");
+    try primary.run(&.{.{ "DBSIZE", ":1\r\n" }});
+}
+
 test "a replica keeps its data and goes on serving when the primary stops" {
     var primary: Node = undefined;
     try primary.start(null);

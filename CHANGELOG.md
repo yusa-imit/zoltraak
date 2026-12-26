@@ -290,6 +290,12 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - `COMMAND`, `COMMAND INFO`, `COMMAND GETKEYS` and `COMMAND GETKEYSANDFLAGS` say of all commands
   what Redis says. A cluster client asks them where to send a command.
 - An unknown command, or one with too few or too many words, gets the error text of Redis.
+- A key that has expired goes by itself, on replicas too. It stayed in memory until a client asked
+  for it, so a server whose keys expire and are never read again grew without end.
+- The server does not get slower with every key that comes and goes. After 800,000 of them it took
+  seven times as long to see that a key is not there, and three times as long to write one.
+- A server from which most keys have gone gives back the memory of their places.
+- `DBSIZE` and `INFO` look at no key to count them. `DBSIZE` went through all of them.
 
 ### Changed
 

@@ -170,5 +170,5 @@ fn refcount(call: *Call) !void {
 /// OBJECT VERSION key
 fn version(call: *Call) !void {
     if (find(call) == null) return call.reply.nothing();
-    try call.reply.integer(call.storage.key_versions.get(call.words[2]) orelse 1);
+    try call.reply.integer(call.storage.data.map.versionOf(call.words[2]).?);
 }

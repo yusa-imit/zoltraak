@@ -117,23 +117,24 @@ fn randomkey(call: *Call) !void {
 /// Any key that has not expired, or null if there is none.
 fn chooseKey(call: *Call) !?[]const u8 {
     const now_ms = call.storage.nowMs();
-    const map = &call.storage.data.map;
-    if (map.count() == 0) return null;
+    const places = &call.storage.data.map.places;
+    if (places.count() == 0) return null;
     var source: std.Random.IoSource = .{ .io = call.storage.io };
     const random = source.interface();
-    var it = map.iterator();
-    // Look at any slot of the map until one has a key, so that all are as likely
+    var it = places.iterator();
+    // Look at any place until one has a key, so that all are as likely
     for (0..100) |_| {
-        const slot = random.uintLessThan(u32, map.capacity());
-        it.index = slot;
-        const entry = it.next() orelse continue;
-        if (it.index == slot + 1 and !entry.value_ptr.isExpired(now_ms)) return entry.key_ptr.*;
+        const index = random.uintLessThan(u32, places.capacity());
+        it.index = index;
+        const place = it.next() orelse continue;
+        const has_expired = place.value_ptr.slot.value.isExpired(now_ms);
+        if (it.index == index + 1 and !has_expired) return place.key_ptr.*;
     }
-    // There are few. Take the next one behind any slot
-    it.index = random.uintLessThan(u32, map.capacity());
+    // There are few. Take the next one behind any place
+    it.index = random.uintLessThan(u32, places.capacity());
     for (0..2) |_| {
-        while (it.next()) |entry| {
-            if (!entry.value_ptr.isExpired(now_ms)) return entry.key_ptr.*;
+        while (it.next()) |place| {
+            if (!place.value_ptr.slot.value.isExpired(now_ms)) return place.key_ptr.*;
         }
         it.index = 0;
     }

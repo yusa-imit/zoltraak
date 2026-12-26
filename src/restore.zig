@@ -13,7 +13,7 @@ const acl = @import("commands/acl.zig");
 const aof = @import("storage/aof.zig");
 const command_keys = @import("commands/command_keys.zig");
 const persistence = @import("storage/persistence.zig");
-const KeyMap = @import("storage/key_map.zig").KeyMap;
+const Map = @import("storage/key_map.zig").Map;
 const RespValue = @import("protocol/parser.zig").RespValue;
 const Server = @import("server.zig").Server;
 const Storage = @import("storage/memory.zig").Storage;
@@ -220,7 +220,7 @@ fn restoreOldFiles(server: *Server, data: []const u8, aof_time_ns: i96) !void {
     var old_keys = OldKeys{ .storage = database, .data = .init(database.allocator) };
     if (snapshot_time_ns < aof_time_ns) {
         try loadSnapshot(server);
-        std.mem.swap(KeyMap.Map, &old_keys.data, &database.data.map);
+        std.mem.swap(Map, &old_keys.data, &database.data.map);
     }
     const count = try replay(server, reader, &old_keys);
     std.log.info("restored {d} commands from {s}", .{ count, aof.default_path });
@@ -248,7 +248,7 @@ fn keepOldSnapshot(server: *Server) !i96 {
 /// one on. These commands have made some of the keys already, which must not be there twice.
 const OldKeys = struct {
     storage: *Storage,
-    data: KeyMap.Map,
+    data: Map,
 
     /// Drop the keys that `command`, which has just run, has made or deleted.
     fn drop(self: *OldKeys, arena: std.mem.Allocator, command: []const RespValue) !void {
