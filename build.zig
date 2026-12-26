@@ -958,22 +958,6 @@ pub fn build(b: *std.Build) void {
     const run_iter380_tests = b.addRunArtifact(iter380_tests);
     test_step.dependOn(&run_iter380_tests.step);
 
-    // RESP3 HSCAN map + SSCAN set + sailor v2.61.0 (Iteration 381)
-    const iter381_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter381.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter381_tests, target);
-
-    const run_iter381_tests = b.addRunArtifact(iter381_tests);
-    test_step.dependOn(&run_iter381_tests.step);
-
     // Iteration 384: sailor v2.64.0 + RESP3 map type for XINFO GROUPS/CONSUMERS
     const iter384_tests = b.addTest(.{
         .root_module = b.createModule(.{

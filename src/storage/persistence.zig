@@ -102,6 +102,13 @@ pub const Persistence = struct {
         }
         var reader = Reader{ .data = payload, .pos = magic.len + 1, .version = version };
 
+        return readDatabases(databases, &reader) catch |err| switch (err) {
+            error.InvalidData => error.InvalidRdbFile,
+            else => err,
+        };
+    }
+
+    fn readDatabases(databases: []Storage, reader: *Reader) !usize {
         const now = databases[0].nowMs();
         var keys_loaded: usize = 0;
         var storage = &databases[0];
@@ -109,7 +116,7 @@ pub const Persistence = struct {
             const byte = try reader.int(u8);
             if (byte == end_marker) break;
             if (byte == database_selector) {
-                const index = try readLengthEncoded(&reader);
+                const index = try readLengthEncoded(reader);
                 if (index >= databases.len) return error.InvalidDatabaseIndex;
                 storage = &databases[index];
                 continue;
@@ -119,7 +126,7 @@ pub const Persistence = struct {
             const expires_at = try reader.expiry();
             const key = try reader.blob();
             storage.destroyKey(key);
-            var value = try value_codec.read(&reader, type_byte, storage.allocator, .{
+            var value = try value_codec.read(reader, type_byte, storage.allocator, .{
                 .expires_at = expires_at,
                 .integers_max = storage.setIntegersMax(),
             }) orelse continue;
