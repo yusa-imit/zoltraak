@@ -419,19 +419,7 @@ pub const Server = struct {
     /// Listen for connections and serve each client on a task of its own.
     /// If this is a replica, the handshake is performed before accepting clients.
     fn start(self: *Server) !void {
-        // If we are a replica, connect to the primary first
-        if (self.repl.role == .replica) {
-            std.log.info("Replication: initiating handshake with primary {s}:{d}", .{
-                self.repl.primary_host orelse "?",
-                self.repl.primary_port,
-            });
-            self.repl.connectToPrimary(self.databases, self.config.port) catch |err| {
-                std.log.warn("Replication: handshake failed: {any} — continuing as standalone", .{err});
-                // Demote to primary on failure so clients can still connect
-                self.repl.role = .primary;
-                if (err == error.Canceled) return err;
-            };
-        }
+        if (self.repl.role == .replica) try self.takeDataOfPrimary();
 
         var listener = try self.listen();
         defer listener.deinit(self.io);
@@ -543,6 +531,27 @@ pub const Server = struct {
             error.Canceled => {},
             else => return err,
         };
+    }
+
+    /// Connect to the primary, whose data replaces that of this replica. If the primary cannot be
+    /// reached, clients can read what the replica had before.
+    fn takeDataOfPrimary(self: *Server) std.Io.Cancelable!void {
+        const host = self.repl.primary_host orelse "?";
+        const port = self.repl.primary_port;
+        std.log.info("Replication: connecting to the primary {s}:{d}", .{ host, port });
+        self.repl.connectToPrimary(self.databases, self.config.port) catch |err| {
+            if (err == error.Canceled) return error.Canceled;
+            // Not as a primary: the next start would replace what clients write now
+            std.log.warn("Replication: could not connect to the primary {s}:{d}: {t}. " ++
+                "REPLICAOF tries again, and REPLICAOF NO ONE lets clients write here.", .{
+                host, port, err,
+            });
+            return;
+        };
+        const aof = self.aof orelse return;
+        aof.invalidate();
+        // It logs a failure, and the next call tries again
+        aof.commit(self.databases) catch {};
     }
 
     fn startThenSet(self: *Server, stop_event: *std.Io.Event) !void {

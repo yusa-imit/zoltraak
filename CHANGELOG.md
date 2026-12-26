@@ -100,6 +100,12 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   entries, and the idempotent producers of `XADD`. The format is now version 2. Version 1 is
   still read, but an older version of the server cannot read the new files.
 - `DEBUG RELOAD` no longer overwrites `dump.rdb`.
+- A server that starts with `--replicaof` has an `appendonly.aof` too. Without one, everything was
+  gone at its next start, also what clients wrote after `REPLICAOF NO ONE`. Like any other server,
+  it needs a directory of its own.
+- A server that cannot reach the primary of `--replicaof` when it starts serves the data that it had
+  before, and refuses writes. It became an empty primary, whose writes were lost once it found the
+  other one again. `REPLICAOF` with the address tries again, `REPLICAOF NO ONE` allows writes.
 
 ### Changed
 
