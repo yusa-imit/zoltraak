@@ -373,7 +373,7 @@ test "subscriptions end with their connection" {
         const gone = try running.connect();
         defer gone.close(testing.io);
         try exchange(gone, "SUBSCRIBE a\r\nPSUBSCRIBE b*\r\n", "*3\r\n$9\r\nsubscribe\r\n$1\r\na\r\n:1\r\n" ++
-            "*3\r\n$10\r\npsubscribe\r\n$2\r\nb*\r\n:1\r\n");
+            "*3\r\n$10\r\npsubscribe\r\n$2\r\nb*\r\n:2\r\n");
         try exchange(client, "PUBLISH a 1\r\nPUBLISH b1 1\r\n", ":1\r\n:1\r\n");
     }
     try wait_until_connected(&running, 1);
