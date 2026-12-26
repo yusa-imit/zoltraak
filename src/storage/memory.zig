@@ -35,6 +35,7 @@ pub const Config = config_mod.Config;
 pub const TlsConfig = tls_config_mod.TlsConfig;
 pub const BlockingQueue = blocking_mod.BlockingQueue;
 const CommandTurn = @import("command_turn.zig").CommandTurn;
+const HashFields = @import("hash_fields.zig").HashFields;
 const KeyMap = @import("key_map.zig").KeyMap;
 pub const BlockedClient = blocking_mod.BlockedClient;
 pub const ACLStore = acl_mod.ACLStore;
@@ -253,30 +254,13 @@ pub const Value = union(ValueType) {
         }
     };
 
-    /// Hash field value with optional per-field expiration
-    pub const FieldValue = struct {
-        data: []const u8,
-        expires_at: ?i64, // Unix timestamp in milliseconds, null = no expiration
-
-        pub fn deinit(self: *FieldValue, allocator: std.mem.Allocator) void {
-            allocator.free(self.data);
-        }
-    };
-
-    /// Hash value with optional key-level expiration and per-field expiration
-    /// Maps field names to field values (data + optional TTL)
+    /// A hash that is a value of a database has a field.
     pub const HashValue = struct {
-        data: std.StringHashMap(FieldValue),
+        data: HashFields,
         expires_at: ?i64, // Key-level expiration
 
-        pub fn deinit(self: *HashValue, allocator: std.mem.Allocator) void {
-            // Free all field names (keys) and field values
-            var it = self.data.iterator();
-            while (it.next()) |entry| {
-                allocator.free(entry.key_ptr.*);
-                var field_val = entry.value_ptr.*;
-                field_val.deinit(allocator);
-            }
+        /// The fields know their allocator.
+        pub fn deinit(self: *HashValue, _: std.mem.Allocator) void {
             self.data.deinit();
         }
     };
@@ -631,10 +615,10 @@ pub const Value = union(ValueType) {
         };
     }
 
-    /// Check if value is expired
-    pub fn isExpired(self: Value, now: i64) bool {
-        const exp = self.getExpiration() orelse return false;
-        return now >= exp;
+    /// Whether the value has expired as a whole, or as a hash that has no field left.
+    pub fn isExpired(self: *const Value, now: i64) bool {
+        if (self.getExpiration()) |expires_at| if (expires_at <= now) return true;
+        return self.* == .hash and self.hash.data.count(now) == 0;
     }
 };
 
@@ -648,7 +632,7 @@ pub fn estimateValueMemory(key: []const u8, value: *const Value) usize {
         .string => |s| s.data.len + 24, // String struct + data
         .list => |l| l.data.items.len * (@sizeOf([]const u8) + 32) + 64, // ArrayList + items
         .set => |s| s.count() * 64 + 128, // StringHashMap or intset entries
-        .hash => |h| h.data.count() * 128 + 128, // FieldValue entries
+        .hash => |h| h.data.storedCount() * 128 + 128,
         .sorted_set => |zs| zs.members.count() * 160 + 256, // Member + score + indices
         .stream => |s| s.entries.items.len * 256 + 512, // Entry struct + metadata
         .hyperloglog => 12304, // 16384 registers
@@ -1634,6 +1618,14 @@ pub const Storage = struct {
         return self.data.remove(key);
     }
 
+    /// Free the fields of a hash that have expired. The caller holds the lock.
+    pub fn expireFields(self: *Storage, entry: KeyMap.Entry) void {
+        const fields = &entry.value_ptr.hash.data;
+        if (fields.expires_from_ms == null) return;
+        if (fields.dropExpired(self.nowMs()) == 0) return;
+        assert(fields.storedCount() > 0); // Else the key has expired.
+    }
+
     /// Remove a key that has expired and free its value. The caller holds the lock.
     pub fn expireEntry(self: *Storage, entry: KeyMap.Entry) void {
         const key = entry.key_ptr.*;
@@ -2131,11 +2123,8 @@ pub const Storage = struct {
         };
 
         var max_len: usize = 0;
-        var it = hv.data.iterator();
-        while (it.next()) |kv| {
-            if (kv.key_ptr.*.len > max_len) max_len = kv.key_ptr.*.len;
-            if (kv.value_ptr.*.data.len > max_len) max_len = kv.value_ptr.*.data.len;
-        }
+        var it = hv.data.iterator(self.nowMs());
+        while (it.next()) |item| max_len = @max(max_len, item.name.len, item.field.data.len);
         return max_len;
     }
 
@@ -3642,91 +3631,44 @@ pub const Storage = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
+        const is_new_key = !self.data.contains(key);
+        const hash = try self.hashAt(key);
+        errdefer self.removeEmptyHash(key);
+        const now_ms = self.nowMs();
         var added_count: usize = 0;
-
-        if (self.data.getEntry(key)) |entry| {
-            // Key exists - verify it's a hash
-            switch (entry.value_ptr.*) {
-                .hash => |*hash_val| {
-                    // Set fields in existing hash
-                    for (fields, values) |field, value| {
-                        const is_new = !hash_val.data.contains(field);
-
-                        if (is_new) {
-                            // New field - duplicate both
-                            const owned_field = try self.allocator.dupe(u8, field);
-                            errdefer self.allocator.free(owned_field);
-
-                            const owned_value = try self.allocator.dupe(u8, value);
-                            errdefer self.allocator.free(owned_value);
-
-                            try hash_val.data.put(owned_field, Value.FieldValue{
-                                .data = owned_value,
-                                .expires_at = null, // No field-level expiration by default
-                            });
-                            added_count += 1;
-                        } else {
-                            // Existing field - free old value, set new one
-                            const old_field_val = hash_val.data.get(field).?;
-                            self.allocator.free(old_field_val.data);
-
-                            const owned_value = try self.allocator.dupe(u8, value);
-                            errdefer self.allocator.free(owned_value);
-
-                            try hash_val.data.put(field, Value.FieldValue{
-                                .data = owned_value,
-                                .expires_at = old_field_val.expires_at, // Preserve field expiration
-                            });
-                        }
-                    }
-                    self.bumpKeyVersionLocked(key);
-                    self.incrementDirty(1);
-                    return added_count;
-                },
-                else => return error.WrongType,
-            }
-        } else {
-            // Create new hash
-            var hash_map = std.StringHashMap(Value.FieldValue).init(self.allocator);
-            errdefer {
-                var it = hash_map.iterator();
-                while (it.next()) |entry| {
-                    self.allocator.free(entry.key_ptr.*);
-                    var field_val = entry.value_ptr.*;
-                    field_val.deinit(self.allocator);
-                }
-                hash_map.deinit();
-            }
-
-            // Add all field-value pairs
-            for (fields, values) |field, value| {
-                const owned_field = try self.allocator.dupe(u8, field);
-                errdefer self.allocator.free(owned_field);
-
-                const owned_value = try self.allocator.dupe(u8, value);
-                errdefer self.allocator.free(owned_value);
-
-                try hash_map.put(owned_field, Value.FieldValue{
-                    .data = owned_value,
-                    .expires_at = null,
-                });
-                added_count += 1;
-            }
-
-            const owned_key = try self.allocator.dupe(u8, key);
-            errdefer self.allocator.free(owned_key);
-
-            try self.data.put(owned_key, Value{
-                .hash = .{
-                    .data = hash_map,
-                    .expires_at = expires_at,
-                },
-            });
-
-            self.bumpKeyVersionLocked(key);
-            self.incrementDirty(1);
-            return added_count;
+        for (fields, values) |field, value| {
+            if (try hash.data.put(field, value, .{ .at_ms = null }, now_ms)) added_count += 1;
         }
+        if (is_new_key) hash.expires_at = expires_at;
+        self.bumpKeyVersionLocked(key);
+        self.incrementDirty(1);
+        return added_count;
+    }
+
+    /// The hash of a key, for a command that puts a field into it. If the key is missing it gets a
+    /// hash without a field, which `removeEmptyHash` removes if the command fails.
+    fn hashAt(self: *Storage, key: []const u8) !*Value.HashValue {
+        if (self.data.getPtr(key)) |value| {
+            return if (value.* == .hash) &value.hash else error.WrongType;
+        }
+        const owned_key = try self.allocator.dupe(u8, key);
+        errdefer self.allocator.free(owned_key);
+        try self.data.put(owned_key, .{
+            .hash = .{ .data = .init(self.allocator), .expires_at = null },
+        });
+        return &self.data.map.getPtr(key).?.hash;
+    }
+
+    /// Remove the key of a hash that has no field left.
+    fn removeEmptyHash(self: *Storage, key: []const u8) void {
+        const entry = self.data.map.getEntry(key) orelse return;
+        if (entry.value_ptr.* != .hash) return;
+        if (entry.value_ptr.hash.data.storedCount() > 0) return;
+        const owned_key = entry.key_ptr.*;
+        var value = entry.value_ptr.*;
+        _ = self.removeKeyCleanup(key);
+        self.allocator.free(owned_key);
+        value.deinit(self.allocator);
     }
 
     /// Get value of a field in a hash
@@ -3739,22 +3681,10 @@ pub const Storage = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        const entry = self.data.getEntry(key) orelse return null;
-
-        switch (entry.value_ptr.*) {
-            .hash => |*hash_val| {
-                const field_val = hash_val.data.get(field) orelse return null;
-                // Check field expiration
-                if (field_val.expires_at) |expires_at| {
-                    if (expires_at <= self.nowMs()) {
-                        // Field expired - return null (lazy cleanup will remove it later)
-                        return null;
-                    }
-                }
-                return field_val.data;
-            },
-            else => return null,
-        }
+        const value = self.data.getPtr(key) orelse return null;
+        if (value.* != .hash) return null;
+        const found = value.hash.data.get(field, self.nowMs()) orelse return null;
+        return found.data;
     }
 
     /// Delete fields from a hash
@@ -3769,150 +3699,67 @@ pub const Storage = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        const entry = self.data.getEntry(key) orelse return 0;
-
-        switch (entry.value_ptr.*) {
-            .hash => |*hash_val| {
-                var deleted_count: usize = 0;
-
-                for (fields) |field| {
-                    if (hash_val.data.fetchRemove(field)) |kv| {
-                        self.allocator.free(kv.key);
-                        var field_val = kv.value;
-                        field_val.deinit(self.allocator);
-                        deleted_count += 1;
-                    }
-                }
-
-                // Auto-delete if hash becomes empty
-                if (hash_val.data.count() == 0) {
-                    const owned_key = entry.key_ptr.*;
-                    var value = entry.value_ptr.*;
-                    _ = self.removeKeyCleanup(key);
-                    self.allocator.free(owned_key);
-                    value.deinit(self.allocator);
-                }
-
-                return deleted_count;
-            },
-            else => return error.WrongType,
+        const value = self.data.getPtr(key) orelse return 0;
+        if (value.* != .hash) return error.WrongType;
+        const now_ms = self.nowMs();
+        var deleted_count: usize = 0;
+        for (fields) |field| {
+            if (value.hash.data.remove(field, now_ms)) deleted_count += 1;
         }
+        self.removeEmptyHash(key);
+        return deleted_count;
     }
+
+    /// Which part of its fields a command wants of a hash.
+    const HashPart = enum { names, values, both };
 
     /// Get all fields and values in a hash
     /// Returns array where even indices are fields, odd indices are values
     /// Returns null if key doesn't exist or is not a hash
-    pub fn hgetall(
-        self: *Storage,
-        allocator: std.mem.Allocator,
-        key: []const u8,
-    ) !?[][]const u8 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const entry = self.data.getEntry(key) orelse return null;
-
-        switch (entry.value_ptr.*) {
-            .hash => |*hash_val| {
-                const field_count = hash_val.data.count();
-                var result = try allocator.alloc([]const u8, field_count * 2);
-                errdefer allocator.free(result);
-
-                var it = hash_val.data.iterator();
-                var i: usize = 0;
-                while (it.next()) |pair| {
-                    // Skip expired fields
-                    if (pair.value_ptr.*.expires_at) |expires_at| {
-                        if (expires_at <= self.nowMs()) {
-                            continue;
-                        }
-                    }
-                    result[i] = pair.key_ptr.*;
-                    result[i + 1] = pair.value_ptr.*.data;
-                    i += 2;
-                }
-
-                // Resize if we skipped expired fields
-                if (i < result.len) {
-                    const resized = try allocator.realloc(result, i);
-                    return resized;
-                }
-                return result;
-            },
-            else => return null,
-        }
+    pub fn hgetall(self: *Storage, allocator: std.mem.Allocator, key: []const u8) !?[][]const u8 {
+        return self.hashParts(allocator, key, .both);
     }
 
     /// Get all field names in a hash
     /// Returns null if key doesn't exist or is not a hash
-    pub fn hkeys(
-        self: *Storage,
-        allocator: std.mem.Allocator,
-        key: []const u8,
-    ) !?[][]const u8 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const entry = self.data.getEntry(key) orelse return null;
-
-        switch (entry.value_ptr.*) {
-            .hash => |*hash_val| {
-                const field_count = hash_val.data.count();
-                var result = try allocator.alloc([]const u8, field_count);
-                errdefer allocator.free(result);
-
-                var it = hash_val.data.keyIterator();
-                var i: usize = 0;
-                while (it.next()) |field_ptr| : (i += 1) {
-                    result[i] = field_ptr.*;
-                }
-
-                return result;
-            },
-            else => return null,
-        }
+    pub fn hkeys(self: *Storage, allocator: std.mem.Allocator, key: []const u8) !?[][]const u8 {
+        return self.hashParts(allocator, key, .names);
     }
 
     /// Get all values in a hash
     /// Returns null if key doesn't exist or is not a hash
-    pub fn hvals(
+    pub fn hvals(self: *Storage, allocator: std.mem.Allocator, key: []const u8) !?[][]const u8 {
+        return self.hashParts(allocator, key, .values);
+    }
+
+    fn hashParts(
         self: *Storage,
         allocator: std.mem.Allocator,
         key: []const u8,
+        part: HashPart,
     ) !?[][]const u8 {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        const entry = self.data.getEntry(key) orelse return null;
-
-        switch (entry.value_ptr.*) {
-            .hash => |*hash_val| {
-                const field_count = hash_val.data.count();
-                var result = try allocator.alloc([]const u8, field_count);
-                errdefer allocator.free(result);
-
-                var it = hash_val.data.valueIterator();
-                var i: usize = 0;
-                while (it.next()) |value_ptr| {
-                    // Skip expired fields
-                    if (value_ptr.*.expires_at) |expires_at| {
-                        if (expires_at <= self.nowMs()) {
-                            continue;
-                        }
-                    }
-                    result[i] = value_ptr.*.data;
-                    i += 1;
-                }
-
-                // Resize if we skipped expired fields
-                if (i < result.len) {
-                    const resized = try allocator.realloc(result, i);
-                    return resized;
-                }
-                return result;
-            },
-            else => return null,
+        const value = self.data.getPtr(key) orelse return null;
+        if (value.* != .hash) return null;
+        const now_ms = self.nowMs();
+        const factor: usize = if (part == .both) 2 else 1;
+        const parts = try allocator.alloc([]const u8, value.hash.data.count(now_ms) * factor);
+        var index: usize = 0;
+        var it = value.hash.data.iterator(now_ms);
+        while (it.next()) |entry| {
+            if (part != .values) {
+                parts[index] = entry.name;
+                index += 1;
+            }
+            if (part != .names) {
+                parts[index] = entry.field.data;
+                index += 1;
+            }
         }
+        assert(index == parts.len);
+        return parts;
     }
 
     /// Check if field exists in hash
@@ -3927,14 +3774,9 @@ pub const Storage = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        const entry = self.data.getEntry(key) orelse return false;
-
-        switch (entry.value_ptr.*) {
-            .hash => |*hash_val| {
-                return hash_val.data.contains(field);
-            },
-            else => return error.WrongType,
-        }
+        const value = self.data.getPtr(key) orelse return false;
+        if (value.* != .hash) return error.WrongType;
+        return value.hash.data.contains(field, self.nowMs());
     }
 
     /// Get number of fields in a hash
@@ -3946,12 +3788,9 @@ pub const Storage = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        const entry = self.data.getEntry(key) orelse return null;
-
-        switch (entry.value_ptr.*) {
-            .hash => |hash_val| return hash_val.data.count(),
-            else => return null,
-        }
+        const value = self.data.getPtr(key) orelse return null;
+        if (value.* != .hash) return null;
+        return value.hash.data.count(self.nowMs());
     }
 
     // Sorted set operations
@@ -4355,25 +4194,6 @@ pub const Storage = struct {
         }
     }
 
-    /// Copy `field` and `value` into the hash. A field that exists keeps its expiration.
-    fn putHashField(
-        self: *Storage,
-        hash_val: *Value.HashValue,
-        field: []const u8,
-        value: []const u8,
-    ) !void {
-        const owned_value = try self.allocator.dupe(u8, value);
-        errdefer self.allocator.free(owned_value);
-        if (hash_val.data.getPtr(field)) |existing| {
-            self.allocator.free(existing.data);
-            existing.data = owned_value;
-            return;
-        }
-        const owned_field = try self.allocator.dupe(u8, field);
-        errdefer self.allocator.free(owned_field);
-        try hash_val.data.put(owned_field, .{ .data = owned_value, .expires_at = null });
-    }
-
     /// Increment integer field in hash by increment
     /// Creates field with value 0 if it does not exist
     /// Returns new integer value after increment
@@ -4391,54 +4211,16 @@ pub const Storage = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        // Get or create the hash entry
-        if (self.data.getEntry(key)) |entry| {
-            switch (entry.value_ptr.*) {
-                .hash => |*hash_val| {
-                    const field_val = hash_val.data.get(field);
-                    const current_str = if (field_val) |fv| fv.data else "0";
-                    const current = std.fmt.parseInt(i64, current_str, 10) catch return error.InvalidValue;
-                    const new_value = std.math.add(i64, current, increment) catch return error.Overflow;
-
-                    // Format new value as string
-                    var buf: [32]u8 = undefined;
-                    const new_str = std.fmt.bufPrint(&buf, "{d}", .{new_value}) catch return error.InvalidValue;
-                    try self.putHashField(hash_val, field, new_str);
-                    return new_value;
-                },
-                else => return error.WrongType,
-            }
-        } else {
-            // Create new hash with single field
-            var hash_map = std.StringHashMap(Value.FieldValue).init(self.allocator);
-            errdefer {
-                var it = hash_map.iterator();
-                while (it.next()) |e| {
-                    self.allocator.free(e.key_ptr.*);
-                    var field_val = e.value_ptr.*;
-                    field_val.deinit(self.allocator);
-                }
-                hash_map.deinit();
-            }
-
-            var buf: [32]u8 = undefined;
-            const new_str = std.fmt.bufPrint(&buf, "{d}", .{increment}) catch return error.InvalidValue;
-            const owned_field = try self.allocator.dupe(u8, field);
-            errdefer self.allocator.free(owned_field);
-            const owned_value = try self.allocator.dupe(u8, new_str);
-            errdefer self.allocator.free(owned_value);
-            try hash_map.put(owned_field, Value.FieldValue{
-                .data = owned_value,
-                .expires_at = null,
-            });
-
-            const owned_key = try self.allocator.dupe(u8, key);
-            errdefer self.allocator.free(owned_key);
-            try self.data.put(owned_key, Value{
-                .hash = .{ .data = hash_map, .expires_at = null },
-            });
-            return increment;
-        }
+        const hash = try self.hashAt(key);
+        errdefer self.removeEmptyHash(key);
+        const now_ms = self.nowMs();
+        const current_str = if (hash.data.get(field, now_ms)) |found| found.data else "0";
+        const current = std.fmt.parseInt(i64, current_str, 10) catch return error.InvalidValue;
+        const new_value = std.math.add(i64, current, increment) catch return error.Overflow;
+        var buf: [32]u8 = undefined;
+        const new_str = std.fmt.bufPrint(&buf, "{d}", .{new_value}) catch return error.InvalidValue;
+        _ = try hash.data.put(field, new_str, .keep, now_ms);
+        return new_value;
     }
 
     /// Increment float field in hash by increment
@@ -4454,66 +4236,28 @@ pub const Storage = struct {
         increment: f64,
     ) !f64 {
         _ = allocator;
-        if (std.math.isNan(increment) or std.math.isInf(increment)) {
-            return error.NanOrInfinity;
-        }
+        if (!std.math.isFinite(increment)) return error.NanOrInfinity;
 
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        if (self.data.getEntry(key)) |entry| {
-            switch (entry.value_ptr.*) {
-                .hash => |*hash_val| {
-                    const field_val = hash_val.data.get(field);
-                    const current_str = if (field_val) |fv| fv.data else "0";
-                    const current = std.fmt.parseFloat(f64, current_str) catch return error.InvalidValue;
-                    if (std.math.isNan(current) or std.math.isInf(current)) return error.InvalidValue;
-                    const new_value = current + increment;
-                    if (std.math.isNan(new_value) or std.math.isInf(new_value)) return error.NanOrInfinity;
-
-                    // Format with enough precision, trim trailing zeros
-                    var buf: [64]u8 = undefined;
-                    const new_str = formatFloat(&buf, new_value);
-                    try self.putHashField(hash_val, field, new_str);
-                    return new_value;
-                },
-                else => return error.WrongType,
-            }
-        } else {
-            var hash_map = std.StringHashMap(Value.FieldValue).init(self.allocator);
-            errdefer {
-                var it = hash_map.iterator();
-                while (it.next()) |e| {
-                    self.allocator.free(e.key_ptr.*);
-                    var field_val = e.value_ptr.*;
-                    field_val.deinit(self.allocator);
-                }
-                hash_map.deinit();
-            }
-
-            var buf: [64]u8 = undefined;
-            const new_str = formatFloat(&buf, increment);
-            const owned_field = try self.allocator.dupe(u8, field);
-            errdefer self.allocator.free(owned_field);
-            const owned_value = try self.allocator.dupe(u8, new_str);
-            errdefer self.allocator.free(owned_value);
-            try hash_map.put(owned_field, Value.FieldValue{
-                .data = owned_value,
-                .expires_at = null,
-            });
-
-            const owned_key = try self.allocator.dupe(u8, key);
-            errdefer self.allocator.free(owned_key);
-            try self.data.put(owned_key, Value{
-                .hash = .{ .data = hash_map, .expires_at = null },
-            });
-            return increment;
-        }
+        const hash = try self.hashAt(key);
+        errdefer self.removeEmptyHash(key);
+        const now_ms = self.nowMs();
+        const current_str = if (hash.data.get(field, now_ms)) |found| found.data else "0";
+        const current = std.fmt.parseFloat(f64, current_str) catch return error.InvalidValue;
+        if (!std.math.isFinite(current)) return error.InvalidValue;
+        const new_value = current + increment;
+        if (!std.math.isFinite(new_value)) return error.NanOrInfinity;
+        var buf: [64]u8 = undefined;
+        _ = try hash.data.put(field, formatFloat(&buf, new_value), .keep, now_ms);
+        return new_value;
     }
 
-    /// Set field in hash only if field does not exist
-    /// Returns true if the field was set, false if it already existed
-    /// Returns error.WrongType if key is not a hash
+    /// Set field in hash only if field does not already exist.
+    /// Creates key if it does not exist.
+    /// Returns true if field was set (new), false if field already existed.
+    /// Returns error.WrongType if key is not a hash.
     pub fn hsetnx(
         self: *Storage,
         allocator: std.mem.Allocator,
@@ -4525,49 +4269,12 @@ pub const Storage = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        if (self.data.getEntry(key)) |entry| {
-            switch (entry.value_ptr.*) {
-                .hash => |*hash_val| {
-                    if (hash_val.data.contains(field)) return false;
-                    const owned_field = try self.allocator.dupe(u8, field);
-                    errdefer self.allocator.free(owned_field);
-                    const owned_value = try self.allocator.dupe(u8, value);
-                    errdefer self.allocator.free(owned_value);
-                    try hash_val.data.put(owned_field, Value.FieldValue{
-                        .data = owned_value,
-                        .expires_at = null,
-                    });
-                    return true;
-                },
-                else => return error.WrongType,
-            }
-        } else {
-            var hash_map = std.StringHashMap(Value.FieldValue).init(self.allocator);
-            errdefer {
-                var it = hash_map.iterator();
-                while (it.next()) |e| {
-                    self.allocator.free(e.key_ptr.*);
-                    var field_val = e.value_ptr.*;
-                    field_val.deinit(self.allocator);
-                }
-                hash_map.deinit();
-            }
-            const owned_field = try self.allocator.dupe(u8, field);
-            errdefer self.allocator.free(owned_field);
-            const owned_value = try self.allocator.dupe(u8, value);
-            errdefer self.allocator.free(owned_value);
-            try hash_map.put(owned_field, Value.FieldValue{
-                .data = owned_value,
-                .expires_at = null,
-            });
-
-            const owned_key = try self.allocator.dupe(u8, key);
-            errdefer self.allocator.free(owned_key);
-            try self.data.put(owned_key, Value{
-                .hash = .{ .data = hash_map, .expires_at = null },
-            });
-            return true;
-        }
+        const hash = try self.hashAt(key);
+        errdefer self.removeEmptyHash(key);
+        const now_ms = self.nowMs();
+        if (hash.data.contains(field, now_ms)) return false;
+        _ = try hash.data.put(field, value, .keep, now_ms);
+        return true;
     }
 
     /// Get the string length of the value associated with field in the hash.
@@ -4581,24 +4288,10 @@ pub const Storage = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        const entry = self.data.getEntry(key) orelse return 0;
-
-        switch (entry.value_ptr.*) {
-            .hash => |*hash_val| {
-                if (hash_val.data.get(field)) |field_val| {
-                    // Check field expiration
-                    if (field_val.expires_at) |expires_at| {
-                        if (expires_at <= self.nowMs()) {
-                            return 0; // Expired field
-                        }
-                    }
-                    return field_val.data.len;
-                } else {
-                    return 0;
-                }
-            },
-            else => return error.WrongType,
-        }
+        const value = self.data.getPtr(key) orelse return 0;
+        if (value.* != .hash) return error.WrongType;
+        const found = value.hash.data.get(field, self.nowMs()) orelse return 0;
+        return found.data.len;
     }
 
     /// Return random field(s) from hash
@@ -4619,240 +4312,108 @@ pub const Storage = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        const entry = self.data.getEntry(key) orelse return null;
+        const value = self.data.getPtr(key) orelse return null;
+        if (value.* != .hash) return error.WrongType;
+        const now_ms = self.nowMs();
+        var entries: std.ArrayList(HashFields.Iterator.Entry) = .empty;
+        defer entries.deinit(allocator);
+        var it = value.hash.data.iterator(now_ms);
+        while (it.next()) |entry| try entries.append(allocator, entry);
+        const field_count = entries.items.len;
+        assert(field_count > 0); // A hash without fields is no value of a database
 
-        switch (entry.value_ptr.*) {
-            .hash => |*hash_val| {
-                const hash_size = hash_val.data.count();
-                if (hash_size == 0) {
-                    return null;
-                }
-
-                if (count == null) {
-                    // Return single random field
-                    const idx = @as(usize, @intCast(@mod(clock.unix_ns(self.io), @as(i128, @intCast(hash_size)))));
-                    var it = hash_val.data.iterator();
-                    var current: usize = 0;
-                    while (it.next()) |entry_item| {
-                        if (current == idx) {
-                            var result = try allocator.alloc([]const u8, 1);
-                            result[0] = entry_item.key_ptr.*;
-                            return result;
-                        }
-                        current += 1;
-                    }
-                    return null;
-                } else {
-                    const count_val = count.?;
-                    const abs_count = if (count_val < 0) -count_val else count_val;
-                    const allow_duplicates = count_val < 0;
-
-                    // Collect all fields into an array
-                    var all_fields = try std.ArrayList([]const u8).initCapacity(allocator, hash_size);
-                    defer all_fields.deinit(allocator);
-
-                    var it = hash_val.data.iterator();
-                    while (it.next()) |entry_item| {
-                        try all_fields.append(allocator, entry_item.key_ptr.*);
-                    }
-
-                    // Determine how many to return
-                    const result_count = if (allow_duplicates) @as(usize, @intCast(abs_count)) else @min(@as(usize, @intCast(abs_count)), hash_size);
-
-                    // Build result
-                    const result_size = if (with_values) result_count * 2 else result_count;
-                    var result = try allocator.alloc([]const u8, result_size);
-
-                    if (allow_duplicates) {
-                        // Can have repeats - just pick randomly
-                        for (0..result_count) |i| {
-                            const idx = @as(usize, @intCast(@mod(clock.unix_ns(self.io) +% @as(i128, @intCast(i)), @as(i128, @intCast(hash_size)))));
-                            const field = all_fields.items[idx];
-                            if (with_values) {
-                                result[i * 2] = field;
-                                result[i * 2 + 1] = hash_val.data.get(field).?.data;
-                            } else {
-                                result[i] = field;
-                            }
-                        }
-                    } else {
-                        // No repeats - use simple random selection with visited tracking
-                        var visited = try allocator.alloc(bool, hash_size);
-                        defer allocator.free(visited);
-                        @memset(visited, false);
-
-                        for (0..result_count) |i| {
-                            const rnd = @as(usize, @intCast(@mod(clock.unix_ns(self.io) +% @as(i128, @intCast(i)), @as(i128, @intCast(hash_size)))));
-                            // Find next unvisited starting at rnd
-                            var j: usize = 0;
-                            while (j < hash_size) : (j += 1) {
-                                const candidate = (rnd + j) % hash_size;
-                                if (!visited[candidate]) {
-                                    visited[candidate] = true;
-                                    const field = all_fields.items[candidate];
-                                    if (with_values) {
-                                        result[i * 2] = field;
-                                        result[i * 2 + 1] = hash_val.data.get(field).?.data;
-                                    } else {
-                                        result[i] = field;
-                                    }
-                                    break;
-                                }
-                            }
-                        }
-                    }
-
-                    return result;
-                }
-            },
-            else => return error.WrongType,
+        const start: usize = @intCast(@mod(clock.unix_ns(self.io), field_count));
+        const count_wanted = count orelse {
+            const result = try allocator.alloc([]const u8, 1);
+            result[0] = entries.items[start].name;
+            return result;
+        };
+        const may_repeat = count_wanted < 0;
+        const count_max = std.math.cast(usize, @abs(count_wanted)) orelse return error.OutOfMemory;
+        const result_count = if (may_repeat) count_max else @min(count_max, field_count);
+        const width: usize = if (with_values) 2 else 1;
+        const size = std.math.mul(usize, result_count, width) catch return error.OutOfMemory;
+        const result = try allocator.alloc([]const u8, size);
+        errdefer allocator.free(result);
+        for (0..result_count) |i| {
+            // Neighbors differ, so nothing repeats before every field has had its turn
+            const entry = entries.items[(start + i) % field_count];
+            result[i * width] = entry.name;
+            if (with_values) result[i * width + 1] = entry.field.data;
         }
+        return result;
     }
 
-    /// Set expiration time for hash fields
+    /// Set when fields of a hash expire. For each field, `results` gets what HEXPIRE answers.
     /// options: bit flags (NX=1, XX=2, GT=4, LT=8)
-    /// Returns number of fields successfully updated
-    /// Returns error.WrongType if key is not a hash
     pub fn hexpire(
         self: *Storage,
         key: []const u8,
         fields: []const []const u8,
         expires_at_ms: i64,
         options: u8,
-    ) error{WrongType}!usize {
+        results: []i64,
+    ) error{WrongType}!void {
+        assert(results.len == fields.len);
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        const entry = self.data.getEntry(key) orelse return 0;
-
-        switch (entry.value_ptr.*) {
-            .hash => |*hash_val| {
-                const nx_flag = (options & 1) != 0; // NX: set expiry only if field has no expiry
-                const xx_flag = (options & 2) != 0; // XX: set expiry only if field has expiry
-                const gt_flag = (options & 4) != 0; // GT: set expiry only if new expiry > current
-                const lt_flag = (options & 8) != 0; // LT: set expiry only if new expiry < current
-
-                var count: usize = 0;
-                for (fields) |field| {
-                    if (hash_val.data.getEntry(field)) |field_entry| {
-                        const field_val_ptr = field_entry.value_ptr;
-                        const current_expiry = field_val_ptr.expires_at;
-
-                        // Apply option flags
-                        if (nx_flag and current_expiry != null) continue;
-                        if (xx_flag and current_expiry == null) continue;
-                        if (gt_flag and current_expiry != null and expires_at_ms <= current_expiry.?) continue;
-                        if (lt_flag and current_expiry != null and expires_at_ms >= current_expiry.?) continue;
-
-                        field_val_ptr.expires_at = expires_at_ms;
-                        count += 1;
-                    }
-                }
-                return count;
-            },
-            else => return error.WrongType,
+        @memset(results, -2);
+        const value = self.data.getPtr(key) orelse return;
+        if (value.* != .hash) return error.WrongType;
+        const now_ms = self.nowMs();
+        for (fields, results) |field, *result| {
+            const found = value.hash.data.get(field, now_ms) orelse continue;
+            if (!mayExpireAt(found.expires_at, expires_at_ms, options)) {
+                result.* = 0;
+            } else if (expires_at_ms <= now_ms) {
+                assert(value.hash.data.remove(field, now_ms));
+                result.* = 2;
+            } else {
+                assert(value.hash.data.expire(field, expires_at_ms, now_ms));
+                result.* = 1;
+            }
         }
+        self.removeEmptyHash(key);
     }
 
-    /// Remove expiration from hash fields
-    /// Returns number of fields with expiration removed
-    /// Returns error.WrongType if key is not a hash
+    /// What the options of HEXPIRE say about a field that expires at `current`, or never.
+    fn mayExpireAt(current: ?i64, wanted: i64, options: u8) bool {
+        const nx_flag = (options & 1) != 0; // NX: set expiry only if field has no expiry
+        const xx_flag = (options & 2) != 0; // XX: set expiry only if field has expiry
+        const gt_flag = (options & 4) != 0; // GT: set expiry only if new expiry > current
+        const lt_flag = (options & 8) != 0; // LT: set expiry only if new expiry < current
+        const expires_at = current orelse return !xx_flag and !gt_flag;
+        if (nx_flag) return false;
+        if (gt_flag and wanted <= expires_at) return false;
+        if (lt_flag and wanted >= expires_at) return false;
+        return true;
+    }
+
+    /// Let fields of a hash stay. For each field, `results` gets what HPERSIST answers.
     pub fn hpersist(
         self: *Storage,
         key: []const u8,
         fields: []const []const u8,
-    ) error{WrongType}!usize {
+        results: []i64,
+    ) error{WrongType}!void {
+        assert(results.len == fields.len);
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        const entry = self.data.getEntry(key) orelse return 0;
-
-        switch (entry.value_ptr.*) {
-            .hash => |*hash_val| {
-                var count: usize = 0;
-                for (fields) |field| {
-                    if (hash_val.data.getEntry(field)) |field_entry| {
-                        if (field_entry.value_ptr.expires_at != null) {
-                            field_entry.value_ptr.expires_at = null;
-                            count += 1;
-                        }
-                    }
-                }
-                return count;
-            },
-            else => return error.WrongType,
+        @memset(results, -2);
+        const value = self.data.getPtr(key) orelse return;
+        if (value.* != .hash) return error.WrongType;
+        const now_ms = self.nowMs();
+        for (fields, results) |field, *result| {
+            const found = value.hash.data.get(field, now_ms) orelse continue;
+            result.* = if (found.expires_at == null) -1 else 1;
+            assert(value.hash.data.expire(field, null, now_ms));
         }
     }
 
-    /// Get TTL in milliseconds for hash fields
-    /// Returns array of TTL values (-2 if field doesn't exist, -1 if no expiry, positive for TTL)
-    /// Caller must free the returned slice
-    /// Returns error.WrongType if key is not a hash
-    pub fn hpttl(
-        self: *Storage,
-        allocator: std.mem.Allocator,
-        key: []const u8,
-        fields: []const []const u8,
-    ) error{ WrongType, OutOfMemory }![]i64 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        var result = try allocator.alloc(i64, fields.len);
-
-        const entry = self.data.getEntry(key) orelse {
-            // Key doesn't exist - all fields return -2
-            for (result) |*r| r.* = -2;
-            return result;
-        };
-
-        switch (entry.value_ptr.*) {
-            .hash => |*hash_val| {
-                const now = self.nowMs();
-                for (fields, 0..) |field, i| {
-                    if (hash_val.data.get(field)) |field_val| {
-                        if (field_val.expires_at) |expires_at| {
-                            const ttl = expires_at - now;
-                            result[i] = if (ttl > 0) ttl else -2; // Expired
-                        } else {
-                            result[i] = -1; // No expiry
-                        }
-                    } else {
-                        result[i] = -2; // Field doesn't exist
-                    }
-                }
-                return result;
-            },
-            else => {
-                allocator.free(result);
-                return error.WrongType;
-            },
-        }
-    }
-
-    /// Get TTL in seconds for hash fields
-    /// Returns array of TTL values (-2 if field doesn't exist, -1 if no expiry, positive for TTL)
-    /// Caller must free the returned slice
-    /// Returns error.WrongType if key is not a hash
-    pub fn httl(
-        self: *Storage,
-        allocator: std.mem.Allocator,
-        key: []const u8,
-        fields: []const []const u8,
-    ) error{ WrongType, OutOfMemory }![]i64 {
-        const ttls_ms = try self.hpttl(allocator, key, fields);
-        // Convert milliseconds to seconds
-        for (ttls_ms) |*ttl| {
-            if (ttl.* > 0) {
-                ttl.* = @divFloor(ttl.*, 1000);
-            }
-        }
-        return ttls_ms;
-    }
-
-    /// Get expiration time in milliseconds (Unix timestamp) for hash fields
-    /// Returns array of expiration times (-2 if field doesn't exist, -1 if no expiry, positive for timestamp)
-    /// Caller must free the returned slice
-    /// Returns error.WrongType if key is not a hash
+    /// When fields of a hash expire, in milliseconds of the Unix time: -1 if never, -2 if there is
+    /// no such field. The slice is for the caller to free.
     pub fn hpexpiretime(
         self: *Storage,
         allocator: std.mem.Allocator,
@@ -4862,51 +4423,13 @@ pub const Storage = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        var result = try allocator.alloc(i64, fields.len);
-
-        const entry = self.data.getEntry(key) orelse {
-            for (result) |*r| r.* = -2;
-            return result;
-        };
-
-        switch (entry.value_ptr.*) {
-            .hash => |*hash_val| {
-                for (fields, 0..) |field, i| {
-                    if (hash_val.data.get(field)) |field_val| {
-                        if (field_val.expires_at) |expires_at| {
-                            result[i] = expires_at;
-                        } else {
-                            result[i] = -1; // No expiry
-                        }
-                    } else {
-                        result[i] = -2; // Field doesn't exist
-                    }
-                }
-                return result;
-            },
-            else => {
-                allocator.free(result);
-                return error.WrongType;
-            },
-        }
-    }
-
-    /// Get expiration time in seconds (Unix timestamp) for hash fields
-    /// Returns array of expiration times (-2 if field doesn't exist, -1 if no expiry, positive for timestamp)
-    /// Caller must free the returned slice
-    /// Returns error.WrongType if key is not a hash
-    pub fn hexpiretime(
-        self: *Storage,
-        allocator: std.mem.Allocator,
-        key: []const u8,
-        fields: []const []const u8,
-    ) error{ WrongType, OutOfMemory }![]i64 {
-        const times_ms = try self.hpexpiretime(allocator, key, fields);
-        // Convert milliseconds to seconds
-        for (times_ms) |*t| {
-            if (t.* > 0) {
-                t.* = @divFloor(t.*, 1000);
-            }
+        const value = self.data.getPtr(key);
+        if (value) |found| if (found.* != .hash) return error.WrongType;
+        const now_ms = self.nowMs();
+        const times_ms = try allocator.alloc(i64, fields.len);
+        for (times_ms, fields) |*time_ms, name| {
+            const field = if (value) |found| found.hash.data.get(name, now_ms) else null;
+            time_ms.* = if (field) |found| found.expires_at orelse -1 else -2;
         }
         return times_ms;
     }
@@ -4925,58 +4448,34 @@ pub const Storage = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        // Allocate result array
-        const values = try allocator.alloc(?[]const u8, fields.len);
-        errdefer allocator.free(values);
-
-        const entry = self.data.getEntry(key) orelse {
-            // Key doesn't exist - return all nulls
-            for (values) |*v| v.* = null;
-            return values;
-        };
-
-        switch (entry.value_ptr.*) {
-            .hash => |*hash_val| {
-                // First pass: clone values for fields that exist
-                for (fields, 0..) |field, i| {
-                    if (hash_val.data.get(field)) |field_val| {
-                        // Check field expiration
-                        if (field_val.expires_at) |exp_time| {
-                            if (self.nowMs() >= exp_time) {
-                                // Field expired
-                                values[i] = null;
-                                continue;
-                            }
-                        }
-                        // Clone the value before we delete it
-                        values[i] = try allocator.dupe(u8, field_val.data);
-                    } else {
-                        values[i] = null;
-                    }
-                }
-
-                // Second pass: delete the fields
-                for (fields) |field| {
-                    if (hash_val.data.fetchRemove(field)) |removed| {
-                        self.allocator.free(removed.key);
-                        var field_val = removed.value;
-                        field_val.deinit(self.allocator);
-                    }
-                }
-
-                // Auto-cleanup: if hash is now empty, remove the key
-                if (hash_val.data.count() == 0) {
-                    const owned_key = entry.key_ptr.*;
-                    var value = entry.value_ptr.*;
-                    _ = self.removeKeyCleanup(key);
-                    self.allocator.free(owned_key);
-                    value.deinit(self.allocator);
-                }
-
-                return values;
-            },
-            else => return error.WrongType,
+        const value = self.data.getPtr(key);
+        if (value) |found| if (found.* != .hash) return error.WrongType;
+        const hash = if (value) |found| &found.hash else null;
+        const values = try copyFields(allocator, hash, fields, self.nowMs());
+        if (hash) |found| {
+            for (fields) |field| _ = found.data.remove(field, self.nowMs());
+            self.removeEmptyHash(key);
         }
+        return values;
+    }
+
+    /// The values of fields, null for each that is missing. The slice and the values are copies.
+    fn copyFields(
+        allocator: std.mem.Allocator,
+        hash: ?*const Value.HashValue,
+        names: []const []const u8,
+        now_ms: i64,
+    ) error{OutOfMemory}![]?[]const u8 {
+        const values = try allocator.alloc(?[]const u8, names.len);
+        errdefer allocator.free(values);
+        @memset(values, null);
+        errdefer for (values) |value| if (value) |copy| allocator.free(copy);
+        const found = hash orelse return values;
+        for (values, names) |*value, name| {
+            const field = found.data.get(name, now_ms) orelse continue;
+            value.* = try allocator.dupe(u8, field.data);
+        }
+        return values;
     }
 
     /// HGETEX — Atomically get hash field values and set/update field expiration
@@ -4993,42 +4492,15 @@ pub const Storage = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        // Allocate result array
-        const values = try allocator.alloc(?[]const u8, fields.len);
-        errdefer allocator.free(values);
-
-        const entry = self.data.getEntry(key) orelse {
-            // Key doesn't exist - return all nulls
-            for (values) |*v| v.* = null;
-            return values;
-        };
-
-        switch (entry.value_ptr.*) {
-            .hash => |*hash_val| {
-                // Get values and update expiration
-                for (fields, 0..) |field, i| {
-                    if (hash_val.data.getEntry(field)) |field_entry| {
-                        // Check field expiration
-                        if (field_entry.value_ptr.expires_at) |exp_time| {
-                            if (self.nowMs() >= exp_time) {
-                                // Field expired
-                                values[i] = null;
-                                continue;
-                            }
-                        }
-                        // Clone the value
-                        values[i] = try allocator.dupe(u8, field_entry.value_ptr.data);
-                        // Update expiration
-                        field_entry.value_ptr.expires_at = expires_at_ms;
-                    } else {
-                        values[i] = null;
-                    }
-                }
-
-                return values;
-            },
-            else => return error.WrongType,
+        const value = self.data.getPtr(key);
+        if (value) |found| if (found.* != .hash) return error.WrongType;
+        const hash = if (value) |found| &found.hash else null;
+        const now_ms = self.nowMs();
+        const values = try copyFields(allocator, hash, fields, now_ms);
+        if (hash) |found| {
+            for (fields) |field| _ = found.data.expire(field, expires_at_ms, now_ms);
         }
+        return values;
     }
 
     /// HSETEX — Atomically set hash fields with values and expiration
@@ -5052,120 +4524,20 @@ pub const Storage = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        const entry = self.data.getEntry(key);
-
-        if (entry) |kv_entry| {
-            switch (kv_entry.value_ptr.*) {
-                .hash => |*hash_val| {
-                    // Validate FNX/FXX conditions
-                    if (fnx) {
-                        // FNX: all fields must NOT exist
-                        for (fields) |field| {
-                            if (hash_val.data.contains(field)) {
-                                // At least one field exists, fail
-                                return 0;
-                            }
-                        }
-                    }
-
-                    if (fxx) {
-                        // FXX: all fields must exist
-                        for (fields) |field| {
-                            if (!hash_val.data.contains(field)) {
-                                // At least one field doesn't exist, fail
-                                return 0;
-                            }
-                        }
-                    }
-
-                    // All conditions met - set the fields
-                    for (fields, 0..) |field, i| {
-                        const is_new = !hash_val.data.contains(field);
-
-                        // Determine field expiration
-                        const field_expiration = if (keep_ttl and !is_new)
-                            // KEEPTTL: preserve existing expiration for updated fields
-                            hash_val.data.get(field).?.expires_at
-                        else
-                            // Use provided expiration (or null for new fields when keep_ttl is true)
-                            expires_at_ms;
-
-                        if (is_new) {
-                            // New field - duplicate both
-                            const owned_field = try self.allocator.dupe(u8, field);
-                            errdefer self.allocator.free(owned_field);
-
-                            const owned_value = try self.allocator.dupe(u8, values[i]);
-                            errdefer self.allocator.free(owned_value);
-
-                            try hash_val.data.put(owned_field, Value.FieldValue{
-                                .data = owned_value,
-                                .expires_at = if (keep_ttl) null else field_expiration,
-                            });
-                        } else {
-                            // Existing field - free old value, set new one
-                            const old_field_val = hash_val.data.get(field).?;
-                            self.allocator.free(old_field_val.data);
-
-                            const owned_value = try self.allocator.dupe(u8, values[i]);
-                            errdefer self.allocator.free(owned_value);
-
-                            try hash_val.data.put(field, Value.FieldValue{
-                                .data = owned_value,
-                                .expires_at = field_expiration,
-                            });
-                        }
-                    }
-
-                    return 1;
-                },
-                else => return error.WrongType,
-            }
+        const hash = try self.hashAt(key);
+        defer self.removeEmptyHash(key);
+        const now_ms = self.nowMs();
+        const is_new_key = hash.data.count(now_ms) == 0;
+        for (fields) |field| {
+            const is_there = hash.data.contains(field, now_ms);
+            if (fnx and is_there) return 0;
+            if (fxx and !is_there) return 0;
         }
-
-        // Create new hash (either key doesn't exist or was expired)
-        if (fxx) {
-            // FXX requires all fields to exist, but hash doesn't exist
-            return 0;
+        const expiry: HashFields.Expiry = if (keep_ttl) .keep else .{ .at_ms = expires_at_ms };
+        for (fields, values) |field, value| {
+            _ = try hash.data.put(field, value, expiry, now_ms);
         }
-
-        var hash_map = std.StringHashMap(Value.FieldValue).init(self.allocator);
-        errdefer {
-            var it = hash_map.iterator();
-            while (it.next()) |hash_entry| {
-                self.allocator.free(hash_entry.key_ptr.*);
-                var field_val = hash_entry.value_ptr.*;
-                field_val.deinit(self.allocator);
-            }
-            hash_map.deinit();
-        }
-
-        // Add all field-value pairs
-        for (fields, 0..) |field, i| {
-            const owned_field = try self.allocator.dupe(u8, field);
-            errdefer self.allocator.free(owned_field);
-
-            const owned_value = try self.allocator.dupe(u8, values[i]);
-            errdefer self.allocator.free(owned_value);
-
-            const field_expiration = if (keep_ttl) null else expires_at_ms;
-
-            try hash_map.put(owned_field, Value.FieldValue{
-                .data = owned_value,
-                .expires_at = field_expiration,
-            });
-        }
-
-        const owned_key = try self.allocator.dupe(u8, key);
-        errdefer self.allocator.free(owned_key);
-
-        try self.data.put(owned_key, Value{
-            .hash = .{
-                .data = hash_map,
-                .expires_at = expires_at,
-            },
-        });
-
+        if (is_new_key) hash.expires_at = expires_at;
         return 1;
     }
 
@@ -6093,11 +5465,11 @@ pub const Storage = struct {
                 }
             },
             .hash => |h| {
-                try w.writeInt(u32, @intCast(h.data.count()), .little);
-                var hit = h.data.iterator();
+                const now_ms = self.nowMs();
+                try w.writeInt(u32, @intCast(h.data.count(now_ms)), .little);
+                var hit = h.data.iterator(now_ms);
                 while (hit.next()) |e| {
-                    try writeBlob(w, e.key_ptr.*);
-                    try writeBlob(w, e.value_ptr.*.data);
+                    for ([_][]const u8{ e.name, e.field.data }) |blob| try writeBlob(w, blob);
                 }
             },
             .sorted_set => |z| {
@@ -6280,25 +5652,14 @@ pub const Storage = struct {
                 const count = std.mem.readInt(u32, payload[pos..][0..4], .little);
                 pos += 4;
 
-                var hash = std.StringHashMap(Value.FieldValue).init(self.allocator);
-                errdefer {
-                    var it = hash.iterator();
-                    while (it.next()) |e| {
-                        self.allocator.free(e.key_ptr.*);
-                        var field_val = e.value_ptr.*;
-                        field_val.deinit(self.allocator);
-                    }
-                    hash.deinit();
-                }
-
-                var i: u32 = 0;
-                while (i < count) : (i += 1) {
+                var hash = HashFields.init(self.allocator);
+                errdefer hash.deinit();
+                for (0..count) |_| {
                     const field = try readBlob(payload, &pos, self.allocator);
+                    defer self.allocator.free(field);
                     const val = try readBlob(payload, &pos, self.allocator);
-                    try hash.put(field, Value.FieldValue{
-                        .data = val,
-                        .expires_at = null, // No per-field expiration in RDB format yet
-                    });
+                    defer self.allocator.free(val);
+                    _ = try hash.put(field, val, .keep, 0); // The payload has no expiry of fields
                 }
 
                 value = Value{ .hash = .{ .data = hash, .expires_at = expires_at } };
@@ -6517,7 +5878,7 @@ pub const Storage = struct {
             const src_entry = self.data.get(source_key) orelse return error.NoSuchKey;
 
             // Deep copy using destination storage's allocator
-            copied_value = try deepCopyValueWithAllocator(dest.allocator, src_entry);
+            copied_value = try deepCopyValueWithAllocator(dest.allocator, src_entry, self.nowMs());
             errdefer copied_value.deinit(dest.allocator);
         }
 
@@ -6549,7 +5910,11 @@ pub const Storage = struct {
     /// Deep copy a Value using an explicit allocator.
     /// Used by COPY command with cross-database support.
     /// The returned Value's memory is owned by the provided allocator.
-    fn deepCopyValueWithAllocator(alloc: std.mem.Allocator, value: Value) !Value {
+    fn deepCopyValueWithAllocator(
+        alloc: std.mem.Allocator,
+        value: Value,
+        now_ms: i64,
+    ) !Value {
         return switch (value) {
             .string => |s| blk: {
                 const data_copy = try alloc.dupe(u8, s.data);
@@ -6598,26 +5963,8 @@ pub const Storage = struct {
                 }
             },
             .hash => |h| blk: {
-                var hash_copy = std.StringHashMap(Value.FieldValue).init(alloc);
-                errdefer {
-                    var it = hash_copy.iterator();
-                    while (it.next()) |e| {
-                        alloc.free(e.key_ptr.*);
-                        var field_val = e.value_ptr.*;
-                        field_val.deinit(alloc);
-                    }
-                    hash_copy.deinit();
-                }
-                var it = h.data.iterator();
-                while (it.next()) |e| {
-                    const field_copy = try alloc.dupe(u8, e.key_ptr.*);
-                    const val_copy = try alloc.dupe(u8, e.value_ptr.*.data);
-                    try hash_copy.put(field_copy, Value.FieldValue{
-                        .data = val_copy,
-                        .expires_at = e.value_ptr.*.expires_at, // Preserve field expiration
-                    });
-                }
-                break :blk Value{ .hash = .{ .data = hash_copy, .expires_at = h.expires_at } };
+                const fields = try h.data.clone(alloc, now_ms);
+                break :blk Value{ .hash = .{ .data = fields, .expires_at = h.expires_at } };
             },
             .sorted_set => |z| blk: {
                 var members_copy = std.StringHashMap(f64).init(alloc);
@@ -6702,7 +6049,7 @@ pub const Storage = struct {
 
     /// Deep copy a Value (helper for COPY command)
     fn deepCopyValue(self: *Storage, value: Value) !Value {
-        return try deepCopyValueWithAllocator(self.allocator, value);
+        return try deepCopyValueWithAllocator(self.allocator, value, self.nowMs());
     }
 
     /// Touch one or more keys, updating their last access time for LRU

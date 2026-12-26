@@ -789,7 +789,7 @@ fn estimateValueMemory(value: storage_mod.Value) usize {
         .string => |s| s.data.len,
         .list => |list| list.data.items.len * 8, // Rough estimate
         .set => |set| set.count() * 8,
-        .hash => |hash| hash.data.count() * 16,
+        .hash => |hash| hash.data.storedCount() * 16,
         .sorted_set => |zset| zset.members.count() * 24,
         .stream => |stream| stream.entries.items.len * 64,
         .hyperloglog => 12288, // 16384 registers * 6 bits = 12288 bytes

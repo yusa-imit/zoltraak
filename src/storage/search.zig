@@ -1219,7 +1219,7 @@ pub const SearchIndex = struct {
                 if (clock.unix_ms(storage.io) >= e) continue;
             }
 
-            var fields = try self.extractFields(allocator, entry.value_ptr);
+            var fields = try self.extractFields(allocator, entry.value_ptr, storage.nowMs());
             if (!matchesQuery(&fields, query)) {
                 var f = fields;
                 var fit = f.iterator();
@@ -1242,7 +1242,12 @@ pub const SearchIndex = struct {
 
     /// Extracts this index's schema fields (by name, or JSONPath for JSON indexes) from a
     /// stored value, keyed by their output name (alias if set, else the schema field name).
-    fn extractFields(self: *SearchIndex, allocator: Allocator, value_ptr: anytype) !std.StringHashMap([]const u8) {
+    fn extractFields(
+        self: *SearchIndex,
+        allocator: Allocator,
+        value_ptr: anytype,
+        now_ms: i64,
+    ) !std.StringHashMap([]const u8) {
         var fields = std.StringHashMap([]const u8).init(allocator);
         errdefer {
             var it = fields.iterator();
@@ -1257,7 +1262,7 @@ pub const SearchIndex = struct {
             .hash => {
                 if (value_ptr.* != .hash) return fields;
                 for (self.fields.items) |field| {
-                    const fv = value_ptr.hash.data.get(field.name) orelse continue;
+                    const fv = value_ptr.hash.data.get(field.name, now_ms) orelse continue;
                     const out_name = field.alias orelse field.name;
                     try putOwnedField(allocator, &fields, out_name, fv.data);
                 }
@@ -1492,7 +1497,7 @@ pub const SearchIndex = struct {
                 if (clock.unix_ms(storage.io) >= e) continue;
             }
 
-            var fields = try self.extractFields(allocator, entry.value_ptr);
+            var fields = try self.extractFields(allocator, entry.value_ptr, storage.nowMs());
             defer {
                 var fit = fields.iterator();
                 while (fit.next()) |fe| {
