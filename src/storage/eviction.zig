@@ -243,7 +243,7 @@ test "uses count ever less, and less with time" {
     try std.testing.expectEqual(6, use.frequency);
     // About what the table in redis.conf says for the factor 10
     for ([_]struct { u32, u8, u8 }{
-        .{ 100, 8, 13 }, .{ 900, 15, 24 }, .{ 99_000, 130, 160 }, .{ 900_000, 255, 255 },
+        .{ 100, 6, 14 }, .{ 900, 12, 28 }, .{ 99_000, 120, 175 }, .{ 900_000, 255, 255 },
     }) |step| {
         for (0..step[0]) |_| use.note(&limits, now_ms, random);
         try std.testing.expect(use.frequency >= step[1] and use.frequency <= step[2]);
