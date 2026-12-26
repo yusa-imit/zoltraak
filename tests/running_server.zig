@@ -29,14 +29,18 @@ pub const Running = struct {
 
     /// `self` must not move until `deinit`: the serving task keeps its address.
     pub fn start(self: *Running) !void {
-        return self.startWith(testing.allocator);
+        return self.startWith(testing.allocator, null);
     }
 
-    pub fn startWith(self: *Running, gpa: std.mem.Allocator) !void {
+    /// The append-only file of the server, which most tests do without.
+    pub const Log = struct { path: []const u8, io: Io };
+
+    pub fn startWith(self: *Running, gpa: std.mem.Allocator, log: ?Log) !void {
         for (0..start_count_max) |_| {
             const port = try free_port();
             const server = try Server.init(gpa, testing.io, .{ .port = port });
             errdefer server.deinit();
+            if (log) |l| server.aof = try .create(gpa, l.io, l.path, server.databases);
             self.* = .{
                 .server = server,
                 .port = port,

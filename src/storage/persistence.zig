@@ -39,7 +39,8 @@ const database_selector: u8 = 0xFE;
 const end_marker: u8 = 0xFF;
 
 /// Replace the file at `path` with `bytes`: write `<path>.tmp`, then rename it into place, so a
-/// reader sees either the old or the new content. The bytes are on the disk before the rename.
+/// reader sees either the old or the new content, also after a power failure. The new one is on
+/// the disk when this returns.
 pub fn replaceFile(io: std.Io, path: []const u8, bytes: []const u8) !void {
     var tmp_buf: [512]u8 = undefined;
     const tmp_path = try std.fmt.bufPrint(&tmp_buf, "{s}.tmp", .{path});
@@ -51,6 +52,21 @@ pub fn replaceFile(io: std.Io, path: []const u8, bytes: []const u8) !void {
         try file.sync(io);
     }
     try cwd.rename(tmp_path, cwd, path, io);
+    try syncDirectoryOf(io, path);
+}
+
+/// Bring the names in the directory of a file to the disk. To sync the file itself does not: after
+/// a power failure a new file could be gone, or an old one back that it had replaced.
+pub fn syncDirectoryOf(io: std.Io, path: []const u8) !void {
+    const cwd = std.Io.Dir.cwd();
+    const directory_path = std.fs.path.dirname(path) orelse ".";
+    const directory = cwd.openFile(io, directory_path, .{}) catch |err| switch (err) {
+        // One may allow new files and not that anyone reads it
+        error.AccessDenied, error.PermissionDenied => return,
+        else => return err,
+    };
+    defer directory.close(io);
+    try directory.sync(io);
 }
 
 pub const Persistence = struct {
