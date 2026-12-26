@@ -259,7 +259,19 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   line in it is wrong. Users were gone after a restart.
 - `AUTH` without a password being set is an error, as in Redis. It answered `OK` to any password.
 - After `CONFIG SET requirepass`, every new connection has to log in, and so does one after `RESET`.
+- `CLIENT TRACKING` with `BCAST` tells about every key with one of the prefixes. It told nobody.
+  Clients also hear of keys that have expired and of `FLUSHALL`, and `REDIRECT` sends what a client
+  in RESP2 can read. Options that do not fit together are an error.
+- `CLIENT PAUSE` holds commands back, and `CLIENT REPLY` leaves replies out. Both only said `OK`.
+  Without `WRITE`, `CLIENT PAUSE` holds back all commands, as in Redis.
+- `CLIENT KILL LADDR` ends connections to an address. It never found any. `CLIENT KILL USER` with a
+  user that there is not is an error.
+- `CLIENT LIST` and `CLIENT INFO` have the fields of Redis, in the same order. What the server does
+  not measure is 0 and no made-up number.
+- `INFO` counts the keys that are watched and tracked.
 - `MONITOR` writes the time as Redis does. There was a `+` in front of the microseconds.
+  It shows any byte of a command in a way that can be read back, and `AUTH`, `HELLO` and `MIGRATE`
+  without their passwords. It does not show commands for administrators.
 - `EXEC` runs nothing if a command before it was refused, because of its name or the number of its
   words. It ran the others.
 - `CLIENT TRACKING` notes the keys of every command that reads, and tells about them when any

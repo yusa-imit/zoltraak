@@ -64,6 +64,12 @@ pub const Reply = struct {
         try self.bytes.appendSlice(self.gpa, "\r\n");
     }
 
+    /// A text for people to read as it is.
+    pub fn verbatim(self: *Reply, value: []const u8) Allocator.Error!void {
+        if (!self.is_resp3) return self.text(value);
+        try self.bytes.print(self.gpa, "={d}\r\ntxt:{s}\r\n", .{ value.len + "txt:".len, value });
+    }
+
     pub fn double(self: *Reply, value: f64) Allocator.Error!void {
         var buffer: [numbers.double_text_max]u8 = undefined;
         const digits = numbers.formatDouble(&buffer, value);

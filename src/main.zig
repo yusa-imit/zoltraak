@@ -51,7 +51,6 @@ pub const cuckoo_storage = @import("storage/cuckoo.zig");
 
 // Re-export common types
 pub const ClientRegistry = client.ClientRegistry;
-pub const ClientInfo = client.ClientInfo;
 pub const BlockingQueue = blocking.BlockingQueue;
 
 const Server = server_mod.Server;
@@ -295,6 +294,9 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("commands/command_table.zig");
     _ = @import("storage/acl.zig");
     _ = @import("storage/acl_log.zig");
+    _ = @import("storage/clients.zig");
+    _ = @import("storage/tracking.zig");
+    _ = @import("commands/monitor.zig");
     _ = @import("commands/command_keys.zig");
     _ = @import("storage/latency.zig");
     _ = @import("storage/cms.zig");

@@ -485,7 +485,7 @@
     },
     .{
         .file = "commands/utility.zig",
-        .long_lines = 67,
+        .long_lines = 65,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -496,7 +496,7 @@
     },
     .{
         .file = "commands/info.zig",
-        .long_lines = 62,
+        .long_lines = 61,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -541,17 +541,6 @@
     .{
         .file = "commands/timeseries.zig",
         .long_lines = 56,
-        .debug_print = 0,
-        .time_calls = 0,
-        .catch_unreachable = 0,
-        .else_unreachable = 0,
-        .io_constructed = 0,
-        .usize_wire = 0,
-        .header_missing = true,
-    },
-    .{
-        .file = "commands/client.zig",
-        .long_lines = 102,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -650,7 +639,7 @@
     },
     .{
         .file = "commands/strings.zig",
-        .long_lines = 94,
+        .long_lines = 91,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -870,16 +859,6 @@
         .file = "commands/vectors.zig",
         .name = "cmdVsim",
         .lines = 164,
-    },
-    .{
-        .file = "commands/client.zig",
-        .name = "trackKeyAccess",
-        .lines = 74,
-    },
-    .{
-        .file = "commands/client.zig",
-        .name = "cmdClientHelp",
-        .lines = 83,
     },
     .{
         .file = "commands/hotkeys.zig",

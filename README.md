@@ -261,7 +261,7 @@ slow, blocked or does not read its replies delays nobody else.
 | CLIENT GETNAME | `CLIENT GETNAME` | Get the current connection name |
 | CLIENT SETNAME | `CLIENT SETNAME connection-name` | Set the current connection name (no spaces allowed) |
 | CLIENT LIST | `CLIENT LIST [TYPE normal]` | List all active client connections with metadata |
-| CLIENT TRACKING | `CLIENT TRACKING <ON\|OFF> [REDIRECT client-id] [PREFIX prefix ...] [BCAST] [OPTIN] [OPTOUT] [NOLOOP]` | Enable/disable server-assisted client-side caching (Iteration 260) |
+| CLIENT TRACKING | `CLIENT TRACKING <ON\|OFF> [REDIRECT client-id] [PREFIX prefix ...] [BCAST] [OPTIN] [OPTOUT] [NOLOOP]` | Tell the client when keys change of which it keeps copies |
 
 ### Configuration Commands (Iteration 14)
 

@@ -58,6 +58,8 @@ const utility_cmds = @import("utility.zig");
 const write_cmds = @import("write_commands.zig");
 const hotkeys_cmds = @import("hotkeys.zig");
 const modules_cmds = @import("modules.zig");
+const monitor = @import("monitor.zig");
+const tracking = @import("../storage/tracking.zig");
 const command_registry = @import("command_registry.zig");
 const cluster_mod = @import("../storage/cluster.zig");
 const notifications_mod = @import("../storage/notifications.zig");
@@ -79,7 +81,6 @@ pub const Aof = aof_mod.Aof;
 pub const PubSub = pubsub_mod.PubSub;
 pub const ClientRegistry = client_cmds.ClientRegistry;
 const RespProtocol = client_cmds.RespProtocol;
-const MonitorMessage = client_cmds.MonitorMessage;
 
 /// The reply to a write command that would be lost if the server stopped.
 pub const aof_failing_message =
@@ -92,18 +93,12 @@ const calls: std.StaticStringMap(call_mod.Command) = .initComptime(
         keys_cmds.commands ++ object_cmds.commands ++ scans.commands ++ sort_cmds.commands ++
         streams.commands ++ stream_groups.commands ++ stream_info.commands ++
         pubsub_cmds.commands ++ scripting_cmds.commands ++ function_cmds.commands ++
-        auth_cmds.commands ++ acl_cmds.commands,
+        auth_cmds.commands ++ acl_cmds.commands ++ client_cmds.commands ++ monitor.commands,
 );
 
 /// Get the RESP protocol version for a client (defaults to RESP2 if not found)
 fn getClientProtocol(client_registry: *ClientRegistry, client_id: u64) RespProtocol {
-    client_registry.mutex.lockUncancelable(client_registry.io);
-    defer client_registry.mutex.unlock(client_registry.io);
-
-    if (client_registry.clients.get(client_id)) |client_info| {
-        return client_info.protocol;
-    }
-    return .RESP2; // Default to RESP2
+    return client_registry.getProtocol(client_id);
 }
 
 /// Recursively frees a TOPK.*/TDIGEST.* command result's owned bulk_string payloads
@@ -119,14 +114,6 @@ fn freeTopkTdigestResult(value: RespValue, allocator: std.mem.Allocator) void {
         },
         else => {},
     }
-}
-
-/// MONITOR shows neither passwords nor itself. EXEC shows the commands that it runs instead.
-fn shownToMonitors(name: []const u8) bool {
-    for ([_][]const u8{ "AUTH", "EXEC", "HELLO", "MONITOR", "QUIT" }) |hidden| {
-        if (std.mem.eql(u8, name, hidden)) return false;
-    }
-    return true;
 }
 
 /// What the commands of a script need besides their words: all that the command had which started
@@ -271,60 +258,13 @@ pub fn executeCommand(
         return refuseCommand(allocator, tx, cmd_upper, scripting_cmds.busyMessage(is_function));
     }
 
-    // ── MONITOR: Broadcast command to monitoring clients ──────────────────────
-    // Broadcast to all monitoring clients BEFORE execution. A command in a MULTI block runs with
-    // EXEC, so it is not shown before that.
-    if (client_registry.hasMonitors() and shownToMonitors(cmd_upper) and
-        (!tx.active or std.mem.eql(u8, cmd_upper, "DISCARD")))
-    {
-        // Extract command arguments from RespValue array
-        var cmd_args = try allocator.alloc([]const u8, array.len);
-        defer allocator.free(cmd_args);
-        for (array, 0..) |arg, i| {
-            cmd_args[i] = switch (arg) {
-                .bulk_string => |s| s,
-                .simple_string => |s| s,
-                else => "",
-            };
-        }
-
-        // Get current timestamp
-        const now_us = clock.unix_us(storage.io);
-        const timestamp_sec = @divFloor(now_us, 1_000_000);
-        const timestamp_usec: u64 = @intCast(@mod(now_us, 1_000_000));
-
-        // Get client address from registry
-        const client_addr = if (tx.is_in_script)
-            try allocator.dupe(u8, "lua")
-        else
-            client_registry.getClientAddr(client_id, allocator) catch
-                try allocator.dupe(u8, "127.0.0.1:0");
-        defer allocator.free(client_addr);
-
-        // Get selected database for this client
-        const client_db: u8 = @truncate(client_registry.getSelectedDb(client_id));
-
-        // The registry owns what is queued
-        var monitor_messages = client_registry.broadcastToMonitors(
-            client_registry.allocator,
-            timestamp_sec,
-            timestamp_usec,
-            client_db,
-            client_addr,
-            cmd_args,
-        ) catch |err| blk: {
-            // Log error but don't fail the command
-            std.log.warn("MONITOR broadcast error: {}", .{err});
-            break :blk std.ArrayList(MonitorMessage).empty;
-        };
-        defer monitor_messages.deinit(client_registry.allocator);
-        for (monitor_messages.items) |monitor_message| {
-            const bytes = @constCast(monitor_message.message);
-            client_registry.queuePushMessage(monitor_message.client_id, bytes) catch {
-                client_registry.allocator.free(bytes);
-            };
-        }
+    // A command in a MULTI block runs with EXEC, which follows what it runs
+    const is_exec = std.mem.eql(u8, cmd_upper, "EXEC");
+    const from: monitor.Source = .{ .client_id = client_id, .is_script = tx.is_in_script };
+    if (!is_exec and (!tx.active or std.mem.eql(u8, cmd_upper, "DISCARD"))) {
+        monitor.show(allocator, storage, client_registry, from, words);
     }
+    defer if (is_exec) monitor.show(allocator, storage, client_registry, from, words);
 
     // ── Cluster: Slot redirect check ──────────────────────────────────────────
     // Check if the command should be redirected to another node (ASK or MOVED)
@@ -462,6 +402,7 @@ pub fn executeCommand(
         const encoded = try enc_w.serialize(cmd);
         errdefer tx.allocator.free(encoded);
         try tx.enqueue(encoded);
+        tx.may_write = tx.may_write or write_cmds.mayReplicate(words);
 
         // Update multi_count to reflect newly queued command
         client_registry.updateTxCounts(client_id, @intCast(tx.queue.items.len), @intCast(tx.watched_keys.items.len));
@@ -660,7 +601,6 @@ pub fn executeCommand(
             const state = storage.server;
             const server_stats = info_cmds.ServerStats{
                 .client_count = client_registry.count(),
-                .tracking_clients = client_registry.countTrackingClients(),
                 .total_commands_processed = state.total_commands_processed.load(.monotonic),
                 .total_connections_received = state.total_connections_received.load(.monotonic),
                 .start_time_seconds = state.start_time_s,
@@ -674,12 +614,6 @@ pub fn executeCommand(
             var fallback_repl = try ReplicationState.initPrimary(allocator, storage.io);
             defer fallback_repl.deinit();
             break :blk try info_cmds.cmdInfo(allocator, storage, &fallback_repl, server_config, server_stats, str_args, databases, num_databases, info_proto);
-        }
-        // Client connection commands
-        else if (std.mem.eql(u8, cmd_upper, "CLIENT")) {
-            // CLIENT subcommand is in array[1]
-            const subcmd_array = array[1..];
-            break :blk try client_cmds.cmdClient(allocator, client_registry, client_id, subcmd_array, getClientProtocol(client_registry, client_id), &storage.blocking_queue);
         }
         // Configuration commands
         else if (std.mem.eql(u8, cmd_upper, "CONFIG")) {
@@ -2034,17 +1968,6 @@ pub fn executeCommand(
             }
             const client_protocol = client_registry.getProtocol(client_id);
             break :blk try utility_cmds.cmdShutdown(allocator, args, storage, ps, null, client_registry, client_id, storage.config, @backingInt(client_protocol), shutdown_state);
-        } else if (std.mem.eql(u8, cmd_upper, "MONITOR")) {
-            var args = try allocator.alloc([]const u8, array.len);
-            defer allocator.free(args);
-            for (array, 0..) |val, i| {
-                args[i] = switch (val) {
-                    .bulk_string => |s| s,
-                    else => "",
-                };
-            }
-            const client_protocol = client_registry.getProtocol(client_id);
-            break :blk try utility_cmds.cmdMonitor(allocator, args, storage, ps, null, client_registry, client_id, storage.config, @backingInt(client_protocol));
         } else if (std.mem.eql(u8, cmd_upper, "DEBUG")) {
             var args = try allocator.alloc([]const u8, array.len);
             defer allocator.free(args);
@@ -2109,17 +2032,16 @@ pub fn executeCommand(
     }
 
     if (is_write_cmd) {
-        const client: Client = .{ .registry = client_registry, .id = client_id };
         if (has_changed orelse write_cmds.repliesWithChange(cmd_upper, response)) {
             const name = cmd_upper;
-            try recordWrite(allocator, name, array, response, storage, databases, tx, aof, repl, client);
+            try recordWrite(allocator, name, array, response, storage, databases, tx, aof, repl, client_id);
         }
         if (repl) |r| {
             // WAIT goes by the offset after the last write of its client
             if (r.role == .primary) client_registry.updateClientReplOffset(client_id, r.repl_offset);
         }
-    } else if (client_registry.isActivelyTracking(client_id)) {
-        try recordRead(allocator, words, response, client_registry, client_id);
+    } else if (storage.server.tracking.remembers(client_id)) {
+        try recordRead(allocator, storage, words, client_id);
     }
 
     return response;
@@ -2216,24 +2138,26 @@ fn putOnOneLine(text: []u8) void {
     };
 }
 
-/// Note what a client that keeps copies of values has read, to tell it when that changes.
+/// Note what a client that keeps copies of values has read, to tell it when that changes. A script
+/// passes here with each of its commands.
 fn recordRead(
     gpa: std.mem.Allocator,
+    storage: *Storage,
     words: []const []const u8,
-    reply: []const u8,
-    registry: *ClientRegistry,
     client_id: u64,
 ) !void {
-    const info = command_table.find(words[0]) orelse return;
-    if (!info.hasFlag("readonly") or std.mem.startsWith(u8, reply, "-")) return;
+    const info = command_table.findCalled(words) orelse return;
+    if (!info.hasFlag("readonly") or info.hasFlag("no_mandatory_keys")) return;
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
+    const keys_max: usize = switch (try storage.config.get("tracking-table-max-keys")) {
+        .int => |value| std.math.lossyCast(usize, value),
+        else => 0,
+    };
     for (try command_keys.find(arena_state.allocator(), words)) |key| {
-        try registry.trackKeyAccess(client_id, words[key.index]);
+        try storage.server.tracking.noteRead(client_id, words[key.index], keys_max);
     }
 }
-
-const Client = struct { registry: *ClientRegistry, id: u64 };
 
 /// Pass a write command that has just run on to the append-only file and to the replicas, and tell
 /// whoever waits for or watches the keys that it has changed.
@@ -2247,12 +2171,12 @@ fn recordWrite(
     tx: *TxState,
     aof: ?*Aof,
     repl: ?*ReplicationState,
-    client: Client,
+    client_id: u64,
 ) !void {
     const replicas = if (repl) |r| r.role == .primary and r.replicas.items.len > 0 else false;
     const watched = tx.watched_keys.items.len > 0;
     const observed = if (storage.turn) |turn| turn.hasObservers() else watched;
-    const cached = client.registry.hasTrackedKeys();
+    const cached = storage.server.tracking.clients.count() > 0;
     if (aof == null and !replicas and !observed and !cached) return;
 
     var arena_state = std.heap.ArenaAllocator.init(gpa);
@@ -2260,7 +2184,7 @@ fn recordWrite(
     const arena = arena_state.allocator();
     const words = try write_cmds.record(arena, storage, name, command, reply) orelse return;
 
-    if (observed or cached) try announceChange(arena, storage, tx, name, words, reply, client);
+    if (observed or cached) try announceChange(arena, storage, tx, name, words, reply, client_id);
     if (aof == null and !replicas) return;
     // Not the database that the client has selected: a transaction or script stays in the one
     // where it started
@@ -2298,7 +2222,7 @@ fn numberOf(storage: *const Storage, databases: []const Storage) u16 {
 
 /// In RESP2 a client that listens takes every answer for a message.
 fn refuseWhileListening(gpa: std.mem.Allocator, words: []const []const u8) ![]const u8 {
-    const info = command_table.find(words[0]) orelse return replyUnknownCommand(gpa, words);
+    const info = command_table.findCalled(words) orelse return replyUnknownCommand(gpa, words);
     const is_exec = std.mem.eql(u8, info.name, "exec");
     const start = if (is_exec) "EXECABORT Transaction discarded because of:" else "ERR";
     return std.fmt.allocPrint(gpa, "-{s} Can't execute '{s}': only (P|S)SUBSCRIBE / " ++
@@ -2330,10 +2254,12 @@ fn announceChange(
     name: []const u8,
     words: []const []const u8,
     reply: []const u8,
-    client: Client,
+    client_id: u64,
 ) !void {
     for ([_][]const u8{ "FLUSHALL", "FLUSHDB", "SWAPDB" }) |without_keys| {
         if (!std.mem.eql(u8, name, without_keys)) continue;
+        // Redis says nothing of SWAPDB either
+        if (without_keys[0] == 'F') storage.server.tracking.everythingChanged();
         return if (storage.turn) |turn| turn.everythingChanged() else tx.everythingChanged();
     }
     var changed = std.ArrayList([]const u8).empty;
@@ -2350,9 +2276,9 @@ fn announceChange(
     } else {
         tx.keysChanged(database, changed.items);
     }
-    for (changed.items) |key| {
-        try client_cmds.notifyInvalidation(client.registry, key, client.id, arena);
-    }
+    // A client cannot know what its script changes. Redis tells it only with BCAST
+    const source = if (tx.is_in_script) tracking.nobody else client_id;
+    for (changed.items) |key| storage.server.tracking.keyChanged(key, source);
 }
 
 /// EXEC — execute all queued commands in the transaction.

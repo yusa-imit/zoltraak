@@ -237,34 +237,6 @@ pub fn build(b: *std.Build) void {
     const run_tui_snapshot_tests = b.addRunArtifact(tui_snapshot_tests);
     test_step.dependOn(&run_tui_snapshot_tests.step);
 
-    // CLIENT TRACKING/TRACKINGINFO/CACHING integration tests (Iteration 87)
-    const client_tracking_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_client_tracking.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-
-    const run_client_tracking_tests = b.addRunArtifact(client_tracking_tests);
-    integration_test_step.dependOn(&run_client_tracking_tests.step);
-
-    // Client tracking table unit tests (Iteration 243)
-    const client_tracking_table_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_client_tracking_table.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(client_tracking_table_tests, target);
-
-    const run_client_tracking_table_tests = b.addRunArtifact(client_tracking_table_tests);
-    test_step.dependOn(&run_client_tracking_table_tests.step);
-
     // The commands for keys of any type
     const keys_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -407,22 +379,6 @@ pub fn build(b: *std.Build) void {
 
     const run_iter352_tests = b.addRunArtifact(iter352_tests);
     test_step.dependOn(&run_iter352_tests.step);
-
-    // Iteration 353: CLIENT LIST real multi/watch counts + laddr field
-    const iter353_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter353.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter353_tests, target);
-
-    const run_iter353_tests = b.addRunArtifact(iter353_tests);
-    test_step.dependOn(&run_iter353_tests.step);
 
     // Iteration 354: Missing CONFIG parameters (client-output-buffer-limit etc.)
     const iter354_tests = b.addTest(.{
@@ -901,23 +857,6 @@ pub fn build(b: *std.Build) void {
 
     const run_iter408_tests = b.addRunArtifact(iter408_tests);
     test_step.dependOn(&run_iter408_tests.step);
-
-    // Iteration 409: RESET command full connection-state reset (deauth, CLIENT REPLY, MONITOR)
-    const iter409_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter409.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-                .{ .name = "sailor", .module = sailor_mod },
-            },
-        }),
-    });
-    link_luajit(iter409_tests, target);
-
-    const run_iter409_tests = b.addRunArtifact(iter409_tests);
-    test_step.dependOn(&run_iter409_tests.step);
 
     // Clients that keep copies of keys, over TCP
     const tracking_tests = b.addTest(.{
@@ -1446,6 +1385,22 @@ pub fn build(b: *std.Build) void {
     const run_acl_tests = b.addRunArtifact(acl_tests);
     test_step.dependOn(&run_acl_tests.step);
 
+    // What the server knows of its clients, and what they keep copies of
+    const client_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_client.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(client_tests, target);
+
+    const run_client_tests = b.addRunArtifact(client_tests);
+    test_step.dependOn(&run_client_tests.step);
+
     // Libraries of functions
     const functions_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -1525,18 +1480,6 @@ pub fn build(b: *std.Build) void {
 
     const run_connections_tests = b.addRunArtifact(connections_tests);
     test_step.dependOn(&run_connections_tests.step);
-
-    // MONITOR command integration tests (Iteration 90)
-    const monitor_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_monitor.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-
-    const run_monitor_tests = b.addRunArtifact(monitor_tests);
-    integration_test_step.dependOn(&run_monitor_tests.step);
 
     // LATENCY command integration tests (Iteration 92)
     const latency_tests = b.addTest(.{

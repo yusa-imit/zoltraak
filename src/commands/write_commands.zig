@@ -6,6 +6,7 @@
 //! is recorded as what it did.
 
 const std = @import("std");
+const command_table = @import("command_table.zig");
 const Parser = @import("../protocol/parser.zig").Parser;
 const RespValue = @import("../protocol/parser.zig").RespValue;
 const Storage = @import("../storage/memory.zig").Storage;
@@ -49,6 +50,17 @@ const names =
 ;
 
 const write_commands = nameSet(names);
+
+/// The commands that write nothing themselves, but may cause something that replicas get.
+const may_replicate = std.StaticStringMap(void).initComptime(.{
+    .{"eval"}, .{"evalsha"}, .{"fcall"}, .{"pfcount"}, .{"publish"}, .{"spublish"},
+});
+
+/// Whether CLIENT PAUSE WRITE holds a command back.
+pub fn mayReplicate(words: []const []const u8) bool {
+    const info = command_table.findCalled(words) orelse return false;
+    return info.hasFlag("write") or may_replicate.has(info.name);
+}
 
 /// The commands that count what they have changed, so that zero says that they have done nothing.
 const zero_says_unchanged = nameSet("XACK XDEL XTRIM");

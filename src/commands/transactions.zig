@@ -48,6 +48,8 @@ pub const TxState = struct {
     has_refused: bool = false,
     /// Whether this is for the commands that EXEC runs, and not for those of a client.
     is_in_exec: bool = false,
+    /// Whether CLIENT PAUSE WRITE holds back one of the commands in `queue`.
+    may_write: bool = false,
     /// Whether this is for the commands that a script runs. Then `is_in_exec` is set too.
     is_in_script: bool = false,
 
@@ -81,6 +83,7 @@ pub const TxState = struct {
         self.unwatchAll();
         self.active = false;
         self.has_refused = false;
+        self.may_write = false;
     }
 
     /// Queue a raw command (takes ownership of `data`)

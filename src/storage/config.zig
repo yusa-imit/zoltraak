@@ -299,7 +299,7 @@ pub const Config = struct {
             .{ .name = "disable-thp", .value = .{ .bool = true }, .read_only = false }, // Disable Transparent Huge Pages
             .{ .name = "lua-replicate-commands", .value = .{ .bool = true }, .read_only = false }, // Replicate Lua script effects
             .{ .name = "lazyfree-lazy-expire-on-snapshot", .value = .{ .bool = false }, .read_only = false }, // Lazy expire during snapshot
-            .{ .name = "tracking-table-max-keys", .value = .{ .int = 0 }, .read_only = false }, // Max keys in client tracking table (0 = unlimited)
+            .{ .name = "tracking-table-max-keys", .value = .{ .int = 1_000_000 }, .read_only = false }, // Max keys in client tracking table (0 = unlimited)
             .{ .name = "rdb-save-incremental-fsync", .value = .{ .bool = true }, .read_only = false }, // Incremental fsync during RDB save
             .{ .name = "aof-rewrite-incremental-fsync", .value = .{ .bool = true }, .read_only = false }, // Incremental fsync during AOF rewrite
             .{ .name = "jemalloc-bg-thread", .value = .{ .bool = true }, .read_only = false }, // Enable jemalloc background thread

@@ -109,10 +109,13 @@ pub fn cmdReset(
     client_registry.logOut(client_id, !storage.server.users.default.isOpen());
 
     // 7. Disable CLIENT REPLY SKIP/OFF — reply mode returns to ON
-    client_registry.setReplyMode(client_id, .ON);
+    client_registry.setSilence(client_id, .on);
 
     // 8. Turn off MONITOR mode
     client_registry.setMonitorMode(client_id, false);
+
+    // 9. Forget which keys it has read
+    storage.server.tracking.disable(client_id);
 
     // Return "RESET" as simple string
     return try w.writeSimpleString("RESET");
@@ -264,32 +267,6 @@ pub fn cmdShutdown(
     }
 
     // Fallback if shutdown state is not available (shouldn't happen in production)
-    return try w.writeSimpleString("OK");
-}
-
-/// MONITOR command - enables real-time command monitoring
-pub fn cmdMonitor(
-    allocator: std.mem.Allocator,
-    args: []const []const u8,
-    _: *Storage,
-    _: *PubSub,
-    _: ?*TxState,
-    client_registry: *ClientRegistry,
-    client_id: u64,
-    _: *ServerConfig,
-    _: u8,
-) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len != 1) {
-        return try w.writeError("ERR wrong number of arguments for 'monitor' command");
-    }
-
-    // Enable monitor mode for this client
-    client_registry.setMonitorMode(client_id, true);
-
-    // Return OK to acknowledge - server will stream commands to this client
     return try w.writeSimpleString("OK");
 }
 
@@ -829,51 +806,6 @@ test "cmdShutdown - rejects invalid modifier" {
     defer allocator.free(result);
 
     try std.testing.expect(std.mem.startsWith(u8, result, "-ERR syntax error"));
-}
-
-test "cmdMonitor - enables monitor mode and returns OK" {
-    const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-    var pubsub = PubSub.init(allocator);
-    defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator, std.testing.io);
-    defer client_registry.deinit();
-    var config = ServerConfig.init();
-
-    // Register a client
-    const client_id = try client_registry.registerClient("127.0.0.1:12345", 10);
-
-    // Monitor mode should be off initially
-    try std.testing.expect(!client_registry.isMonitoring(client_id));
-
-    // Execute MONITOR command
-    const args = [_][]const u8{"MONITOR"};
-    const result = try cmdMonitor(allocator, &args, &storage, &pubsub, null, &client_registry, client_id, &config, 2);
-    defer allocator.free(result);
-
-    // Should return OK
-    try std.testing.expectEqualStrings("+OK\r\n", result);
-
-    // Monitor mode should now be enabled
-    try std.testing.expect(client_registry.isMonitoring(client_id));
-}
-
-test "cmdMonitor - wrong number of arguments" {
-    const allocator = std.testing.allocator;
-    var storage = Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-    var pubsub = PubSub.init(allocator);
-    defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator, std.testing.io);
-    defer client_registry.deinit();
-    var config = ServerConfig.init();
-
-    const args = [_][]const u8{ "MONITOR", "extra" };
-    const result = try cmdMonitor(allocator, &args, &storage, &pubsub, null, &client_registry, 1, &config, 2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.startsWith(u8, result, "-ERR"));
 }
 
 test "cmdDebug - OBJECT subcommand" {

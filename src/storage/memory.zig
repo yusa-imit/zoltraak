@@ -30,6 +30,7 @@ const ListEnd = @import("list_elements.zig").End;
 const SetMembers = @import("set_members.zig").SetMembers;
 const SortedMembers = @import("sorted_members.zig").SortedMembers;
 const Stream = @import("stream.zig").Stream;
+const tracking = @import("tracking.zig");
 const clock = @import("../utils/clock.zig");
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
@@ -964,6 +965,7 @@ pub const Storage = struct {
     pub fn expireEntry(self: *Storage, entry: KeyMap.Entry) void {
         const key = entry.key_ptr.*;
         self.notify(.expired, "expired", key);
+        self.server.tracking.keyChanged(key, tracking.nobody);
         _ = self.server.expired_keys.fetchAdd(1, .monotonic);
         const is_lazy = self.server.lazy_expire.load(.acquire);
         if (is_lazy) self.destroyKeyLater(key) else self.destroyKey(key);
@@ -976,6 +978,7 @@ pub const Storage = struct {
     fn deleteKeyWithEvictionNotification(self: *Storage, key: []const u8) bool {
         if (!self.data.contains(key)) return false;
         self.notify(.evicted, "evicted", key);
+        self.server.tracking.keyChanged(key, tracking.nobody);
         self.incrementEvictedKeys(); // Increment evicted counter
         const is_lazy = self.server.lazy_eviction.load(.acquire);
         if (is_lazy) self.destroyKeyLater(key) else self.destroyKey(key);
