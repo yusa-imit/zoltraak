@@ -5,6 +5,7 @@
 const std = @import("std");
 const counted_memory = @import("../storage/counted_memory.zig");
 const memory = @import("../storage/memory.zig");
+const system_heap = @import("../utils/system_heap.zig");
 const value_size = @import("../storage/value_size.zig");
 const Call = @import("call.zig").Call;
 const Command = @import("call.zig").Command;
@@ -174,7 +175,7 @@ fn doctor(call: *Call) !void {
 
 /// MEMORY PURGE
 fn purge(call: *Call) !void {
-    // The allocator cannot do that, and Redis says OK then too
+    system_heap.giveBack();
     try call.reply.ok();
 }
 

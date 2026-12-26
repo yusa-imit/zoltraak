@@ -2,6 +2,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const sailor = @import("sailor");
 const server_mod = @import("server.zig");
+const system_heap = @import("utils/system_heap.zig");
 
 /// Each client has a thread, and the standard library gives each thread 256 KiB to report a stack
 /// overflow with. That is most of what a client costs, so only debug builds have it.
@@ -212,10 +213,10 @@ fn parseArgs(
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
-    // Set up allocator
-    var gpa: std.heap.DebugAllocator(.{}) = .init;
-    defer _ = gpa.deinit();
-    const allocator = gpa.allocator();
+    // The heap of the C library in an optimized build. In others it is one that finds mistakes,
+    // but which uses no place again as long as anything beside it stays.
+    const allocator = init.gpa;
+    system_heap.haveOne();
 
     // Parse command-line arguments
     var parsed = parseArgs(allocator, io, init.minimal.args) catch |err| {

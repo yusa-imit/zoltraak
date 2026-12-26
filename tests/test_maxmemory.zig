@@ -301,7 +301,7 @@ test "a server says how much memory it has" {
     try testing.expect(try memoryLine(client, arena, "used_memory_dataset") >= million);
     try testing.expect(try memoryLine(client, arena, "used_memory_rss") >= million);
     const usage = (try stored_data.send(client, arena, "MEMORY USAGE a")).integer;
-    try testing.expect(usage >= million and usage < million + 1000);
+    try testing.expect(usage >= million and usage < million + 8192); // In whole pages
 
     const stats = (try stored_data.send(client, arena, "MEMORY STATS")).array;
     try testing.expectEqualStrings("total.allocated", stats[2].bulk_string);

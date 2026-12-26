@@ -1,8 +1,8 @@
 //! Counts the memory that a server has taken, which INFO shows and `maxmemory` limits.
 //!
-//! It counts what the allocator hands out, not what was asked for: small pieces come in sizes that
-//! are powers of two, and large ones in whole pages. The process has more than that, for its code
-//! and stacks and for pieces that are free but cannot be given back.
+//! It counts what pieces take from the heap, not what was asked for: small ones go by steps of 16
+//! bytes, and large ones by whole pages. The process has more than that, for its code and stacks
+//! and for pieces that are free but cannot be given back.
 //!
 //! Any task may use the allocator. Threads count apart, because they would hold each other up at
 //! one counter, and whoever asks for the number adds them up.
@@ -18,8 +18,10 @@ const Alignment = std.mem.Alignment;
 const Allocator = std.mem.Allocator;
 const Atomic = std.atomic.Value;
 
-/// The largest piece that comes in a size of a power of two.
-const small_max = 32 * 1024;
+/// Longer pieces are pages of their own.
+const small_max = 128 * 1024;
+const small_min = 32;
+const small_step = 16;
 
 const page_size = std.heap.page_size_min;
 
@@ -124,12 +126,13 @@ pub const CountedMemory = struct {
     }
 };
 
-/// How much memory a piece of `len` bytes takes.
+/// How much memory a piece of `len` bytes takes from the heap of a C library, which notes its
+/// length beside it.
 pub fn sizeOf(len: usize, alignment: Alignment) u64 {
     assert(len > 0);
-    const least = @max(len, alignment.toByteUnits(), @sizeOf(usize));
-    if (least <= small_max) return std.math.ceilPowerOfTwoAssert(u64, least);
-    return std.mem.alignForward(u64, least, page_size);
+    const least = @max(len, alignment.toByteUnits()) + @sizeOf(usize);
+    const step: u64 = if (least <= small_max) small_step else page_size;
+    return @max(small_min, std.mem.alignForward(u64, least, step));
 }
 
 /// How much memory of the machine the process has, or null if the system does not say.
@@ -150,20 +153,20 @@ test "what is taken counts until it is given back, in the sizes that there are" 
     var counted: CountedMemory = .{ .parent = std.testing.allocator };
     const gpa = counted.allocator();
     const small = try gpa.alloc(u8, 100);
-    try std.testing.expectEqual(128, counted.used());
-    const large = try gpa.alloc(u8, small_max + 1);
+    try std.testing.expectEqual(112, counted.used());
+    const large = try gpa.alloc(u8, small_max);
     const large_size = std.mem.alignForward(u64, small_max + 1, page_size);
-    try std.testing.expectEqual(128 + large_size, counted.used());
+    try std.testing.expectEqual(112 + large_size, counted.used());
     gpa.free(large);
-    try std.testing.expectEqual(128, counted.used());
+    try std.testing.expectEqual(112, counted.used());
 
     var list: std.ArrayList(u8) = .empty;
     for (0..100_000) |_| try list.append(gpa, 0);
-    try std.testing.expect(counted.used() >= 100_128);
+    try std.testing.expect(counted.used() >= 100_112);
     counted.notePeak();
     list.deinit(gpa);
-    try std.testing.expectEqual(128, counted.used());
-    try std.testing.expect(counted.peak() >= 100_128);
+    try std.testing.expectEqual(112, counted.used());
+    try std.testing.expect(counted.peak() >= 100_112);
     gpa.free(small);
     try std.testing.expectEqual(0, counted.used());
 }
