@@ -28,7 +28,9 @@ const lazyfree_mod = @import("lazyfree.zig");
 const defrag_mod = @import("defrag.zig");
 const tls_config_mod = @import("tls_config.zig");
 const modules_mod = @import("modules.zig");
-const intset_mod = @import("intset.zig");
+const ListElements = @import("list_elements.zig").ListElements;
+const ListEnd = @import("list_elements.zig").End;
+const SetMembers = @import("set_members.zig").SetMembers;
 const clock = @import("../utils/clock.zig");
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
@@ -155,104 +157,23 @@ pub const Value = union(ValueType) {
         }
     };
 
-    /// List value with optional expiration
+    /// A list that is a value of a database has an element.
     pub const ListValue = struct {
-        data: std.ArrayList([]const u8),
+        data: ListElements,
         expires_at: ?i64,
 
         pub fn deinit(self: *ListValue, allocator: std.mem.Allocator) void {
-            // Free all element strings
-            for (self.data.items) |element| {
-                allocator.free(element);
-            }
-            // Free the ArrayList
             self.data.deinit(allocator);
         }
     };
 
-    /// Set encoding type
-    pub const SetEncoding = enum {
-        intset, // Compact sorted integer array (for small integer-only sets)
-        hashmap, // String hashmap (for large sets or sets with non-integers)
-    };
-
-    /// Set value with optional expiration and automatic encoding optimization
-    /// Uses intset for small integer-only sets, hashmap for larger or mixed sets
+    /// A set that is a value of a database has a member.
     pub const SetValue = struct {
-        encoding: SetEncoding,
-        data: union {
-            intset: intset_mod.IntSet,
-            hashmap: std.StringHashMap(void),
-        },
+        data: SetMembers,
         expires_at: ?i64,
 
         pub fn deinit(self: *SetValue, allocator: std.mem.Allocator) void {
-            switch (self.encoding) {
-                .intset => {
-                    self.data.intset.deinit();
-                },
-                .hashmap => {
-                    // Free all member strings (keys in the hash map)
-                    var it = self.data.hashmap.keyIterator();
-                    while (it.next()) |key| {
-                        allocator.free(key.*);
-                    }
-                    self.data.hashmap.deinit();
-                },
-            }
-        }
-
-        /// Convert intset encoding to hashmap encoding
-        /// Called when adding non-integer or exceeding threshold
-        fn promoteToHashmap(self: *SetValue, allocator: std.mem.Allocator) !void {
-            if (self.encoding == .hashmap) return;
-
-            // Convert all integers to strings in hashmap
-            var hashmap = std.StringHashMap(void).init(allocator);
-            errdefer {
-                var it = hashmap.keyIterator();
-                while (it.next()) |key| {
-                    allocator.free(key.*);
-                }
-                hashmap.deinit();
-            }
-
-            // Get all integers from intset
-            const values = try self.data.intset.toSlice(allocator);
-            defer allocator.free(values);
-
-            // Convert each to string and add to hashmap
-            for (values) |value| {
-                const str = try std.fmt.allocPrint(allocator, "{d}", .{value});
-                errdefer allocator.free(str);
-                try hashmap.put(str, {});
-            }
-
-            // Free old intset
-            self.data.intset.deinit();
-
-            // Replace with hashmap
-            self.encoding = .hashmap;
-            self.data = .{ .hashmap = hashmap };
-        }
-
-        /// Check if member exists (handles both encodings)
-        pub fn contains(self: *const SetValue, member: []const u8) !bool {
-            return switch (self.encoding) {
-                .intset => blk: {
-                    const int_val = numbers.parseInt(i64, member) catch break :blk false;
-                    break :blk try self.data.intset.contains(int_val);
-                },
-                .hashmap => self.data.hashmap.contains(member),
-            };
-        }
-
-        /// Get cardinality (handles both encodings)
-        pub fn count(self: *const SetValue) usize {
-            return switch (self.encoding) {
-                .intset => self.data.intset.length,
-                .hashmap => self.data.hashmap.count(),
-            };
+            self.data.deinit(allocator);
         }
     };
 
@@ -636,8 +557,8 @@ pub fn estimateValueMemory(key: []const u8, value: *const Value) usize {
     const ttl_overhead: usize = 8; // Optional i64
     const data_size: usize = switch (value.*) {
         .string => |s| s.data.len + 24, // String struct + data
-        .list => |l| l.data.items.len * (@sizeOf([]const u8) + 32) + 64, // ArrayList + items
-        .set => |s| s.count() * 64 + 128, // StringHashMap or intset entries
+        .list => |l| l.data.count() * (@sizeOf([]const u8) + 32) + 64, // ArrayList + items
+        .set => |s| s.data.count() * 64 + 128,
         .hash => |h| h.data.storedCount() * 128 + 128,
         .sorted_set => |zs| zs.members.count() * 160 + 256, // Member + score + indices
         .stream => |s| s.entries.items.len * 256 + 512, // Entry struct + metadata
@@ -1808,21 +1729,6 @@ pub const Storage = struct {
         }
     }
 
-    /// Get type of value stored at key, or null if key doesn't exist
-    /// Return the internal encoding of a set key: intset or hashmap.
-    /// Returns null if key doesn't exist or is not a set.
-    pub fn getSetEncoding(self: *Storage, key: []const u8) ?Value.SetEncoding {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const entry = self.data.getEntry(key) orelse return null;
-
-        return switch (entry.value_ptr.*) {
-            .set => |sv| sv.encoding,
-            else => null,
-        };
-    }
-
     pub fn getType(self: *Storage, key: []const u8) ?ValueType {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
@@ -1892,30 +1798,6 @@ pub const Storage = struct {
         return max_len;
     }
 
-    /// Return the maximum member byte length for a set key (hashmap encoding only).
-    /// Used by OBJECT ENCODING to determine listpack vs hashtable encoding.
-    /// Returns null if key does not exist, is not a set, or uses intset encoding.
-    pub fn getSetMaxMemberLength(self: *Storage, key: []const u8) ?usize {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const entry = self.data.getEntry(key) orelse return null;
-
-        const sv = switch (entry.value_ptr.*) {
-            .set => |*s| s,
-            else => return null,
-        };
-
-        if (sv.encoding != .hashmap) return null;
-
-        var max_len: usize = 0;
-        var it = sv.data.hashmap.keyIterator();
-        while (it.next()) |member| {
-            if (member.*.len > max_len) max_len = member.*.len;
-        }
-        return max_len;
-    }
-
     /// Return the maximum member byte length for a sorted set key.
     /// Used by OBJECT ENCODING to determine listpack vs skiplist encoding.
     /// Returns null if key does not exist or is not a sorted set.
@@ -1936,48 +1818,6 @@ pub const Storage = struct {
             if (member.*.len > max_len) max_len = member.*.len;
         }
         return max_len;
-    }
-
-    /// Return the maximum element byte length for a list key.
-    /// Used by OBJECT ENCODING to determine listpack vs quicklist encoding.
-    /// Returns null if key does not exist or is not a list.
-    pub fn getListMaxElementLength(self: *Storage, key: []const u8) ?usize {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const entry = self.data.getEntry(key) orelse return null;
-
-        const lv = switch (entry.value_ptr.*) {
-            .list => |*l| l,
-            else => return null,
-        };
-
-        var max_len: usize = 0;
-        for (lv.data.items) |elem| {
-            if (elem.len > max_len) max_len = elem.len;
-        }
-        return max_len;
-    }
-
-    /// Return the sum of all element byte lengths for a list key.
-    /// Used by OBJECT ENCODING to determine listpack vs quicklist with byte-limit mode
-    /// (list-max-listpack-size < 0). Returns null if key does not exist or is not a list.
-    pub fn getListTotalByteSize(self: *Storage, key: []const u8) ?usize {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const entry = self.data.getEntry(key) orelse return null;
-
-        const lv = switch (entry.value_ptr.*) {
-            .list => |*l| l,
-            else => return null,
-        };
-
-        var total: usize = 0;
-        for (lv.data.items) |elem| {
-            total += elem.len;
-        }
-        return total;
     }
 
     /// Return approximate byte size of all stream entries' field+value strings.
@@ -2288,992 +2128,155 @@ pub const Storage = struct {
         return count;
     }
 
-    // List operations
+    // Values of any type
 
-    /// Resolve a potentially-negative list index to a concrete usize.
-    /// Returns null if the index is out of bounds.
-    inline fn resolveListIndex(list_len: usize, index: i64) ?usize {
-        if (index >= 0) {
-            const u: usize = @intCast(index);
-            return if (u >= list_len) null else u;
-        } else {
-            const adjusted = @as(i64, @intCast(list_len)) + index;
-            if (adjusted < 0) return null;
-            return @intCast(adjusted);
-        }
+    fn Payload(comptime tag: ValueType) type {
+        return @FieldType(Value, @tagName(tag));
     }
 
-    /// Push elements to the head of a list
-    /// Creates list if it doesn't exist
-    /// Returns length of list after push, or error if key exists and is not a list
-    pub fn lpush(self: *Storage, key: []const u8, elements: []const []const u8, expires_at: ?i64) !usize {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        if (self.data.getEntry(key)) |entry| {
-            // Key exists - verify it's a list
-            switch (entry.value_ptr.*) {
-                .list => |*list_val| {
-                    // Insert elements at head one by one, left to right (Redis semantics)
-                    for (elements) |elem| {
-                        const owned_elem = try self.allocator.dupe(u8, elem);
-                        errdefer self.allocator.free(owned_elem);
-                        try list_val.data.insert(self.allocator, 0, owned_elem);
-                    }
-                    self.bumpKeyVersionLocked(key);
-                    self.incrementDirty(1);
-                    return list_val.data.items.len;
-                },
-                else => return error.WrongType,
-            }
-        } else {
-            // Create new list
-            var list: std.ArrayList([]const u8) = .empty;
-            errdefer {
-                for (list.items) |elem| {
-                    self.allocator.free(elem);
-                }
-                list.deinit(self.allocator);
-            }
-
-            // Add elements in reverse order (LPUSH a b c -> [c, b, a])
-            var i: usize = elements.len;
-            while (i > 0) {
-                i -= 1;
-                const owned_elem = try self.allocator.dupe(u8, elements[i]);
-                errdefer self.allocator.free(owned_elem);
-                try list.append(self.allocator, owned_elem);
-            }
-
-            const owned_key = try self.allocator.dupe(u8, key);
-            errdefer self.allocator.free(owned_key);
-
-            try self.data.put(owned_key, Value{
-                .list = .{
-                    .data = list,
-                    .expires_at = expires_at,
-                },
-            });
-
-            self.bumpKeyVersionLocked(key);
-            self.incrementDirty(1);
-            return list.items.len;
-        }
-    }
-
-    /// Push elements to the tail of a list
-    /// Creates list if it doesn't exist
-    /// Returns length of list after push, or error if key exists and is not a list
-    pub fn rpush(self: *Storage, key: []const u8, elements: []const []const u8, expires_at: ?i64) !usize {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        if (self.data.getEntry(key)) |entry| {
-            // Key exists - verify it's a list
-            switch (entry.value_ptr.*) {
-                .list => |*list_val| {
-                    // Append elements to tail
-                    for (elements) |elem| {
-                        const owned_elem = try self.allocator.dupe(u8, elem);
-                        errdefer self.allocator.free(owned_elem);
-                        try list_val.data.append(self.allocator, owned_elem);
-                    }
-                    self.bumpKeyVersionLocked(key);
-                    self.incrementDirty(1);
-                    return list_val.data.items.len;
-                },
-                else => return error.WrongType,
-            }
-        } else {
-            // Create new list
-            var list: std.ArrayList([]const u8) = .empty;
-            errdefer {
-                for (list.items) |elem| {
-                    self.allocator.free(elem);
-                }
-                list.deinit(self.allocator);
-            }
-
-            // Add elements in order
-            for (elements) |elem| {
-                const owned_elem = try self.allocator.dupe(u8, elem);
-                errdefer self.allocator.free(owned_elem);
-                try list.append(self.allocator, owned_elem);
-            }
-
-            const owned_key = try self.allocator.dupe(u8, key);
-            errdefer self.allocator.free(owned_key);
-
-            try self.data.put(owned_key, Value{
-                .list = .{
-                    .data = list,
-                    .expires_at = expires_at,
-                },
-            });
-
-            self.bumpKeyVersionLocked(key);
-            self.incrementDirty(1);
-            return list.items.len;
-        }
-    }
-
-    /// Pop count elements from head of list
-    /// Returns owned slice of elements (caller must free), or null if key doesn't exist or is not a list
-    /// Automatically deletes key if list becomes empty
-    pub fn lpop(self: *Storage, allocator: std.mem.Allocator, key: []const u8, count: usize) !?[][]const u8 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const entry = self.data.getEntry(key) orelse return null;
-
-        switch (entry.value_ptr.*) {
-            .list => |*list_val| {
-                const available = list_val.data.items.len;
-                if (available == 0) return null;
-
-                const to_pop = @min(count, available);
-                const result = try self.takeElements(allocator, &list_val.data, to_pop, true);
-
-                // Auto-delete if empty
-                if (list_val.data.items.len == 0) {
-                    self.destroyKey(key);
-                }
-
-                return result;
-            },
-            else => return null,
-        }
-    }
-
-    /// Remove `count` elements from one end of a list and return copies of them, made with
-    /// `allocator`. The one at the end comes first.
-    fn takeElements(
+    /// The value of a key that has to be of one type, or null if there is no such key.
+    pub fn find(
         self: *Storage,
-        allocator: std.mem.Allocator,
-        list: *std.ArrayList([]const u8),
-        count: usize,
-        from_head: bool,
-    ) ![][]const u8 {
-        assert(count <= list.items.len);
-        const result = try allocator.alloc([]const u8, count);
-        errdefer allocator.free(result);
-        const start = if (from_head) 0 else list.items.len - count;
-        const elements = list.items[start..][0..count];
-
-        var copied: usize = 0;
-        errdefer for (result[0..copied]) |copy| allocator.free(copy);
-        for (result, 0..) |*copy, i| {
-            copy.* = try allocator.dupe(u8, elements[if (from_head) i else count - 1 - i]);
-            copied += 1;
-        }
-        for (elements) |element| self.allocator.free(element);
-        list.replaceRangeAssumeCapacity(start, count, &.{});
-        return result;
-    }
-
-    /// Pop count elements from tail of list
-    /// Returns owned slice of elements (caller must free), or null if key doesn't exist or is not a list
-    /// Automatically deletes key if list becomes empty
-    pub fn rpop(self: *Storage, allocator: std.mem.Allocator, key: []const u8, count: usize) !?[][]const u8 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
+        key: []const u8,
+        comptime tag: ValueType,
+    ) error{WrongType}!?*Payload(tag) {
         const entry = self.data.getEntry(key) orelse return null;
-
-        switch (entry.value_ptr.*) {
-            .list => |*list_val| {
-                const available = list_val.data.items.len;
-                if (available == 0) return null;
-
-                const to_pop = @min(count, available);
-                const result = try self.takeElements(allocator, &list_val.data, to_pop, false);
-
-                // Auto-delete if empty
-                if (list_val.data.items.len == 0) {
-                    self.destroyKey(key);
-                }
-
-                return result;
-            },
-            else => return null,
-        }
+        return switch (entry.value_ptr.*) {
+            tag => |*value| value,
+            else => error.WrongType,
+        };
     }
 
-    /// Get range of elements from list
-    /// start and stop are inclusive, support negative indices (-1 = last element)
-    /// Returns owned slice of elements (caller must free), or null if key doesn't exist or is not a list
-    pub fn lrange(self: *Storage, allocator: std.mem.Allocator, key: []const u8, start: i64, stop: i64) !?[][]const u8 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const entry = self.data.getEntry(key) orelse return null;
-
-        switch (entry.value_ptr.*) {
-            .list => |*list_val| {
-                const range = numbers.indexRange(start, stop, list_val.data.items.len);
-                return try allocator.dupe([]const u8, list_val.data.items[range.start..range.end]);
-            },
-            else => return null,
+    /// Give a key a value, which belongs to the database then, in place of the one that it has.
+    pub fn put(self: *Storage, key: []const u8, value: Value) !void {
+        if (self.data.getEntry(key)) |entry| {
+            entry.value_ptr.deinit(self.allocator);
+            entry.value_ptr.* = value;
+            return;
         }
+        const owned = try self.allocator.dupe(u8, key);
+        errdefer self.allocator.free(owned);
+        try self.data.put(owned, value);
     }
 
-    /// Get length of list
-    /// Returns null if key doesn't exist or is not a list
+    /// The value of a key that has to be a list, which is a new one if there is no such key. Then
+    /// the caller has to put an element into it, or to remove the key again.
+    pub fn findOrMakeList(self: *Storage, key: []const u8) !*Value.ListValue {
+        if (try self.find(key, .list)) |list| return list;
+        try self.put(key, .{ .list = .{ .data = .empty, .expires_at = null } });
+        return (try self.find(key, .list)).?;
+    }
+
+    /// The same for a set.
+    pub fn findOrMakeSet(self: *Storage, key: []const u8) !*Value.SetValue {
+        if (try self.find(key, .set)) |set_value| return set_value;
+        try self.put(key, .{ .set = .{ .data = .init(self.allocator), .expires_at = null } });
+        return (try self.find(key, .set)).?;
+    }
+
+    /// More members than that are never kept as numbers.
+    pub fn setIntegersMax(self: *Storage) usize {
+        const value = self.config.get("set-max-intset-entries") catch return 512;
+        const count = if (value == .int) value.int else return 512;
+        return std.math.cast(usize, count) orelse 0;
+    }
+
+    // Lists and sets for whoever fills or reads them without a command
+
+    pub fn rpush(
+        self: *Storage,
+        key: []const u8,
+        elements: []const []const u8,
+        expires_at: ?i64,
+    ) !usize {
+        return self.pushAll(key, .tail, elements, expires_at);
+    }
+
+    pub fn lpush(
+        self: *Storage,
+        key: []const u8,
+        elements: []const []const u8,
+        expires_at: ?i64,
+    ) !usize {
+        return self.pushAll(key, .head, elements, expires_at);
+    }
+
+    /// `expires_at` counts for a new key. Returns how many elements there are then.
+    fn pushAll(
+        self: *Storage,
+        key: []const u8,
+        end: ListEnd,
+        elements: []const []const u8,
+        expires_at: ?i64,
+    ) !usize {
+        assert(elements.len > 0);
+        const is_new = !self.data.contains(key);
+        const list = try self.findOrMakeList(key);
+        if (is_new) list.expires_at = expires_at;
+        for (elements) |element| try list.data.push(self.allocator, end, element);
+        self.noteChange(key);
+        return list.data.count();
+    }
+
     pub fn llen(self: *Storage, key: []const u8) ?usize {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const entry = self.data.getEntry(key) orelse return null;
-
-        switch (entry.value_ptr.*) {
-            .list => |list_val| return list_val.data.items.len,
-            else => return null,
-        }
+        const list = (self.find(key, .list) catch return null) orelse return null;
+        return list.data.count();
     }
 
-    /// Get element at index in list (negative = from tail)
-    /// Returns null if key doesn't exist or index is out of range
-    /// Returns error.WrongType if key exists but is not a list
-    pub fn lindex(self: *Storage, key: []const u8, index: i64) error{WrongType}!?[]const u8 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const entry = self.data.getEntry(key) orelse return null;
-
-        switch (entry.value_ptr.*) {
-            .list => |*list_val| {
-                const len = list_val.data.items.len;
-                if (len == 0) return null;
-                const resolved = resolveListIndex(len, index) orelse return null;
-                return list_val.data.items[resolved];
-            },
-            else => return error.WrongType,
-        }
-    }
-
-    /// Set element at index in list (negative = from tail)
-    /// Returns error.WrongType if not a list, error.NoSuchKey if missing,
-    /// error.IndexOutOfRange if index is out of bounds
-    pub fn lset(self: *Storage, key: []const u8, index: i64, element: []const u8) error{ WrongType, NoSuchKey, IndexOutOfRange, OutOfMemory }!void {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const entry = self.data.getEntry(key) orelse return error.NoSuchKey;
-
-        switch (entry.value_ptr.*) {
-            .list => |*list_val| {
-                const len = list_val.data.items.len;
-                const resolved = resolveListIndex(len, index) orelse return error.IndexOutOfRange;
-                const owned = try self.allocator.dupe(u8, element);
-                self.allocator.free(list_val.data.items[resolved]);
-                list_val.data.items[resolved] = owned;
-            },
-            else => return error.WrongType,
-        }
-    }
-
-    /// Trim list to range [start, stop] in-place, removing elements outside
-    /// Negative indices supported. Out-of-range indices are clamped.
-    /// If result range is empty, deletes the key.
-    /// Returns error.WrongType if key exists but is not a list; OK for missing key.
-    pub fn ltrim(self: *Storage, key: []const u8, start: i64, stop: i64) error{WrongType}!void {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const entry = self.data.getEntry(key) orelse return; // missing key is OK
-
-        switch (entry.value_ptr.*) {
-            .list => |*list_val| {
-                const items = list_val.data.items;
-                const range = numbers.indexRange(start, stop, items.len);
-                for (items[0..range.start]) |item| self.allocator.free(item);
-                for (items[range.end..]) |item| self.allocator.free(item);
-                std.mem.copyForwards([]const u8, items, items[range.start..range.end]);
-                list_val.data.items.len = range.end - range.start;
-                if (list_val.data.items.len == 0) self.destroyKey(key);
-            },
-            else => return error.WrongType,
-        }
-    }
-
-    /// Remove `count` occurrences of `element` from list.
-    /// count > 0: remove from head; count < 0: remove from tail; count == 0: remove all
-    /// Returns number of elements removed.
-    /// Returns error.WrongType if key exists but is not a list.
-    pub fn lrem(self: *Storage, key: []const u8, count: i64, element: []const u8) error{WrongType}!usize {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const entry = self.data.getEntry(key) orelse return 0;
-
-        switch (entry.value_ptr.*) {
-            .list => |*list_val| {
-                const items = list_val.data.items;
-                const limit: usize = if (count == 0) items.len else @abs(count);
-                var removed: usize = 0;
-
-                if (count >= 0) {
-                    // Remove from head
-                    var i: usize = 0;
-                    while (i < list_val.data.items.len and (count == 0 or removed < limit)) {
-                        if (std.mem.eql(u8, list_val.data.items[i], element)) {
-                            const elem = list_val.data.orderedRemove(i);
-                            self.allocator.free(elem);
-                            removed += 1;
-                        } else {
-                            i += 1;
-                        }
-                    }
-                } else {
-                    // Remove from tail
-                    var i: usize = list_val.data.items.len;
-                    while (i > 0 and removed < limit) {
-                        i -= 1;
-                        if (std.mem.eql(u8, list_val.data.items[i], element)) {
-                            const elem = list_val.data.orderedRemove(i);
-                            self.allocator.free(elem);
-                            removed += 1;
-                        }
-                    }
-                }
-
-                // Auto-delete if empty
-                if (list_val.data.items.len == 0) {
-                    self.destroyKey(key);
-                }
-
-                return removed;
-            },
-            else => return error.WrongType,
-        }
-    }
-
-    /// Push elements to head only if key already exists as a list.
-    /// Returns null if key doesn't exist, new length otherwise.
-    /// Returns error.WrongType if key exists but is not a list.
-    pub fn lpushx(self: *Storage, key: []const u8, elements: []const []const u8) error{ WrongType, OutOfMemory }!?usize {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const entry = self.data.getEntry(key) orelse return null;
-
-        switch (entry.value_ptr.*) {
-            .list => |*list_val| {
-                // Pre-duplicate all elements before inserting to make the operation atomic:
-                // if any dupe or insert fails, previously-duped elements are freed and the
-                // list remains unmodified.
-                var owned_buf: std.ArrayList([]const u8) = .empty;
-                defer owned_buf.deinit(self.allocator);
-                // On error, free any successfully duped elements not yet inserted
-                errdefer for (owned_buf.items) |o| self.allocator.free(o);
-
-                for (elements) |elem| {
-                    const owned_elem = try self.allocator.dupe(u8, elem);
-                    try owned_buf.append(self.allocator, owned_elem);
-                }
-                // All dupes succeeded; now insert (list takes ownership)
-                for (owned_buf.items) |o| {
-                    try list_val.data.insert(self.allocator, 0, o);
-                }
-                // Clear owned_buf so errdefer does not double-free now-owned elements
-                owned_buf.items.len = 0;
-                return list_val.data.items.len;
-            },
-            else => return error.WrongType,
-        }
-    }
-
-    /// Push elements to tail only if key already exists as a list.
-    /// Returns null if key doesn't exist, new length otherwise.
-    /// Returns error.WrongType if key exists but is not a list.
-    pub fn rpushx(self: *Storage, key: []const u8, elements: []const []const u8) error{ WrongType, OutOfMemory }!?usize {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const entry = self.data.getEntry(key) orelse return null;
-
-        switch (entry.value_ptr.*) {
-            .list => |*list_val| {
-                // Pre-duplicate all elements before appending for atomicity
-                var owned_buf: std.ArrayList([]const u8) = .empty;
-                defer owned_buf.deinit(self.allocator);
-                errdefer for (owned_buf.items) |o| self.allocator.free(o);
-
-                for (elements) |elem| {
-                    const owned_elem = try self.allocator.dupe(u8, elem);
-                    try owned_buf.append(self.allocator, owned_elem);
-                }
-                for (owned_buf.items) |o| {
-                    try list_val.data.append(self.allocator, o);
-                }
-                owned_buf.items.len = 0;
-                return list_val.data.items.len;
-            },
-            else => return error.WrongType,
-        }
-    }
-
-    /// Insert `element` BEFORE or AFTER the first occurrence of `pivot` in list.
-    /// Returns new list length, -1 if pivot not found, 0 if key doesn't exist.
-    /// Returns error.WrongType if key exists but is not a list.
-    pub fn linsert(
-        self: *Storage,
-        key: []const u8,
-        before: bool,
-        pivot: []const u8,
-        element: []const u8,
-    ) error{ WrongType, OutOfMemory }!i64 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const entry = self.data.getEntry(key) orelse return 0;
-
-        switch (entry.value_ptr.*) {
-            .list => |*list_val| {
-                // Find pivot
-                var pivot_idx: ?usize = null;
-                for (list_val.data.items, 0..) |item, i| {
-                    if (std.mem.eql(u8, item, pivot)) {
-                        pivot_idx = i;
-                        break;
-                    }
-                }
-
-                const idx = pivot_idx orelse return -1;
-                const insert_at = if (before) idx else idx + 1;
-
-                const owned_elem = try self.allocator.dupe(u8, element);
-                errdefer self.allocator.free(owned_elem);
-                try list_val.data.insert(self.allocator, insert_at, owned_elem);
-
-                return @intCast(list_val.data.items.len);
-            },
-            else => return error.WrongType,
-        }
-    }
-
-    /// Find positions of `element` in list.
-    /// rank: 1-based (negative = search from tail); count: 0 = all; maxlen: 0 = no limit.
-    /// Returns owned slice of positions (caller must free). Slice is empty if no matches.
-    /// Returns error.WrongType if key exists but is not a list.
-    pub fn lpos(
+    /// The elements between two indexes. They belong to the list.
+    pub fn lrange(
         self: *Storage,
         allocator: std.mem.Allocator,
         key: []const u8,
-        element: []const u8,
-        rank: i64,
-        count: usize,
-        maxlen: usize,
-    ) error{ WrongType, OutOfMemory }![]usize {
-        // rank is 1-based; 0 is invalid and must be rejected before calling this function
-        assert(rank != 0);
-
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const entry = self.data.getEntry(key) orelse {
-            return try allocator.alloc(usize, 0);
-        };
-
-        switch (entry.value_ptr.*) {
-            .list => |*list_val| {
-                const items = list_val.data.items;
-                const len = items.len;
-                var results = std.ArrayList(usize).empty;
-                errdefer results.deinit(allocator);
-
-                const abs_rank: usize = @abs(rank);
-                const search_limit = if (maxlen == 0) len else @min(maxlen, len);
-
-                if (rank >= 0) {
-                    // Forward search (rank >= 1 means 1-based skip from head)
-                    var matched: usize = 0;
-                    for (0..search_limit) |i| {
-                        if (std.mem.eql(u8, items[i], element)) {
-                            matched += 1;
-                            if (matched >= abs_rank) {
-                                try results.append(allocator, i);
-                                if (count != 0 and results.items.len >= count) break;
-                            }
-                        }
-                    }
-                } else {
-                    // Backward search
-                    var matched: usize = 0;
-                    var i: usize = len;
-                    const search_from = len -| search_limit;
-                    while (i > search_from) {
-                        i -= 1;
-                        if (std.mem.eql(u8, items[i], element)) {
-                            matched += 1;
-                            if (matched >= abs_rank) {
-                                try results.append(allocator, i);
-                                if (count != 0 and results.items.len >= count) break;
-                            }
-                        }
-                    }
-                    // Positions remain in descending order (tail→head) per Redis spec
-                }
-
-                return try results.toOwnedSlice(allocator);
-            },
-            else => return error.WrongType,
-        }
+        first: i64,
+        last: i64,
+    ) !?[][]const u8 {
+        const list = (self.find(key, .list) catch return null) orelse return null;
+        const range = numbers.indexRange(first, last, list.data.count());
+        const elements = try allocator.alloc([]const u8, range.end - range.start);
+        for (elements, range.start..) |*element, index| element.* = list.data.at(index);
+        return elements;
     }
 
-    /// Atomically pop from source and push to destination.
-    /// src_from_left=true means pop from head; dst_to_left=true means push to head.
-    /// Returns owned copy of the moved element, or null if source is empty/missing.
-    /// Returns error.WrongType if source or destination exists but is not a list.
-    pub fn lmove(
-        self: *Storage,
-        allocator: std.mem.Allocator,
-        src: []const u8,
-        dst: []const u8,
-        src_from_left: bool,
-        dst_to_left: bool,
-    ) error{ WrongType, OutOfMemory }!?[]const u8 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        // Get source list
-        const src_entry = self.data.getEntry(src) orelse return null;
-
-        const popped: []const u8 = popped_blk: {
-            switch (src_entry.value_ptr.*) {
-                .list => |*src_list| {
-                    if (src_list.data.items.len == 0) return null;
-                    if (src_from_left) {
-                        break :popped_blk src_list.data.orderedRemove(0);
-                    } else {
-                        break :popped_blk src_list.data.pop().?;
-                    }
-                },
-                else => return error.WrongType,
-            }
-        };
-        // popped is the actual string owned by the storage (was in the list)
-
-        // Return copy to caller; storage manages inserting the original into dst
-        const result_copy = try allocator.dupe(u8, popped);
-        errdefer allocator.free(result_copy);
-
-        // Now handle source auto-delete and destination push.
-        // We have the popped element (owned by storage), need to push it to dst.
-        // Special case: src == dst (rotation)
-        const same_list = std.mem.eql(u8, src, dst);
-
-        if (same_list) {
-            // Re-insert into the same list.
-            // Safe: same-list rotation pops then re-inserts without auto-deleting the key
-            // (auto-delete only happens on the cross-list path below).
-            const src_entry2 = self.data.getEntry(src) orelse unreachable;
-            const list2 = &src_entry2.value_ptr.list;
-            if (dst_to_left) {
-                list2.data.insert(self.allocator, 0, popped) catch |err| {
-                    self.allocator.free(popped);
-                    return err;
-                };
-            } else {
-                list2.data.append(self.allocator, popped) catch |err| {
-                    self.allocator.free(popped);
-                    return err;
-                };
-            }
-            return result_copy;
-        }
-
-        // Check if source should be deleted (now empty)
-        // Re-fetch since the remove may have happened above
-        if (self.data.getEntry(src)) |src_entry2| {
-            if (src_entry2.value_ptr.list.data.items.len == 0) {
-                const owned_key = src_entry2.key_ptr.*;
-                var value = src_entry2.value_ptr.*;
-                _ = self.data.remove(src);
-                self.allocator.free(owned_key);
-                value.deinit(self.allocator);
-            }
-        }
-
-        // Push popped element to destination
-        if (self.data.getEntry(dst)) |dst_entry| {
-            switch (dst_entry.value_ptr.*) {
-                .list => |*dst_list| {
-                    if (dst_to_left) {
-                        dst_list.data.insert(self.allocator, 0, popped) catch |err| {
-                            self.allocator.free(popped);
-                            return err;
-                        };
-                    } else {
-                        dst_list.data.append(self.allocator, popped) catch |err| {
-                            self.allocator.free(popped);
-                            return err;
-                        };
-                    }
-                },
-                else => {
-                    self.allocator.free(popped);
-                    return error.WrongType;
-                },
-            }
-        } else {
-            // Create new destination list
-            var new_list: std.ArrayList([]const u8) = .empty;
-            new_list.append(self.allocator, popped) catch |err| {
-                self.allocator.free(popped);
-                return err;
-            };
-
-            const owned_key = self.allocator.dupe(u8, dst) catch |err| {
-                // new_list.deinit frees popped (which was appended into new_list above)
-                new_list.deinit(self.allocator);
-                return err;
-            };
-            errdefer self.allocator.free(owned_key);
-
-            self.data.put(owned_key, Value{
-                .list = .{
-                    .data = new_list,
-                    .expires_at = null,
-                },
-            }) catch |err| {
-                new_list.deinit(self.allocator);
-                return err;
-            };
-        }
-
-        return result_copy;
-    }
-
-    // Set operations
-
-    /// Add members to a set
-    /// Returns count of members actually added (excluding duplicates)
-    /// Returns error.WrongType if key exists and is not a set
+    /// `expires_at` counts for a new key. Returns how many members are new.
     pub fn sadd(
         self: *Storage,
         key: []const u8,
         members: []const []const u8,
         expires_at: ?i64,
     ) !usize {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        var added_count: usize = 0;
-
-        // Get intset threshold from config
-        const max_intset_entries = blk: {
-            const config_val = self.config.get("set-max-intset-entries") catch {
-                break :blk @as(u32, 512); // default
-            };
-            var val = config_val;
-            defer val.deinit(self.allocator);
-            const parsed = switch (val) {
-                .int => |i| @as(u32, @intCast(@min(@max(i, 0), 1000000))),
-                else => 512,
-            };
-            break :blk parsed;
-        };
-
-        if (self.data.getEntry(key)) |entry| {
-            // Key exists - verify it's a set
-            switch (entry.value_ptr.*) {
-                .set => |*set_val| {
-                    switch (set_val.encoding) {
-                        .intset => {
-                            // Try to add to intset
-                            for (members) |member| {
-                                // Check if member is an integer
-                                const int_val = numbers.parseInt(i64, member) catch {
-                                    // Non-integer - must promote to hashmap
-                                    try set_val.promoteToHashmap(self.allocator);
-                                    // Retry adding all remaining members as hashmap
-                                    const result = try self.saddHashmap(set_val, members, &added_count, 0);
-                                    if (result > 0) self.incrementDirty(1);
-                                    return result;
-                                };
-
-                                // Add to intset
-                                const was_added = try set_val.data.intset.add(int_val);
-                                if (was_added) {
-                                    added_count += 1;
-                                    // Check if exceeded threshold
-                                    if (set_val.data.intset.length > max_intset_entries) {
-                                        try set_val.promoteToHashmap(self.allocator);
-                                        // Continue with hashmap for remaining members
-                                        const members_left = members[added_count..];
-                                        if (members_left.len > 0) {
-                                            const remaining_added = try self.saddHashmap(set_val, members_left, &added_count, added_count);
-                                            added_count = remaining_added;
-                                        }
-                                        if (added_count > 0) self.incrementDirty(1);
-                                        return added_count;
-                                    }
-                                }
-                            }
-                            if (added_count > 0) self.incrementDirty(1);
-                            return added_count;
-                        },
-                        .hashmap => {
-                            const result = try self.saddHashmap(set_val, members, &added_count, 0);
-                            if (result > 0) self.incrementDirty(1);
-                            return result;
-                        },
-                    }
-                },
-                else => return error.WrongType,
-            }
-        } else {
-            // Create new set - decide encoding based on members
-            // Check if all members are integers and count
-            var all_integers = true;
-            var unique_members = std.ArrayListUnmanaged(i64).empty;
-            defer unique_members.deinit(self.allocator);
-
-            for (members) |member| {
-                const int_val = numbers.parseInt(i64, member) catch {
-                    all_integers = false;
-                    break;
-                };
-                // Check for duplicates within command
-                const already_exists = for (unique_members.items) |existing| {
-                    if (existing == int_val) break true;
-                } else false;
-                if (!already_exists) {
-                    try unique_members.append(self.allocator, int_val);
-                }
-            }
-
-            const owned_key = try self.allocator.dupe(u8, key);
-            errdefer self.allocator.free(owned_key);
-
-            if (all_integers and unique_members.items.len <= max_intset_entries) {
-                // Use intset encoding
-                var intset = intset_mod.IntSet.init(self.allocator);
-                errdefer intset.deinit();
-
-                for (unique_members.items) |int_val| {
-                    _ = try intset.add(int_val);
-                    added_count += 1;
-                }
-
-                try self.data.put(owned_key, Value{
-                    .set = .{
-                        .encoding = .intset,
-                        .data = .{ .intset = intset },
-                        .expires_at = expires_at,
-                    },
-                });
-            } else {
-                // Use hashmap encoding
-                var set_map = std.StringHashMap(void).init(self.allocator);
-                errdefer {
-                    var it = set_map.keyIterator();
-                    while (it.next()) |k| {
-                        self.allocator.free(k.*);
-                    }
-                    set_map.deinit();
-                }
-
-                for (members) |member| {
-                    if (!set_map.contains(member)) {
-                        const owned_member = try self.allocator.dupe(u8, member);
-                        errdefer self.allocator.free(owned_member);
-                        try set_map.put(owned_member, {});
-                        added_count += 1;
-                    }
-                }
-
-                try self.data.put(owned_key, Value{
-                    .set = .{
-                        .encoding = .hashmap,
-                        .data = .{ .hashmap = set_map },
-                        .expires_at = expires_at,
-                    },
-                });
-            }
-
-            if (added_count > 0) self.incrementDirty(1);
-            return added_count;
-        }
-    }
-
-    /// Helper: Add members to hashmap-encoded set
-    fn saddHashmap(
-        self: *Storage,
-        set_val: *Value.SetValue,
-        members: []const []const u8,
-        added_count: *usize,
-        start_index: usize,
-    ) !usize {
-        _ = start_index; // Not used, kept for API compatibility
+        assert(members.len > 0);
+        const is_new = !self.data.contains(key);
+        const set_value = try self.findOrMakeSet(key);
+        if (is_new) set_value.expires_at = expires_at;
+        const integers_max = self.setIntegersMax();
+        var added: usize = 0;
         for (members) |member| {
-            if (!set_val.data.hashmap.contains(member)) {
-                const owned_member = try self.allocator.dupe(u8, member);
-                errdefer self.allocator.free(owned_member);
-                try set_val.data.hashmap.put(owned_member, {});
-                added_count.* += 1;
-            }
+            if (try set_value.data.add(self.allocator, member, integers_max)) added += 1;
         }
-        return added_count.*;
+        self.noteChange(key);
+        return added;
     }
 
-    /// Remove members from a set
-    /// Returns count of members actually removed (non-existent members ignored)
-    /// Returns 0 if key doesn't exist (treated as empty set)
-    /// Auto-deletes key if set becomes empty
-    pub fn srem(
-        self: *Storage,
-        allocator: std.mem.Allocator,
-        key: []const u8,
-        members: []const []const u8,
-    ) !usize {
-        _ = allocator; // Not used in this function
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const entry = self.data.getEntry(key) orelse return 0;
-
-        switch (entry.value_ptr.*) {
-            .set => |*set_val| {
-                var removed_count: usize = 0;
-
-                switch (set_val.encoding) {
-                    .intset => {
-                        for (members) |member| {
-                            // Try to parse as integer
-                            const int_val = numbers.parseInt(i64, member) catch continue;
-                            const was_removed = try set_val.data.intset.remove(int_val);
-                            if (was_removed) removed_count += 1;
-                        }
-
-                        // Auto-delete if set becomes empty
-                        if (set_val.data.intset.length == 0) {
-                            self.destroyKey(key);
-                        }
-
-                        return removed_count;
-                    },
-                    .hashmap => {
-                        for (members) |member| {
-                            if (set_val.data.hashmap.fetchRemove(member)) |kv| {
-                                self.allocator.free(kv.key);
-                                removed_count += 1;
-                            }
-                        }
-
-                        // Auto-delete if set becomes empty
-                        if (set_val.data.hashmap.count() == 0) {
-                            self.destroyKey(key);
-                        }
-
-                        return removed_count;
-                    },
-                }
-            },
-            else => return error.WrongType,
-        }
+    pub fn scard(self: *Storage, key: []const u8) ?usize {
+        const set_value = (self.find(key, .set) catch return null) orelse return null;
+        return set_value.data.count();
     }
 
-    /// Check if member exists in set
-    /// Returns true if member is in set, false otherwise
-    /// Returns false if key doesn't exist
-    /// Returns error.WrongType if key is not a set
-    pub fn sismember(
-        self: *Storage,
-        key: []const u8,
-        member: []const u8,
-    ) !bool {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const entry = self.data.getEntry(key) orelse return false;
-
-        switch (entry.value_ptr.*) {
-            .set => |*set_val| {
-                switch (set_val.encoding) {
-                    .intset => {
-                        const int_val = numbers.parseInt(i64, member) catch return false;
-                        return try set_val.data.intset.contains(int_val);
-                    },
-                    .hashmap => {
-                        return set_val.data.hashmap.contains(member);
-                    },
-                }
-            },
-            else => return error.WrongType,
-        }
-    }
-
-    /// Get all members of a set
-    /// Returns owned slice of members (caller must free outer slice, NOT member strings)
-    /// Returns null if key doesn't exist or is not a set
+    /// Copies of the members, for the caller to free one by one.
     pub fn smembers(
         self: *Storage,
         allocator: std.mem.Allocator,
         key: []const u8,
-    ) !?[][]const u8 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const entry = self.data.getEntry(key) orelse return null;
-
-        switch (entry.value_ptr.*) {
-            .set => |*set_val| {
-                switch (set_val.encoding) {
-                    .intset => {
-                        const member_count = set_val.data.intset.length;
-                        var result = try allocator.alloc([]const u8, member_count);
-                        errdefer allocator.free(result);
-
-                        // Convert integers to strings
-                        var i: usize = 0;
-                        while (i < member_count) : (i += 1) {
-                            const int_val = try set_val.data.intset.getAt(i);
-                            result[i] = try std.fmt.allocPrint(allocator, "{d}", .{int_val});
-                        }
-
-                        return result;
-                    },
-                    .hashmap => {
-                        const member_count = set_val.data.hashmap.count();
-                        var result = try allocator.alloc([]const u8, member_count);
-                        errdefer allocator.free(result);
-
-                        var it = set_val.data.hashmap.keyIterator();
-                        var i: usize = 0;
-                        while (it.next()) |member_ptr| : (i += 1) {
-                            result[i] = member_ptr.*;
-                        }
-
-                        return result;
-                    },
-                }
-            },
-            else => return null,
-        }
+    ) !?[]const []const u8 {
+        const set_value = (self.find(key, .set) catch return null) orelse return null;
+        return try set_value.data.copyAll(allocator);
     }
 
-    /// Get cardinality (size) of set
-    /// Returns null if key doesn't exist or is not a set
-    pub fn scard(
-        self: *Storage,
-        key: []const u8,
-    ) ?usize {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const entry = self.data.getEntry(key) orelse return null;
-
-        switch (entry.value_ptr.*) {
-            .set => |set_val| {
-                return switch (set_val.encoding) {
-                    .intset => set_val.data.intset.length,
-                    .hashmap => set_val.data.hashmap.count(),
-                };
-            },
-            else => return null,
-        }
+    /// Count a change of a key.
+    pub fn noteChange(self: *Storage, key: []const u8) void {
+        self.bumpKeyVersionLocked(key);
+        self.incrementDirty(1);
     }
 
     // Hash operations
@@ -4335,298 +3338,6 @@ pub const Storage = struct {
         }
     }
 
-    /// Compute union of sets at keys
-    /// Returns owned slice of unique member strings (caller frees outer slice; NOT member strings)
-    /// Non-existent keys are treated as empty sets
-    /// Returns error.WrongType if any key is not a set
-    pub fn sunion(
-        self: *Storage,
-        allocator: std.mem.Allocator,
-        keys: []const []const u8,
-    ) ![][]const u8 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        // Accumulate unique members using a temporary string set
-        var accum = std.StringHashMap(void).init(allocator);
-        defer accum.deinit();
-
-        for (keys) |key| {
-            const entry = self.data.getEntry(key) orelse continue;
-            switch (entry.value_ptr.*) {
-                .set => |*set_val| {
-                    switch (set_val.encoding) {
-                        .intset => {
-                            var i: usize = 0;
-                            while (i < set_val.data.intset.length) : (i += 1) {
-                                const int_val = try set_val.data.intset.getAt(i);
-                                const str = try std.fmt.allocPrint(allocator, "{d}", .{int_val});
-                                defer allocator.free(str);
-                                if (!accum.contains(str)) {
-                                    const owned_str = try allocator.dupe(u8, str);
-                                    try accum.put(owned_str, {});
-                                }
-                            }
-                        },
-                        .hashmap => {
-                            var it = set_val.data.hashmap.keyIterator();
-                            while (it.next()) |member_ptr| {
-                                try accum.put(member_ptr.*, {});
-                            }
-                        },
-                    }
-                },
-                else => return error.WrongType,
-            }
-        }
-
-        var result = try allocator.alloc([]const u8, accum.count());
-        var it = accum.keyIterator();
-        var i: usize = 0;
-        while (it.next()) |k| : (i += 1) {
-            result[i] = k.*;
-        }
-        return result;
-    }
-
-    /// Compute intersection of sets at keys
-    /// Returns owned slice of member strings present in all sets
-    /// Non-existent keys are treated as empty sets (result is empty)
-    /// Returns error.WrongType if any key is not a set
-    pub fn sinter(
-        self: *Storage,
-        allocator: std.mem.Allocator,
-        keys: []const []const u8,
-    ) (error{ WrongType, OutOfMemory, IndexOutOfBounds } || std.fmt.ParseIntError)![][]const u8 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        if (keys.len == 0) return try allocator.alloc([]const u8, 0);
-
-        // Find the first set to seed candidates
-        var candidates: ?*Value.SetValue = null;
-        for (keys) |key| {
-            const entry = self.data.getEntry(key) orelse {
-                // Key missing = empty set, intersection is empty
-                return try allocator.alloc([]const u8, 0);
-            };
-            switch (entry.value_ptr.*) {
-                .set => |*sv| {
-                    candidates = sv;
-                    break;
-                },
-                else => return error.WrongType,
-            }
-        }
-
-        const first_set = candidates orelse return try allocator.alloc([]const u8, 0);
-
-        // For each candidate in first set, check membership in all other sets
-        var result_list = std.ArrayList([]const u8).empty;
-        defer result_list.deinit(allocator);
-
-        switch (first_set.encoding) {
-            .intset => {
-                var idx: usize = 0;
-                outer: while (idx < first_set.data.intset.length) : (idx += 1) {
-                    const int_val = try first_set.data.intset.getAt(idx);
-                    const member = try std.fmt.allocPrint(allocator, "{d}", .{int_val});
-                    defer allocator.free(member);
-
-                    for (keys[1..]) |key| {
-                        const entry = self.data.getEntry(key) orelse continue :outer;
-                        switch (entry.value_ptr.*) {
-                            .set => |*sv| {
-                                if (!(try sv.contains(member))) continue :outer;
-                            },
-                            else => return error.WrongType,
-                        }
-                    }
-                    try result_list.append(allocator, try allocator.dupe(u8, member));
-                }
-            },
-            .hashmap => {
-                var it = first_set.data.hashmap.keyIterator();
-                outer: while (it.next()) |member_ptr| {
-                    const member = member_ptr.*;
-                    for (keys[1..]) |key| {
-                        const entry = self.data.getEntry(key) orelse continue :outer;
-                        switch (entry.value_ptr.*) {
-                            .set => |*sv| {
-                                if (!(try sv.contains(member))) continue :outer;
-                            },
-                            else => return error.WrongType,
-                        }
-                    }
-                    try result_list.append(allocator, member);
-                }
-            },
-        }
-
-        const result = try allocator.dupe([]const u8, result_list.items);
-        return result;
-    }
-
-    /// Compute difference: members in keys[0] not in any of keys[1..]
-    /// Returns owned slice of member strings
-    /// Non-existent keys are treated as empty sets
-    /// Returns error.WrongType if any key is not a set
-    pub fn sdiff(
-        self: *Storage,
-        allocator: std.mem.Allocator,
-        keys: []const []const u8,
-    ) (error{ WrongType, OutOfMemory, IndexOutOfBounds } || std.fmt.ParseIntError)![][]const u8 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        if (keys.len == 0) return try allocator.alloc([]const u8, 0);
-
-        // Get the first set
-        const first_entry = self.data.getEntry(keys[0]) orelse {
-            return try allocator.alloc([]const u8, 0);
-        };
-
-        const first_set = switch (first_entry.value_ptr.*) {
-            .set => |*sv| sv,
-            else => return error.WrongType,
-        };
-
-        // Validate remaining keys are sets
-        for (keys[1..]) |key| {
-            const entry = self.data.getEntry(key) orelse continue;
-            switch (entry.value_ptr.*) {
-                .set => {},
-                else => return error.WrongType,
-            }
-        }
-
-        var result_list = std.ArrayList([]const u8).empty;
-        defer result_list.deinit(allocator);
-
-        switch (first_set.encoding) {
-            .intset => {
-                var idx: usize = 0;
-                outer: while (idx < first_set.data.intset.length) : (idx += 1) {
-                    const int_val = try first_set.data.intset.getAt(idx);
-                    const member = try std.fmt.allocPrint(allocator, "{d}", .{int_val});
-                    defer allocator.free(member);
-
-                    for (keys[1..]) |key| {
-                        const entry = self.data.getEntry(key) orelse continue;
-                        switch (entry.value_ptr.*) {
-                            .set => |*sv| {
-                                if (try sv.contains(member)) continue :outer;
-                            },
-                            else => {},
-                        }
-                    }
-                    try result_list.append(allocator, try allocator.dupe(u8, member));
-                }
-            },
-            .hashmap => {
-                var it = first_set.data.hashmap.keyIterator();
-                outer: while (it.next()) |member_ptr| {
-                    const member = member_ptr.*;
-                    for (keys[1..]) |key| {
-                        const entry = self.data.getEntry(key) orelse continue;
-                        switch (entry.value_ptr.*) {
-                            .set => |*sv| {
-                                if (try sv.contains(member)) continue :outer;
-                            },
-                            else => {},
-                        }
-                    }
-                    try result_list.append(allocator, member);
-                }
-            },
-        }
-
-        const result = try allocator.dupe([]const u8, result_list.items);
-        return result;
-    }
-
-    /// Store union of sets at keys into destination
-    /// Overwrites destination. Returns count of members in result.
-    pub fn sunionstore(
-        self: *Storage,
-        allocator: std.mem.Allocator,
-        dest: []const u8,
-        keys: []const []const u8,
-    ) !usize {
-        const members = try self.sunion(allocator, keys);
-        defer allocator.free(members);
-        return self.storeSetMembers(allocator, dest, members);
-    }
-
-    /// Store intersection of sets at keys into destination
-    /// Overwrites destination. Returns count of members in result.
-    pub fn sinterstore(
-        self: *Storage,
-        allocator: std.mem.Allocator,
-        dest: []const u8,
-        keys: []const []const u8,
-    ) !usize {
-        const members = try self.sinter(allocator, keys);
-        defer allocator.free(members);
-        return self.storeSetMembers(allocator, dest, members);
-    }
-
-    /// Store difference of sets (keys[0] minus keys[1..]) into destination
-    /// Overwrites destination. Returns count of members in result.
-    pub fn sdiffstore(
-        self: *Storage,
-        allocator: std.mem.Allocator,
-        dest: []const u8,
-        keys: []const []const u8,
-    ) !usize {
-        const members = try self.sdiff(allocator, keys);
-        defer allocator.free(members);
-        return self.storeSetMembers(allocator, dest, members);
-    }
-
-    /// Internal helper: create/overwrite a set at dest with the given member strings
-    /// Member strings are NOT owned by this function (they point into other sets)
-    fn storeSetMembers(
-        self: *Storage,
-        allocator: std.mem.Allocator,
-        dest: []const u8,
-        members: []const []const u8,
-    ) !usize {
-        _ = allocator;
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        // Remove existing key at dest (if any)
-        if (self.data.fetchRemove(dest)) |kv| {
-            self.allocator.free(kv.key);
-            var old_value = kv.value;
-            old_value.deinit(self.allocator);
-        }
-
-        var set_map = std.StringHashMap(void).init(self.allocator);
-        errdefer {
-            var it = set_map.keyIterator();
-            while (it.next()) |k| self.allocator.free(k.*);
-            set_map.deinit();
-        }
-
-        for (members) |member| {
-            if (!set_map.contains(member)) {
-                const owned = try self.allocator.dupe(u8, member);
-                errdefer self.allocator.free(owned);
-                try set_map.put(owned, {});
-            }
-        }
-
-        const count = set_map.count();
-        const owned_key = try self.allocator.dupe(u8, dest);
-        errdefer self.allocator.free(owned_key);
-        try self.data.put(owned_key, Value{
-            .set = .{ .encoding = .hashmap, .data = .{ .hashmap = set_map }, .expires_at = null },
-        });
-        return count;
-    }
-
     /// Get current Unix timestamp in milliseconds
     /// Return the number of keys in storage (excluding expired)
     pub fn dbSize(self: *Storage) usize {
@@ -5022,31 +3733,13 @@ pub const Storage = struct {
                 try writeBlob(w, s.data);
             },
             .list => |l| {
-                try w.writeInt(u32, @intCast(l.data.items.len), .little);
-                for (l.data.items) |elem| try writeBlob(w, elem);
+                try w.writeInt(u32, @intCast(l.data.count()), .little);
+                for (0..l.data.count()) |index| try writeBlob(w, l.data.at(index));
             },
             .set => |s| {
-                const count = switch (s.encoding) {
-                    .intset => s.data.intset.length,
-                    .hashmap => s.data.hashmap.count(),
-                };
-                try w.writeInt(u32, @intCast(count), .little);
-
-                switch (s.encoding) {
-                    .intset => {
-                        var i: usize = 0;
-                        while (i < s.data.intset.length) : (i += 1) {
-                            const int_val = try s.data.intset.getAt(i);
-                            const str = try std.fmt.allocPrint(allocator, "{d}", .{int_val});
-                            defer allocator.free(str);
-                            try writeBlob(w, str);
-                        }
-                    },
-                    .hashmap => {
-                        var kit = s.data.hashmap.keyIterator();
-                        while (kit.next()) |k| try writeBlob(w, k.*);
-                    },
-                }
+                try w.writeInt(u32, @intCast(s.data.count()), .little);
+                var it = s.data.iterator();
+                while (it.next()) |member| try writeBlob(w, member);
             },
             .hash => |h| {
                 const now_ms = self.nowMs();
@@ -5197,16 +3890,13 @@ pub const Storage = struct {
                 const count = std.mem.readInt(u32, payload[pos..][0..4], .little);
                 pos += 4;
 
-                var list = std.ArrayList([]const u8).empty;
-                errdefer {
-                    for (list.items) |elem| self.allocator.free(elem);
-                    list.deinit(self.allocator);
-                }
-
-                var i: u32 = 0;
-                while (i < count) : (i += 1) {
-                    const elem = try readBlob(payload, &pos, self.allocator);
-                    try list.append(self.allocator, elem);
+                if (count == 0) return error.InvalidDumpPayload;
+                var list: ListElements = .empty;
+                errdefer list.deinit(self.allocator);
+                for (0..count) |_| {
+                    const element = try readBlob(payload, &pos, self.allocator);
+                    defer self.allocator.free(element);
+                    try list.push(self.allocator, .tail, element);
                 }
 
                 value = Value{ .list = .{ .data = list, .expires_at = expires_at } };
@@ -5216,20 +3906,17 @@ pub const Storage = struct {
                 const count = std.mem.readInt(u32, payload[pos..][0..4], .little);
                 pos += 4;
 
-                var set_data = std.StringHashMap(void).init(self.allocator);
-                errdefer {
-                    var it = set_data.keyIterator();
-                    while (it.next()) |k| self.allocator.free(k.*);
-                    set_data.deinit();
-                }
-
-                var i: u32 = 0;
-                while (i < count) : (i += 1) {
+                if (count == 0) return error.InvalidDumpPayload;
+                var members: SetMembers = .init(self.allocator);
+                errdefer members.deinit(self.allocator);
+                const integers_max = self.setIntegersMax();
+                for (0..count) |_| {
                     const member = try readBlob(payload, &pos, self.allocator);
-                    try set_data.put(member, {});
+                    defer self.allocator.free(member);
+                    _ = try members.add(self.allocator, member, integers_max);
                 }
 
-                value = Value{ .set = .{ .encoding = .hashmap, .data = .{ .hashmap = set_data }, .expires_at = expires_at } };
+                value = Value{ .set = .{ .data = members, .expires_at = expires_at } };
             },
             0x04 => { // Hash
                 if (payload.len < pos + 4) return error.InvalidDumpPayload;
@@ -5505,46 +4192,12 @@ pub const Storage = struct {
                 break :blk Value{ .string = .{ .data = data_copy, .expires_at = s.expires_at } };
             },
             .list => |l| blk: {
-                var list_copy = std.ArrayList([]const u8).empty;
-                errdefer {
-                    for (list_copy.items) |elem| alloc.free(elem);
-                    list_copy.deinit(alloc);
-                }
-                for (l.data.items) |elem| {
-                    const elem_copy = try alloc.dupe(u8, elem);
-                    try list_copy.append(alloc, elem_copy);
-                }
+                const list_copy = try l.data.clone(alloc);
                 break :blk Value{ .list = .{ .data = list_copy, .expires_at = l.expires_at } };
             },
             .set => |s| blk: {
-                switch (s.encoding) {
-                    .intset => {
-                        var intset = intset_mod.IntSet.init(alloc);
-                        errdefer intset.deinit();
-
-                        var i: usize = 0;
-                        while (i < s.data.intset.length) : (i += 1) {
-                            const int_val = try s.data.intset.getAt(i);
-                            _ = try intset.add(int_val);
-                        }
-
-                        break :blk Value{ .set = .{ .encoding = .intset, .data = .{ .intset = intset }, .expires_at = s.expires_at } };
-                    },
-                    .hashmap => {
-                        var set_copy = std.StringHashMap(void).init(alloc);
-                        errdefer {
-                            var it = set_copy.keyIterator();
-                            while (it.next()) |k| alloc.free(k.*);
-                            set_copy.deinit();
-                        }
-                        var it = s.data.hashmap.keyIterator();
-                        while (it.next()) |k| {
-                            const key_copy = try alloc.dupe(u8, k.*);
-                            try set_copy.put(key_copy, {});
-                        }
-                        break :blk Value{ .set = .{ .encoding = .hashmap, .data = .{ .hashmap = set_copy }, .expires_at = s.expires_at } };
-                    },
-                }
+                const set_copy = try s.data.clone(alloc);
+                break :blk Value{ .set = .{ .data = set_copy, .expires_at = s.expires_at } };
             },
             .hash => |h| blk: {
                 const fields = try h.data.clone(alloc, now_ms);
@@ -5810,304 +4463,6 @@ pub const Storage = struct {
     }
 
     // ── Set: new operations ───────────────────────────────────────────────────
-
-    /// Pop random members from a set. count=0 means pop 1.
-    /// Returns owned slice of member strings (caller must free slice and each string).
-    /// Returns null if key does not exist.
-    /// Returns error.WrongType if key is not a set.
-    pub fn spop(
-        self: *Storage,
-        allocator: std.mem.Allocator,
-        key: []const u8,
-        count: usize,
-    ) (error{ WrongType, OutOfMemory, IndexOutOfBounds } || std.fmt.ParseIntError)!?[][]const u8 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const entry = self.data.getEntry(key) orelse return null;
-
-        switch (entry.value_ptr.*) {
-            .set => |*set_val| {
-                // For intset, promote to hashmap for SPOP (random selection is simpler with hashmap)
-                if (set_val.encoding == .intset) {
-                    try set_val.promoteToHashmap(self.allocator);
-                }
-
-                const pop_count = @min(@max(count, 1), set_val.count());
-                if (pop_count == 0) return try allocator.alloc([]const u8, 0);
-
-                var result = try allocator.alloc([]const u8, pop_count);
-                errdefer {
-                    for (result) |s| allocator.free(s);
-                    allocator.free(result);
-                }
-
-                var i: usize = 0;
-                while (i < pop_count) : (i += 1) {
-                    // Pick a pseudo-random member by iterating to a random offset
-                    const set_len = set_val.count();
-                    if (set_len == 0) break;
-                    const rnd_idx = @as(usize, @intCast(@mod(clock.unix_ns(self.io) +% @as(i128, @intCast(i)), @as(i128, @intCast(set_len)))));
-                    var it = set_val.data.hashmap.keyIterator();
-                    var idx: usize = 0;
-                    while (it.next()) |member_ptr| {
-                        if (idx == rnd_idx) {
-                            const member = member_ptr.*;
-                            result[i] = try allocator.dupe(u8, member);
-                            // Remove from set
-                            if (set_val.data.hashmap.fetchRemove(member)) |kv| {
-                                self.allocator.free(kv.key);
-                            }
-                            break;
-                        }
-                        idx += 1;
-                    }
-                }
-
-                // Auto-delete empty set
-                if (set_val.count() == 0) {
-                    self.destroyKey(key);
-                }
-
-                return result;
-            },
-            else => return error.WrongType,
-        }
-    }
-
-    /// Return random members from a set without removing them.
-    /// If count >= 0: return min(count, setLen) distinct members.
-    /// If count < 0: return abs(count) members (may repeat).
-    /// Returns owned slice of member strings (caller must free slice and each string).
-    /// Returns null if key does not exist.
-    /// Returns error.WrongType if key is not a set.
-    pub fn srandmember(
-        self: *Storage,
-        allocator: std.mem.Allocator,
-        key: []const u8,
-        count: i64,
-    ) (error{ WrongType, OutOfMemory, IndexOutOfBounds } || std.fmt.ParseIntError)!?[][]const u8 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const entry = self.data.getEntry(key) orelse return null;
-
-        switch (entry.value_ptr.*) {
-            .set => |*set_val| {
-                const set_len = set_val.count();
-                if (set_len == 0) return try allocator.alloc([]const u8, 0);
-
-                // Collect all members into a temporary slice for indexing
-                var all_members = try allocator.alloc([]const u8, set_len);
-                defer allocator.free(all_members);
-
-                switch (set_val.encoding) {
-                    .intset => {
-                        var i: usize = 0;
-                        while (i < set_len) : (i += 1) {
-                            const int_val = try set_val.data.intset.getAt(i);
-                            all_members[i] = try std.fmt.allocPrint(allocator, "{d}", .{int_val});
-                        }
-                    },
-                    .hashmap => {
-                        var it = set_val.data.hashmap.keyIterator();
-                        var idx: usize = 0;
-                        while (it.next()) |member_ptr| : (idx += 1) {
-                            all_members[idx] = member_ptr.*;
-                        }
-                    },
-                }
-
-                if (count >= 0) {
-                    // Distinct members up to min(count, setLen)
-                    const n = @min(@as(usize, @intCast(count)), set_len);
-                    var result = try allocator.alloc([]const u8, n);
-                    errdefer {
-                        for (result) |s| allocator.free(s);
-                        allocator.free(result);
-                    }
-                    // Simple selection without replacement using a boolean visited array
-                    var visited = try allocator.alloc(bool, set_len);
-                    defer allocator.free(visited);
-                    @memset(visited, false);
-                    var ri: usize = 0;
-                    while (ri < n) : (ri += 1) {
-                        const rnd = @as(usize, @intCast(@mod(clock.unix_ns(self.io) +% @as(i128, @intCast(ri)), @as(i128, @intCast(set_len)))));
-                        // Find next unvisited starting at rnd
-                        var j: usize = 0;
-                        while (j < set_len) : (j += 1) {
-                            const candidate = (rnd + j) % set_len;
-                            if (!visited[candidate]) {
-                                visited[candidate] = true;
-                                result[ri] = try allocator.dupe(u8, all_members[candidate]);
-                                break;
-                            }
-                        }
-                    }
-                    return result;
-                } else {
-                    // May repeat; abs(count) elements
-                    const n: usize = @min(@abs(count), numbers.count_max);
-                    var result = try allocator.alloc([]const u8, n);
-                    errdefer {
-                        for (result) |s| allocator.free(s);
-                        allocator.free(result);
-                    }
-                    for (0..n) |ri| {
-                        const rnd = @as(usize, @intCast(@mod(clock.unix_ns(self.io) +% @as(i128, @intCast(ri)), @as(i128, @intCast(set_len)))));
-                        result[ri] = try allocator.dupe(u8, all_members[rnd % set_len]);
-                    }
-                    return result;
-                }
-            },
-            else => return error.WrongType,
-        }
-    }
-
-    /// Atomically move member from source set to destination set.
-    /// Returns true if moved, false if member not found in source.
-    /// Returns error.WrongType if source or destination is not a set.
-    pub fn smove(
-        self: *Storage,
-        source: []const u8,
-        destination: []const u8,
-        member: []const u8,
-    ) (error{ WrongType, OutOfMemory, IndexOutOfBounds } || std.fmt.ParseIntError)!bool {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        // Verify source
-        const src_entry = self.data.getEntry(source) orelse return false;
-
-        switch (src_entry.value_ptr.*) {
-            .set => {},
-            else => return error.WrongType,
-        }
-
-        const src_set = &src_entry.value_ptr.set;
-        if (!(try src_set.contains(member))) return false;
-
-        // Check destination type (if it exists)
-        if (self.data.getEntry(destination)) |dst_entry| {
-            if (dst_entry.value_ptr.* != .set) return error.WrongType;
-        }
-
-        // Remove from source
-        const owned_member: []const u8 = blk: {
-            switch (src_set.encoding) {
-                .intset => {
-                    const int_val = numbers.parseInt(i64, member) catch return false;
-                    _ = try src_set.data.intset.remove(int_val);
-                    break :blk try self.allocator.dupe(u8, member);
-                },
-                .hashmap => {
-                    if (src_set.data.hashmap.fetchRemove(member)) |kv| {
-                        break :blk kv.key;
-                    }
-                    return false;
-                },
-            }
-        };
-
-        // Auto-delete source if empty
-        if (src_set.count() == 0) {
-            const owned_key = src_entry.key_ptr.*;
-            var value = src_entry.value_ptr.*;
-            _ = self.data.remove(source);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-        }
-
-        // Insert into destination
-        if (self.data.getEntry(destination)) |dst_entry| {
-            switch (dst_entry.value_ptr.*) {
-                .set => |*dst_set| {
-                    // member already owned; if destination already has it, free the dup
-                    if (try dst_set.contains(owned_member)) {
-                        self.allocator.free(owned_member);
-                    } else {
-                        // Need to promote to hashmap for adding string
-                        if (dst_set.encoding == .intset) {
-                            try dst_set.promoteToHashmap(self.allocator);
-                        }
-                        try dst_set.data.hashmap.put(owned_member, {});
-                    }
-                    return true;
-                },
-                else => {
-                    self.allocator.free(owned_member);
-                    return error.WrongType;
-                },
-            }
-        }
-
-        // Create new destination set
-        var new_set = std.StringHashMap(void).init(self.allocator);
-        errdefer {
-            var it = new_set.keyIterator();
-            while (it.next()) |k| self.allocator.free(k.*);
-            new_set.deinit();
-        }
-        try new_set.put(owned_member, {});
-        const owned_dst_key = try self.allocator.dupe(u8, destination);
-        errdefer self.allocator.free(owned_dst_key);
-        try self.data.put(owned_dst_key, Value{
-            .set = .{
-                .encoding = .hashmap,
-                .data = .{ .hashmap = new_set },
-                .expires_at = null,
-            },
-        });
-        return true;
-    }
-
-    /// Check membership for multiple members. Returns owned slice of bool (true=member).
-    /// Returns error.WrongType if key is not a set.
-    pub fn smismember(
-        self: *Storage,
-        allocator: std.mem.Allocator,
-        key: []const u8,
-        members: []const []const u8,
-    ) (error{ WrongType, OutOfMemory, IndexOutOfBounds } || std.fmt.ParseIntError)![]bool {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        var result = try allocator.alloc(bool, members.len);
-        errdefer allocator.free(result);
-
-        const entry = self.data.getEntry(key) orelse {
-            @memset(result, false);
-            return result;
-        };
-
-        switch (entry.value_ptr.*) {
-            .set => |*set_val| {
-                for (members, 0..) |member, i| {
-                    result[i] = try set_val.contains(member);
-                }
-                return result;
-            },
-            else => {
-                allocator.free(result);
-                return error.WrongType;
-            },
-        }
-    }
-
-    /// Return cardinality of set intersection, optionally capped at limit (0 = no cap).
-    /// Returns error.WrongType if any key is not a set.
-    pub fn sintercard(
-        self: *Storage,
-        allocator: std.mem.Allocator,
-        keys: []const []const u8,
-        limit: usize,
-    ) (error{ WrongType, OutOfMemory, IndexOutOfBounds } || std.fmt.ParseIntError)!usize {
-        const members = try self.sinter(allocator, keys);
-        defer allocator.free(members);
-        const count = members.len;
-        if (limit > 0 and count > limit) return limit;
-        return count;
-    }
 
     // ── Sorted Set: new operations ────────────────────────────────────────────
 
@@ -10320,875 +8675,6 @@ test "storage - getType returns correct type" {
     try std.testing.expect(storage.getType("nosuchkey") == null);
 }
 
-test "storage - lpush creates new list" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const elements = [_][]const u8{"world"};
-    const len = try storage.lpush("mylist", &elements, null);
-    try std.testing.expectEqual(@as(usize, 1), len);
-}
-
-test "storage - lpush multiple elements order" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const elements = [_][]const u8{ "a", "b", "c" };
-    const len = try storage.lpush("mylist", &elements, null);
-    try std.testing.expectEqual(@as(usize, 3), len);
-
-    // Verify order: LPUSH a b c -> [c, b, a]
-    const range = (try storage.lrange(allocator, "mylist", 0, -1)).?;
-    defer {
-        allocator.free(range);
-    }
-    try std.testing.expectEqual(@as(usize, 3), range.len);
-    try std.testing.expectEqualStrings("c", range[0]);
-    try std.testing.expectEqualStrings("b", range[1]);
-    try std.testing.expectEqualStrings("a", range[2]);
-}
-
-test "storage - lpush on existing string returns error" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.set("mykey", "string", null);
-    const elements = [_][]const u8{"value"};
-    try std.testing.expectError(error.WrongType, storage.lpush("mykey", &elements, null));
-}
-
-test "storage - rpush creates new list" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const elements = [_][]const u8{"hello"};
-    const len = try storage.rpush("mylist", &elements, null);
-    try std.testing.expectEqual(@as(usize, 1), len);
-}
-
-test "storage - rpush multiple elements order" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const elements = [_][]const u8{ "a", "b", "c" };
-    const len = try storage.rpush("mylist", &elements, null);
-    try std.testing.expectEqual(@as(usize, 3), len);
-
-    // Verify order: RPUSH a b c -> [a, b, c]
-    const range = (try storage.lrange(allocator, "mylist", 0, -1)).?;
-    defer {
-        allocator.free(range);
-    }
-    try std.testing.expectEqual(@as(usize, 3), range.len);
-    try std.testing.expectEqualStrings("a", range[0]);
-    try std.testing.expectEqualStrings("b", range[1]);
-    try std.testing.expectEqualStrings("c", range[2]);
-}
-
-test "storage - rpush on existing string returns error" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.set("mykey", "string", null);
-    const elements = [_][]const u8{"value"};
-    try std.testing.expectError(error.WrongType, storage.rpush("mykey", &elements, null));
-}
-
-test "storage - lpop single element" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const elements = [_][]const u8{ "a", "b", "c" };
-    _ = try storage.rpush("mylist", &elements, null);
-
-    const result = (try storage.lpop(allocator, "mylist", 1)).?;
-    defer {
-        for (result) |elem| allocator.free(elem);
-        allocator.free(result);
-    }
-
-    try std.testing.expectEqual(@as(usize, 1), result.len);
-    try std.testing.expectEqualStrings("a", result[0]);
-}
-
-test "storage - lpop multiple elements" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const elements = [_][]const u8{ "a", "b", "c", "d" };
-    _ = try storage.rpush("mylist", &elements, null);
-
-    const result = (try storage.lpop(allocator, "mylist", 2)).?;
-    defer {
-        for (result) |elem| allocator.free(elem);
-        allocator.free(result);
-    }
-
-    try std.testing.expectEqual(@as(usize, 2), result.len);
-    try std.testing.expectEqualStrings("a", result[0]);
-    try std.testing.expectEqualStrings("b", result[1]);
-}
-
-test "storage - lpop auto-deletes empty list" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const elements = [_][]const u8{"a"};
-    _ = try storage.rpush("mylist", &elements, null);
-
-    const result = (try storage.lpop(allocator, "mylist", 1)).?;
-    defer {
-        for (result) |elem| allocator.free(elem);
-        allocator.free(result);
-    }
-
-    try std.testing.expect(!storage.exists("mylist"));
-}
-
-test "storage - lpop on non-existent key returns null" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const result = try storage.lpop(allocator, "nosuchkey", 1);
-    try std.testing.expect(result == null);
-}
-
-test "storage - lpop count greater than length" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const elements = [_][]const u8{ "a", "b" };
-    _ = try storage.rpush("mylist", &elements, null);
-
-    const result = (try storage.lpop(allocator, "mylist", 10)).?;
-    defer {
-        for (result) |elem| allocator.free(elem);
-        allocator.free(result);
-    }
-
-    try std.testing.expectEqual(@as(usize, 2), result.len);
-}
-
-test "storage - rpop single element" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const elements = [_][]const u8{ "a", "b", "c" };
-    _ = try storage.rpush("mylist", &elements, null);
-
-    const result = (try storage.rpop(allocator, "mylist", 1)).?;
-    defer {
-        for (result) |elem| allocator.free(elem);
-        allocator.free(result);
-    }
-
-    try std.testing.expectEqual(@as(usize, 1), result.len);
-    try std.testing.expectEqualStrings("c", result[0]);
-}
-
-test "storage - rpop multiple elements" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const elements = [_][]const u8{ "a", "b", "c", "d" };
-    _ = try storage.rpush("mylist", &elements, null);
-
-    const result = (try storage.rpop(allocator, "mylist", 2)).?;
-    defer {
-        for (result) |elem| allocator.free(elem);
-        allocator.free(result);
-    }
-
-    try std.testing.expectEqual(@as(usize, 2), result.len);
-    try std.testing.expectEqualStrings("d", result[0]);
-    try std.testing.expectEqualStrings("c", result[1]);
-}
-
-test "storage - rpop auto-deletes empty list" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const elements = [_][]const u8{"a"};
-    _ = try storage.rpush("mylist", &elements, null);
-
-    const result = (try storage.rpop(allocator, "mylist", 1)).?;
-    defer {
-        for (result) |elem| allocator.free(elem);
-        allocator.free(result);
-    }
-
-    try std.testing.expect(!storage.exists("mylist"));
-}
-
-test "storage - lrange all elements" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const elements = [_][]const u8{ "a", "b", "c" };
-    _ = try storage.rpush("mylist", &elements, null);
-
-    const result = (try storage.lrange(allocator, "mylist", 0, -1)).?;
-    defer allocator.free(result);
-
-    try std.testing.expectEqual(@as(usize, 3), result.len);
-    try std.testing.expectEqualStrings("a", result[0]);
-    try std.testing.expectEqualStrings("b", result[1]);
-    try std.testing.expectEqualStrings("c", result[2]);
-}
-
-test "storage - lrange with positive indices" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const elements = [_][]const u8{ "a", "b", "c", "d", "e" };
-    _ = try storage.rpush("mylist", &elements, null);
-
-    const result = (try storage.lrange(allocator, "mylist", 1, 3)).?;
-    defer allocator.free(result);
-
-    try std.testing.expectEqual(@as(usize, 3), result.len);
-    try std.testing.expectEqualStrings("b", result[0]);
-    try std.testing.expectEqualStrings("c", result[1]);
-    try std.testing.expectEqualStrings("d", result[2]);
-}
-
-test "storage - lrange with negative indices" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const elements = [_][]const u8{ "a", "b", "c", "d", "e" };
-    _ = try storage.rpush("mylist", &elements, null);
-
-    const result = (try storage.lrange(allocator, "mylist", -3, -1)).?;
-    defer allocator.free(result);
-
-    try std.testing.expectEqual(@as(usize, 3), result.len);
-    try std.testing.expectEqualStrings("c", result[0]);
-    try std.testing.expectEqualStrings("d", result[1]);
-    try std.testing.expectEqualStrings("e", result[2]);
-}
-
-test "storage - lrange out of bounds returns empty" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const elements = [_][]const u8{ "a", "b", "c" };
-    _ = try storage.rpush("mylist", &elements, null);
-
-    const result = (try storage.lrange(allocator, "mylist", 5, 10)).?;
-    defer allocator.free(result);
-
-    try std.testing.expectEqual(@as(usize, 0), result.len);
-}
-
-test "storage - lrange on non-existent key returns null" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const result = try storage.lrange(allocator, "nosuchkey", 0, -1);
-    try std.testing.expect(result == null);
-}
-
-test "storage - llen returns length" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const elements = [_][]const u8{ "a", "b", "c" };
-    _ = try storage.rpush("mylist", &elements, null);
-
-    const len = storage.llen("mylist");
-    try std.testing.expectEqual(@as(usize, 3), len.?);
-}
-
-test "storage - llen on non-existent key returns null" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const len = storage.llen("nosuchkey");
-    try std.testing.expect(len == null);
-}
-
-test "storage - llen on string key returns null" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.set("mykey", "value", null);
-    const len = storage.llen("mykey");
-    try std.testing.expect(len == null);
-}
-
-test "storage - lindex returns element at positive index" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const elements = [_][]const u8{ "a", "b", "c" };
-    _ = try storage.rpush("mylist", &elements, null);
-
-    const result = try storage.lindex("mylist", 1);
-    try std.testing.expect(result != null);
-    try std.testing.expectEqualStrings("b", result.?);
-}
-
-test "storage - lindex returns element at negative index" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const elements = [_][]const u8{ "a", "b", "c" };
-    _ = try storage.rpush("mylist", &elements, null);
-
-    const result = try storage.lindex("mylist", -1);
-    try std.testing.expect(result != null);
-    try std.testing.expectEqualStrings("c", result.?);
-}
-
-test "storage - lindex out of range returns null" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const elements = [_][]const u8{ "a", "b" };
-    _ = try storage.rpush("mylist", &elements, null);
-
-    try std.testing.expect((try storage.lindex("mylist", 5)) == null);
-    try std.testing.expect((try storage.lindex("mylist", -5)) == null);
-}
-
-test "storage - lindex on non-existent key returns null" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try std.testing.expect((try storage.lindex("nosuchkey", 0)) == null);
-}
-
-test "storage - lindex wrong type returns error" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.set("mykey", "value", null);
-    try std.testing.expectError(error.WrongType, storage.lindex("mykey", 0));
-}
-
-test "storage - lset updates element" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const elements = [_][]const u8{ "a", "b", "c" };
-    _ = try storage.rpush("mylist", &elements, null);
-
-    try storage.lset("mylist", 1, "z");
-    const result = try storage.lindex("mylist", 1);
-    try std.testing.expectEqualStrings("z", result.?);
-}
-
-test "storage - lset negative index" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const elements = [_][]const u8{ "a", "b", "c" };
-    _ = try storage.rpush("mylist", &elements, null);
-
-    try storage.lset("mylist", -1, "z");
-    const result = try storage.lindex("mylist", 2);
-    try std.testing.expectEqualStrings("z", result.?);
-}
-
-test "storage - lset out of range returns error" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const elements = [_][]const u8{"a"};
-    _ = try storage.rpush("mylist", &elements, null);
-
-    try std.testing.expectError(error.IndexOutOfRange, storage.lset("mylist", 5, "z"));
-}
-
-test "storage - ltrim basic range" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const elements = [_][]const u8{ "a", "b", "c", "d", "e" };
-    _ = try storage.rpush("mylist", &elements, null);
-
-    try storage.ltrim("mylist", 1, 3);
-    const result = (try storage.lrange(allocator, "mylist", 0, -1)).?;
-    defer allocator.free(result);
-
-    try std.testing.expectEqual(@as(usize, 3), result.len);
-    try std.testing.expectEqualStrings("b", result[0]);
-    try std.testing.expectEqualStrings("d", result[2]);
-}
-
-test "storage - ltrim start greater than stop deletes key" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const elements = [_][]const u8{ "a", "b", "c" };
-    _ = try storage.rpush("mylist", &elements, null);
-
-    try storage.ltrim("mylist", 5, 1);
-    try std.testing.expect(!storage.exists("mylist"));
-}
-
-test "storage - lrem removes from head" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const elements = [_][]const u8{ "a", "b", "a", "c", "a" };
-    _ = try storage.rpush("mylist", &elements, null);
-
-    const removed = try storage.lrem("mylist", 2, "a");
-    try std.testing.expectEqual(@as(usize, 2), removed);
-
-    const result = (try storage.lrange(allocator, "mylist", 0, -1)).?;
-    defer allocator.free(result);
-    try std.testing.expectEqual(@as(usize, 3), result.len);
-    try std.testing.expectEqualStrings("b", result[0]);
-    try std.testing.expectEqualStrings("c", result[1]);
-    try std.testing.expectEqualStrings("a", result[2]);
-}
-
-test "storage - lrem count zero removes all" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const elements = [_][]const u8{ "a", "b", "a", "a" };
-    _ = try storage.rpush("mylist", &elements, null);
-
-    const removed = try storage.lrem("mylist", 0, "a");
-    try std.testing.expectEqual(@as(usize, 3), removed);
-
-    const result = (try storage.lrange(allocator, "mylist", 0, -1)).?;
-    defer allocator.free(result);
-    try std.testing.expectEqual(@as(usize, 1), result.len);
-    try std.testing.expectEqualStrings("b", result[0]);
-}
-
-test "storage - lpushx on existing list" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const init_elems = [_][]const u8{"a"};
-    _ = try storage.rpush("mylist", &init_elems, null);
-
-    const new_elems = [_][]const u8{"b"};
-    const len = try storage.lpushx("mylist", &new_elems);
-    try std.testing.expect(len != null);
-    try std.testing.expectEqual(@as(usize, 2), len.?);
-}
-
-test "storage - lpushx on missing key returns null" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const elems = [_][]const u8{"a"};
-    const len = try storage.lpushx("nosuchkey", &elems);
-    try std.testing.expect(len == null);
-    try std.testing.expect(!storage.exists("nosuchkey"));
-}
-
-test "storage - rpushx on existing list" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const init_elems = [_][]const u8{"a"};
-    _ = try storage.rpush("mylist", &init_elems, null);
-
-    const new_elems = [_][]const u8{"b"};
-    const len = try storage.rpushx("mylist", &new_elems);
-    try std.testing.expect(len != null);
-    try std.testing.expectEqual(@as(usize, 2), len.?);
-}
-
-test "storage - rpushx on missing key returns null" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const elems = [_][]const u8{"a"};
-    const len = try storage.rpushx("nosuchkey", &elems);
-    try std.testing.expect(len == null);
-}
-
-test "storage - linsert before pivot" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const elements = [_][]const u8{ "a", "b", "c" };
-    _ = try storage.rpush("mylist", &elements, null);
-
-    const new_len = try storage.linsert("mylist", true, "b", "x");
-    try std.testing.expectEqual(@as(i64, 4), new_len);
-
-    const result = (try storage.lrange(allocator, "mylist", 0, -1)).?;
-    defer allocator.free(result);
-    try std.testing.expectEqualStrings("x", result[1]);
-    try std.testing.expectEqualStrings("b", result[2]);
-}
-
-test "storage - linsert after pivot" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const elements = [_][]const u8{ "a", "b", "c" };
-    _ = try storage.rpush("mylist", &elements, null);
-
-    const new_len = try storage.linsert("mylist", false, "b", "x");
-    try std.testing.expectEqual(@as(i64, 4), new_len);
-
-    const result = (try storage.lrange(allocator, "mylist", 0, -1)).?;
-    defer allocator.free(result);
-    try std.testing.expectEqualStrings("b", result[1]);
-    try std.testing.expectEqualStrings("x", result[2]);
-}
-
-test "storage - linsert pivot not found returns -1" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const elements = [_][]const u8{ "a", "b" };
-    _ = try storage.rpush("mylist", &elements, null);
-
-    const result = try storage.linsert("mylist", true, "z", "x");
-    try std.testing.expectEqual(@as(i64, -1), result);
-}
-
-test "storage - linsert on missing key returns 0" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const result = try storage.linsert("nosuchkey", true, "pivot", "elem");
-    try std.testing.expectEqual(@as(i64, 0), result);
-}
-
-test "storage - lpos finds first occurrence" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const elements = [_][]const u8{ "a", "b", "a", "c", "a" };
-    _ = try storage.rpush("mylist", &elements, null);
-
-    const result = try storage.lpos(allocator, "mylist", "a", 1, 1, 0);
-    defer allocator.free(result);
-    try std.testing.expectEqual(@as(usize, 1), result.len);
-    try std.testing.expectEqual(@as(usize, 0), result[0]);
-}
-
-test "storage - lpos count 0 finds all" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const elements = [_][]const u8{ "a", "b", "a", "c", "a" };
-    _ = try storage.rpush("mylist", &elements, null);
-
-    const result = try storage.lpos(allocator, "mylist", "a", 1, 0, 0);
-    defer allocator.free(result);
-    try std.testing.expectEqual(@as(usize, 3), result.len);
-    try std.testing.expectEqual(@as(usize, 0), result[0]);
-    try std.testing.expectEqual(@as(usize, 2), result[1]);
-    try std.testing.expectEqual(@as(usize, 4), result[2]);
-}
-
-test "storage - lmove left to right" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const src_elems = [_][]const u8{ "a", "b", "c" };
-    _ = try storage.rpush("src", &src_elems, null);
-
-    const dst_elems = [_][]const u8{"x"};
-    _ = try storage.rpush("dst", &dst_elems, null);
-
-    // LMOVE src dst LEFT RIGHT: pop from src head, push to dst tail
-    const moved = try storage.lmove(allocator, "src", "dst", true, false);
-    defer if (moved) |m| allocator.free(m);
-
-    try std.testing.expect(moved != null);
-    try std.testing.expectEqualStrings("a", moved.?);
-
-    const dst_range = (try storage.lrange(allocator, "dst", 0, -1)).?;
-    defer allocator.free(dst_range);
-    try std.testing.expectEqual(@as(usize, 2), dst_range.len);
-    try std.testing.expectEqualStrings("x", dst_range[0]);
-    try std.testing.expectEqualStrings("a", dst_range[1]);
-}
-
-test "storage - lmove on empty source returns null" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const result = try storage.lmove(allocator, "nosuchkey", "dst", true, true);
-    try std.testing.expect(result == null);
-}
-
-test "storage - sadd creates new set" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const members = [_][]const u8{"hello"};
-    const added = try storage.sadd("myset", &members, null);
-    try std.testing.expectEqual(@as(usize, 1), added);
-}
-
-test "storage - sadd adds multiple members" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const members = [_][]const u8{ "one", "two", "three" };
-    const added = try storage.sadd("myset", &members, null);
-    try std.testing.expectEqual(@as(usize, 3), added);
-}
-
-test "storage - sadd ignores duplicates" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const members1 = [_][]const u8{ "one", "two" };
-    _ = try storage.sadd("myset", &members1, null);
-
-    const members2 = [_][]const u8{"two"};
-    const added = try storage.sadd("myset", &members2, null);
-    try std.testing.expectEqual(@as(usize, 0), added);
-}
-
-test "storage - sadd on existing string returns error" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.set("mykey", "string", null);
-    const members = [_][]const u8{"value"};
-    try std.testing.expectError(error.WrongType, storage.sadd("mykey", &members, null));
-}
-
-test "storage - sadd with mixed new and existing members" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const members1 = [_][]const u8{ "one", "two" };
-    _ = try storage.sadd("myset", &members1, null);
-
-    const members2 = [_][]const u8{ "two", "three", "four" };
-    const added = try storage.sadd("myset", &members2, null);
-    try std.testing.expectEqual(@as(usize, 2), added);
-}
-
-test "storage - srem removes members" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const members = [_][]const u8{ "one", "two", "three" };
-    _ = try storage.sadd("myset", &members, null);
-
-    const to_remove = [_][]const u8{"one"};
-    const removed = try storage.srem(allocator, "myset", &to_remove);
-    try std.testing.expectEqual(@as(usize, 1), removed);
-}
-
-test "storage - srem returns count of removed" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const members = [_][]const u8{ "one", "two", "three" };
-    _ = try storage.sadd("myset", &members, null);
-
-    const to_remove = [_][]const u8{ "one", "three" };
-    const removed = try storage.srem(allocator, "myset", &to_remove);
-    try std.testing.expectEqual(@as(usize, 2), removed);
-}
-
-test "storage - srem auto-deletes empty set" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const members = [_][]const u8{"one"};
-    _ = try storage.sadd("myset", &members, null);
-
-    const to_remove = [_][]const u8{"one"};
-    _ = try storage.srem(allocator, "myset", &to_remove);
-
-    try std.testing.expect(!storage.exists("myset"));
-}
-
-test "storage - srem on non-existent key returns 0" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const to_remove = [_][]const u8{"one"};
-    const removed = try storage.srem(allocator, "nosuchkey", &to_remove);
-    try std.testing.expectEqual(@as(usize, 0), removed);
-}
-
-test "storage - srem on non-existent member returns 0" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const members = [_][]const u8{"one"};
-    _ = try storage.sadd("myset", &members, null);
-
-    const to_remove = [_][]const u8{"two"};
-    const removed = try storage.srem(allocator, "myset", &to_remove);
-    try std.testing.expectEqual(@as(usize, 0), removed);
-}
-
-test "storage - sismember returns true for member" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const members = [_][]const u8{ "one", "two" };
-    _ = try storage.sadd("myset", &members, null);
-
-    const is_member = try storage.sismember("myset", "one");
-    try std.testing.expect(is_member);
-}
-
-test "storage - sismember returns false for non-member" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const members = [_][]const u8{ "one", "two" };
-    _ = try storage.sadd("myset", &members, null);
-
-    const is_member = try storage.sismember("myset", "three");
-    try std.testing.expect(!is_member);
-}
-
-test "storage - sismember returns false for non-existent key" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const is_member = try storage.sismember("nosuchkey", "one");
-    try std.testing.expect(!is_member);
-}
-
-test "storage - sismember on string key returns error" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.set("mykey", "string", null);
-    try std.testing.expectError(error.WrongType, storage.sismember("mykey", "one"));
-}
-
-test "storage - smembers returns all members" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const members = [_][]const u8{ "one", "two", "three" };
-    _ = try storage.sadd("myset", &members, null);
-
-    const result = (try storage.smembers(allocator, "myset")).?;
-    defer allocator.free(result);
-
-    try std.testing.expectEqual(@as(usize, 3), result.len);
-}
-
-test "storage - smembers returns null for non-existent key" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const result = try storage.smembers(allocator, "nosuchkey");
-    try std.testing.expect(result == null);
-}
-
-test "storage - smembers returns null for string key" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.set("mykey", "string", null);
-    const result = try storage.smembers(allocator, "mykey");
-    try std.testing.expect(result == null);
-}
-
-test "storage - scard returns cardinality" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const members = [_][]const u8{ "one", "two", "three" };
-    _ = try storage.sadd("myset", &members, null);
-
-    const cardinality = storage.scard("myset");
-    try std.testing.expectEqual(@as(usize, 3), cardinality.?);
-}
-
-test "storage - scard returns null for non-existent key" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const cardinality = storage.scard("nosuchkey");
-    try std.testing.expect(cardinality == null);
-}
-
-test "storage - scard returns null for string key" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.set("mykey", "string", null);
-    const cardinality = storage.scard("mykey");
-    try std.testing.expect(cardinality == null);
-}
-
 test "storage - set respects expiration" {
     const allocator = std.testing.allocator;
     const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
@@ -13753,23 +11239,6 @@ test "storage - getKeyVersion starts at one, increments on overwrite, null when 
     try std.testing.expectEqual(@as(?u64, null), storage.getKeyVersion("k"));
 }
 
-test "storage - getSetEncoding is intset for integers, hashmap after a non-integer promotes it" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try std.testing.expectEqual(@as(?Value.SetEncoding, null), storage.getSetEncoding("noset"));
-
-    _ = try storage.sadd("intset_key", &[_][]const u8{ "1", "2", "3" }, null);
-    try std.testing.expectEqual(Value.SetEncoding.intset, storage.getSetEncoding("intset_key").?);
-
-    _ = try storage.sadd("intset_key", &[_][]const u8{"not-a-number"}, null);
-    try std.testing.expectEqual(Value.SetEncoding.hashmap, storage.getSetEncoding("intset_key").?);
-
-    try storage.set("stringkey", "v", null);
-    try std.testing.expectEqual(@as(?Value.SetEncoding, null), storage.getSetEncoding("stringkey"));
-}
-
 test "storage - getObjectFreq returns zero for an untracked and for a nonexistent key" {
     const allocator = std.testing.allocator;
     const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
@@ -13817,23 +11286,6 @@ test "storage - getHashMaxElementLength returns the longest field or value, null
     try std.testing.expectEqual(@as(usize, "a_much_longer_value".len), max_len);
 }
 
-test "storage - getSetMaxMemberLength is null for intset encoding, correct for hashmap encoding" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try std.testing.expectEqual(@as(?usize, null), storage.getSetMaxMemberLength("nokey"));
-
-    _ = try storage.sadd("intset_key", &[_][]const u8{ "1", "2" }, null);
-    try std.testing.expectEqual(@as(?usize, null), storage.getSetMaxMemberLength("intset_key"));
-
-    _ = try storage.sadd("hashset_key", &[_][]const u8{ "ab", "a_longer_member" }, null);
-    try std.testing.expectEqual(
-        @as(usize, "a_longer_member".len),
-        storage.getSetMaxMemberLength("hashset_key").?,
-    );
-}
-
 test "storage - getZsetMaxMemberLength returns the longest member, null for missing or wrong type" {
     const allocator = std.testing.allocator;
     const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
@@ -13851,19 +11303,6 @@ test "storage - getZsetMaxMemberLength returns the longest member, null for miss
         @as(usize, "a_much_longer_member".len),
         storage.getZsetMaxMemberLength("myzset").?,
     );
-}
-
-test "storage - getListMaxElementLength and getListTotalByteSize compute correctly" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try std.testing.expectEqual(@as(?usize, null), storage.getListMaxElementLength("nokey"));
-    try std.testing.expectEqual(@as(?usize, null), storage.getListTotalByteSize("nokey"));
-
-    _ = try storage.lpush("mylist", &[_][]const u8{ "ab", "abcde" }, null);
-    try std.testing.expectEqual(@as(usize, 5), storage.getListMaxElementLength("mylist").?);
-    try std.testing.expectEqual(@as(usize, 7), storage.getListTotalByteSize("mylist").?);
 }
 
 test "storage - getStreamTotalFieldBytes sums field+value bytes, null for missing or wrong type" {

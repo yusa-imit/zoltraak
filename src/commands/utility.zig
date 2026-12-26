@@ -390,11 +390,8 @@ pub fn cmdDebug(
                 .string => storage.peekStringEncoding(key) orelse "embstr",
                 .list => "quicklist",
                 .set => blk: {
-                    const se = storage.getSetEncoding(key) orelse break :blk "hashtable";
-                    break :blk switch (se) {
-                        .intset => "intset",
-                        .hashmap => "hashtable",
-                    };
+                    const members = &(try storage.find(key, .set)).?.data;
+                    break :blk if (members.* == .integers) "intset" else "hashtable";
                 },
                 .hash => blk: {
                     const hl = storage.hlen(key) orelse 0;

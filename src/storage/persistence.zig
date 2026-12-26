@@ -262,8 +262,8 @@ fn writeValue(w: ListWriter, value: *const Value, now: i64, allocator: Allocator
     switch (value.*) {
         .string => |s| try writeBlob(w, s.data),
         .list => |l| {
-            try w.writeInt(u32, @intCast(l.data.items.len), .little);
-            for (l.data.items) |element| try writeBlob(w, element);
+            try w.writeInt(u32, @intCast(l.data.count()), .little);
+            for (0..l.data.count()) |index| try writeBlob(w, l.data.at(index));
         },
         .set => |*s| try writeSet(w, s),
         .hash => |h| {
@@ -303,18 +303,9 @@ fn writeValue(w: ListWriter, value: *const Value, now: i64, allocator: Allocator
 
 /// Write the members of a set as text, whatever its encoding.
 fn writeSet(w: ListWriter, set: *const Value.SetValue) !void {
-    try w.writeInt(u32, @intCast(set.count()), .little);
-    switch (set.encoding) {
-        .intset => for (0..set.data.intset.length) |i| {
-            var buf: [20]u8 = undefined;
-            const number = try set.data.intset.getAt(i);
-            try writeBlob(w, try std.fmt.bufPrint(&buf, "{d}", .{number}));
-        },
-        .hashmap => {
-            var it = set.data.hashmap.keyIterator();
-            while (it.next()) |member| try writeBlob(w, member.*);
-        },
-    }
+    try w.writeInt(u32, @intCast(set.data.count()), .little);
+    var it = set.data.iterator();
+    while (it.next()) |member| try writeBlob(w, member);
 }
 
 fn writeStreamEntries(w: ListWriter, stream: *const Value.StreamValue) !void {
@@ -397,7 +388,8 @@ fn readValue(
             const elements = try allocator.alloc([]const u8, try reader.int(u32));
             defer allocator.free(elements);
             for (elements) |*element| element.* = try reader.blob();
-            _ = try storage.rpush(key, elements, expires_at);
+            // Older versions could keep a list with nothing in it
+            if (elements.len > 0) _ = try storage.rpush(key, elements, expires_at);
             return;
         },
         .set => {

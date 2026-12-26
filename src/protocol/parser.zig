@@ -29,6 +29,17 @@ pub const RespType = enum {
     push,
 };
 
+/// The words of a command. They belong to the values.
+pub fn texts(gpa: std.mem.Allocator, values: []const RespValue) ![]const []const u8 {
+    const words = try gpa.alloc([]const u8, values.len);
+    errdefer gpa.free(words);
+    for (words, values) |*word, value| word.* = switch (value) {
+        .bulk_string, .simple_string => |text| text,
+        else => return error.InvalidCommand,
+    };
+    return words;
+}
+
 /// Tagged union representing a RESP protocol value (RESP2 + RESP3)
 pub const RespValue = union(RespType) {
     // RESP2 types

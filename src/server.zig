@@ -10,7 +10,7 @@ const repl_mod = @import("storage/replication.zig");
 const client_mod = @import("commands/client.zig");
 const scripting_mod = @import("storage/scripting.zig");
 const cluster_mod = @import("storage/cluster.zig");
-const command_mod = @import("commands/command.zig");
+const command_table = @import("commands/command_table.zig");
 const resp3_nulls = @import("network/resp3_nulls.zig");
 const stream_io = @import("network/stream_io.zig");
 const clock = @import("utils/clock.zig");
@@ -933,9 +933,9 @@ pub const Server = struct {
         elapsed_us: u64,
         bytes_out: u64,
     ) void {
-        const key_index_signed = command_mod.firstKeyIndexForCommand(cmd_name) orelse return;
-        const key_index: usize = @intCast(key_index_signed);
-        if (key_index >= array.len) return;
+        const info = command_table.find(cmd_name) orelse return;
+        const key_index: usize = @intCast(@max(info.first_key, 0));
+        if (key_index == 0 or key_index >= array.len) return;
         const key = switch (array[key_index]) {
             .bulk_string => |s| s,
             else => return,

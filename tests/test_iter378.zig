@@ -1,10 +1,9 @@
-// Iteration 378: RESP3 set type for SPOP/SRANDMEMBER and map type for
+// Iteration 378: RESP3 set type for SPOP and map type for
 // ZRANGEBYSCORE/ZREVRANGEBYSCORE/ZRANDMEMBER WITHSCORES
 //
 // In RESP2, these commands return flat arrays. In RESP3:
 //   SPOP key count             → ~N\r\n... (set — popped elements are unique)
-//   SRANDMEMBER key +count     → ~N\r\n... (set — positive count yields unique elements)
-//   SRANDMEMBER key -count     → *N\r\n... (array — negative count may repeat)
+//   SRANDMEMBER key count      → *N\r\n... (array — a negative count may repeat)
 //   ZRANGEBYSCORE WITHSCORES   → %N\r\n... (map — member → score)
 //   ZREVRANGEBYSCORE WITHSCORES→ %N\r\n... (map — member → score)
 //   ZRANDMEMBER +count WSCORES → %N\r\n... (map — positive count: unique members)
@@ -139,12 +138,10 @@ test "iter378 - SPOP count 0 RESP3 returns empty set" {
     const result = try execCmd(allocator, s.storage, &s.registry, s.client_id, &s.ps, &.{ "SPOP", "sp4", "0" });
     defer allocator.free(result);
 
-    // count=0 → empty array (not set) for RESP2 compat; checked in test_iter356
-    // In RESP3, count=0 returns empty array *0\r\n (early-return before RESP3 check)
-    try testing.expectEqualStrings("*0\r\n", result);
+    try testing.expectEqualStrings("~0\r\n", result);
 }
 
-// ─── SRANDMEMBER RESP3 set type ───────────────────────────────────────────────
+// ─── SRANDMEMBER RESP3 array type ───────────────────────────────────────────────
 
 test "iter378 - SRANDMEMBER positive count RESP2 returns array" {
     const allocator = testing.allocator;
@@ -162,7 +159,7 @@ test "iter378 - SRANDMEMBER positive count RESP2 returns array" {
     try testing.expect(std.mem.startsWith(u8, result, "*2\r\n"));
 }
 
-test "iter378 - SRANDMEMBER positive count RESP3 returns set type" {
+test "iter378 - SRANDMEMBER positive count RESP3 returns array" {
     const allocator = testing.allocator;
     var s = try setup(allocator, "127.0.0.1:9506");
     defer s.storage.deinit();
@@ -175,8 +172,7 @@ test "iter378 - SRANDMEMBER positive count RESP3 returns set type" {
     const result = try execCmd(allocator, s.storage, &s.registry, s.client_id, &s.ps, &.{ "SRANDMEMBER", "sr2", "2" });
     defer allocator.free(result);
 
-    // RESP3 positive count: set ~2\r\n...
-    try testing.expect(std.mem.startsWith(u8, result, "~2\r\n"));
+    try testing.expect(std.mem.startsWith(u8, result, "*2\r\n"));
 }
 
 test "iter378 - SRANDMEMBER negative count RESP3 returns array (may repeat)" {

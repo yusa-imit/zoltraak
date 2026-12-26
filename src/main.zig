@@ -275,6 +275,11 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("storage/memory_tracker.zig");
     _ = @import("storage/slowlog.zig");
     _ = @import("storage/intset.zig");
+    _ = @import("storage/set_members.zig");
+    _ = @import("storage/list_elements.zig");
+    _ = @import("protocol/reply.zig");
+    _ = @import("commands/command_table.zig");
+    _ = @import("commands/command_keys.zig");
     _ = @import("storage/latency.zig");
     _ = @import("storage/cms.zig");
     _ = @import("storage/scripting.zig");

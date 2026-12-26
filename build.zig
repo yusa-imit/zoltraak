@@ -1231,10 +1231,10 @@ pub fn build(b: *std.Build) void {
     const run_iter387_tests = b.addRunArtifact(iter387_tests);
     test_step.dependOn(&run_iter387_tests.step);
 
-    // Iteration 388: sailor v2.67.0 + RESP3 set for COMMAND LIST + RESP3 map for COMMAND/COMMAND INFO
-    const iter388_tests = b.addTest(.{
+    // What the server says about its commands, over TCP
+    const command_table_tests = b.addTest(.{
         .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter388.zig"),
+            .root_source_file = b.path("tests/test_command_table.zig"),
             .target = target,
             .optimize = optimize,
             .imports = &.{
@@ -1242,10 +1242,10 @@ pub fn build(b: *std.Build) void {
             },
         }),
     });
-    link_luajit(iter388_tests, target);
+    link_luajit(command_table_tests, target);
 
-    const run_iter388_tests = b.addRunArtifact(iter388_tests);
-    test_step.dependOn(&run_iter388_tests.step);
+    const run_command_table_tests = b.addRunArtifact(command_table_tests);
+    test_step.dependOn(&run_command_table_tests.step);
 
     const iter389_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -1588,21 +1588,21 @@ pub fn build(b: *std.Build) void {
     const run_iter409_tests = b.addRunArtifact(iter409_tests);
     test_step.dependOn(&run_iter409_tests.step);
 
-    const iter410_tests = b.addTest(.{
+    // Clients that keep copies of keys, over TCP
+    const tracking_tests = b.addTest(.{
         .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter410.zig"),
+            .root_source_file = b.path("tests/test_tracking.zig"),
             .target = target,
             .optimize = optimize,
             .imports = &.{
                 .{ .name = "zoltraak", .module = zoltraak_mod },
-                .{ .name = "sailor", .module = sailor_mod },
             },
         }),
     });
-    link_luajit(iter410_tests, target);
+    link_luajit(tracking_tests, target);
 
-    const run_iter410_tests = b.addRunArtifact(iter410_tests);
-    test_step.dependOn(&run_iter410_tests.step);
+    const run_tracking_tests = b.addRunArtifact(tracking_tests);
+    test_step.dependOn(&run_tracking_tests.step);
 
     const iter411_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -2004,6 +2004,22 @@ pub fn build(b: *std.Build) void {
 
     const run_bad_input_tests = b.addRunArtifact(bad_input_tests);
     test_step.dependOn(&run_bad_input_tests.step);
+
+    // The commands of lists and sets, over TCP
+    const lists_and_sets_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_lists_and_sets.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(lists_and_sets_tests, target);
+
+    const run_lists_and_sets_tests = b.addRunArtifact(lists_and_sets_tests);
+    test_step.dependOn(&run_lists_and_sets_tests.step);
 
     // What the databases of a server share, over TCP
     const databases_tests = b.addTest(.{

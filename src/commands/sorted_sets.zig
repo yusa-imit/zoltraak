@@ -2698,11 +2698,10 @@ pub fn cmdBzmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         return w.writeError("ERR wrong number of arguments for 'bzmpop' command");
     }
 
-    const timeout_ms = command_turn.parseTimeout(args[1]) catch |err| {
+    const timeout_ms = command_turn.parseTimeout(args[1].bulk_string) catch |err| {
         return w.writeError(command_turn.describeTimeoutError(err));
     };
 
-    // Parse numkeys
     const numkeys_str = switch (args[2]) {
         .bulk_string => |s| s,
         else => return w.writeError("ERR numkeys is not an integer or out of range"),
@@ -2733,7 +2732,6 @@ pub fn cmdBzmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const 
     else
         return w.writeError("ERR syntax error");
 
-    // Parse optional COUNT
     var count: usize = 1;
     if (args.len > modifier_idx + 1) {
         if (args.len < modifier_idx + 3) {
@@ -2759,7 +2757,9 @@ pub fn cmdBzmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         count = @as(usize, @intCast(count_i64));
     }
 
-    var wait = Wait.init(storage, args[3 .. 3 + numkeys_usize], timeout_ms);
+    const keys = try protocol.texts(allocator, args[3 .. 3 + numkeys_usize]);
+    defer allocator.free(keys);
+    var wait = Wait.init(storage, keys, timeout_ms);
     defer wait.deinit();
 
     while (true) {
@@ -2860,11 +2860,13 @@ pub fn cmdBzpopmin(allocator: std.mem.Allocator, storage: *Storage, args: []cons
         return w.writeError("ERR wrong number of arguments for 'bzpopmin' command");
     }
 
-    const timeout_ms = command_turn.parseTimeout(args[args.len - 1]) catch |err| {
+    const timeout_ms = command_turn.parseTimeout(args[args.len - 1].bulk_string) catch |err| {
         return w.writeError(command_turn.describeTimeoutError(err));
     };
 
-    var wait = Wait.init(storage, args[1 .. args.len - 1], timeout_ms);
+    const keys = try protocol.texts(allocator, args[1 .. args.len - 1]);
+    defer allocator.free(keys);
+    var wait = Wait.init(storage, keys, timeout_ms);
     defer wait.deinit();
 
     while (true) {
@@ -2875,7 +2877,6 @@ pub fn cmdBzpopmin(allocator: std.mem.Allocator, storage: *Storage, args: []cons
                 else => return w.writeError("ERR invalid key"),
             };
 
-            // Try ZPOPMIN from this key
             const popped = storage.zpopmin(allocator, key, 1) catch |err| {
                 switch (err) {
                     error.WrongType => {
@@ -2893,7 +2894,6 @@ pub fn cmdBzpopmin(allocator: std.mem.Allocator, storage: *Storage, args: []cons
                 }
 
                 if (members.len > 0) {
-                    // Fire notification for successful pop
                     notifyZsetEvent(allocator, storage, ps, db_index, key, "zpopmin");
 
                     // Check if sorted set is now empty and fire "del" generic event
@@ -2945,11 +2945,13 @@ pub fn cmdBzpopmax(allocator: std.mem.Allocator, storage: *Storage, args: []cons
         return w.writeError("ERR wrong number of arguments for 'bzpopmax' command");
     }
 
-    const timeout_ms = command_turn.parseTimeout(args[args.len - 1]) catch |err| {
+    const timeout_ms = command_turn.parseTimeout(args[args.len - 1].bulk_string) catch |err| {
         return w.writeError(command_turn.describeTimeoutError(err));
     };
 
-    var wait = Wait.init(storage, args[1 .. args.len - 1], timeout_ms);
+    const keys = try protocol.texts(allocator, args[1 .. args.len - 1]);
+    defer allocator.free(keys);
+    var wait = Wait.init(storage, keys, timeout_ms);
     defer wait.deinit();
 
     while (true) {
@@ -2960,7 +2962,6 @@ pub fn cmdBzpopmax(allocator: std.mem.Allocator, storage: *Storage, args: []cons
                 else => return w.writeError("ERR invalid key"),
             };
 
-            // Try ZPOPMAX from this key
             const popped = storage.zpopmax(allocator, key, 1) catch |err| {
                 switch (err) {
                     error.WrongType => {
@@ -2978,7 +2979,6 @@ pub fn cmdBzpopmax(allocator: std.mem.Allocator, storage: *Storage, args: []cons
                 }
 
                 if (members.len > 0) {
-                    // Fire notification for successful pop
                     notifyZsetEvent(allocator, storage, ps, db_index, key, "zpopmax");
 
                     // Check if sorted set is now empty and fire "del" generic event

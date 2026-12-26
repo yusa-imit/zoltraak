@@ -1105,10 +1105,9 @@ pub fn cmdSscan(allocator: std.mem.Allocator, storage: *Storage, args: []const R
         }
     }
 
-    // smembers returns slice of non-owned string pointers into internal storage.
-    // Only the outer slice is caller-owned.
     const all_members = (try storage.smembers(allocator, key)) orelse &[_][]const u8{};
     defer allocator.free(all_members);
+    defer for (all_members) |member| allocator.free(member);
 
     var matching: std.ArrayList([]const u8) = .empty;
     defer matching.deinit(allocator);
@@ -1407,10 +1406,7 @@ pub fn cmdSort(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
         .set => {
             const members = (try storage.smembers(allocator, key)) orelse &[_][]const u8{};
             defer allocator.free(members);
-            for (members) |member| {
-                const owned = try allocator.dupe(u8, member);
-                try elements.append(allocator, owned);
-            }
+            try elements.appendSlice(allocator, members);
         },
         .sorted_set => {
             const members = (try storage.zrange(allocator, key, 0, -1, false)) orelse &[_][]const u8{};
@@ -1820,42 +1816,24 @@ pub fn cmdObject(allocator: std.mem.Allocator, storage: *Storage, args: []const 
                 break :enc storage.peekStringEncoding(key) orelse "embstr";
             },
             .list => blk: {
-                const ln = storage.llen(key) orelse 0;
-                const max_elem = storage.getListMaxElementLength(key) orelse 0;
+                const list = &(try storage.find(key, .list)).?.data;
+                const sizes = list.sizes();
                 // Any element exceeding the packed threshold forces a PLAIN quicklist node.
-                if (max_elem > quicklist_packed_threshold) break :blk "quicklist";
-                if (list_size_mode > 0) {
-                    // Entry count mode: listpack iff element count ≤ limit
-                    break :blk if (ln <= @as(usize, @intCast(list_size_mode))) "listpack" else "quicklist";
-                } else {
-                    // Byte limit mode: listpack iff total element bytes ≤ limit.
-                    // Maps -1→4096, -2→8192, -3→16384, -4→32768, -5→65536.
-                    const byte_limit: usize = switch (list_size_mode) {
-                        -1 => 4096,
-                        -2 => 8192,
-                        -3 => 16384,
-                        -4 => 32768,
-                        -5 => 65536,
-                        else => 8192,
-                    };
-                    const total_bytes = storage.getListTotalByteSize(key) orelse 0;
-                    break :blk if (total_bytes <= byte_limit) "listpack" else "quicklist";
-                }
+                if (sizes.longest > quicklist_packed_threshold) break :blk "quicklist";
+                // -1 stands for 4 KiB, and each one below for twice as much
+                const doublings = if (list_size_mode == 0) 1 else @min(-(list_size_mode +| 1), 4);
+                const is_small = if (list_size_mode > 0)
+                    list.count() <= list_size_mode
+                else
+                    sizes.total <= @as(usize, 4096) << @intCast(doublings);
+                break :blk if (is_small) "listpack" else "quicklist";
             },
             .set => blk: {
-                // Use actual internal encoding for sets
-                const set_enc = storage.getSetEncoding(key) orelse break :blk "hashtable";
-                break :blk switch (set_enc) {
-                    .intset => "intset",
-                    .hashmap => blk2: {
-                        const sc = storage.scard(key) orelse 0;
-                        const max_member = storage.getSetMaxMemberLength(key) orelse 0;
-                        break :blk2 if (sc <= set_max_listpack and max_member <= set_max_value)
-                            "listpack"
-                        else
-                            "hashtable";
-                    },
-                };
+                const members = &(try storage.find(key, .set)).?.data;
+                if (members.* == .integers) break :blk "intset";
+                const is_small = members.count() <= set_max_listpack and
+                    members.longest() <= set_max_value;
+                break :blk if (is_small) "listpack" else "hashtable";
             },
             .hash => blk: {
                 const hl = storage.hlen(key) orelse 0;

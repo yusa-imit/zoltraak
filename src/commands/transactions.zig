@@ -44,6 +44,8 @@ pub const TxState = struct {
     node: std.DoublyLinkedList.Node = .{},
     /// Whether a watched key was modified — causes EXEC to return null array
     dirty: bool,
+    /// Whether a command of the block could not be queued, so that EXEC must run none of them.
+    has_refused: bool = false,
 
     pub fn init(allocator: std.mem.Allocator) TxState {
         return TxState{
@@ -74,6 +76,7 @@ pub const TxState = struct {
 
         self.unwatchAll();
         self.active = false;
+        self.has_refused = false;
     }
 
     /// Queue a raw command (takes ownership of `data`)

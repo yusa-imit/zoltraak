@@ -128,7 +128,7 @@ test "a blocking command that ran on the primary does not block its replica" {
     try primary.run(&.{
         .{ "RPUSH l a b", ":2\r\n" },
         .{ "BLPOP l 0", "*2\r\n$1\r\nl\r\n$1\r\na\r\n" },
-        .{ "BLPOP nothing 0.1", "$-1\r\n" },
+        .{ "BLPOP nothing 0.1", "*-1\r\n" },
         .{ "BLMPOP 0 1 l LEFT", "*2\r\n$1\r\nl\r\n*1\r\n$1\r\nb\r\n" },
         .{ "SET last 1", "+OK\r\n" },
     });
@@ -173,7 +173,8 @@ test "a replica follows a stream that arrives in pieces of any size" {
         var reply_buf: [32]u8 = undefined;
         try exchange(client, request, try std.fmt.bufPrint(&reply_buf, ":{d}\r\n", .{reply_expected}));
         try exchange(reader, try encode(&request_buf, "CONFIG SET maxclients 100"), "+OK\r\n");
-        try exchange(reader, try encode(&request_buf, "SETNAME"), "-ERR unknown command 'SETNAME'\r\n");
+        const unknown = "-ERR unknown command 'SETNAME', with args beginning with: \r\n";
+        try exchange(reader, try encode(&request_buf, "SETNAME"), unknown);
     }
     reader.close(testing.io);
     client.close(testing.io);

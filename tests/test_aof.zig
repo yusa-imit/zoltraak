@@ -114,27 +114,3 @@ test "SORT and GEORADIUS change data only if they store the result" {
         try testing.expect(!zoltraak.write_commands.isWrite(name, values[0..count]));
     }
 }
-
-test "the keys that a command names are found" {
-    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const cases = [_][2][]const u8{
-        .{ "SET a 1 EX 10", "a" },
-        .{ "del a b", "a b" },
-        .{ "MSET a 1 b 2", "a b" },
-        .{ "RENAME a b", "a b" },
-        .{ "BLPOP a b 5", "a b" },
-        .{ "ZUNIONSTORE a 2 b c", "a" },
-        .{ "LMPOP 1 a LEFT", "1 a LEFT" },
-        .{ "FLUSHALL", "" },
-        .{ "SET", "" },
-    };
-    for (cases) |case| {
-        var words = std.ArrayList(RespValue).empty;
-        var it = std.mem.splitScalar(u8, case[0], ' ');
-        while (it.next()) |word| try words.append(arena, .{ .bulk_string = word });
-        const keys = try zoltraak.restore.namedKeys(arena, words.items);
-        try testing.expectEqualStrings(case[1], try std.mem.join(arena, " ", keys));
-    }
-}

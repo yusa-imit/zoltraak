@@ -8,7 +8,6 @@ const command_turn = zoltraak.command_turn;
 const testing = std.testing;
 const CommandTurn = command_turn.CommandTurn;
 const Io = std.Io;
-const RespValue = zoltraak.protocol.RespValue;
 const Storage = zoltraak.storage.Storage;
 const TxState = zoltraak.transactions_commands.TxState;
 const UnblockMode = zoltraak.blocking.UnblockMode;
@@ -27,7 +26,7 @@ const Taker = struct {
 
     fn run(self: Taker) !Wake {
         const io = testing.io;
-        const keys = [_]RespValue{.{ .bulk_string = "key" }};
+        const keys = [_][]const u8{"key"};
         try self.turn.take();
         defer self.turn.pass();
         self.turn.may_wait = true;
@@ -231,7 +230,7 @@ test "parseTimeout takes seconds with a fraction" {
         .{ "9223372036854775807", error.InvalidTimeout },
     };
     for (cases) |case| {
-        try testing.expectEqualDeep(case[1], parseTimeout(.{ .bulk_string = case[0] }));
+        try testing.expectEqualDeep(case[1], parseTimeout(case[0]));
     }
 }
 
