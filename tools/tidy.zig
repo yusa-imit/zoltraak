@@ -171,7 +171,8 @@ const Pending = struct {
 
 /// Best-effort function-span scan: a `fn` keyword starts a span; the span ends when brace
 /// depth returns to the level it started at, having opened at least one brace (so bodyless
-/// function-pointer type declarations in struct fields are skipped, not misdetected).
+/// function-pointer type declarations in struct fields are skipped, not misdetected). A
+/// function that returns a type stands for a container, so only what is in it is measured.
 pub fn scanFunctionSpans(arena: Allocator, source: []const u8) ![]FunctionSpan {
     var spans: std.ArrayListUnmanaged(FunctionSpan) = .empty;
     var strip_buf: [line_buf_max]u8 = undefined;
@@ -184,7 +185,8 @@ pub fn scanFunctionSpans(arena: Allocator, source: []const u8) ![]FunctionSpan {
         const line = raw_line[0..@min(raw_line.len, line_buf_max)];
         const stripped = stripLineForBraces(&strip_buf, line);
 
-        if (pending == null) {
+        const is_container = std.mem.endsWith(u8, stripped, ") type {");
+        if (pending == null and !is_container) {
             if (findFnName(stripped)) |name| {
                 pending = .{
                     .name = try arena.dupe(u8, name),
@@ -516,6 +518,24 @@ test "scanFunctionSpans: measures a simple function body, ignores fn-typed field
 
     try std.testing.expectEqual(@as(usize, 1), spans.len);
     try std.testing.expectEqualStrings("add", spans[0].name);
+    try std.testing.expectEqual(@as(u32, 3), spans[0].lines);
+}
+
+test "scanFunctionSpans: measures the functions of a generic type, not the type" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const source =
+        \\fn List(comptime T: type) type {
+        \\    return struct {
+        \\        fn count(self: *const T) usize {
+        \\            return self.len;
+        \\        }
+        \\    };
+        \\}
+    ;
+    const spans = try scanFunctionSpans(arena.allocator(), source);
+    try std.testing.expectEqual(@as(usize, 1), spans.len);
+    try std.testing.expectEqualStrings("count", spans[0].name);
     try std.testing.expectEqual(@as(u32, 3), spans[0].lines);
 }
 

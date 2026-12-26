@@ -353,7 +353,7 @@
     },
     .{
         .file = "storage/memory.zig",
-        .long_lines = 92,
+        .long_lines = 32,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -473,17 +473,6 @@
         .header_missing = true,
     },
     .{
-        .file = "commands/streams.zig",
-        .long_lines = 42,
-        .debug_print = 0,
-        .time_calls = 0,
-        .catch_unreachable = 0,
-        .else_unreachable = 0,
-        .io_constructed = 0,
-        .usize_wire = 0,
-        .header_missing = true,
-    },
-    .{
         .file = "commands/cuckoo.zig",
         .long_lines = 38,
         .debug_print = 0,
@@ -585,17 +574,6 @@
     .{
         .file = "commands/info.zig",
         .long_lines = 62,
-        .debug_print = 0,
-        .time_calls = 0,
-        .catch_unreachable = 0,
-        .else_unreachable = 0,
-        .io_constructed = 0,
-        .usize_wire = 0,
-        .header_missing = true,
-    },
-    .{
-        .file = "commands/streams_advanced.zig",
-        .long_lines = 43,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -804,7 +782,7 @@
     },
     .{
         .file = "commands/strings.zig",
-        .long_lines = 135,
+        .long_lines = 133,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -961,36 +939,6 @@
         .lines = 105,
     },
     .{
-        .file = "commands/streams.zig",
-        .name = "cmdXadd",
-        .lines = 224,
-    },
-    .{
-        .file = "commands/streams.zig",
-        .name = "cmdXrange",
-        .lines = 93,
-    },
-    .{
-        .file = "commands/streams.zig",
-        .name = "cmdXrevrange",
-        .lines = 91,
-    },
-    .{
-        .file = "commands/streams.zig",
-        .name = "cmdXtrim",
-        .lines = 139,
-    },
-    .{
-        .file = "commands/streams.zig",
-        .name = "cmdXpending",
-        .lines = 99,
-    },
-    .{
-        .file = "commands/streams.zig",
-        .name = "cmdXinfoStream",
-        .lines = 101,
-    },
-    .{
         .file = "commands/cuckoo.zig",
         .name = "cmdCfReserve",
         .lines = 133,
@@ -1099,41 +1047,6 @@
         .file = "commands/json.zig",
         .name = "nodeToResp",
         .lines = 95,
-    },
-    .{
-        .file = "commands/streams_advanced.zig",
-        .name = "cmdXgroup",
-        .lines = 231,
-    },
-    .{
-        .file = "commands/streams_advanced.zig",
-        .name = "cmdXread",
-        .lines = 169,
-    },
-    .{
-        .file = "commands/streams_advanced.zig",
-        .name = "cmdXreadgroup",
-        .lines = 177,
-    },
-    .{
-        .file = "commands/streams_advanced.zig",
-        .name = "cmdXclaim",
-        .lines = 159,
-    },
-    .{
-        .file = "commands/streams_advanced.zig",
-        .name = "cmdXautoclaim",
-        .lines = 148,
-    },
-    .{
-        .file = "commands/streams_advanced.zig",
-        .name = "cmdXackdel",
-        .lines = 108,
-    },
-    .{
-        .file = "commands/streams_advanced.zig",
-        .name = "cmdXdelex",
-        .lines = 102,
     },
     .{
         .file = "commands/vectors.zig",

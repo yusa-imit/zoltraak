@@ -89,7 +89,7 @@ pub fn encodingOf(storage: *Storage, value: *const Value) []const u8 {
             "listpack"
         else
             "skiplist",
-        .stream => |*stream| encodingOfStream(storage, stream),
+        .stream => "stream",
         .json => "json",
         .timeseries => "timeseries",
         .bloom => "bloom",
@@ -130,19 +130,6 @@ fn encodingOfList(storage: *Storage, list: *const Value.ListValue) []const u8 {
     // -1 stands for 4 KiB, and each one below for twice as much
     const doublings: u3 = @intCast(if (limit == 0) 1 else @min(-(limit +| 1), 4));
     return if (sizes.total <= @as(usize, 4096) << doublings) "listpack" else "quicklist";
-}
-
-fn encodingOfStream(storage: *Storage, stream: *const Value.StreamValue) []const u8 {
-    const count_max = storage.config.integer("stream-node-max-entries");
-    const size_max = storage.config.integer("stream-node-max-bytes");
-    if (count_max > 0 and stream.entries.items.len > count_max) return "stream";
-    if (size_max == 0) return "listpack";
-    var size: usize = 0;
-    for (stream.entries.items) |entry| {
-        for (entry.fields.items) |word| size += word.len;
-        if (size > size_max) return "stream";
-    }
-    return "listpack";
 }
 
 const policy_hint = "Please note that when switching between policies at runtime LRU and LFU " ++

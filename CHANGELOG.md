@@ -195,6 +195,18 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   does, errors and keyspace events included. `KEYS` and the scans reply with arrays in RESP3 too.
 - The server forgets what it knew about a key that is deleted. It kept its name for `OBJECT VERSION`,
   so names that came and went took more and more memory.
+- `XAUTOCLAIM` goes on with the entry that its last answer named. It left that one out, so a job
+  whose worker had died could stay with it for good.
+- `XREADGROUP` over several streams hands out nothing if one of them has no such group. It gave
+  the consumer entries of the others, which the error did not show.
+- `XDELEX` and `XACKDEL` with `ACKED` keep what a group has yet to read. They deleted it.
+- `XADD` with `IDMPAUTO` takes `a bc` and `ab c` for two messages. It dropped the second one.
+- `XSETID` refuses an ID below that of the last entry. New entries came before older ones after it.
+- `XCLAIM` and `XREADGROUP` of an entry that is deleted no longer leave it pending for good or hide
+  that it is. `XGROUP DESTROY` ends the wait of clients in `XREADGROUP BLOCK`.
+- `XINFO` and `XPENDING` count right: `XDEL` counts for the lag, a deleted entry for nobody's.
+- All commands for streams answer what Redis does, errors, events and RESP3 included. `XACK`,
+  `XDEL` and `XCLAIM` take no longer in a stream with a million entries than in a short one.
 - `EXEC` runs nothing if a command before it was refused, because of its name or the number of its
   words. It ran the others.
 - `CLIENT TRACKING` notes the keys of every command that reads, and tells about them when any

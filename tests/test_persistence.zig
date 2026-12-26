@@ -5,8 +5,10 @@ const zoltraak = @import("zoltraak");
 
 const memory = zoltraak.storage;
 const Persistence = zoltraak.persistence.Persistence;
+const Record = zoltraak.producers.Producers.Record;
 const ServerState = zoltraak.server_state.ServerState;
 const Storage = memory.Storage;
+const StreamId = zoltraak.stream_id.StreamId;
 const Value = memory.Value;
 
 /// The one database of a test as a server would have it.
@@ -380,13 +382,21 @@ test "persistence: a snapshot keeps field expiries, consumer groups and idempote
     const later = Storage.getCurrentTimestamp(std.testing.io) + 60_000;
     _ = try storage.hset("hash", &.{"field"}, &.{"1"}, null);
     try std.testing.expect(storage.data.getPtr("hash").?.hash.data.expire("field", later, 0));
-    const fields = [_][]const u8{ "name", "value" };
-    const idmp: memory.XAddOptions = .{ .idmp = .{ .manual = .{ .producer_id = "p", .idempotent_id = "i" } } };
-    _ = try storage.xadd("stream", "5-1", &fields, null, idmp);
-    try storage.xgroupCreate("stream", "group", "0", null);
-    var read = (try storage.xreadgroup(gpa, "group", "reader", "stream", ">", null, false)).?;
-    for (read.items) |*entry| entry.deinit(gpa);
-    read.deinit(gpa);
+    const id: StreamId = .{ .ms = 5, .seq = 1 };
+    const filled = &(try storage.makeStream("stream")).data;
+    try filled.add(storage.allocator, id, &.{ "name", "value" });
+    const record: Record = .{ .message = "i", .entry_id = id, .added_at_ms = 1 };
+    try filled.producers.remember(storage.allocator, "p", record);
+    const reader = blk: {
+        const group = try filled.addGroup(storage.allocator, "group", .min);
+        group.advance(filled, id, 1);
+        break :blk try group.addConsumer(storage.allocator, "reader", 2);
+    };
+    try filled.groups.get("group").?.assign(
+        storage.allocator,
+        id,
+        .{ .consumer = reader, .delivered_at_ms = 3, .delivery_count = 4 },
+    );
 
     // Every map holds one entry at most, so equal contents make equal bytes
     const bytes = try Persistence.saveToBytes(&saved.databases, gpa);
@@ -404,10 +414,14 @@ test "persistence: a snapshot keeps field expiries, consumer groups and idempote
     const data = &loaded.databases[1].data;
     const field = data.getPtr("hash").?.hash.data.get("field", 0).?;
     try std.testing.expectEqual(later, field.expires_at.?);
-    const stream = &data.getPtr("stream").?.stream;
-    const group = stream.consumer_groups.get("group").?;
-    try std.testing.expectEqualStrings("reader", group.pending.items[0].consumer);
-    try std.testing.expectEqual(@as(u32, 1), stream.idmp_producers.get("p").?.iids.count());
+    const stream = &data.getPtr("stream").?.stream.data;
+    const group = stream.groups.get("group").?;
+    const pending = group.pending.get(id).?;
+    try std.testing.expectEqualStrings("reader", pending.consumer.name);
+    try std.testing.expectEqual(4, pending.delivery_count);
+    try std.testing.expectEqual(1, pending.consumer.pending_count);
+    try std.testing.expectEqual(1, group.read_count.?);
+    try std.testing.expectEqual(id, stream.producers.all.get("p").?.entries.get("i").?);
 }
 
 test "persistence: a snapshot of version 1 still loads" {
@@ -426,10 +440,10 @@ test "persistence: a snapshot of version 1 still loads" {
     try std.testing.expectEqual(@as(usize, 3), count);
     try std.testing.expectEqualStrings("v", storage.get("k").?);
     try std.testing.expectEqualStrings("1", storage.hget("h", "f").?);
-    const stream = &storage.data.getPtr("x").?.stream;
-    try std.testing.expectEqual(@as(usize, 1), stream.entries.items.len);
-    try std.testing.expectEqual(@as(u64, 2), stream.entries_added);
-    try std.testing.expectEqual(Value.StreamId{ .ms = 2, .seq = 1 }, stream.last_id.?);
+    const stream = &storage.data.getPtr("x").?.stream.data;
+    try std.testing.expectEqual(1, stream.entries.count());
+    try std.testing.expectEqual(2, stream.added_count);
+    try std.testing.expectEqual(StreamId{ .ms = 2, .seq = 1 }, stream.last_id);
 }
 
 test "persistence: a snapshot that ends early is rejected" {

@@ -16,7 +16,8 @@ const clock = @import("../utils/clock.zig");
 pub const hashes_cmds = hashes;
 const sorted_sets = @import("sorted_sets.zig");
 const streams = @import("streams.zig");
-const streams_adv = @import("streams_advanced.zig");
+const stream_groups = @import("stream_groups.zig");
+const stream_info = @import("stream_info.zig");
 const pubsub_cmds = @import("pubsub.zig");
 const tx_mod = @import("transactions.zig");
 const keys_cmds = @import("keys.zig");
@@ -93,7 +94,8 @@ pub const aof_failing_message =
 const calls: std.StaticStringMap(call_mod.Command) = .initComptime(
     string_values.commands ++ bits.commands ++ sets.commands ++ lists.commands ++
         sorted_sets.commands ++ geo_cmds.commands ++ hashes.commands ++ hyperloglogs.commands ++
-        keys_cmds.commands ++ object_cmds.commands ++ scans.commands ++ sort_cmds.commands,
+        keys_cmds.commands ++ object_cmds.commands ++ scans.commands ++ sort_cmds.commands ++
+        streams.commands ++ stream_groups.commands ++ stream_info.commands,
 );
 
 /// Get the RESP protocol version for a client (defaults to RESP2 if not found)
@@ -873,54 +875,6 @@ pub fn executeCommand(
                 break :blk try pubsub_mod.buildPingFrame(allocator, if (words.len > 1) words[1] else "");
             }
             break :blk try cmdPing(allocator, array);
-        }
-        // Stream commands
-        else if (std.mem.eql(u8, cmd_upper, "XADD")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try streams.cmdXadd(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "XLEN")) {
-            break :blk try streams.cmdXlen(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "XRANGE")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try streams.cmdXrange(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "XREVRANGE")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try streams.cmdXrevrange(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "XDEL")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try streams.cmdXdel(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "XTRIM")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try streams.cmdXtrim(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "XGROUP")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try streams_adv.cmdXgroup(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "XREAD")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try streams_adv.cmdXread(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "XREADGROUP")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try streams_adv.cmdXreadgroup(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "XACK")) {
-            break :blk try streams_adv.cmdXack(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "XCLAIM")) {
-            break :blk try streams_adv.cmdXclaim(allocator, storage, array, getClientProtocol(client_registry, client_id));
-        } else if (std.mem.eql(u8, cmd_upper, "XAUTOCLAIM")) {
-            break :blk try streams_adv.cmdXautoclaim(allocator, storage, array, getClientProtocol(client_registry, client_id));
-        } else if (std.mem.eql(u8, cmd_upper, "XACKDEL")) {
-            break :blk try streams_adv.cmdXackdel(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "XDELEX")) {
-            break :blk try streams_adv.cmdXdelex(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "XPENDING")) {
-            break :blk try streams.cmdXpending(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "XINFO")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try streams.cmdXinfoStream(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "XSETID")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try streams.cmdXsetid(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "XCFGSET")) {
-            break :blk try streams.cmdXcfgset(allocator, storage, array);
         }
         // Pub/Sub commands
         else if (std.mem.eql(u8, cmd_upper, "SUBSCRIBE")) {

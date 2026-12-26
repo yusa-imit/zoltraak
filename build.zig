@@ -236,46 +236,6 @@ pub fn build(b: *std.Build) void {
     const run_pattern_pubsub_tests = b.addRunArtifact(pattern_pubsub_tests);
     integration_test_step.dependOn(&run_pattern_pubsub_tests.step);
 
-    // XREAD/XREADGROUP BLOCK integration tests
-    const xread_blocking_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_xread_blocking.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(xread_blocking_tests, target);
-
-    const run_xread_blocking_tests = b.addRunArtifact(xread_blocking_tests);
-    integration_test_step.dependOn(&run_xread_blocking_tests.step);
-
-    // XINFO STREAM IDMP fields integration tests (Iteration 244)
-    const xinfo_stream_idmp_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_xinfo_stream_idmp.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-
-    const run_xinfo_stream_idmp_tests = b.addRunArtifact(xinfo_stream_idmp_tests);
-    integration_test_step.dependOn(&run_xinfo_stream_idmp_tests.step);
-
-    // Stream notification tests (Iteration 252)
-    const stream_notification_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_stream_notifications.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-
-    const run_stream_notification_tests = b.addRunArtifact(stream_notification_tests);
-    integration_test_step.dependOn(&run_stream_notification_tests.step);
-
     // JSON keyspace notifications integration tests (Iteration 256)
     const json_notification_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -344,6 +304,22 @@ pub fn build(b: *std.Build) void {
 
     const run_keys_tests = b.addRunArtifact(keys_tests);
     test_step.dependOn(&run_keys_tests.step);
+
+    // The commands for streams
+    const streams_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_streams.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(streams_tests, target);
+
+    const run_streams_tests = b.addRunArtifact(streams_tests);
+    test_step.dependOn(&run_streams_tests.step);
 
     // SCAN and its relatives
     const scan_tests = b.addTest(.{
@@ -425,54 +401,6 @@ pub fn build(b: *std.Build) void {
     const run_config_alias_tests = b.addRunArtifact(config_alias_tests);
     test_step.dependOn(&run_config_alias_tests.step);
 
-    // Stream COUNT 0 unit tests (Iteration 325)
-    const stream_count_zero_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_stream_count_zero.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(stream_count_zero_tests, target);
-
-    const run_stream_count_zero_tests = b.addRunArtifact(stream_count_zero_tests);
-    test_step.dependOn(&run_stream_count_zero_tests.step);
-
-    // XRANGE/XREVRANGE content regression tests (Iteration 336)
-    const xrange_content_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_xrange_content.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(xrange_content_tests, target);
-
-    const run_xrange_content_tests = b.addRunArtifact(xrange_content_tests);
-    test_step.dependOn(&run_xrange_content_tests.step);
-
-    // Iteration 341: SORT/XPENDING non-existent key response fixes
-    const iter341_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter341.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter341_tests, target);
-
-    const run_iter341_tests = b.addRunArtifact(iter341_tests);
-    test_step.dependOn(&run_iter341_tests.step);
-
     // Iteration 344: MULTI/EXEC allocator fix + CLIENT SETNAME validation
     const iter344_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -488,22 +416,6 @@ pub fn build(b: *std.Build) void {
 
     const run_iter344_tests = b.addRunArtifact(iter344_tests);
     test_step.dependOn(&run_iter344_tests.step);
-
-    // Iteration 346: XREAD/XREADGROUP BLOCK null array response fix
-    const iter346_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter346.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter346_tests, target);
-
-    const run_iter346_tests = b.addRunArtifact(iter346_tests);
-    test_step.dependOn(&run_iter346_tests.step);
 
     const iter347_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -926,69 +838,6 @@ pub fn build(b: *std.Build) void {
 
     const run_iter377_tests = b.addRunArtifact(iter377_tests);
     test_step.dependOn(&run_iter377_tests.step);
-
-    // RESP3 map type for XREAD/XREADGROUP (Iteration 379)
-    const iter379_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter379.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter379_tests, target);
-
-    const run_iter379_tests = b.addRunArtifact(iter379_tests);
-    test_step.dependOn(&run_iter379_tests.step);
-
-    const iter380_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter380.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter380_tests, target);
-
-    const run_iter380_tests = b.addRunArtifact(iter380_tests);
-    test_step.dependOn(&run_iter380_tests.step);
-
-    // Iteration 384: sailor v2.64.0 + RESP3 map type for XINFO GROUPS/CONSUMERS
-    const iter384_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter384.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter384_tests, target);
-
-    const run_iter384_tests = b.addRunArtifact(iter384_tests);
-    test_step.dependOn(&run_iter384_tests.step);
-
-    // Iteration 385: sailor v2.65.0 + RESP3 map type for XINFO STREAM
-    const iter385_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter385.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter385_tests, target);
-
-    const run_iter385_tests = b.addRunArtifact(iter385_tests);
-    test_step.dependOn(&run_iter385_tests.step);
 
     const iter386_tests = b.addTest(.{
         .root_module = b.createModule(.{

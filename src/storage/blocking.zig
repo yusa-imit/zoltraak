@@ -1,8 +1,7 @@
 // Blocking queue infrastructure for XREAD BLOCK, XREADGROUP BLOCK, and other blocking commands
 const std = @import("std");
-const memory = @import("memory.zig");
 const clock = @import("../utils/clock.zig");
-const StreamId = memory.Value.StreamId;
+const StreamId = @import("stream_id.zig").StreamId;
 
 /// Unblock behavior mode
 pub const UnblockMode = enum {

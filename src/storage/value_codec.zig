@@ -20,6 +20,9 @@ const ListElements = @import("list_elements.zig").ListElements;
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 const SetMembers = @import("set_members.zig").SetMembers;
 const SortedMembers = @import("sorted_members.zig").SortedMembers;
+const Stream = @import("stream.zig").Stream;
+const StreamId = @import("stream_id.zig").StreamId;
+const producers = @import("producers.zig");
 
 const Allocator = std.mem.Allocator;
 const Crc64 = std.hash.crc.@"CRC-64/REDIS";
@@ -98,9 +101,14 @@ pub const Reader = struct {
         return std.math.clamp(try self.int(i64), 0, 1 << 62);
     }
 
-    fn streamId(self: *Reader) !Value.StreamId {
-        const ms = try self.int(i64);
-        if (ms < 0) return error.InvalidData;
+    /// The same for what may never have happened, which is a negative number.
+    fn timeOrNever(self: *Reader) !?i64 {
+        const time_ms = try self.int(i64);
+        return if (time_ms < 0) null else @min(time_ms, 1 << 62);
+    }
+
+    fn streamId(self: *Reader) !StreamId {
+        const ms = try self.int(u64);
         return .{ .ms = ms, .seq = try self.int(u64) };
     }
 };
@@ -115,8 +123,8 @@ pub fn writeExpiry(w: ListWriter, expires_at: ?i64) !void {
     if (expires_at) |time_ms| try w.writeInt(i64, time_ms, .little);
 }
 
-fn writeStreamId(w: ListWriter, id: Value.StreamId) !void {
-    try w.writeInt(i64, id.ms, .little);
+fn writeStreamId(w: ListWriter, id: StreamId) !void {
+    try w.writeInt(u64, id.ms, .little);
     try w.writeInt(u64, id.seq, .little);
 }
 
@@ -188,9 +196,9 @@ pub fn write(w: ListWriter, value: *const Value, now: i64, allocator: Allocator)
             }
         },
         .stream => |*s| {
-            try writeStreamEntries(w, s);
-            try writeStreamGroups(w, s);
-            try writeStreamProducers(w, s);
+            try writeStreamEntries(w, &s.data);
+            try writeStreamGroups(w, &s.data);
+            try writeStreamProducers(w, &s.data.producers);
         },
         .hyperloglog => |*hll| try writeBlob(w, hll.data.registers),
         .json => |j| {
@@ -213,66 +221,70 @@ fn writeSet(w: ListWriter, set: *const Value.SetValue) !void {
     while (it.next()) |member| try writeBlob(w, member);
 }
 
-fn writeStreamEntries(w: ListWriter, stream: *const Value.StreamValue) !void {
-    try w.writeInt(u64, stream.entries_added, .little);
-    try writeStreamId(w, stream.max_deleted_entry_id);
-    try w.writeByte(@intFromBool(stream.last_id != null));
-    if (stream.last_id) |id| try writeStreamId(w, id);
-    try w.writeInt(u32, @intCast(stream.entries.items.len), .little);
-    for (stream.entries.items) |entry| {
+fn writeStreamEntries(w: ListWriter, stream: *const Stream) !void {
+    try w.writeInt(u64, stream.added_count, .little);
+    try writeStreamId(w, stream.deleted_id_max);
+    // There was a time when a stream might have no last ID
+    try w.writeByte(1);
+    try writeStreamId(w, stream.last_id);
+    try w.writeInt(u32, @intCast(stream.entries.count()), .little);
+    var entries = stream.entries.all();
+    while (entries.next()) |entry| {
         try writeStreamId(w, entry.id);
-        try w.writeInt(u32, @intCast(entry.fields.items.len), .little);
-        for (entry.fields.items) |field| try writeBlob(w, field);
+        try w.writeInt(u32, entry.item.count(), .little);
+        var words = entry.item.iterator();
+        while (words.next()) |word| try writeBlob(w, word);
     }
 }
 
-fn writeStreamGroups(w: ListWriter, stream: *const Value.StreamValue) !void {
-    try w.writeInt(u32, stream.consumer_groups.count(), .little);
-    var groups = stream.consumer_groups.valueIterator();
-    while (groups.next()) |group| {
+fn writeStreamGroups(w: ListWriter, stream: *const Stream) !void {
+    try w.writeInt(u32, @intCast(stream.groups.items().len), .little);
+    for (stream.groups.items()) |group| {
         try writeBlob(w, group.name);
-        try writeStreamId(w, group.last_delivered_id);
-        try w.writeInt(u64, group.entries_read, .little);
-        try w.writeInt(i64, group.creation_time, .little);
-        try w.writeByte(@intFromBool(group.arbitrary_start));
+        try writeStreamId(w, group.last_id);
+        try w.writeInt(u64, group.read_count orelse 0, .little);
+        try w.writeInt(i64, unused_time, .little);
+        try w.writeByte(@intFromBool(group.read_count == null));
 
-        try w.writeInt(u32, group.consumers.count(), .little);
-        var consumers = group.consumers.valueIterator();
-        while (consumers.next()) |consumer| {
+        try w.writeInt(u32, @intCast(group.consumers.items().len), .little);
+        for (group.consumers.items()) |consumer| {
             try writeBlob(w, consumer.name);
-            try w.writeInt(i64, consumer.creation_time, .little);
-            try w.writeInt(i64, consumer.last_attempted_time, .little);
-            try w.writeInt(i64, consumer.last_successful_time, .little);
-            try w.writeInt(u32, @intCast(consumer.pending.items.len), .little);
-            for (consumer.pending.items) |id| try writeStreamId(w, id);
+            try w.writeInt(i64, unused_time, .little);
+            try w.writeInt(i64, consumer.seen_at_ms, .little);
+            try w.writeInt(i64, consumer.active_at_ms orelse -1, .little);
+            // Here were the IDs of its entries, which the list below has too
+            try w.writeInt(u32, 0, .little);
         }
 
-        try w.writeInt(u32, @intCast(group.pending.items.len), .little);
-        for (group.pending.items) |pending| {
-            try writeStreamId(w, pending.id);
-            try writeBlob(w, pending.consumer);
-            try w.writeInt(i64, pending.delivery_time, .little);
-            try w.writeInt(u64, pending.delivery_count, .little);
+        try w.writeInt(u32, @intCast(group.pending.count()), .little);
+        var pending = group.pending.all();
+        while (pending.next()) |entry| {
+            try writeStreamId(w, entry.id);
+            try writeBlob(w, entry.item.consumer.name);
+            try w.writeInt(i64, entry.item.delivered_at_ms, .little);
+            try w.writeInt(u64, entry.item.delivery_count, .little);
         }
     }
 }
 
-fn writeStreamProducers(w: ListWriter, stream: *const Value.StreamValue) !void {
-    try w.writeInt(u32, stream.idmp_duration_sec, .little);
-    try w.writeInt(u32, stream.idmp_maxsize, .little);
-    try w.writeInt(u64, stream.idmp_iids_added, .little);
-    try w.writeInt(u64, stream.idmp_iids_duplicates, .little);
-    try w.writeInt(u32, stream.idmp_producers.count(), .little);
-    var producers = stream.idmp_producers.iterator();
-    while (producers.next()) |producer| {
+/// When a group or a consumer was made, which nobody can ask for.
+const unused_time: i64 = 0;
+
+fn writeStreamProducers(w: ListWriter, known: *const producers.Producers) !void {
+    try w.writeInt(u32, known.duration_s, .little);
+    try w.writeInt(u32, known.count_max, .little);
+    try w.writeInt(u64, known.added_count, .little);
+    try w.writeInt(u64, known.duplicates_count, .little);
+    try w.writeInt(u32, known.all.count(), .little);
+    var it = known.all.iterator();
+    while (it.next()) |producer| {
         try writeBlob(w, producer.key_ptr.*);
-        const order = producer.value_ptr.order.items;
-        try w.writeInt(u32, @intCast(order.len), .little);
-        for (order) |iid| {
-            const record = producer.value_ptr.iids.get(iid).?;
-            try writeBlob(w, iid);
+        try w.writeInt(u32, @intCast(producer.value_ptr.records.len), .little);
+        var records = producer.value_ptr.records.iterator();
+        while (records.next()) |record| {
+            try writeBlob(w, record.message);
             try writeStreamId(w, record.entry_id);
-            try w.writeInt(i64, record.added_at, .little);
+            try w.writeInt(i64, record.added_at_ms, .little);
         }
     }
 }
@@ -301,7 +313,10 @@ pub fn read(reader: *Reader, type_byte: TypeByte, gpa: Allocator, options: ReadO
             .data = try readSortedSet(reader, gpa),
             .expires_at = expires_at,
         } },
-        .stream => .{ .stream = try readStream(reader, gpa, expires_at) },
+        .stream => .{ .stream = .{
+            .data = try readStream(reader, gpa),
+            .expires_at = expires_at,
+        } },
         .hyperloglog => .{
             .hyperloglog = .{ .data = try readRegisters(reader, gpa), .expires_at = expires_at },
         },
@@ -380,125 +395,80 @@ fn readFields(reader: *Reader, gpa: Allocator) !HashFields {
     return fields;
 }
 
-fn readStream(reader: *Reader, gpa: Allocator, expires_at: ?i64) !Value.StreamValue {
-    var stream = Value.StreamValue{
-        .entries = .empty,
-        .last_id = null,
-        .expires_at = expires_at,
-        .consumer_groups = .init(gpa),
-        .entries_added = try reader.count(),
-        .max_deleted_entry_id = try reader.streamId(),
-    };
+fn readStream(reader: *Reader, gpa: Allocator) !Stream {
+    var stream: Stream = .empty;
     errdefer stream.deinit(gpa);
-
-    if (try reader.flag()) stream.last_id = try reader.streamId();
-    for (0..try reader.int(u32)) |_| {
-        const entry = try stream.entries.addOne(gpa);
-        entry.* = .{ .id = undefined, .fields = .empty };
-        entry.id = try reader.streamId();
-        for (0..try reader.int(u32)) |_| try appendCopy(&entry.fields, gpa, try reader.blob());
-        if (entry.fields.items.len % 2 != 0) return error.InvalidData;
-    }
-    if (stream.entries.items.len > 0) {
-        // Up to version 0.2.14 XSETID could turn the IDs back
-        std.mem.sort(Value.StreamEntry, stream.entries.items, {}, isEarlier);
-        const last = stream.entries.getLast().id;
-        const last_id = stream.last_id orelse last;
-        stream.last_id = if (last_id.lessThan(last)) last else last_id;
-    }
+    const added_count = try reader.count();
+    const deleted_id_max = try reader.streamId();
+    const last_id: StreamId = if (try reader.flag()) try reader.streamId() else .min;
+    for (0..try reader.int(u32)) |_| try readStreamEntry(reader, gpa, &stream);
+    stream.added_count = added_count;
+    stream.deleted_id_max = deleted_id_max;
+    if (stream.last_id.isBefore(last_id)) stream.last_id = last_id;
     if (reader.version >= version_groups) {
         for (0..try reader.int(u32)) |_| try readStreamGroup(reader, gpa, &stream);
-        try readStreamProducers(reader, gpa, &stream);
+        try readStreamProducers(reader, gpa, &stream.producers);
     }
     return stream;
 }
 
-fn isEarlier(_: void, a: Value.StreamEntry, b: Value.StreamEntry) bool {
-    return a.id.lessThan(b.id);
+fn readStreamEntry(reader: *Reader, gpa: Allocator, stream: *Stream) !void {
+    const id = try reader.streamId();
+    var words: std.ArrayList([]const u8) = .empty;
+    defer words.deinit(gpa);
+    for (0..try reader.int(u32)) |_| try words.append(gpa, try reader.blob());
+    if (words.items.len % 2 != 0) return error.InvalidData;
+    // Up to version 0.2.14 XSETID could turn the IDs back, so entries may be out of order
+    if (stream.entries.get(id) != null) return error.InvalidData;
+    try stream.insert(gpa, id, words.items);
 }
 
-fn appendCopy(list: *std.ArrayList([]const u8), gpa: Allocator, bytes: []const u8) !void {
-    const owned = try gpa.dupe(u8, bytes);
-    errdefer gpa.free(owned);
-    try list.append(gpa, owned);
-}
-
-fn readStreamGroup(reader: *Reader, gpa: Allocator, stream: *Value.StreamValue) !void {
-    var group = Value.ConsumerGroup{
-        .name = try gpa.dupe(u8, try reader.blob()),
-        .last_delivered_id = undefined,
-        .consumers = .init(gpa),
-        .pending = .empty,
-        .entries_read = undefined,
-        .creation_time = undefined,
-        .arbitrary_start = undefined,
-    };
-    errdefer group.deinit(gpa);
-    group.last_delivered_id = try reader.streamId();
-    group.entries_read = try reader.count();
-    group.creation_time = try reader.time();
-    group.arbitrary_start = try reader.flag();
+fn readStreamGroup(reader: *Reader, gpa: Allocator, stream: *Stream) !void {
+    const name = try reader.blob();
+    if (stream.groups.get(name) != null) return error.InvalidData;
+    const group = try stream.addGroup(gpa, name, try reader.streamId());
+    const read_count = try reader.count();
+    _ = try reader.time();
+    group.read_count = if (try reader.flag()) null else read_count;
 
     for (0..try reader.int(u32)) |_| {
-        var consumer = Value.Consumer{
-            .name = try gpa.dupe(u8, try reader.blob()),
-            .pending = .empty,
-            .last_attempted_time = undefined,
-            .last_successful_time = undefined,
-            .creation_time = undefined,
-        };
-        errdefer consumer.deinit(gpa);
-        consumer.creation_time = try reader.time();
-        consumer.last_attempted_time = try reader.time();
-        consumer.last_successful_time = try reader.time();
-        for (0..try reader.int(u32)) |_| {
-            try consumer.pending.append(gpa, try reader.streamId());
-        }
-        if (group.consumers.contains(consumer.name)) return error.InvalidData;
-        // The map's key is the name in its value
-        try group.consumers.putNoClobber(consumer.name, consumer);
+        const consumer_name = try reader.blob();
+        if (group.consumers.get(consumer_name) != null) return error.InvalidData;
+        _ = try reader.time();
+        const consumer = try group.addConsumer(gpa, consumer_name, try reader.time());
+        consumer.active_at_ms = try reader.timeOrNever();
+        for (0..try reader.int(u32)) |_| _ = try reader.streamId();
     }
     for (0..try reader.int(u32)) |_| {
         const id = try reader.streamId();
-        try group.pending.ensureUnusedCapacity(gpa, 1);
-        const consumer = try gpa.dupe(u8, try reader.blob());
-        const pending = group.pending.addOneAssumeCapacity();
-        pending.* = .{ .id = id, .consumer = consumer, .delivery_time = 0, .delivery_count = 0 };
-        if (!group.consumers.contains(consumer)) return error.InvalidData;
-        pending.delivery_time = try reader.time();
-        pending.delivery_count = try reader.count();
+        const consumer = group.consumers.get(try reader.blob()) orelse return error.InvalidData;
+        try group.assign(gpa, id, .{
+            .consumer = consumer,
+            .delivered_at_ms = try reader.time(),
+            .delivery_count = try reader.count(),
+        });
     }
-    if (stream.consumer_groups.contains(group.name)) return error.InvalidData;
-    try stream.consumer_groups.putNoClobber(group.name, group);
 }
 
-fn readStreamProducers(reader: *Reader, gpa: Allocator, stream: *Value.StreamValue) !void {
-    stream.idmp_duration_sec = try reader.int(u32);
-    stream.idmp_maxsize = try reader.int(u32);
-    stream.idmp_iids_added = try reader.count();
-    stream.idmp_iids_duplicates = try reader.count();
+fn readStreamProducers(reader: *Reader, gpa: Allocator, known: *producers.Producers) !void {
+    known.duration_s = std.math.clamp(try reader.int(u32), 1, producers.duration_max_s);
+    known.count_max = std.math.clamp(try reader.int(u32), 1, producers.count_limit);
+    const added_count = try reader.count();
+    const duplicates_count = try reader.count();
     for (0..try reader.int(u32)) |_| {
-        const name = try gpa.dupe(u8, try reader.blob());
-        var producer: Value.ProducerIdmp = .{};
-        errdefer {
-            gpa.free(name);
-            producer.deinit(gpa);
-        }
+        const name = try reader.blob();
         for (0..try reader.int(u32)) |_| {
-            try producer.iids.ensureUnusedCapacity(gpa, 1);
-            try producer.order.ensureUnusedCapacity(gpa, 1);
-            const iid_read = try reader.blob();
-            const entry_id = try reader.streamId();
-            const added_at = try reader.time();
-            if (producer.iids.contains(iid_read)) return error.InvalidData;
-            const iid = try gpa.dupe(u8, iid_read);
-            producer.iids.putAssumeCapacityNoClobber(
-                iid,
-                .{ .entry_id = entry_id, .added_at = added_at },
-            );
-            producer.order.appendAssumeCapacity(iid);
+            const message = try reader.blob();
+            if (known.all.getPtr(name)) |producer| {
+                if (producer.entries.contains(message)) return error.InvalidData;
+            }
+            try known.remember(gpa, name, .{
+                .message = message,
+                .entry_id = try reader.streamId(),
+                .added_at_ms = try reader.time(),
+            });
         }
-        if (stream.idmp_producers.contains(name)) return error.InvalidData;
-        try stream.idmp_producers.putNoClobber(gpa, name, producer);
     }
+    known.added_count = added_count;
+    known.duplicates_count = duplicates_count;
 }

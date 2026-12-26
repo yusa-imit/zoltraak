@@ -130,6 +130,12 @@ pub const Call = struct {
         self.storage.notify(class, event, changed_key);
     }
 
+    /// Say that a command has changed what nobody hears of who watches the key.
+    pub fn noteInnerChange(self: *Call) void {
+        self.has_changed = true;
+        self.storage.incrementDirty(1);
+    }
+
     /// Remove a key that has nothing in it any more, or that something else takes the place of.
     pub fn removeKey(self: *Call, removed_key: []const u8) void {
         self.has_changed = true;

@@ -793,7 +793,7 @@ fn estimateValueMemory(value: storage_mod.Value) usize {
         .set => |set| set.data.count() * 8,
         .hash => |hash| hash.data.storedCount() * 16,
         .sorted_set => |zset| zset.data.count() * 24,
-        .stream => |stream| stream.entries.items.len * 64,
+        .stream => |stream| stream.data.entries.count() * 64,
         .hyperloglog => @sizeOf(storage_mod.HyperLogLog.Registers),
         .json => |j| blk: {
             _ = j;
