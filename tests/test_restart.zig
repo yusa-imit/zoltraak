@@ -238,6 +238,53 @@ test "a damaged file stops the server and stays as it is" {
     try server.expectNoStart("could not load dump.rdb");
 }
 
+test "users come from their file, and none is let in when it is wrong" {
+    var server: Process = undefined;
+    try server.init();
+    defer server.deinit();
+    try server.run("!ACL SAVE");
+    try server.run("!ACL LOAD");
+    try server.run("ACL SETUSER lost on nopass ~* +@all");
+    try server.stop(.kill);
+
+    server.users_path = "users.acl";
+    try server.expectNoStart("users.acl");
+    try server.write("users.acl", &.{ "user default on nopass ~* &* +@all\n", users_line });
+    try server.start();
+    try server.expectUsers(&.{ "alice", "default" });
+    try server.run("!AUTH alice wrong");
+    try server.run("AUTH alice foo");
+    try server.run("SET s:1 1");
+    try server.run("!SET t:1 1");
+    try server.run("AUTH default x");
+    // ACL SAVE is what keeps a change
+    try server.run("ACL SETUSER bob on >pw ~b* %R~c* &news.* -@all +@read -get (+set ~x)");
+    try server.run("ACL SAVE");
+    try server.run("ACL DELUSER alice");
+    try server.run("ACL LOAD");
+    try server.expectUsers(&.{ "alice", "bob", "default" });
+    try server.run("ACL SETUSER lost on nopass ~* +@all");
+    const saved = try server.read("users.acl");
+    defer testing.allocator.free(saved);
+    try server.stop(.kill);
+    try server.start();
+    try server.expectUsers(&.{ "alice", "bob", "default" });
+    try server.run("ACL SAVE");
+    try server.expectFile("users.acl", saved);
+
+    // A line that is wrong changes nothing, and the server does not start with it
+    try server.write("users.acl", &.{ users_line, "user bob on +nope\n" });
+    try server.run("!ACL LOAD");
+    try server.expectUsers(&.{ "alice", "bob", "default" });
+    try server.run("!CONFIG SET aclfile other.acl");
+    try server.stop(.kill);
+    try server.expectNoStart("users.acl:2");
+}
+
+/// The password is foo.
+const users_line = "user alice on #2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae" ++
+    " ~s:* +get +set +auth\n";
+
 test "a second server in the same directory does not start" {
     var server: Process = undefined;
     try server.init();
@@ -347,12 +394,15 @@ const Process = struct {
     primary_port: ?u16 = null,
     /// Its port is not under this.
     port_min: u16 = 0,
+    /// The server starts with this file of users, if it is not null.
+    users_path: ?[]const u8 = null,
     port: u16,
     client: Io.net.Stream,
 
     fn init(self: *Process) !void {
         self.primary_port = null;
         self.port_min = 0;
+        self.users_path = null;
         const cwd = Io.Dir.cwd();
         const path = @import("build_options").zoltraak_path;
         self.exe_path = try cwd.realPathFileAlloc(testing.io, path, testing.allocator);
@@ -406,9 +456,13 @@ const Process = struct {
         const primary = try std.fmt.bufPrint(&primary_buf, "127.0.0.1:{d}", .{
             self.primary_port orelse 0,
         });
-        const argv = [_][]const u8{ self.exe_path, "--port", port_text, "--replicaof", primary };
+        var argv_buf: [7][]const u8 = undefined;
+        var argv = std.ArrayList([]const u8).initBuffer(&argv_buf);
+        argv.appendSliceAssumeCapacity(&.{ self.exe_path, "--port", port_text });
+        if (self.primary_port != null) argv.appendSliceAssumeCapacity(&.{ "--replicaof", primary });
+        if (self.users_path) |path| argv.appendSliceAssumeCapacity(&.{ "--aclfile", path });
         self.child = try std.process.spawn(testing.io, .{
-            .argv = argv[0..if (self.primary_port == null) 3 else argv.len],
+            .argv = argv.items,
             .cwd = .{ .dir = self.dir.dir },
             .stdin = .ignore,
             .stdout = .{ .file = log },
@@ -447,7 +501,7 @@ const Process = struct {
 
     fn expectNoStartAt(self: *Process, port: []const u8, message: []const u8) !void {
         const result = try std.process.run(testing.allocator, testing.io, .{
-            .argv = &.{ self.exe_path, "--port", port },
+            .argv = &.{ self.exe_path, "--port", port, "--aclfile", self.users_path orelse "" },
             .cwd = .{ .dir = self.dir.dir },
             .timeout = .{ .duration = .{ .raw = .fromSeconds(20), .clock = .awake } },
         });
@@ -476,6 +530,22 @@ const Process = struct {
         const reply = try stored_data.send(self.client, arena_state.allocator(), command);
         errdefer std.debug.print("unexpected reply to `{s}`\n", .{line});
         try testing.expectEqual(command.len != line.len, reply == .error_string);
+    }
+
+    fn expectUsers(self: *Process, names: []const []const u8) !void {
+        var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+        defer arena_state.deinit();
+        const reply = try stored_data.send(self.client, arena_state.allocator(), "ACL USERS");
+        try testing.expectEqual(names.len, reply.array.len);
+        for (names, reply.array) |name, user| {
+            try testing.expectEqualStrings(name, user.bulk_string);
+        }
+    }
+
+    fn expectFile(self: *Process, path: []const u8, expected: []const u8) !void {
+        const actual = try self.read(path);
+        defer testing.allocator.free(actual);
+        try testing.expectEqualStrings(expected, actual);
     }
 
     fn expectSameAfter(self: *Process, how: Stop) !void {

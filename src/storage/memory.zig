@@ -7,7 +7,6 @@ const slowlog_mod = @import("slowlog.zig");
 const latency_mod = @import("latency.zig");
 const memory_tracker_mod = @import("memory_tracker.zig");
 const heavykeeper_mod = @import("heavykeeper.zig");
-const acl_mod = @import("acl.zig");
 const cluster_mod = @import("cluster.zig");
 const sentinel_mod = @import("sentinel.zig");
 const json_value_mod = @import("json_value.zig");
@@ -44,7 +43,6 @@ const value_codec = @import("value_codec.zig");
 const KeyMap = @import("key_map.zig").KeyMap;
 const ServerState = @import("server_state.zig").ServerState;
 pub const BlockedClient = blocking_mod.BlockedClient;
-pub const ACLStore = acl_mod.ACLStore;
 pub const BlockedXreadgroupClient = blocking_mod.BlockedXreadgroupClient;
 pub const SlowLog = slowlog_mod.SlowLog;
 pub const LatencyMonitor = latency_mod.LatencyMonitor;
@@ -441,7 +439,6 @@ pub const Storage = struct {
     /// What all databases of a server share. The fields up to `sentinel` point into it.
     server: *ServerState,
     config: *Config,
-    acl: ?*ACLStore,
     cluster: *ClusterState,
     sentinel: *SentinelState,
     search: SearchStore, // Search index storage
@@ -480,7 +477,6 @@ pub const Storage = struct {
             .index = index,
             .server = server,
             .config = server.config,
-            .acl = server.acl,
             .cluster = &server.cluster,
             .sentinel = &server.sentinel,
             .search = try SearchStore.init(allocator, io),
@@ -549,16 +545,6 @@ pub const Storage = struct {
 
     /// Update lazyfree flags from config values.
     /// Called by CONFIG SET handlers for the 3 lazyfree-lazy-* parameters.
-    /// Update the default ACL user's password when requirepass changes.
-    /// Pass empty string to restore nopass behavior.
-    pub fn updateRequirepass(self: *Storage, password: []const u8) void {
-        if (self.acl) |acl_store| {
-            acl_store.updateDefaultUserPassword(password) catch |err| {
-                std.log.warn("Storage: failed to update requirepass in ACL: {any}", .{err});
-            };
-        }
-    }
-
     pub fn updateLazyfreeFlags(self: *Storage, param: []const u8, enabled: bool) void {
         if (std.mem.eql(u8, param, "lazyfree-lazy-expire")) {
             self.server.lazy_expire.store(enabled, .release);
@@ -2651,23 +2637,6 @@ test "storage - the notification flags follow the setting" {
     // Letters that mean nothing are ignored
     try storage.config.set("notify-keyspace-events", "Q!?");
     try std.testing.expectEqual(0, storage.config.notification_flags);
-}
-
-test "storage - updateRequirepass sets and then clears the default ACL user's password" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Fresh storage starts nopass.
-    const default_user = storage.acl.?.getUser("default").?;
-    try std.testing.expectEqual(@as(?[]const u8, null), default_user.password);
-
-    storage.updateRequirepass("s3cret");
-    try std.testing.expectEqualStrings("s3cret", default_user.password.?);
-
-    // Empty string restores nopass behavior.
-    storage.updateRequirepass("");
-    try std.testing.expectEqual(@as(?[]const u8, null), default_user.password);
 }
 
 test "storage - updateLazyfreeFlags sets each flag independently and ignores unknown names" {

@@ -1,1603 +1,955 @@
+//! The users of ACL SETUSER, and what each of them may do.
+//!
+//! A user has one set of permissions, and may have more of them that are called selectors. One of
+//! them has to allow a whole command: the command itself, its keys and its channels.
+//!
+//! Allocation: a user lives in an arena. A change copies the user into a new one, so a wrong rule
+//! changes nothing, and nothing is freed one by one. The place of a `User` stays the same.
+
 const std = @import("std");
-const Allocator = std.mem.Allocator;
-const CommandRegistry = @import("../commands/command_registry.zig");
+const command_keys = @import("../commands/command_keys.zig");
+const command_table = @import("../commands/command_table.zig");
 const glob = @import("../utils/glob.zig");
-const clock = @import("../utils/clock.zig");
-const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
-/// ACL command category enum (21 core categories)
-pub const CommandCategory = CommandRegistry.CommandCategory;
+const Allocator = std.mem.Allocator;
+const ArenaAllocator = std.heap.ArenaAllocator;
+const Command = command_table.Command;
+const Sha256 = std.crypto.hash.sha2.Sha256;
 
-/// ACL user representation with command and key permission support
+pub const default_name = "default";
+
+/// The digest of a password in hexadecimal digits.
+pub const Password = [Sha256.digest_length * 2]u8;
+
+pub fn passwordOf(text: []const u8) Password {
+    var digest: [Sha256.digest_length]u8 = undefined;
+    Sha256.hash(text, &digest, .{});
+    return std.fmt.bytesToHex(digest, .lower);
+}
+
+/// Why a command may not run.
+pub const Denial = union(enum) {
+    command,
+    /// The place of the key among the words. It is the name of the command, at 0, if the command
+    /// comes upon keys that it does not name.
+    key: usize,
+    channel: usize,
+
+    /// Of the reasons of several permissions, the one that came the furthest is told.
+    fn isBefore(self: Denial, other: Denial) bool {
+        if (@backingInt(self) != @backingInt(other)) {
+            return @backingInt(self) < @backingInt(other);
+        }
+        return switch (self) {
+            .command => false,
+            .key => |index| index < other.key,
+            .channel => |index| index < other.channel,
+        };
+    }
+};
+
+pub const RuleError = error{
+    BadHash,
+    ChannelAfterAll,
+    KeyAfterAll,
+    NoSuchPassword,
+    OutOfMemory,
+    Syntax,
+    UnknownCommand,
+    WordOfSubcommand,
+};
+
+/// What Redis says about a wrong rule.
+pub fn describe(err: RuleError) []const u8 {
+    return switch (err) {
+        error.UnknownCommand => "Unknown command or category name in ACL",
+        error.Syntax => "Syntax error",
+        error.KeyAfterAll => "Adding a pattern after the * pattern (or the 'allkeys' flag) is " ++
+            "not valid and does not have any effect. Try 'resetkeys' to start with an empty " ++
+            "list of patterns",
+        error.ChannelAfterAll => "Adding a pattern after the * pattern (or the 'allchannels' " ++
+            "flag) is not valid and does not have any effect. Try 'resetchannels' to start " ++
+            "with an empty list of channels",
+        error.NoSuchPassword => "The password you are trying to remove from the user does not " ++
+            "exist",
+        error.BadHash => "The password hash must be exactly 64 characters and contain only " ++
+            "lowercase hexadecimal characters",
+        error.WordOfSubcommand => "Allowing first-arg of a subcommand is not supported",
+        error.OutOfMemory => "Out of memory",
+    };
+}
+
+const Commands = std.StaticBitSet(command_table.numbers_count);
+
+pub const Permissions = struct {
+    commands: Commands = .empty,
+    /// Whether the rules start with `+@all`, which is also about commands of modules.
+    has_all: bool = false,
+    /// The rules about commands after that, as they were given: "+@read", "-get".
+    rules: std.ArrayList([]const u8) = .empty,
+    /// For `+select|0`: a command may run if this is the word after it.
+    first_words: std.ArrayList(FirstWord) = .empty,
+    has_all_keys: bool = false,
+    keys: std.ArrayList(KeyPattern) = .empty,
+    has_all_channels: bool = false,
+    channels: std.ArrayList([]const u8) = .empty,
+
+    const FirstWord = struct { command: usize, word: []const u8 };
+
+    const KeyPattern = struct {
+        pattern: []const u8,
+        reads: bool,
+        writes: bool,
+    };
+
+    fn copy(self: *const Permissions, arena: Allocator) !Permissions {
+        var made = self.*;
+        made.rules = try .initCapacity(arena, self.rules.items.len + 1);
+        for (self.rules.items) |rule| made.rules.appendAssumeCapacity(try arena.dupe(u8, rule));
+        made.first_words = try .initCapacity(arena, self.first_words.items.len + 1);
+        for (self.first_words.items) |first| {
+            const word = try arena.dupe(u8, first.word);
+            made.first_words.appendAssumeCapacity(.{ .command = first.command, .word = word });
+        }
+        made.keys = try .initCapacity(arena, self.keys.items.len + 1);
+        for (self.keys.items) |key| {
+            var copied = key;
+            copied.pattern = try arena.dupe(u8, key.pattern);
+            made.keys.appendAssumeCapacity(copied);
+        }
+        made.channels = try .initCapacity(arena, self.channels.items.len + 1);
+        for (self.channels.items) |channel| {
+            made.channels.appendAssumeCapacity(try arena.dupe(u8, channel));
+        }
+        return made;
+    }
+
+    /// `rule` is not empty.
+    fn apply(self: *Permissions, arena: Allocator, rule: []const u8) RuleError!void {
+        const is = std.ascii.eqlIgnoreCase;
+        if (is(rule, "allkeys") or is(rule, "~*")) {
+            self.has_all_keys = true;
+            self.keys.clearRetainingCapacity();
+        } else if (is(rule, "resetkeys")) {
+            self.has_all_keys = false;
+            self.keys.clearRetainingCapacity();
+        } else if (is(rule, "allchannels") or is(rule, "&*")) {
+            self.has_all_channels = true;
+            self.channels.clearRetainingCapacity();
+        } else if (is(rule, "resetchannels")) {
+            self.has_all_channels = false;
+            self.channels.clearRetainingCapacity();
+        } else if (is(rule, "allcommands") or is(rule, "+@all")) {
+            self.setAllCommands(true);
+        } else if (is(rule, "nocommands") or is(rule, "-@all")) {
+            self.setAllCommands(false);
+        } else switch (rule[0]) {
+            '~', '%' => try self.addKeys(arena, rule),
+            '&' => try self.addChannel(arena, rule[1..]),
+            '+', '-' => try self.setCommands(arena, rule),
+            else => return error.Syntax,
+        }
+    }
+
+    fn setAllCommands(self: *Permissions, are_allowed: bool) void {
+        self.commands = if (are_allowed) .full else .empty;
+        self.has_all = are_allowed;
+        self.rules.clearRetainingCapacity();
+        self.first_words.clearRetainingCapacity();
+    }
+
+    /// `~pattern`, or with `%R`, `%W` or `%RW` in front of it.
+    fn addKeys(self: *Permissions, arena: Allocator, rule: []const u8) RuleError!void {
+        if (self.has_all_keys) return error.KeyAfterAll;
+        const start = std.mem.findScalar(u8, rule, '~') orelse rule.len;
+        var key: KeyPattern = .{ .pattern = "", .reads = rule[0] == '~', .writes = rule[0] == '~' };
+        for (rule[@min(1, start)..start]) |letter| switch (letter) {
+            'R', 'r' => key.reads = true,
+            'W', 'w' => key.writes = true,
+            else => return error.Syntax,
+        };
+        if (!key.reads and !key.writes) return error.Syntax;
+        const pattern = rule[@min(start + 1, rule.len)..];
+        if (hasSpace(pattern)) return error.Syntax;
+        if (key.reads and key.writes and std.mem.eql(u8, pattern, "*")) {
+            return self.apply(arena, "allkeys");
+        }
+        for (self.keys.items) |*known| if (std.mem.eql(u8, known.pattern, pattern)) {
+            known.reads = known.reads or key.reads;
+            known.writes = known.writes or key.writes;
+            return;
+        };
+        key.pattern = try arena.dupe(u8, pattern);
+        try self.keys.append(arena, key);
+    }
+
+    fn addChannel(self: *Permissions, arena: Allocator, pattern: []const u8) RuleError!void {
+        if (self.has_all_channels) return error.ChannelAfterAll;
+        if (hasSpace(pattern)) return error.Syntax;
+        for (self.channels.items) |known| if (std.mem.eql(u8, known, pattern)) return;
+        try self.channels.append(arena, try arena.dupe(u8, pattern));
+    }
+
+    /// `+command`, `+command|subcommand`, `+command|word`, `+@category`, or with `-`. A rule that
+    /// makes no difference is not kept.
+    fn setCommands(self: *Permissions, arena: Allocator, rule: []const u8) RuleError!void {
+        const is_allowed = rule[0] == '+';
+        const name = rule[1..];
+        const commands_before = self.commands;
+        const words_count_before = self.first_words.items.len;
+        if (name.len > 0 and name[0] == '@') {
+            if (!isCategory(name)) return error.UnknownCommand;
+            for (command_table.all) |*command| {
+                if (command.isIn(name)) self.setCommand(command, is_allowed);
+                for (command.subcommands) |*subcommand| {
+                    if (subcommand.isIn(name)) self.setCommand(subcommand, is_allowed);
+                }
+            }
+        } else if (command_table.find(name)) |command| {
+            self.setCommand(command, is_allowed);
+        } else {
+            if (!is_allowed) return error.UnknownCommand;
+            return self.addFirstWord(arena, rule);
+        }
+        if (self.commands.eql(commands_before) and
+            self.first_words.items.len == words_count_before) return;
+        try self.noteRule(arena, rule[0], try std.ascii.allocLowerString(arena, name));
+    }
+
+    /// With its subcommands.
+    fn setCommand(self: *Permissions, command: *const Command, is_allowed: bool) void {
+        const number = command_table.numberOf(command);
+        self.commands.setValue(number, is_allowed);
+        for (command.subcommands) |*subcommand| self.setCommand(subcommand, is_allowed);
+        var index = self.first_words.items.len;
+        while (index > 0) {
+            index -= 1;
+            if (self.first_words.items[index].command != number) continue;
+            _ = self.first_words.orderedRemove(index);
+        }
+    }
+
+    /// `+command|word` allows a command only if this is its first word.
+    fn addFirstWord(self: *Permissions, arena: Allocator, rule: []const u8) RuleError!void {
+        const bar = std.mem.findScalarLast(u8, rule, '|') orelse return error.UnknownCommand;
+        const command = command_table.find(rule[1..bar]) orelse return error.UnknownCommand;
+        if (std.mem.findScalar(u8, command.name, '|') != null) return error.WordOfSubcommand;
+        if (command.subcommands.len > 0) return error.UnknownCommand;
+        const number = command_table.numberOf(command);
+        if (self.commands.isSet(number)) return;
+        const word = try arena.dupe(u8, rule[bar + 1 ..]);
+        for (self.first_words.items) |known| {
+            if (known.command == number and std.mem.eql(u8, known.word, word)) return;
+        }
+        try self.first_words.append(arena, .{ .command = number, .word = word });
+        const name = try std.mem.concat(arena, u8, &.{ command.name, "|", word });
+        try self.noteRule(arena, '+', name);
+    }
+
+    /// Keep a rule. Those before it about the same command, or a subcommand of it, count no more.
+    fn noteRule(self: *Permissions, arena: Allocator, sign: u8, name: []const u8) !void {
+        var index = self.rules.items.len;
+        while (index > 0) {
+            index -= 1;
+            const rest = std.mem.cutPrefix(u8, self.rules.items[index][1..], name) orelse continue;
+            if (rest.len == 0 or rest[0] == '|') _ = self.rules.orderedRemove(index);
+        }
+        try self.rules.append(arena, try std.mem.concat(arena, u8, &.{ &.{sign}, name }));
+    }
+
+    fn check(self: *const Permissions, called: *const Called) ?Denial {
+        if (!self.allowsCommand(called)) return .command;
+        if (!self.has_all_keys) for (called.keys) |key| {
+            if (!self.allowsKey(called.words[key.index], key)) return .{ .key = key.index };
+        };
+        if (readsUnnamedKeys(called.command) and !self.readsAllKeys()) return .{ .key = 0 };
+        if (self.has_all_channels) return null;
+        const channels = channelsOf(called) orelse return null;
+        for (called.words[channels.start..channels.end], channels.start..) |channel, index| {
+            if (!self.allowsChannel(channel, channels.are_patterns)) {
+                return .{ .channel = index };
+            }
+        }
+        return null;
+    }
+
+    fn allowsCommand(self: *const Permissions, called: *const Called) bool {
+        const command = called.command orelse return self.has_all;
+        if (isFree(command)) return true;
+        const number = command_table.numberOf(command);
+        if (self.commands.isSet(number)) return true;
+        if (called.words.len < 2) return false;
+        for (self.first_words.items) |first| {
+            if (first.command != number) continue;
+            if (std.ascii.eqlIgnoreCase(first.word, called.words[1])) return true;
+        }
+        return false;
+    }
+
+    fn allowsKey(self: *const Permissions, name: []const u8, key: command_keys.Key) bool {
+        for (self.keys.items) |known| {
+            if (key.isRead() and !known.reads or key.isChanged() and !known.writes) continue;
+            if (glob.matchGlob(known.pattern, name)) return true;
+        }
+        return false;
+    }
+
+    /// Whoever listens to a pattern needs just this pattern.
+    pub fn allowsChannel(self: *const Permissions, channel: []const u8, is_pattern: bool) bool {
+        if (self.has_all_channels) return true;
+        for (self.channels.items) |known| {
+            if (is_pattern and std.mem.eql(u8, known, channel)) return true;
+            if (!is_pattern and glob.matchGlob(known, channel)) return true;
+        }
+        return false;
+    }
+
+    fn readsAllKeys(self: *const Permissions) bool {
+        if (self.has_all_keys) return true;
+        for (self.keys.items) |known| {
+            if (known.reads and std.mem.eql(u8, known.pattern, "*")) return true;
+        }
+        return false;
+    }
+
+    /// `-@all +@read -get`
+    pub fn writeCommands(self: *const Permissions, writer: *std.Io.Writer) !void {
+        try writer.writeAll(if (self.has_all) "+@all" else "-@all");
+        for (self.rules.items) |rule| try writer.print(" {s}", .{rule});
+    }
+
+    /// `~a* %R~b*`
+    pub fn writeKeys(self: *const Permissions, writer: *std.Io.Writer) !void {
+        if (self.has_all_keys) return writer.writeAll("~*");
+        for (self.keys.items, 0..) |known, index| {
+            if (index > 0) try writer.writeByte(' ');
+            if (!known.writes) try writer.writeAll("%R");
+            if (!known.reads) try writer.writeAll("%W");
+            try writer.print("~{s}", .{known.pattern});
+        }
+    }
+
+    pub fn writeChannels(self: *const Permissions, writer: *std.Io.Writer) !void {
+        if (self.has_all_channels) return writer.writeAll("&*");
+        for (self.channels.items, 0..) |known, index| {
+            if (index > 0) try writer.writeByte(' ');
+            try writer.print("&{s}", .{known});
+        }
+    }
+
+    /// As rules that make the same permissions again.
+    fn write(self: *const Permissions, writer: *std.Io.Writer) !void {
+        try self.writeKeys(writer);
+        if (self.has_all_keys or self.keys.items.len > 0) try writer.writeByte(' ');
+        if (!self.has_all_channels) try writer.writeAll("resetchannels ");
+        try self.writeChannels(writer);
+        if (self.has_all_channels or self.channels.items.len > 0) try writer.writeByte(' ');
+        try self.writeCommands(writer);
+    }
+};
+
+/// Everybody may run these, also before logging in.
+pub fn isFree(command: *const Command) bool {
+    for ([_][]const u8{ "auth", "hello", "quit", "reset" }) |name| {
+        if (std.mem.eql(u8, command.name, name)) return true;
+    }
+    return false;
+}
+
+pub fn isCategory(name: []const u8) bool {
+    for (command_table.all) |*command| if (command.isIn(name)) return true;
+    return false;
+}
+
+fn hasSpace(text: []const u8) bool {
+    for (text) |byte| if (byte == 0 or std.ascii.isWhitespace(byte)) return true;
+    return false;
+}
+
+/// A command that somebody wants to run.
+pub const Called = struct {
+    /// Null if it is one of a module.
+    command: ?*const Command,
+    words: []const []const u8,
+    keys: []const command_keys.Key,
+};
+
+/// These answer with values of keys that the command does not name.
+fn readsUnnamedKeys(command: ?*const Command) bool {
+    const names = std.StaticStringMap(void).initComptime(.{
+        .{"ft.aggregate"},  .{"ft.cursor"},  .{"ft.hybrid"}, .{"ft.profile"}, .{"ft.search"},
+        .{"ft.spellcheck"}, .{"ft.tagvals"}, .{"ts.mget"},   .{"ts.mrange"},  .{"ts.mrevrange"},
+    });
+    return names.has((command orelse return false).name);
+}
+
+const Channels = struct { start: usize, end: usize, are_patterns: bool };
+
+/// The channels that a command sends to or starts to listen to.
+fn channelsOf(called: *const Called) ?Channels {
+    const command = called.command orelse return null;
+    const count = called.words.len;
+    const is_listening = std.StaticStringMap(bool).initComptime(.{
+        .{ "publish", false },   .{ "spublish", false },  .{ "subscribe", true },
+        .{ "ssubscribe", true }, .{ "psubscribe", true },
+    }).get(command.name) orelse return null;
+    return .{
+        .start = @min(1, count),
+        .end = if (is_listening) count else @min(2, count),
+        .are_patterns = std.mem.eql(u8, command.name, "psubscribe"),
+    };
+}
+
 pub const User = struct {
-    username: []const u8,
-    password: ?[]const u8, // null = nopass
-    enabled: bool,
+    arena: ArenaAllocator,
+    name: []const u8,
+    is_enabled: bool = false,
+    /// Any password is right.
+    needs_no_password: bool = false,
+    /// What was said about RESTORE. It checks every value here.
+    sanitizing: enum { unsaid, skip, sanitize } = .unsaid,
+    passwords: std.ArrayList(Password) = .empty,
+    main: Permissions = .{},
+    selectors: std.ArrayList(Permissions) = .empty,
+    /// Whether everything is allowed, which is quick to see.
+    is_free: bool = false,
 
-    // Command permission management
-    all_commands_allowed: bool = false, // false = starts with -@all (deny all)
-    allowed_commands: std.StringHashMap(void), // Set of explicitly allowed commands
-    denied_commands: std.StringHashMap(void), // Set of explicitly denied commands
-    allowed_categories: std.AutoHashMap(CommandCategory, void), // Set of allowed categories
-    denied_categories: std.AutoHashMap(CommandCategory, void), // Set of denied categories
-
-    // Key pattern permission management
-    all_keys_allowed: bool = true, // true = default user can access all keys
-    allowed_key_patterns: std.ArrayList([]const u8), // ~pattern — allowed glob patterns
-    read_only_key_patterns: std.ArrayList([]const u8), // %R~pattern — read-only glob patterns
-    write_only_key_patterns: std.ArrayList([]const u8), // %W~pattern — write-only glob patterns
-
-    pub fn deinit(self: *User, allocator: Allocator) void {
-        allocator.free(self.username);
-        if (self.password) |pwd| {
-            allocator.free(pwd);
-        }
-        // Deinit permission maps
-        var iter = self.allowed_commands.keyIterator();
-        while (iter.next()) |key| {
-            allocator.free(key.*);
-        }
-        self.allowed_commands.deinit();
-
-        iter = self.denied_commands.keyIterator();
-        while (iter.next()) |key| {
-            allocator.free(key.*);
-        }
-        self.denied_commands.deinit();
-
-        self.allowed_categories.deinit();
-        self.denied_categories.deinit();
-
-        // Deinit key pattern lists
-        for (self.allowed_key_patterns.items) |pattern| {
-            allocator.free(pattern);
-        }
-        self.allowed_key_patterns.deinit(allocator);
-
-        for (self.read_only_key_patterns.items) |pattern| {
-            allocator.free(pattern);
-        }
-        self.read_only_key_patterns.deinit(allocator);
-
-        for (self.write_only_key_patterns.items) |pattern| {
-            allocator.free(pattern);
-        }
-        self.write_only_key_patterns.deinit(allocator);
+    /// Takes over `arena`.
+    fn init(arena: *ArenaAllocator, name: []const u8) !User {
+        const kept_name = try arena.allocator().dupe(u8, name);
+        return .{ .arena = arena.*, .name = kept_name };
     }
 
-    pub fn clone(self: *const User, allocator: Allocator) !User {
-        const username_copy = try allocator.dupe(u8, self.username);
-        errdefer allocator.free(username_copy);
-
-        const password_copy = if (self.password) |pwd|
-            try allocator.dupe(u8, pwd)
-        else
-            null;
-        errdefer if (password_copy) |pwd| allocator.free(pwd);
-
-        // Clone allowed_commands
-        var allowed_cmds = std.StringHashMap(void).init(allocator);
-        errdefer {
-            var it = allowed_cmds.keyIterator();
-            while (it.next()) |key| {
-                allocator.free(key.*);
-            }
-            allowed_cmds.deinit();
-        }
-
-        var iter = self.allowed_commands.keyIterator();
-        while (iter.next()) |key| {
-            const key_copy = try allocator.dupe(u8, key.*);
-            errdefer allocator.free(key_copy);
-            try allowed_cmds.put(key_copy, {});
-        }
-
-        // Clone denied_commands
-        var denied_cmds = std.StringHashMap(void).init(allocator);
-        errdefer {
-            var it = denied_cmds.keyIterator();
-            while (it.next()) |key| {
-                allocator.free(key.*);
-            }
-            denied_cmds.deinit();
-        }
-
-        iter = self.denied_commands.keyIterator();
-        while (iter.next()) |key| {
-            const key_copy = try allocator.dupe(u8, key.*);
-            errdefer allocator.free(key_copy);
-            try denied_cmds.put(key_copy, {});
-        }
-
-        // Clone allowed_categories
-        var allowed_cats = std.AutoHashMap(CommandCategory, void).init(allocator);
-        errdefer allowed_cats.deinit();
-
-        var cat_iter = self.allowed_categories.keyIterator();
-        while (cat_iter.next()) |cat| {
-            try allowed_cats.put(cat.*, {});
-        }
-
-        // Clone denied_categories
-        var denied_cats = std.AutoHashMap(CommandCategory, void).init(allocator);
-        errdefer denied_cats.deinit();
-
-        cat_iter = self.denied_categories.keyIterator();
-        while (cat_iter.next()) |cat| {
-            try denied_cats.put(cat.*, {});
-        }
-
-        // Clone key pattern lists
-        var allowed_key_pats = std.ArrayList([]const u8).empty;
-        errdefer {
-            for (allowed_key_pats.items) |pat| {
-                allocator.free(pat);
-            }
-            allowed_key_pats.deinit(allocator);
-        }
-
-        for (self.allowed_key_patterns.items) |pat| {
-            const pat_copy = try allocator.dupe(u8, pat);
-            errdefer allocator.free(pat_copy);
-            try allowed_key_pats.append(allocator, pat_copy);
-        }
-
-        var read_only_pats = std.ArrayList([]const u8).empty;
-        errdefer {
-            for (read_only_pats.items) |pat| {
-                allocator.free(pat);
-            }
-            read_only_pats.deinit(allocator);
-        }
-
-        for (self.read_only_key_patterns.items) |pat| {
-            const pat_copy = try allocator.dupe(u8, pat);
-            errdefer allocator.free(pat_copy);
-            try read_only_pats.append(allocator, pat_copy);
-        }
-
-        var write_only_pats = std.ArrayList([]const u8).empty;
-        errdefer {
-            for (write_only_pats.items) |pat| {
-                allocator.free(pat);
-            }
-            write_only_pats.deinit(allocator);
-        }
-
-        for (self.write_only_key_patterns.items) |pat| {
-            const pat_copy = try allocator.dupe(u8, pat);
-            errdefer allocator.free(pat_copy);
-            try write_only_pats.append(allocator, pat_copy);
-        }
-
-        return User{
-            .username = username_copy,
-            .password = password_copy,
-            .enabled = self.enabled,
-            .all_commands_allowed = self.all_commands_allowed,
-            .allowed_commands = allowed_cmds,
-            .denied_commands = denied_cmds,
-            .allowed_categories = allowed_cats,
-            .denied_categories = denied_cats,
-            .all_keys_allowed = self.all_keys_allowed,
-            .allowed_key_patterns = allowed_key_pats,
-            .read_only_key_patterns = read_only_pats,
-            .write_only_key_patterns = write_only_pats,
-        };
+    pub fn deinit(self: *User) void {
+        self.arena.deinit();
+        self.* = undefined;
     }
 
-    /// Check if a user has permission to execute a command
-    /// Implements left-to-right precedence: last matching rule wins
-    pub fn hasCommandPermission(self: *const User, command_name: []const u8) bool {
-        // Always-allowed commands bypass ACL
-        const always_allowed = [_][]const u8{
-            "AUTH", "HELLO", "PING",
-        };
-        for (always_allowed) |cmd| {
-            if (std.mem.eql(u8, command_name, cmd)) {
-                return true;
-            }
+    fn copy(self: *const User, gpa: Allocator) !User {
+        var arena = ArenaAllocator.init(gpa);
+        errdefer arena.deinit();
+        const allocator = arena.allocator();
+        var made = self.*;
+        made.name = try allocator.dupe(u8, self.name);
+        made.passwords = try self.passwords.clone(allocator);
+        made.main = try self.main.copy(allocator);
+        made.selectors = try .initCapacity(allocator, self.selectors.items.len + 1);
+        for (self.selectors.items) |*selector| {
+            made.selectors.appendAssumeCapacity(try selector.copy(allocator));
         }
+        made.arena = arena;
+        return made;
+    }
 
-        // Uppercase for comparison
-        var buf: [64]u8 = undefined;
-        const cmd_upper = std.ascii.upperString(&buf, command_name);
+    fn apply(self: *User, rule: []const u8, new_channels_are_all: bool) RuleError!void {
+        if (rule.len == 0) return; // Redis takes it too
+        const arena = self.arena.allocator();
+        const is = std.ascii.eqlIgnoreCase;
+        if (is(rule, "on")) {
+            self.is_enabled = true;
+        } else if (is(rule, "off")) {
+            self.is_enabled = false;
+        } else if (is(rule, "nopass")) {
+            self.needs_no_password = true;
+            self.passwords.clearRetainingCapacity();
+        } else if (is(rule, "resetpass")) {
+            self.needs_no_password = false;
+            self.passwords.clearRetainingCapacity();
+        } else if (is(rule, "skip-sanitize-payload")) {
+            self.sanitizing = .skip;
+        } else if (is(rule, "sanitize-payload")) {
+            self.sanitizing = .sanitize;
+        } else if (is(rule, "clearselectors")) {
+            self.selectors.clearRetainingCapacity();
+        } else if (is(rule, "reset")) {
+            self.* = .{ .arena = self.arena, .name = self.name, .sanitizing = .sanitize };
+            self.main.has_all_channels = new_channels_are_all;
+        } else if (rule.len > 1 and rule[0] == '(' and rule[rule.len - 1] == ')') {
+            var selector: Permissions = .{ .has_all_channels = new_channels_are_all };
+            var parts = std.mem.tokenizeAny(u8, rule[1 .. rule.len - 1], " \t\r\n");
+            while (parts.next()) |part| try selector.apply(arena, part);
+            try self.selectors.append(arena, selector);
+        } else switch (rule[0]) {
+            '>' => try self.addPassword(passwordOf(rule[1..])),
+            '#' => try self.addPassword(try readPassword(rule[1..])),
+            '<' => try self.removePassword(passwordOf(rule[1..])),
+            '!' => try self.removePassword(try readPassword(rule[1..])),
+            else => try self.main.apply(arena, rule),
+        }
+    }
 
-        // Check explicit denied commands first (highest priority)
-        if (self.denied_commands.contains(cmd_upper)) {
+    /// These rules are known to be right.
+    fn applyAll(self: *User, rules: []const []const u8) !void {
+        for (rules) |rule| self.apply(rule, false) catch |err| {
+            std.debug.assert(err == error.OutOfMemory);
+            return error.OutOfMemory;
+        };
+        self.noteWhetherFree();
+    }
+
+    fn noteWhetherFree(self: *User) void {
+        self.is_free = self.main.has_all_keys and self.main.has_all_channels and
+            self.main.has_all and self.main.commands.eql(.full);
+    }
+
+    fn addPassword(self: *User, password: Password) RuleError!void {
+        self.needs_no_password = false;
+        if (self.findPassword(password) != null) return;
+        try self.passwords.append(self.arena.allocator(), password);
+    }
+
+    fn removePassword(self: *User, password: Password) RuleError!void {
+        const index = self.findPassword(password) orelse return error.NoSuchPassword;
+        _ = self.passwords.orderedRemove(index);
+    }
+
+    fn findPassword(self: *const User, password: Password) ?usize {
+        // Take the same time, however much of a digest is right
+        var found: ?usize = null;
+        for (self.passwords.items, 0..) |known, index| {
+            if (std.crypto.timing_safe.eql(Password, known, password)) found = index;
+        }
+        return found;
+    }
+
+    /// Whether somebody with this password may be the user.
+    pub fn takesPassword(self: *const User, text: []const u8) bool {
+        if (!self.is_enabled) return false;
+        return self.needs_no_password or self.findPassword(passwordOf(text)) != null;
+    }
+
+    /// Whether anybody is this user without a password.
+    pub fn isOpen(self: *const User) bool {
+        return self.is_enabled and self.needs_no_password;
+    }
+
+    /// Why the user may not run a command, or null if nothing is against it.
+    pub fn check(self: *const User, called: *const Called) ?Denial {
+        if (self.is_free) return null;
+        var denial = self.main.check(called) orelse return null;
+        for (self.selectors.items) |*selector| {
+            const other = selector.check(called) orelse return null;
+            if (denial.isBefore(other)) denial = other;
+        }
+        return denial;
+    }
+
+    /// Whether the user may run a command on whatever keys there are, as SORT BY needs it.
+    pub fn mayReadAllKeys(self: *const User, called: *const Called) bool {
+        if (self.is_free) return true;
+        if (self.main.allowsCommand(called) and self.main.readsAllKeys()) return true;
+        for (self.selectors.items) |*selector| {
+            if (selector.allowsCommand(called) and selector.readsAllKeys()) return true;
+        }
+        return false;
+    }
+
+    /// Whether the user may still listen to a channel.
+    pub fn mayListen(self: *const User, channel: []const u8, is_pattern: bool) bool {
+        if (self.main.allowsChannel(channel, is_pattern)) return true;
+        for (self.selectors.items) |*selector| {
+            if (selector.allowsChannel(channel, is_pattern)) return true;
+        }
+        return false;
+    }
+
+    /// `user NAME on nopass ~* &* +@all`, which makes the same user again.
+    pub fn write(self: *const User, writer: *std.Io.Writer) !void {
+        try writer.print("user {s} {s} ", .{ self.name, if (self.is_enabled) "on" else "off" });
+        if (self.needs_no_password) try writer.writeAll("nopass ");
+        switch (self.sanitizing) {
+            .unsaid => {},
+            .skip => try writer.writeAll("skip-sanitize-payload "),
+            .sanitize => try writer.writeAll("sanitize-payload "),
+        }
+        for (self.passwords.items) |*password| try writer.print("#{s} ", .{password});
+        try self.main.write(writer);
+        for (self.selectors.items) |*selector| {
+            try writer.writeAll(" (");
+            try selector.write(writer);
+            try writer.writeByte(')');
+        }
+    }
+};
+
+fn readPassword(text: []const u8) RuleError!Password {
+    if (text.len != @sizeOf(Password)) return error.BadHash;
+    for (text) |byte| switch (byte) {
+        '0'...'9', 'a'...'f' => {},
+        else => return error.BadHash,
+    };
+    return text[0..@sizeOf(Password)].*;
+}
+
+/// The rule of several that is wrong, and why.
+pub const Problem = struct { index: usize, reason: RuleError };
+
+pub const Users = struct {
+    gpa: Allocator,
+    /// By their names, which belong to this map.
+    users: std.StringHashMapUnmanaged(*User) = .empty,
+    /// Who sends the commands of a connection that has not logged in. It is always there.
+    default: *User,
+    /// Whether new users and selectors start with all channels, as `acl-pubsub-default` says.
+    new_channels_are_all: bool = false,
+
+    pub fn init(gpa: Allocator) !Users {
+        var self: Users = .{ .gpa = gpa, .default = undefined };
+        errdefer self.deinit();
+        self.default = try self.add(default_name);
+        try self.default.applyAll(&default_rules);
+        return self;
+    }
+
+    const default_rules = [_][]const u8{ "on", "nopass", "~*", "&*", "+@all" };
+
+    pub fn deinit(self: *Users) void {
+        var entries = self.users.iterator();
+        while (entries.next()) |entry| self.free(entry.key_ptr.*, entry.value_ptr.*);
+        self.users.deinit(self.gpa);
+        self.* = undefined;
+    }
+
+    fn free(self: *Users, name: []const u8, user: *User) void {
+        user.deinit();
+        self.gpa.destroy(user);
+        self.gpa.free(name);
+    }
+
+    pub fn get(self: *const Users, name: []const u8) ?*User {
+        return self.users.get(name);
+    }
+
+    fn add(self: *Users, name: []const u8) !*User {
+        const kept_name = try self.gpa.dupe(u8, name);
+        errdefer self.gpa.free(kept_name);
+        const user = try self.gpa.create(User);
+        errdefer self.gpa.destroy(user);
+        var arena = ArenaAllocator.init(self.gpa);
+        errdefer arena.deinit();
+        user.* = try .init(&arena, name);
+        user.main.has_all_channels = self.new_channels_are_all;
+        try self.users.putNoClobber(self.gpa, kept_name, user);
+        return user;
+    }
+
+    /// Change a user by rules, one after the other. There may be none with that name yet. If one
+    /// of the rules is wrong, nothing changes, and that is what comes back.
+    pub fn change(self: *Users, name: []const u8, rules: []const []const u8) !?Problem {
+        const known = self.get(name);
+        var changed = if (known) |user| try user.copy(self.gpa) else fresh: {
+            var arena = ArenaAllocator.init(self.gpa);
+            errdefer arena.deinit();
+            var user: User = try .init(&arena, name);
+            user.main.has_all_channels = self.new_channels_are_all;
+            break :fresh user;
+        };
+        errdefer changed.deinit();
+        for (rules, 0..) |rule, index| {
+            changed.apply(rule, self.new_channels_are_all) catch |err| {
+                if (err == error.OutOfMemory) return error.OutOfMemory;
+                changed.deinit();
+                return .{ .index = index, .reason = err };
+            };
+        }
+        changed.noteWhetherFree();
+        const user = known orelse try self.add(name);
+        user.deinit();
+        user.* = changed;
+        return null;
+    }
+
+    /// Nobody may have the user any more.
+    pub fn remove(self: *Users, user: *User) void {
+        std.debug.assert(user != self.default);
+        const entry = self.users.fetchRemove(user.name).?;
+        self.free(entry.key, entry.value);
+    }
+
+    /// `requirepass` is the only password of the default user. If it is empty, none is needed.
+    pub fn setDefaultPassword(self: *Users, password: []const u8) !void {
+        const rule = try std.mem.concat(self.gpa, u8, &.{ ">", password });
+        defer self.gpa.free(rule);
+        const problem = try self.change(default_name, &.{
+            "resetpass", if (password.len == 0) "nopass" else rule,
+        });
+        std.debug.assert(problem == null);
+    }
+
+    /// All users in the order of their names.
+    pub fn sorted(self: *const Users, arena: Allocator) ![]const *User {
+        const list = try arena.alloc(*User, self.users.count());
+        var users = self.users.valueIterator();
+        for (list) |*user| user.* = users.next().?.*;
+        std.mem.sort(*User, list, {}, isBefore);
+        return list;
+    }
+
+    fn isBefore(_: void, a: *User, b: *User) bool {
+        return std.mem.lessThan(u8, a.name, b.name);
+    }
+
+    /// Every user on a line, as ACL SAVE writes them and `parse` reads them.
+    pub fn write(self: *const Users, arena: Allocator, writer: *std.Io.Writer) !void {
+        for (try self.sorted(arena)) |user| {
+            try user.write(writer);
+            try writer.writeByte('\n');
+        }
+    }
+
+    /// Read what `write` has written. Everything wrong in it goes to `problems`, and if that is
+    /// anything, null comes back. `path` is for these messages.
+    pub fn parse(
+        self: *const Users,
+        arena: Allocator,
+        text: []const u8,
+        path: []const u8,
+        problems: *std.Io.Writer,
+    ) !?Users {
+        var users = try Users.init(self.gpa);
+        errdefer users.deinit();
+        users.new_channels_are_all = self.new_channels_are_all;
+        var is_seen: std.StringHashMapUnmanaged(void) = .empty;
+        var is_good = true;
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        var number: usize = 0;
+        while (lines.next()) |whole_line| {
+            number += 1;
+            const line = std.mem.trim(u8, whole_line, " \t\r");
+            if (line.len == 0) continue;
+            const line_is_good = try users.parseLine(arena, .{
+                .path = path,
+                .number = number,
+                .text = line,
+            }, &is_seen, problems);
+            is_good = is_good and line_is_good;
+        }
+        if (is_good) return users;
+        users.deinit();
+        return null;
+    }
+
+    const Line = struct { path: []const u8, number: usize, text: []const u8 };
+
+    fn parseLine(
+        self: *Users,
+        arena: Allocator,
+        line: Line,
+        is_seen: *std.StringHashMapUnmanaged(void),
+        problems: *std.Io.Writer,
+    ) !bool {
+        var words: std.ArrayList([]const u8) = .empty;
+        var parts = std.mem.splitScalar(u8, line.text, ' ');
+        while (parts.next()) |part| try words.append(arena, part);
+        if (!std.mem.eql(u8, words.items[0], "user") or words.items.len < 2) {
+            try problems.print("{s}:{d} should start with user keyword followed by the " ++
+                "username. ", .{ line.path, line.number });
             return false;
         }
-
-        // Check explicit allowed commands
-        if (self.allowed_commands.contains(cmd_upper)) {
-            return true;
+        const name = words.items[1];
+        if (hasSpace(name)) {
+            try problems.print("'{s}:{d}: username '{s}' contains invalid characters. ", .{
+                line.path, line.number, name,
+            });
+            return false;
         }
-
-        // Check category-based permissions
-        const categories = CommandRegistry.getCategoriesForCommand(cmd_upper) catch return false;
-
-        // Check if any category is explicitly denied
-        for (categories) |cat| {
-            if (self.denied_categories.contains(cat)) {
-                return false;
-            }
+        if ((try is_seen.getOrPut(arena, name)).found_existing) {
+            try problems.print("WARNING: Duplicate user '{s}' found on line {d}. ", .{
+                name, line.number,
+            });
+            return false;
         }
-
-        // Check if any category is explicitly allowed
-        for (categories) |cat| {
-            if (self.allowed_categories.contains(cat)) {
-                return true;
-            }
+        const rules = try mergeSelectors(arena, words.items[2..]);
+        if (rules.unmatched != null) {
+            try problems.print("{s}:{d}: Unmatched parentheses in selector definition. ", .{
+                line.path, line.number,
+            });
+            return false;
         }
-
-        // Fall back to all_commands_allowed setting
-        return self.all_commands_allowed;
-    }
-
-    /// Serialize this user to a single ACL-file line: "user <name> <rules...>".
-    /// Round-trips with the rule tokens accepted by ACL SETUSER / ACL LOAD.
-    pub fn formatAclLine(self: *const User, allocator: Allocator) ![]const u8 {
-        var buf = std.ArrayList(u8).empty;
-        errdefer buf.deinit(allocator);
-        const w = ListWriter.init(&buf, allocator);
-
-        try w.print("user {s} {s}", .{ self.username, if (self.enabled) "on" else "off" });
-
-        if (self.password) |pwd| {
-            try w.print(" >{s}", .{pwd});
-        } else {
-            try w.writeAll(" nopass");
-        }
-
-        if (self.all_keys_allowed) {
-            try w.writeAll(" allkeys");
-        } else {
-            for (self.allowed_key_patterns.items) |pattern| try w.print(" ~{s}", .{pattern});
-            for (self.read_only_key_patterns.items) |pattern| try w.print(" %R~{s}", .{pattern});
-            for (self.write_only_key_patterns.items) |pattern| try w.print(" %W~{s}", .{pattern});
-        }
-
-        try w.writeAll(if (self.all_commands_allowed) " +@all" else " -@all");
-
-        var allowed_cat_iter = self.allowed_categories.keyIterator();
-        while (allowed_cat_iter.next()) |cat| try w.print(" +@{s}", .{@tagName(cat.*)});
-
-        var denied_cat_iter = self.denied_categories.keyIterator();
-        while (denied_cat_iter.next()) |cat| try w.print(" -@{s}", .{@tagName(cat.*)});
-
-        var allowed_cmd_iter = self.allowed_commands.keyIterator();
-        while (allowed_cmd_iter.next()) |cmd| try w.print(" +{s}", .{cmd.*});
-
-        var denied_cmd_iter = self.denied_commands.keyIterator();
-        while (denied_cmd_iter.next()) |cmd| try w.print(" -{s}", .{cmd.*});
-
-        return buf.toOwnedSlice(allocator);
-    }
-
-    /// Check if a user has permission to access a key with the given access mode.
-    ///
-    /// Arguments:
-    ///   - key: The key to check permission for
-    ///   - access_mode: Must be "read" or "write" (asserts in debug mode)
-    ///
-    /// Returns:
-    ///   - true if user is authorized for the specified access mode
-    ///   - false if user is denied or access_mode is invalid
-    ///
-    /// Permission Check Order:
-    ///   1. If all_keys_allowed=true, grant access immediately
-    ///   2. Check allowed_key_patterns (full read+write access)
-    ///   3. Check read_only_key_patterns (only if access_mode="read")
-    ///   4. Check write_only_key_patterns (only if access_mode="write")
-    ///   5. Deny if no patterns match
-    pub fn hasKeyPermission(self: *const User, key: []const u8, access_mode: []const u8) bool {
-        // Validate access_mode (debug builds only)
-        std.debug.assert(std.mem.eql(u8, access_mode, "read") or std.mem.eql(u8, access_mode, "write"));
-
-        // If all keys are allowed, grant access immediately
-        if (self.all_keys_allowed) {
-            return true;
-        }
-
-        // Check allowed_key_patterns (full access: read + write)
-        for (self.allowed_key_patterns.items) |pattern| {
-            if (glob.matchGlob(pattern, key)) {
-                return true;
-            }
-        }
-
-        // Check read_only_key_patterns (read-only access)
-        if (std.mem.eql(u8, access_mode, "read")) {
-            for (self.read_only_key_patterns.items) |pattern| {
-                if (glob.matchGlob(pattern, key)) {
-                    return true;
-                }
-            }
-        }
-
-        // Check write_only_key_patterns (write-only access)
-        if (std.mem.eql(u8, access_mode, "write")) {
-            for (self.write_only_key_patterns.items) |pattern| {
-                if (glob.matchGlob(pattern, key)) {
-                    return true;
-                }
-            }
-        }
-
-        // No matching patterns found
-        return false;
-    }
-};
-
-/// Reason why an ACL denial occurred
-pub const DenialReason = enum {
-    auth, // NOAUTH: authentication required
-    command, // NOPERM: user lacks command permission
-    key, // NOPERM: user lacks key permission
-    channel, // NOPERM: user lacks channel permission
-};
-
-/// A single ACL violation log entry
-pub const LogEntry = struct {
-    count: u64, // how many times this pattern was seen
-    reason: DenialReason,
-    object: []const u8, // command name or key that was denied
-    username: []const u8, // authenticated user (or "(noauth)")
-    client_info: []const u8, // client address/info string
-    timestamp_sec: i64, // Unix timestamp of first occurrence
-    timestamp_last_sec: i64, // Unix timestamp of last occurrence
-    entry_id: u64, // monotonically increasing entry ID
-
-    pub fn deinit(self: *LogEntry, allocator: Allocator) void {
-        allocator.free(self.object);
-        allocator.free(self.username);
-        allocator.free(self.client_info);
-    }
-};
-
-/// Default max ACL log entries (matches Redis default acllog-max-len=128)
-pub const ACL_LOG_MAX_DEFAULT: usize = 128;
-
-/// ACL storage and management
-pub const ACLStore = struct {
-    allocator: Allocator,
-    io: std.Io,
-    users: std.StringHashMap(User),
-    mutex: std.Io.Mutex,
-    log: std.ArrayList(LogEntry),
-    log_max_len: usize,
-    next_entry_id: u64,
-
-    pub fn init(allocator: Allocator, io: std.Io) !ACLStore {
-        var store = ACLStore{
-            .allocator = allocator,
-            .io = io,
-            .users = std.StringHashMap(User).init(allocator),
-            .mutex = .init,
-            .log = std.ArrayList(LogEntry).empty,
-            .log_max_len = ACL_LOG_MAX_DEFAULT,
-            .next_entry_id = 0,
-        };
-
-        // Create default user with full permissions
-        try store.createDefaultUser();
-
-        return store;
-    }
-
-    pub fn deinit(self: *ACLStore) void {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        var iter = self.users.iterator();
-        while (iter.next()) |entry| {
-            var user = entry.value_ptr;
-            user.deinit(self.allocator);
-        }
-        self.users.deinit();
-
-        for (self.log.items) |*entry| {
-            entry.deinit(self.allocator);
-        }
-        self.log.deinit(self.allocator);
-    }
-
-    /// Record an ACL violation. Deduplicates by (reason, object, username):
-    /// if the most recent entry matches, just increments count and updates timestamp.
-    pub fn addLogEntry(
-        self: *ACLStore,
-        reason: DenialReason,
-        object: []const u8,
-        username: []const u8,
-        client_info: []const u8,
-    ) void {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const now = clock.unix_s(self.io);
-
-        // Check if last entry is the same violation (dedup)
-        if (self.log.items.len > 0) {
-            const last = &self.log.items[self.log.items.len - 1];
-            if (last.reason == reason and
-                std.mem.eql(u8, last.object, object) and
-                std.mem.eql(u8, last.username, username))
-            {
-                last.count += 1;
-                last.timestamp_last_sec = now;
-                return;
-            }
-        }
-
-        // Enforce max length: remove oldest entry if at capacity
-        if (self.log.items.len >= self.log_max_len) {
-            var oldest = self.log.orderedRemove(0);
-            oldest.deinit(self.allocator);
-        }
-
-        const obj_copy = self.allocator.dupe(u8, object) catch return;
-        const user_copy = self.allocator.dupe(u8, username) catch {
-            self.allocator.free(obj_copy);
-            return;
-        };
-        const info_copy = self.allocator.dupe(u8, client_info) catch {
-            self.allocator.free(obj_copy);
-            self.allocator.free(user_copy);
-            return;
-        };
-
-        const entry = LogEntry{
-            .count = 1,
-            .reason = reason,
-            .object = obj_copy,
-            .username = user_copy,
-            .client_info = info_copy,
-            .timestamp_sec = now,
-            .timestamp_last_sec = now,
-            .entry_id = self.next_entry_id,
-        };
-        self.next_entry_id += 1;
-
-        self.log.append(self.allocator, entry) catch {
-            self.allocator.free(obj_copy);
-            self.allocator.free(user_copy);
-            self.allocator.free(info_copy);
-        };
-    }
-
-    /// Get recent log entries. count=0 means return all entries.
-    /// Returns entries in reverse chronological order (newest first).
-    /// Caller owns returned slice but NOT the LogEntry fields (they point into the store).
-    pub fn getLogEntries(self: *ACLStore, count: usize) []const LogEntry {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const total = self.log.items.len;
-        if (total == 0) return &[_]LogEntry{};
-
-        const limit = if (count == 0 or count >= total) total else count;
-        const start = total - limit;
-        return self.log.items[start..];
-    }
-
-    /// Clear the ACL log
-    pub fn resetLog(self: *ACLStore) void {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        for (self.log.items) |*entry| {
-            entry.deinit(self.allocator);
-        }
-        self.log.clearRetainingCapacity();
-    }
-
-    fn createDefaultUser(self: *ACLStore) !void {
-        const default_username = try self.allocator.dupe(u8, "default");
-        const user = User{
-            .username = default_username,
-            .password = null, // nopass
-            .enabled = true,
-            .all_commands_allowed = true, // Default user has all commands
-            .allowed_commands = std.StringHashMap(void).init(self.allocator),
-            .denied_commands = std.StringHashMap(void).init(self.allocator),
-            .allowed_categories = std.AutoHashMap(CommandCategory, void).init(self.allocator),
-            .denied_categories = std.AutoHashMap(CommandCategory, void).init(self.allocator),
-            .all_keys_allowed = true, // Default user has all keys
-            .allowed_key_patterns = std.ArrayList([]const u8).empty,
-            .read_only_key_patterns = std.ArrayList([]const u8).empty,
-            .write_only_key_patterns = std.ArrayList([]const u8).empty,
-        };
-        try self.users.put(default_username, user);
-    }
-
-    /// Get user by username
-    pub fn getUser(self: *ACLStore, username: []const u8) ?*const User {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        return self.users.getPtr(username);
-    }
-
-    /// Set or update user
-    pub fn setUser(self: *ACLStore, username: []const u8, enabled: bool, password: ?[]const u8) !void {
-        self.setUserWithPermissions(username, enabled, password, false, null, null, null, null) catch |err| {
-            return err;
-        };
-    }
-
-    /// Set or update user with explicit permission parameters
-    /// If permissions are null, uses defaults: all_commands_allowed=false, empty sets
-    pub fn setUserWithPermissions(
-        self: *ACLStore,
-        username: []const u8,
-        enabled: bool,
-        password: ?[]const u8,
-        all_commands_allowed: ?bool,
-        allowed_commands: ?std.StringHashMap(void),
-        denied_commands: ?std.StringHashMap(void),
-        allowed_categories: ?std.AutoHashMap(CommandCategory, void),
-        denied_categories: ?std.AutoHashMap(CommandCategory, void),
-    ) !void {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        // Remove existing user if present
-        if (self.users.fetchRemove(username)) |kv| {
-            var old_user = kv.value;
-            old_user.deinit(self.allocator);
-        }
-
-        const username_copy = try self.allocator.dupe(u8, username);
-        errdefer self.allocator.free(username_copy);
-
-        const password_copy = if (password) |pwd|
-            try self.allocator.dupe(u8, pwd)
-        else
-            null;
-
-        // Initialize permission sets with defaults or provided values
-        var allowed_cmds = if (allowed_commands) |cmds| cmds else std.StringHashMap(void).init(self.allocator);
-        errdefer {
-            var iter = allowed_cmds.keyIterator();
-            while (iter.next()) |key| {
-                self.allocator.free(key.*);
-            }
-            allowed_cmds.deinit();
-        }
-
-        var denied_cmds = if (denied_commands) |cmds| cmds else std.StringHashMap(void).init(self.allocator);
-        errdefer {
-            var iter = denied_cmds.keyIterator();
-            while (iter.next()) |key| {
-                self.allocator.free(key.*);
-            }
-            denied_cmds.deinit();
-        }
-
-        var allowed_cats = if (allowed_categories) |cats| cats else std.AutoHashMap(CommandCategory, void).init(self.allocator);
-        errdefer allowed_cats.deinit();
-
-        var denied_cats = if (denied_categories) |cats| cats else std.AutoHashMap(CommandCategory, void).init(self.allocator);
-        errdefer denied_cats.deinit();
-
-        const user = User{
-            .username = username_copy,
-            .password = password_copy,
-            .enabled = enabled,
-            .all_commands_allowed = all_commands_allowed orelse false,
-            .allowed_commands = allowed_cmds,
-            .denied_commands = denied_cmds,
-            .allowed_categories = allowed_cats,
-            .denied_categories = denied_cats,
-            .all_keys_allowed = false, // Default to restrictive
-            .allowed_key_patterns = std.ArrayList([]const u8).empty,
-            .read_only_key_patterns = std.ArrayList([]const u8).empty,
-            .write_only_key_patterns = std.ArrayList([]const u8).empty,
-        };
-
-        try self.users.put(username_copy, user);
-    }
-
-    /// Create or update user with full permissions including key patterns
-    /// This is the complete version used by ACL SETUSER command
-    pub fn createOrUpdateUser(
-        self: *ACLStore,
-        username: []const u8,
-        enabled: bool,
-        password: ?[]const u8,
-        all_commands_allowed: bool,
-        allowed_commands: std.StringHashMap(void),
-        denied_commands: std.StringHashMap(void),
-        allowed_categories: std.AutoHashMap(CommandCategory, void),
-        denied_categories: std.AutoHashMap(CommandCategory, void),
-        all_keys_allowed: bool,
-        allowed_key_patterns: std.ArrayList([]const u8),
-        read_only_key_patterns: std.ArrayList([]const u8),
-        write_only_key_patterns: std.ArrayList([]const u8),
-    ) !void {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        // Remove existing user if present
-        if (self.users.fetchRemove(username)) |kv| {
-            var old_user = kv.value;
-            old_user.deinit(self.allocator);
-        }
-
-        const username_copy = try self.allocator.dupe(u8, username);
-        errdefer self.allocator.free(username_copy);
-
-        const password_copy = if (password) |pwd|
-            try self.allocator.dupe(u8, pwd)
-        else
-            null;
-
-        const user = User{
-            .username = username_copy,
-            .password = password_copy,
-            .enabled = enabled,
-            .all_commands_allowed = all_commands_allowed,
-            .allowed_commands = allowed_commands,
-            .denied_commands = denied_commands,
-            .allowed_categories = allowed_categories,
-            .denied_categories = denied_categories,
-            .all_keys_allowed = all_keys_allowed,
-            .allowed_key_patterns = allowed_key_patterns,
-            .read_only_key_patterns = read_only_key_patterns,
-            .write_only_key_patterns = write_only_key_patterns,
-        };
-
-        try self.users.put(username_copy, user);
-    }
-
-    /// Update the default user's password (used by requirepass config)
-    /// Pass null or empty string to restore nopass behavior.
-    pub fn updateDefaultUserPassword(self: *ACLStore, password: []const u8) !void {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const user = self.users.getPtr("default") orelse return error.UserNotFound;
-        // Free old password
-        if (user.password) |old_pwd| {
-            self.allocator.free(old_pwd);
-            user.password = null;
-        }
-        // Set new password (empty string = nopass)
-        if (password.len > 0) {
-            user.password = try self.allocator.dupe(u8, password);
-        }
-    }
-
-    /// Reset the default user back to its out-of-the-box state (nopass, all commands,
-    /// all keys allowed). Used by ACL LOAD to start from a clean slate before applying
-    /// the rules found in the ACL file.
-    pub fn resetDefaultUser(self: *ACLStore) !void {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        if (self.users.fetchRemove("default")) |kv| {
-            var old_user = kv.value;
-            old_user.deinit(self.allocator);
-        }
-        try self.createDefaultUser();
-    }
-
-    /// Delete user
-    pub fn deleteUser(self: *ACLStore, username: []const u8) !bool {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        // Cannot delete default user
-        if (std.mem.eql(u8, username, "default")) {
-            return error.CannotDeleteDefaultUser;
-        }
-
-        if (self.users.fetchRemove(username)) |kv| {
-            var user = kv.value;
-            user.deinit(self.allocator);
-            return true;
-        }
-
+        const problem = try self.change(name, rules.words) orelse return true;
+        try problems.print("{s}:{d}: Error in applying operation '{s}': {s}. ", .{
+            line.path, line.number, rules.words[problem.index], describe(problem.reason),
+        });
         return false;
     }
 
-    /// List all usernames
-    pub fn listUsernames(self: *ACLStore, allocator: Allocator) ![][]const u8 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        var list = std.ArrayList([]const u8).empty;
-        errdefer {
-            for (list.items) |name| allocator.free(name);
-            list.deinit(allocator);
-        }
-
-        var iter = self.users.keyIterator();
-        while (iter.next()) |username| {
-            const copy = try allocator.dupe(u8, username.*);
-            try list.append(allocator, copy);
-        }
-
-        return list.toOwnedSlice(allocator);
-    }
-
-    /// Get ACL rules list (simplified stub implementation)
-    pub fn getACLList(self: *ACLStore, allocator: Allocator) ![][]const u8 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        var list = std.ArrayList([]const u8).empty;
-        errdefer {
-            for (list.items) |item| {
-                allocator.free(item);
-            }
-            list.deinit(allocator);
-        }
-
-        var iter = self.users.iterator();
-        while (iter.next()) |entry| {
-            const user = entry.value_ptr;
-
-            // Format: "user <username> <enabled> <nopass|>password> ~* +@all"
-            const rule = if (user.password == null)
-                try std.fmt.allocPrint(allocator, "user {s} {s} nopass ~* +@all", .{
-                    user.username,
-                    if (user.enabled) "on" else "off",
-                })
-            else
-                try std.fmt.allocPrint(allocator, "user {s} {s} >****** ~* +@all", .{
-                    user.username,
-                    if (user.enabled) "on" else "off",
-                });
-
-            try list.append(allocator, rule);
-        }
-
-        return list.toOwnedSlice(allocator);
+    /// Take over `others`, who may only be used through these now. The default user stays where it
+    /// is, and nobody may have any other user any more.
+    pub fn replace(self: *Users, others: *Users) void {
+        std.mem.swap(User, self.default, others.default);
+        const default_entry = self.users.getEntry(default_name).?;
+        const other_entry = others.users.getEntry(default_name).?;
+        std.mem.swap(*User, default_entry.value_ptr, other_entry.value_ptr);
+        std.mem.swap(*User, &self.default, &others.default);
+        std.mem.swap(Users, self, others);
+        others.deinit();
     }
 };
 
-// Unit tests
-test "ACLStore: create and get default user" {
-    const allocator = std.testing.allocator;
-
-    var store = try ACLStore.init(allocator, std.testing.io);
-    defer store.deinit();
-
-    const user = store.getUser("default");
-    try std.testing.expect(user != null);
-    try std.testing.expectEqualStrings("default", user.?.username);
-    try std.testing.expect(user.?.password == null);
-    try std.testing.expect(user.?.enabled);
-}
-
-test "ACLStore: set and get custom user" {
-    const allocator = std.testing.allocator;
-
-    var store = try ACLStore.init(allocator, std.testing.io);
-    defer store.deinit();
-
-    try store.setUser("alice", true, "secret123");
-
-    const user = store.getUser("alice");
-    try std.testing.expect(user != null);
-    try std.testing.expectEqualStrings("alice", user.?.username);
-    try std.testing.expect(user.?.password != null);
-    try std.testing.expectEqualStrings("secret123", user.?.password.?);
-    try std.testing.expect(user.?.enabled);
-}
-
-test "ACLStore: delete user" {
-    const allocator = std.testing.allocator;
-
-    var store = try ACLStore.init(allocator, std.testing.io);
-    defer store.deinit();
-
-    try store.setUser("bob", true, null);
-    try std.testing.expect(store.getUser("bob") != null);
-
-    const deleted = try store.deleteUser("bob");
-    try std.testing.expect(deleted);
-    try std.testing.expect(store.getUser("bob") == null);
-}
-
-test "ACLStore: cannot delete default user" {
-    const allocator = std.testing.allocator;
-
-    var store = try ACLStore.init(allocator, std.testing.io);
-    defer store.deinit();
-
-    const result = store.deleteUser("default");
-    try std.testing.expectError(error.CannotDeleteDefaultUser, result);
-}
-
-test "ACLStore: list usernames" {
-    const allocator = std.testing.allocator;
-
-    var store = try ACLStore.init(allocator, std.testing.io);
-    defer store.deinit();
-
-    try store.setUser("alice", true, "pass1");
-    try store.setUser("bob", false, null);
-
-    const usernames = try store.listUsernames(allocator);
-    defer {
-        for (usernames) |username| {
-            allocator.free(username);
-        }
-        allocator.free(usernames);
+/// A selector may be spread over several words: `(+get`, `~a*)`. Put them together. `unmatched` is
+/// the first word of one that does not end.
+pub fn mergeSelectors(
+    arena: Allocator,
+    words: []const []const u8,
+) !struct { words: []const []const u8, unmatched: ?usize } {
+    var merged: std.ArrayList([]const u8) = .empty;
+    var start: ?usize = null;
+    for (words, 0..) |word, index| {
+        const ends = word.len > 0 and word[word.len - 1] == ')';
+        if (start) |first| {
+            if (!ends) continue;
+            try merged.append(arena, try std.mem.join(arena, " ", words[first .. index + 1]));
+            start = null;
+        } else if (word.len > 0 and word[0] == '(' and !ends) {
+            start = index;
+        } else try merged.append(arena, word);
     }
-
-    try std.testing.expect(usernames.len == 3); // default, alice, bob
+    return .{ .words = merged.items, .unmatched = start };
 }
 
-test "ACLStore: get ACL list" {
-    const allocator = std.testing.allocator;
+const testing = std.testing;
 
-    var store = try ACLStore.init(allocator, std.testing.io);
-    defer store.deinit();
-
-    try store.setUser("alice", true, "secret");
-
-    const rules = try store.getACLList(allocator);
-    defer {
-        for (rules) |rule| {
-            allocator.free(rule);
-        }
-        allocator.free(rules);
-    }
-
-    try std.testing.expect(rules.len == 2); // default + alice
+fn expectUser(rules: []const u8, expected: []const u8) !void {
+    var arena_state = ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    var users: Users = try .init(testing.allocator);
+    defer users.deinit();
+    var words: std.ArrayList([]const u8) = .empty;
+    var parts = std.mem.tokenizeScalar(u8, rules, ' ');
+    while (parts.next()) |part| try words.append(arena_state.allocator(), part);
+    const merged = try mergeSelectors(arena_state.allocator(), words.items);
+    var written: std.Io.Writer.Allocating = .init(arena_state.allocator());
+    if (try users.change("u", merged.words)) |problem| {
+        try written.writer.print("{d} {t}", .{ problem.index, problem.reason });
+        try testing.expectEqual(null, users.get("u"));
+    } else try users.get("u").?.write(&written.writer);
+    try testing.expectEqualStrings(expected, written.written());
 }
 
-test "User: hasCommandPermission allows AUTH/HELLO/PING always" {
-    const allocator = std.testing.allocator;
-
-    var user = User{
-        .username = try allocator.dupe(u8, "test"),
-        .password = null,
-        .enabled = true,
-        .all_commands_allowed = false,
-        .allowed_commands = std.StringHashMap(void).init(allocator),
-        .denied_commands = std.StringHashMap(void).init(allocator),
-        .allowed_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-        .denied_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-    };
-    defer user.deinit(allocator);
-
-    // Even with no permissions, AUTH/HELLO/PING should work
-    try std.testing.expect(user.hasCommandPermission("AUTH"));
-    try std.testing.expect(user.hasCommandPermission("HELLO"));
-    try std.testing.expect(user.hasCommandPermission("PING"));
+test "the rules of a user" {
+    try expectUser("", "user u off resetchannels -@all");
+    try expectUser("on nopass ~* &* +@all", "user u on nopass ~* &* +@all");
+    try expectUser("+get +set +get", "user u off resetchannels -@all +get +set");
+    try expectUser("+@all +get -@read +get", "user u off resetchannels +@all -@read +get");
+    try expectUser("+@read -get", "user u off resetchannels -@all +@read -get");
+    try expectUser("+@all -config|get +config", "user u off resetchannels +@all +config");
+    try expectUser("+SELECT|0 +get|x", "user u off resetchannels -@all +select|0 +get|x");
+    try expectUser("+select|0 +select", "user u off resetchannels -@all +select");
+    try expectUser("%R~a* %w~b %RW~c ~a*", "user u off ~a* %W~b ~c resetchannels -@all");
+    try expectUser("&a &b* &a", "user u off resetchannels &a &b* -@all");
+    try expectUser("( +get ~a ) (~b &*)", "user u off resetchannels -@all " ++
+        "(~a resetchannels -@all +get) (~b &* -@all)");
+    try expectUser("on ~a +get reset", "user u off sanitize-payload resetchannels -@all");
+    const digest = "30c952fab122c3f9759f02a6d95c3758b246b4fee239957b2d4fee46e26170c4";
+    try expectUser(">pw #" ++ digest, "user u off #" ++ digest ++ " resetchannels -@all");
+    try expectUser(">pw !" ++ digest, "user u off resetchannels -@all");
+    try expectUser(">pw nopass", "user u off nopass resetchannels -@all");
 }
 
-test "User: hasCommandPermission respects all_commands_allowed flag" {
-    const allocator = std.testing.allocator;
-
-    var user = User{
-        .username = try allocator.dupe(u8, "test"),
-        .password = null,
-        .enabled = true,
-        .all_commands_allowed = true,
-        .allowed_commands = std.StringHashMap(void).init(allocator),
-        .denied_commands = std.StringHashMap(void).init(allocator),
-        .allowed_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-        .denied_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-    };
-    defer user.deinit(allocator);
-
-    try std.testing.expect(user.hasCommandPermission("GET"));
-    try std.testing.expect(user.hasCommandPermission("SET"));
-    try std.testing.expect(user.hasCommandPermission("ANYCOMMAND"));
+test "a wrong rule changes nothing" {
+    try expectUser("+get +nope", "1 UnknownCommand");
+    try expectUser("+@nope", "0 UnknownCommand");
+    try expectUser("-select|0", "0 UnknownCommand");
+    try expectUser("+config|get|x", "0 WordOfSubcommand");
+    try expectUser("~* ~a", "1 KeyAfterAll");
+    try expectUser("&* &a", "1 ChannelAfterAll");
+    try expectUser("<pw", "0 NoSuchPassword");
+    try expectUser("#abc", "0 BadHash");
+    try expectUser("%X~a", "0 Syntax");
+    try expectUser("(on)", "0 Syntax");
+    try expectUser("nonsense", "0 Syntax");
 }
 
-test "User: hasCommandPermission denies by default (all_commands_allowed=false)" {
-    const allocator = std.testing.allocator;
-
-    var user = User{
-        .username = try allocator.dupe(u8, "test"),
-        .password = null,
-        .enabled = true,
-        .all_commands_allowed = false,
-        .allowed_commands = std.StringHashMap(void).init(allocator),
-        .denied_commands = std.StringHashMap(void).init(allocator),
-        .allowed_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-        .denied_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-    };
-    defer user.deinit(allocator);
-
-    // GET should be denied (not in allowed set, not in allowed categories)
-    try std.testing.expect(!user.hasCommandPermission("GET"));
-    try std.testing.expect(!user.hasCommandPermission("SET"));
+/// Whether a user with these rules may run a command: `ok`, `command`, `key 1` or `channel 1`.
+fn expectCheck(rules: []const []const u8, command: []const u8, expected: []const u8) !void {
+    var arena_state = ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var users: Users = try .init(testing.allocator);
+    defer users.deinit();
+    try testing.expectEqual(null, try users.change("u", rules));
+    var words: std.ArrayList([]const u8) = .empty;
+    var parts = std.mem.splitScalar(u8, command, ' ');
+    while (parts.next()) |part| try words.append(arena, part);
+    const denial = users.get("u").?.check(&.{
+        .command = command_table.findCalled(words.items),
+        .words = words.items,
+        .keys = try command_keys.find(arena, words.items),
+    });
+    const text = if (denial) |found| switch (found) {
+        .command => "command",
+        inline else => |index| try std.fmt.allocPrint(arena, "{t} {d}", .{ found, index }),
+    } else "ok";
+    try testing.expectEqualDeep(.{ command, expected }, .{ command, text });
 }
 
-test "User: hasCommandPermission respects explicit allowed commands" {
-    const allocator = std.testing.allocator;
+test "a command needs its keys and channels too" {
+    const some = &.{ "+@read", "+del", "+publish", "+psubscribe", "+set", "~a*", "&c*" };
+    try expectCheck(some, "GET a1", "ok");
+    try expectCheck(some, "GET b", "key 1");
+    try expectCheck(some, "DEL a1 b", "key 2");
+    try expectCheck(some, "INCR a1", "command");
+    try expectCheck(some, "SUNION a1 a2 b", "key 3");
+    try expectCheck(some, "PUBLISH c1 text", "ok");
+    try expectCheck(some, "PUBLISH d text", "channel 1");
+    try expectCheck(some, "PSUBSCRIBE c* c1*", "channel 2");
+    try expectCheck(some, "AUTH x", "ok");
+    try expectCheck(some, "module.command", "command");
+    try expectCheck(&.{ "+@all", "~a" }, "module.command", "ok");
 
-    var allowed = std.StringHashMap(void).init(allocator);
-    defer {
-        var iter = allowed.keyIterator();
-        while (iter.next()) |key| {
-            allocator.free(key.*);
-        }
-        allowed.deinit();
-    }
-
-    try allowed.put(try allocator.dupe(u8, "GET"), {});
-
-    var user = User{
-        .username = try allocator.dupe(u8, "test"),
-        .password = null,
-        .enabled = true,
-        .all_commands_allowed = false,
-        .allowed_commands = allowed,
-        .denied_commands = std.StringHashMap(void).init(allocator),
-        .allowed_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-        .denied_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-    };
-    defer user.deinit(allocator);
-
-    try std.testing.expect(user.hasCommandPermission("GET"));
-    try std.testing.expect(!user.hasCommandPermission("SET")); // Not in allowed set
+    const halves = &.{ "+@all", "%R~r", "%W~w", "~b" };
+    try expectCheck(halves, "GET w", "key 1");
+    try expectCheck(halves, "SET r 1", "key 1");
+    try expectCheck(halves, "SET w 1", "ok");
+    try expectCheck(halves, "SET w 1 GET", "key 1");
+    try expectCheck(halves, "COPY r w", "ok");
+    try expectCheck(halves, "COPY w r", "key 1");
+    try expectCheck(halves, "INCR b", "ok");
+    try expectCheck(halves, "STRLEN w", "ok");
 }
 
-test "User: hasCommandPermission respects explicit denied commands (takes priority)" {
-    const allocator = std.testing.allocator;
-
-    var denied = std.StringHashMap(void).init(allocator);
-    defer {
-        var iter = denied.keyIterator();
-        while (iter.next()) |key| {
-            allocator.free(key.*);
-        }
-        denied.deinit();
-    }
-
-    try denied.put(try allocator.dupe(u8, "DEL"), {});
-
-    var user = User{
-        .username = try allocator.dupe(u8, "test"),
-        .password = null,
-        .enabled = true,
-        .all_commands_allowed = true, // All allowed
-        .allowed_commands = std.StringHashMap(void).init(allocator),
-        .denied_commands = denied,
-        .allowed_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-        .denied_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-    };
-    defer user.deinit(allocator);
-
-    // DEL should be denied even though all_commands_allowed=true
-    try std.testing.expect(!user.hasCommandPermission("DEL"));
-    try std.testing.expect(user.hasCommandPermission("SET")); // Other commands allowed
+test "one of several permissions has to allow all of a command" {
+    const rules = &.{ "+get", "~a", "(+set ~b)", "(+get ~c)", "+select|0", "+config|get" };
+    try expectCheck(rules, "GET a", "ok");
+    try expectCheck(rules, "GET c", "ok");
+    try expectCheck(rules, "SET b 1", "ok");
+    try expectCheck(rules, "SET a 1", "key 1");
+    try expectCheck(rules, "GET b", "key 1");
+    try expectCheck(rules, "INCR a", "command");
+    try expectCheck(rules, "SELECT 0", "ok");
+    try expectCheck(rules, "SELECT 1", "command");
+    try expectCheck(rules, "CONFIG GET x", "ok");
+    try expectCheck(rules, "CONFIG SET x 1", "command");
 }
 
-test "User: hasCommandPermission respects allowed categories" {
-    const allocator = std.testing.allocator;
-
-    var allowed_cats = std.AutoHashMap(CommandCategory, void).init(allocator);
-    try allowed_cats.put(CommandCategory.fast, {});
-
-    var user = User{
-        .username = try allocator.dupe(u8, "test"),
-        .password = null,
-        .enabled = true,
-        .all_commands_allowed = false,
-        .allowed_commands = std.StringHashMap(void).init(allocator),
-        .denied_commands = std.StringHashMap(void).init(allocator),
-        .allowed_categories = allowed_cats,
-        .denied_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-    };
-    defer user.deinit(allocator);
-
-    // GET is in fast category, should be allowed
-    try std.testing.expect(user.hasCommandPermission("GET"));
-    try std.testing.expect(user.hasCommandPermission("PING"));
-    // LPUSH is not in fast category, should be denied
-    try std.testing.expect(!user.hasCommandPermission("LPUSH"));
-}
-
-test "User: hasCommandPermission respects denied categories (takes priority)" {
-    const allocator = std.testing.allocator;
-
-    var allowed_cats = std.AutoHashMap(CommandCategory, void).init(allocator);
-    try allowed_cats.put(CommandCategory.string, {});
-
-    var denied_cats = std.AutoHashMap(CommandCategory, void).init(allocator);
-    try denied_cats.put(CommandCategory.write, {});
-
-    var user = User{
-        .username = try allocator.dupe(u8, "test"),
-        .password = null,
-        .enabled = true,
-        .all_commands_allowed = false,
-        .allowed_commands = std.StringHashMap(void).init(allocator),
-        .denied_commands = std.StringHashMap(void).init(allocator),
-        .allowed_categories = allowed_cats,
-        .denied_categories = denied_cats,
-    };
-    defer user.deinit(allocator);
-
-    // GET is in string+read, allowed
-    try std.testing.expect(user.hasCommandPermission("GET"));
-    // APPEND is in string+write, write is denied so should be denied
-    try std.testing.expect(!user.hasCommandPermission("APPEND"));
-}
-
-// ── Key Permission Tests ──────────────────────────────────────────────────────
-
-test "User: hasKeyPermission with all_keys_allowed=true allows any key" {
-    const allocator = std.testing.allocator;
-
-    var user = User{
-        .username = try allocator.dupe(u8, "test"),
-        .password = null,
-        .enabled = true,
-        .all_commands_allowed = false,
-        .allowed_commands = std.StringHashMap(void).init(allocator),
-        .denied_commands = std.StringHashMap(void).init(allocator),
-        .allowed_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-        .denied_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-        .all_keys_allowed = true,
-        .allowed_key_patterns = std.ArrayList([]const u8).empty,
-        .read_only_key_patterns = std.ArrayList([]const u8).empty,
-        .write_only_key_patterns = std.ArrayList([]const u8).empty,
-    };
-    defer user.deinit(allocator);
-
-    // all_keys_allowed=true → should allow any key for any access mode
-    try std.testing.expect(user.hasKeyPermission("user:123", "read"));
-    try std.testing.expect(user.hasKeyPermission("user:123", "write"));
-    try std.testing.expect(user.hasKeyPermission("session:abc", "read"));
-    try std.testing.expect(user.hasKeyPermission("session:abc", "write"));
-    try std.testing.expect(user.hasKeyPermission("anykey", "read"));
-    try std.testing.expect(user.hasKeyPermission("anykey", "write"));
-}
-
-test "User: hasKeyPermission with all_keys_allowed=false and empty patterns denies all keys" {
-    const allocator = std.testing.allocator;
-
-    var user = User{
-        .username = try allocator.dupe(u8, "test"),
-        .password = null,
-        .enabled = true,
-        .all_commands_allowed = false,
-        .allowed_commands = std.StringHashMap(void).init(allocator),
-        .denied_commands = std.StringHashMap(void).init(allocator),
-        .allowed_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-        .denied_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-        .all_keys_allowed = false,
-        .allowed_key_patterns = std.ArrayList([]const u8).empty,
-        .read_only_key_patterns = std.ArrayList([]const u8).empty,
-        .write_only_key_patterns = std.ArrayList([]const u8).empty,
-    };
-    defer user.deinit(allocator);
-
-    // all_keys_allowed=false + no patterns → should deny all keys
-    try std.testing.expect(!user.hasKeyPermission("user:123", "read"));
-    try std.testing.expect(!user.hasKeyPermission("user:123", "write"));
-    try std.testing.expect(!user.hasKeyPermission("anykey", "read"));
-    try std.testing.expect(!user.hasKeyPermission("anykey", "write"));
-}
-
-test "User: hasKeyPermission with ~pattern allows read and write" {
-    const allocator = std.testing.allocator;
-
-    var allowed_patterns = std.ArrayList([]const u8).empty;
-    try allowed_patterns.append(allocator, try allocator.dupe(u8, "user:*"));
-    try allowed_patterns.append(allocator, try allocator.dupe(u8, "session:*"));
-
-    var user = User{
-        .username = try allocator.dupe(u8, "test"),
-        .password = null,
-        .enabled = true,
-        .all_commands_allowed = false,
-        .allowed_commands = std.StringHashMap(void).init(allocator),
-        .denied_commands = std.StringHashMap(void).init(allocator),
-        .allowed_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-        .denied_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-        .all_keys_allowed = false,
-        .allowed_key_patterns = allowed_patterns,
-        .read_only_key_patterns = std.ArrayList([]const u8).empty,
-        .write_only_key_patterns = std.ArrayList([]const u8).empty,
-    };
-    defer user.deinit(allocator);
-
-    // Keys matching ~user:* should be allowed for both read and write
-    try std.testing.expect(user.hasKeyPermission("user:123", "read"));
-    try std.testing.expect(user.hasKeyPermission("user:123", "write"));
-    try std.testing.expect(user.hasKeyPermission("user:999", "read"));
-    try std.testing.expect(user.hasKeyPermission("user:999", "write"));
-
-    // Keys matching ~session:* should be allowed for both read and write
-    try std.testing.expect(user.hasKeyPermission("session:abc", "read"));
-    try std.testing.expect(user.hasKeyPermission("session:abc", "write"));
-
-    // Keys not matching any pattern should be denied
-    try std.testing.expect(!user.hasKeyPermission("cache:123", "read"));
-    try std.testing.expect(!user.hasKeyPermission("cache:123", "write"));
-    try std.testing.expect(!user.hasKeyPermission("other:key", "read"));
-    try std.testing.expect(!user.hasKeyPermission("other:key", "write"));
-}
-
-test "User: hasKeyPermission with %R~pattern allows read only" {
-    const allocator = std.testing.allocator;
-
-    var read_only_patterns = std.ArrayList([]const u8).empty;
-    try read_only_patterns.append(allocator, try allocator.dupe(u8, "config:*"));
-
-    var user = User{
-        .username = try allocator.dupe(u8, "test"),
-        .password = null,
-        .enabled = true,
-        .all_commands_allowed = false,
-        .allowed_commands = std.StringHashMap(void).init(allocator),
-        .denied_commands = std.StringHashMap(void).init(allocator),
-        .allowed_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-        .denied_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-        .all_keys_allowed = false,
-        .allowed_key_patterns = std.ArrayList([]const u8).empty,
-        .read_only_key_patterns = read_only_patterns,
-        .write_only_key_patterns = std.ArrayList([]const u8).empty,
-    };
-    defer user.deinit(allocator);
-
-    // Keys matching %R~config:* should be allowed for read but denied for write
-    try std.testing.expect(user.hasKeyPermission("config:db", "read"));
-    try std.testing.expect(!user.hasKeyPermission("config:db", "write"));
-    try std.testing.expect(user.hasKeyPermission("config:cache", "read"));
-    try std.testing.expect(!user.hasKeyPermission("config:cache", "write"));
-
-    // Keys not matching should be denied for both
-    try std.testing.expect(!user.hasKeyPermission("user:123", "read"));
-    try std.testing.expect(!user.hasKeyPermission("user:123", "write"));
-}
-
-test "User: hasKeyPermission with %W~pattern allows write only" {
-    const allocator = std.testing.allocator;
-
-    var write_only_patterns = std.ArrayList([]const u8).empty;
-    try write_only_patterns.append(allocator, try allocator.dupe(u8, "logs:*"));
-
-    var user = User{
-        .username = try allocator.dupe(u8, "test"),
-        .password = null,
-        .enabled = true,
-        .all_commands_allowed = false,
-        .allowed_commands = std.StringHashMap(void).init(allocator),
-        .denied_commands = std.StringHashMap(void).init(allocator),
-        .allowed_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-        .denied_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-        .all_keys_allowed = false,
-        .allowed_key_patterns = std.ArrayList([]const u8).empty,
-        .read_only_key_patterns = std.ArrayList([]const u8).empty,
-        .write_only_key_patterns = write_only_patterns,
-    };
-    defer user.deinit(allocator);
-
-    // Keys matching %W~logs:* should be allowed for write but denied for read
-    try std.testing.expect(!user.hasKeyPermission("logs:app", "read"));
-    try std.testing.expect(user.hasKeyPermission("logs:app", "write"));
-    try std.testing.expect(!user.hasKeyPermission("logs:system", "read"));
-    try std.testing.expect(user.hasKeyPermission("logs:system", "write"));
-
-    // Keys not matching should be denied for both
-    try std.testing.expect(!user.hasKeyPermission("user:123", "read"));
-    try std.testing.expect(!user.hasKeyPermission("user:123", "write"));
-}
-
-test "User: hasKeyPermission with multiple patterns - first match wins" {
-    const allocator = std.testing.allocator;
-
-    var allowed_patterns = std.ArrayList([]const u8).empty;
-    try allowed_patterns.append(allocator, try allocator.dupe(u8, "user:*"));
-
-    var read_only_patterns = std.ArrayList([]const u8).empty;
-    try read_only_patterns.append(allocator, try allocator.dupe(u8, "user:admin:*"));
-
-    var user = User{
-        .username = try allocator.dupe(u8, "test"),
-        .password = null,
-        .enabled = true,
-        .all_commands_allowed = false,
-        .allowed_commands = std.StringHashMap(void).init(allocator),
-        .denied_commands = std.StringHashMap(void).init(allocator),
-        .allowed_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-        .denied_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-        .all_keys_allowed = false,
-        .allowed_key_patterns = allowed_patterns,
-        .read_only_key_patterns = read_only_patterns,
-        .write_only_key_patterns = std.ArrayList([]const u8).empty,
-    };
-    defer user.deinit(allocator);
-
-    // user:admin:123 matches ~user:* first (allowed for both read and write)
-    // Order: allowed_key_patterns → read_only_key_patterns → write_only_key_patterns
-    try std.testing.expect(user.hasKeyPermission("user:admin:123", "read"));
-    try std.testing.expect(user.hasKeyPermission("user:admin:123", "write"));
-
-    // user:regular:456 matches ~user:* (allowed for both)
-    try std.testing.expect(user.hasKeyPermission("user:regular:456", "read"));
-    try std.testing.expect(user.hasKeyPermission("user:regular:456", "write"));
-}
-
-test "User: hasKeyPermission with glob wildcards - asterisk" {
-    const allocator = std.testing.allocator;
-
-    var allowed_patterns = std.ArrayList([]const u8).empty;
-    try allowed_patterns.append(allocator, try allocator.dupe(u8, "cache:*:data"));
-
-    var user = User{
-        .username = try allocator.dupe(u8, "test"),
-        .password = null,
-        .enabled = true,
-        .all_commands_allowed = false,
-        .allowed_commands = std.StringHashMap(void).init(allocator),
-        .denied_commands = std.StringHashMap(void).init(allocator),
-        .allowed_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-        .denied_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-        .all_keys_allowed = false,
-        .allowed_key_patterns = allowed_patterns,
-        .read_only_key_patterns = std.ArrayList([]const u8).empty,
-        .write_only_key_patterns = std.ArrayList([]const u8).empty,
-    };
-    defer user.deinit(allocator);
-
-    // Keys matching cache:*:data pattern
-    try std.testing.expect(user.hasKeyPermission("cache:123:data", "read"));
-    try std.testing.expect(user.hasKeyPermission("cache:abc:data", "write"));
-    try std.testing.expect(user.hasKeyPermission("cache:user:session:data", "read"));
-
-    // Keys not matching pattern
-    try std.testing.expect(!user.hasKeyPermission("cache:123:meta", "read"));
-    try std.testing.expect(!user.hasKeyPermission("cache:123", "write"));
-    try std.testing.expect(!user.hasKeyPermission("data:cache:123", "read"));
-}
-
-test "User: hasKeyPermission with glob wildcards - question mark" {
-    const allocator = std.testing.allocator;
-
-    var allowed_patterns = std.ArrayList([]const u8).empty;
-    try allowed_patterns.append(allocator, try allocator.dupe(u8, "tmp:?:key"));
-
-    var user = User{
-        .username = try allocator.dupe(u8, "test"),
-        .password = null,
-        .enabled = true,
-        .all_commands_allowed = false,
-        .allowed_commands = std.StringHashMap(void).init(allocator),
-        .denied_commands = std.StringHashMap(void).init(allocator),
-        .allowed_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-        .denied_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-        .all_keys_allowed = false,
-        .allowed_key_patterns = allowed_patterns,
-        .read_only_key_patterns = std.ArrayList([]const u8).empty,
-        .write_only_key_patterns = std.ArrayList([]const u8).empty,
-    };
-    defer user.deinit(allocator);
-
-    // Keys matching tmp:?:key pattern (exactly one character)
-    try std.testing.expect(user.hasKeyPermission("tmp:1:key", "read"));
-    try std.testing.expect(user.hasKeyPermission("tmp:a:key", "write"));
-    try std.testing.expect(user.hasKeyPermission("tmp:z:key", "read"));
-
-    // Keys not matching pattern
-    try std.testing.expect(!user.hasKeyPermission("tmp:12:key", "read")); // Two characters
-    try std.testing.expect(!user.hasKeyPermission("tmp::key", "write")); // Zero characters
-    try std.testing.expect(!user.hasKeyPermission("tmp:abc:key", "read")); // Three characters
-}
-
-test "User: hasKeyPermission with glob wildcards - character class" {
-    const allocator = std.testing.allocator;
-
-    var allowed_patterns = std.ArrayList([]const u8).empty;
-    try allowed_patterns.append(allocator, try allocator.dupe(u8, "env:[abc]:*"));
-
-    var user = User{
-        .username = try allocator.dupe(u8, "test"),
-        .password = null,
-        .enabled = true,
-        .all_commands_allowed = false,
-        .allowed_commands = std.StringHashMap(void).init(allocator),
-        .denied_commands = std.StringHashMap(void).init(allocator),
-        .allowed_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-        .denied_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-        .all_keys_allowed = false,
-        .allowed_key_patterns = allowed_patterns,
-        .read_only_key_patterns = std.ArrayList([]const u8).empty,
-        .write_only_key_patterns = std.ArrayList([]const u8).empty,
-    };
-    defer user.deinit(allocator);
-
-    // Keys matching env:[abc]:* pattern
-    try std.testing.expect(user.hasKeyPermission("env:a:config", "read"));
-    try std.testing.expect(user.hasKeyPermission("env:b:settings", "write"));
-    try std.testing.expect(user.hasKeyPermission("env:c:db", "read"));
-
-    // Keys not matching pattern
-    try std.testing.expect(!user.hasKeyPermission("env:d:config", "read"));
-    try std.testing.expect(!user.hasKeyPermission("env:x:settings", "write"));
-    try std.testing.expect(!user.hasKeyPermission("env:1:db", "read"));
-}
-
-test "User: hasKeyPermission with glob wildcards - character range" {
-    const allocator = std.testing.allocator;
-
-    var allowed_patterns = std.ArrayList([]const u8).empty;
-    try allowed_patterns.append(allocator, try allocator.dupe(u8, "shard:[0-9]:*"));
-
-    var user = User{
-        .username = try allocator.dupe(u8, "test"),
-        .password = null,
-        .enabled = true,
-        .all_commands_allowed = false,
-        .allowed_commands = std.StringHashMap(void).init(allocator),
-        .denied_commands = std.StringHashMap(void).init(allocator),
-        .allowed_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-        .denied_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-        .all_keys_allowed = false,
-        .allowed_key_patterns = allowed_patterns,
-        .read_only_key_patterns = std.ArrayList([]const u8).empty,
-        .write_only_key_patterns = std.ArrayList([]const u8).empty,
-    };
-    defer user.deinit(allocator);
-
-    // Keys matching shard:[0-9]:* pattern
-    try std.testing.expect(user.hasKeyPermission("shard:0:data", "read"));
-    try std.testing.expect(user.hasKeyPermission("shard:5:data", "write"));
-    try std.testing.expect(user.hasKeyPermission("shard:9:data", "read"));
-
-    // Keys not matching pattern
-    try std.testing.expect(!user.hasKeyPermission("shard:a:data", "read"));
-    try std.testing.expect(!user.hasKeyPermission("shard:10:data", "write")); // Two digits
-    try std.testing.expect(!user.hasKeyPermission("shard:x:data", "read"));
-}
-
-test "User: hasKeyPermission with glob wildcards - negated character class" {
-    const allocator = std.testing.allocator;
-
-    var allowed_patterns = std.ArrayList([]const u8).empty;
-    try allowed_patterns.append(allocator, try allocator.dupe(u8, "data:[^t]*"));
-
-    var user = User{
-        .username = try allocator.dupe(u8, "test"),
-        .password = null,
-        .enabled = true,
-        .all_commands_allowed = false,
-        .allowed_commands = std.StringHashMap(void).init(allocator),
-        .denied_commands = std.StringHashMap(void).init(allocator),
-        .allowed_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-        .denied_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-        .all_keys_allowed = false,
-        .allowed_key_patterns = allowed_patterns,
-        .read_only_key_patterns = std.ArrayList([]const u8).empty,
-        .write_only_key_patterns = std.ArrayList([]const u8).empty,
-    };
-    defer user.deinit(allocator);
-
-    // Keys matching data:[^t]* pattern (second char is not 't')
-    try std.testing.expect(user.hasKeyPermission("data:a123", "read"));
-    try std.testing.expect(user.hasKeyPermission("data:b456", "write"));
-    try std.testing.expect(user.hasKeyPermission("data:x", "read"));
-
-    // Keys not matching pattern (second char is 't')
-    try std.testing.expect(!user.hasKeyPermission("data:t123", "read"));
-    try std.testing.expect(!user.hasKeyPermission("data:temp", "write"));
-}
-
-test "User: hasKeyPermission with common Redis key patterns" {
-    const allocator = std.testing.allocator;
-
-    var allowed_patterns = std.ArrayList([]const u8).empty;
-    try allowed_patterns.append(allocator, try allocator.dupe(u8, "user:*"));
-
-    var read_only_patterns = std.ArrayList([]const u8).empty;
-    try read_only_patterns.append(allocator, try allocator.dupe(u8, "session:*"));
-
-    var write_only_patterns = std.ArrayList([]const u8).empty;
-    try write_only_patterns.append(allocator, try allocator.dupe(u8, "cache:*:data"));
-
-    var user = User{
-        .username = try allocator.dupe(u8, "test"),
-        .password = null,
-        .enabled = true,
-        .all_commands_allowed = false,
-        .allowed_commands = std.StringHashMap(void).init(allocator),
-        .denied_commands = std.StringHashMap(void).init(allocator),
-        .allowed_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-        .denied_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-        .all_keys_allowed = false,
-        .allowed_key_patterns = allowed_patterns,
-        .read_only_key_patterns = read_only_patterns,
-        .write_only_key_patterns = write_only_patterns,
-    };
-    defer user.deinit(allocator);
-
-    // user:* pattern - read/write allowed
-    try std.testing.expect(user.hasKeyPermission("user:1", "read"));
-    try std.testing.expect(user.hasKeyPermission("user:1", "write"));
-    try std.testing.expect(user.hasKeyPermission("user:1000", "read"));
-    try std.testing.expect(user.hasKeyPermission("user:1000", "write"));
-
-    // session:* pattern - read-only
-    try std.testing.expect(user.hasKeyPermission("session:abc123", "read"));
-    try std.testing.expect(!user.hasKeyPermission("session:abc123", "write"));
-    try std.testing.expect(user.hasKeyPermission("session:xyz", "read"));
-    try std.testing.expect(!user.hasKeyPermission("session:xyz", "write"));
-
-    // cache:*:data pattern - write-only
-    try std.testing.expect(!user.hasKeyPermission("cache:temp:data", "read"));
-    try std.testing.expect(user.hasKeyPermission("cache:temp:data", "write"));
-    try std.testing.expect(!user.hasKeyPermission("cache:123:data", "read"));
-    try std.testing.expect(user.hasKeyPermission("cache:123:data", "write"));
-
-    // No matching pattern - denied
-    try std.testing.expect(!user.hasKeyPermission("admin:config", "read"));
-    try std.testing.expect(!user.hasKeyPermission("admin:config", "write"));
-}
-
-test "ACLStore: createOrUpdateUser creates new user with all permissions" {
-    const allocator = std.testing.allocator;
-
-    var store = try ACLStore.init(allocator, std.testing.io);
-    defer store.deinit();
-
-    // Create permission structures
-    var allowed_cmds = std.StringHashMap(void).init(allocator);
-    try allowed_cmds.put(try allocator.dupe(u8, "GET"), {});
-    try allowed_cmds.put(try allocator.dupe(u8, "SET"), {});
-
-    const denied_cmds = std.StringHashMap(void).init(allocator);
-
-    const allowed_cats = std.AutoHashMap(CommandCategory, void).init(allocator);
-    const denied_cats = std.AutoHashMap(CommandCategory, void).init(allocator);
-
-    var allowed_keys = std.ArrayList([]const u8).empty;
-    try allowed_keys.append(allocator, try allocator.dupe(u8, "user:*"));
-
-    const read_only_keys = std.ArrayList([]const u8).empty;
-    const write_only_keys = std.ArrayList([]const u8).empty;
-
-    // Create user
-    try store.createOrUpdateUser(
-        "testuser",
-        true,
-        "password123",
-        false,
-        allowed_cmds,
-        denied_cmds,
-        allowed_cats,
-        denied_cats,
-        false,
-        allowed_keys,
-        read_only_keys,
-        write_only_keys,
-    );
-
-    // Verify user was created
-    const user = store.getUser("testuser");
-    try std.testing.expect(user != null);
-    try std.testing.expectEqualStrings("testuser", user.?.username);
-    try std.testing.expect(user.?.enabled);
-    try std.testing.expectEqualStrings("password123", user.?.password.?);
-    try std.testing.expect(!user.?.all_commands_allowed);
-    try std.testing.expectEqual(@as(usize, 2), user.?.allowed_commands.count());
-    try std.testing.expect(user.?.allowed_commands.contains("GET"));
-    try std.testing.expect(user.?.allowed_commands.contains("SET"));
-    try std.testing.expect(!user.?.all_keys_allowed);
-    try std.testing.expectEqual(@as(usize, 1), user.?.allowed_key_patterns.items.len);
-}
-
-test "ACLStore: createOrUpdateUser updates existing user" {
-    const allocator = std.testing.allocator;
-
-    var store = try ACLStore.init(allocator, std.testing.io);
-    defer store.deinit();
-
-    // Create initial user
-    var allowed_cmds1 = std.StringHashMap(void).init(allocator);
-    try allowed_cmds1.put(try allocator.dupe(u8, "GET"), {});
-    const denied_cmds1 = std.StringHashMap(void).init(allocator);
-    const allowed_cats1 = std.AutoHashMap(CommandCategory, void).init(allocator);
-    const denied_cats1 = std.AutoHashMap(CommandCategory, void).init(allocator);
-    const allowed_keys1 = std.ArrayList([]const u8).empty;
-    const read_only_keys1 = std.ArrayList([]const u8).empty;
-    const write_only_keys1 = std.ArrayList([]const u8).empty;
-
-    try store.createOrUpdateUser(
-        "testuser",
-        true,
-        "oldpass",
-        false,
-        allowed_cmds1,
-        denied_cmds1,
-        allowed_cats1,
-        denied_cats1,
-        false,
-        allowed_keys1,
-        read_only_keys1,
-        write_only_keys1,
-    );
-
-    // Update user with new permissions
-    var allowed_cmds2 = std.StringHashMap(void).init(allocator);
-    try allowed_cmds2.put(try allocator.dupe(u8, "SET"), {});
-    try allowed_cmds2.put(try allocator.dupe(u8, "DEL"), {});
-    const denied_cmds2 = std.StringHashMap(void).init(allocator);
-    const allowed_cats2 = std.AutoHashMap(CommandCategory, void).init(allocator);
-    const denied_cats2 = std.AutoHashMap(CommandCategory, void).init(allocator);
-    var allowed_keys2 = std.ArrayList([]const u8).empty;
-    try allowed_keys2.append(allocator, try allocator.dupe(u8, "cache:*"));
-    const read_only_keys2 = std.ArrayList([]const u8).empty;
-    const write_only_keys2 = std.ArrayList([]const u8).empty;
-
-    try store.createOrUpdateUser(
-        "testuser",
-        false,
-        "newpass",
-        false,
-        allowed_cmds2,
-        denied_cmds2,
-        allowed_cats2,
-        denied_cats2,
-        false,
-        allowed_keys2,
-        read_only_keys2,
-        write_only_keys2,
-    );
-
-    // Verify user was updated (not duplicated)
-    const user = store.getUser("testuser");
-    try std.testing.expect(user != null);
-    try std.testing.expect(!user.?.enabled); // Changed from true to false
-    try std.testing.expectEqualStrings("newpass", user.?.password.?); // Changed password
-    try std.testing.expectEqual(@as(usize, 2), user.?.allowed_commands.count());
-    try std.testing.expect(user.?.allowed_commands.contains("SET"));
-    try std.testing.expect(user.?.allowed_commands.contains("DEL"));
-    try std.testing.expect(!user.?.allowed_commands.contains("GET")); // Old permission removed
-}
-
-test "User: formatAclLine renders nopass + allkeys + allcommands default user" {
-    const allocator = std.testing.allocator;
-
-    var store = try ACLStore.init(allocator, std.testing.io);
-    defer store.deinit();
-
-    const user = store.getUser("default").?;
-    const line = try user.formatAclLine(allocator);
-    defer allocator.free(line);
-
-    try std.testing.expectEqualStrings("user default on nopass allkeys +@all", line);
-}
-
-test "User: formatAclLine renders password, key patterns, and explicit commands" {
-    const allocator = std.testing.allocator;
-
-    var allowed_cmds = std.StringHashMap(void).init(allocator);
-    try allowed_cmds.put(try allocator.dupe(u8, "GET"), {});
-
-    var allowed_keys = std.ArrayList([]const u8).empty;
-    try allowed_keys.append(allocator, try allocator.dupe(u8, "user:*"));
-
-    var user = User{
-        .username = try allocator.dupe(u8, "alice"),
-        .password = try allocator.dupe(u8, "secret123"),
-        .enabled = true,
-        .all_commands_allowed = false,
-        .allowed_commands = allowed_cmds,
-        .denied_commands = std.StringHashMap(void).init(allocator),
-        .allowed_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-        .denied_categories = std.AutoHashMap(CommandCategory, void).init(allocator),
-        .all_keys_allowed = false,
-        .allowed_key_patterns = allowed_keys,
-        .read_only_key_patterns = std.ArrayList([]const u8).empty,
-        .write_only_key_patterns = std.ArrayList([]const u8).empty,
-    };
-    defer user.deinit(allocator);
-
-    const line = try user.formatAclLine(allocator);
-    defer allocator.free(line);
-
-    try std.testing.expectEqualStrings("user alice on >secret123 ~user:* -@all +GET", line);
-    try std.testing.expectEqual(@as(usize, 1), user.?.allowed_key_patterns.items.len);
+test "users are written and read again" {
+    var arena_state = ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var users: Users = try .init(testing.allocator);
+    defer users.deinit();
+    const place = users.default;
+    try testing.expectEqual(null, try users.change("b", &.{ "on", ">x", "+@read", "-get", "~a" }));
+    try testing.expectEqual(null, try users.change("a", &.{ "(+set ~b)", "&c" }));
+    try users.setDefaultPassword("secret");
+    var written: std.Io.Writer.Allocating = .init(arena);
+    try users.write(arena, &written.writer);
+
+    var problems: std.Io.Writer.Allocating = .init(arena);
+    var others = (try users.parse(arena, written.written(), "f", &problems.writer)).?;
+    _ = try users.change("gone", &.{"on"});
+    users.replace(&others);
+    try testing.expectEqual(place, users.default);
+    try testing.expectEqual(place, users.get(default_name).?);
+    try testing.expect(!users.default.isOpen());
+    var again: std.Io.Writer.Allocating = .init(arena);
+    try users.write(arena, &again.writer);
+    try testing.expectEqualStrings(written.written(), again.written());
+
+    const wrong = "user a on\nusr b\nuser c +nope\nuser a off\nuser d (+get\n";
+    try testing.expectEqual(null, try users.parse(arena, wrong, "f", &problems.writer));
+    try testing.expectEqualStrings("f:2 should start with user keyword followed by the " ++
+        "username. f:3: Error in applying operation '+nope': Unknown command or category name " ++
+        "in ACL. WARNING: Duplicate user 'a' found on line 4. " ++
+        "f:5: Unmatched parentheses in selector definition. ", problems.written());
 }

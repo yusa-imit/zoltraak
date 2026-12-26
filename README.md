@@ -489,22 +489,27 @@ slow, blocked or does not read its replies delays nobody else.
 | SCRIPT FLUSH | `SCRIPT FLUSH [ASYNC\|SYNC]` | Remove all scripts from the script cache |
 | SCRIPT HELP | `SCRIPT HELP` | Show help for SCRIPT command |
 
-**Note**: The scripting commands provide Redis-compatible interfaces but currently return stub values (nil for EVAL/EVALSHA). Full Lua script execution would require embedding a Lua interpreter. The SCRIPT LOAD command generates proper SHA1 hashes and stores scripts for future reference.
+Scripts and functions run in LuaJIT with the libraries that Redis gives them. A script that runs for longer than `lua-time-limit` can be ended with `SCRIPT KILL` or `FUNCTION KILL`.
 
-### ACL (Access Control List) Commands (Iteration 37)
+### ACL (Access Control List) Commands
 
 | Command | Syntax | Description |
 |---------|--------|-------------|
-| ACL WHOAMI | `ACL WHOAMI` | Return the current connection username (stub: always returns "default") |
-| ACL LIST | `ACL LIST` | List all ACL rules in config file format (stub: only default user) |
-| ACL USERS | `ACL USERS` | List all usernames (stub: only "default" exists) |
-| ACL GETUSER | `ACL GETUSER <username>` | Get user details including flags, passwords, commands, and keys (stub: only default user supported) |
-| ACL SETUSER | `ACL SETUSER <username> <attribute> [<attribute> ...]` | Create or modify user with specified attributes (stub: accepts but doesn't persist) |
-| ACL DELUSER | `ACL DELUSER <username> [<username> ...]` | Delete one or more users (stub: cannot delete default user) |
-| ACL CAT | `ACL CAT [<category>]` | List command categories or commands in a category |
+| ACL SETUSER | `ACL SETUSER <username> [<rule> ...]` | Create or change a user. If a rule is wrong, nothing changes |
+| ACL GETUSER | `ACL GETUSER <username>` | Flags, passwords (as SHA-256), commands, keys, channels and selectors of a user |
+| ACL DELUSER | `ACL DELUSER <username> [<username> ...]` | Delete users and end their connections |
+| ACL LIST | `ACL LIST` | All users with their rules, as in the ACL file |
+| ACL USERS | `ACL USERS` | The names of all users |
+| ACL WHOAMI | `ACL WHOAMI` | The user of this connection |
+| ACL CAT | `ACL CAT [<category>]` | All categories, or the commands in one |
+| ACL DRYRUN | `ACL DRYRUN <username> <command> [<arg> ...]` | Whether a user may run a command, without running it |
+| ACL GENPASS | `ACL GENPASS [<bits>]` | A random password |
+| ACL LOG | `ACL LOG [<count>\|RESET]` | What users were not allowed to do |
+| ACL SAVE | `ACL SAVE` | Write the users to the ACL file |
+| ACL LOAD | `ACL LOAD` | Take the users from the ACL file |
 | ACL HELP | `ACL HELP` | Show help for ACL command |
 
-**Note**: The ACL commands provide Redis-compatible interfaces but are stub implementations. Authentication and authorization are not enforced - all clients have full access. The commands return appropriate responses for compatibility with Redis clients but do not store or enforce user permissions.
+The rules are those of Redis 7.0. Users stay after a restart only in a file: start the server with `--aclfile PATH`, where the file exists already (it may be empty), and use `ACL SAVE` after a change. `CONFIG SET requirepass` sets the password of the user `default` until the server stops.
 
 ### CLUSTER Commands (Iteration 38)
 
