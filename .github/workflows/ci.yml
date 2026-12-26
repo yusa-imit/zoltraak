@@ -3,14 +3,20 @@ name: CI
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - 'docs/**'
-      - '*.md'
+    paths:
+      - '**'
+      - '!docs/**'
+      - '!*.md'
+      # A test compares its list of commands with the one of the server
+      - 'README.md'
   pull_request:
     branches: [main]
-    paths-ignore:
-      - 'docs/**'
-      - '*.md'
+    paths:
+      - '**'
+      - '!docs/**'
+      - '!*.md'
+      # A test compares its list of commands with the one of the server
+      - 'README.md'
 
 jobs:
   build-and-test:
