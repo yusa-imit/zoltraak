@@ -3,6 +3,7 @@
 const std = @import("std");
 const access = @import("access.zig");
 const numbers = @import("../utils/numbers.zig");
+const client = @import("client.zig");
 const Call = @import("call.zig").Call;
 const Command = @import("call.zig").Command;
 
@@ -47,7 +48,7 @@ fn hello(call: *Call) !void {
         } else if (call.is(index, "SETNAME") and words_left >= 1) {
             index += 1;
             client_name = call.words[index];
-            if (!isClientName(call.words[index])) {
+            if (!client.isPlain(call.words[index])) {
                 const message = "ERR Client names cannot contain spaces, newlines or special " ++
                     "characters.";
                 return call.fail(message, .{});
@@ -85,9 +86,4 @@ fn writeServer(call: *Call) !void {
     try reply.texts(&.{ "mode", if (call.storage.cluster.enabled) "cluster" else "standalone" });
     try reply.texts(&.{ "role", if (is_replica) "replica" else "master", "modules" });
     try reply.array(0);
-}
-
-pub fn isClientName(name: []const u8) bool {
-    for (name) |byte| if (byte < '!' or byte > '~') return false;
-    return true;
 }

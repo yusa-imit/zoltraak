@@ -31,7 +31,6 @@ pub const ServerConfig = struct {
 /// Server statistics for INFO command
 pub const ServerStats = struct {
     client_count: usize,
-    tracking_clients: usize,
     total_commands_processed: u64,
     total_connections_received: u64,
     start_time_seconds: i64,
@@ -74,7 +73,7 @@ pub fn cmdInfo(
         try buildServerSection(&buf, allocator, config, storage, stats.start_time_seconds, num_databases);
     }
     if (show_all or show_everything or show_default or std.mem.eql(u8, section, "CLIENTS")) {
-        try buildClientsSection(&buf, allocator, stats.client_count, stats.tracking_clients, storage);
+        try buildClientsSection(&buf, allocator, stats.client_count, storage);
     }
     if (show_all or show_everything or show_default or std.mem.eql(u8, section, "MEMORY")) {
         try buildMemorySection(&buf, allocator, storage);
@@ -215,7 +214,6 @@ fn buildClientsSection(
     buf: *std.ArrayList(u8),
     allocator: std.mem.Allocator,
     client_count: usize,
-    tracking_clients: usize,
     storage: *Storage,
 ) !void {
     const bw = ListWriter.init(buf, allocator);
@@ -240,9 +238,10 @@ fn buildClientsSection(
     try bw.writeAll("total_blocking_keys_on_nokey:0\r\n");
     const blocked_clients = if (storage.turn) |turn| turn.waits.len() else 0;
     try bw.print("blocked_clients:{d}\r\n", .{blocked_clients});
-    try bw.print("tracking_clients:{d}\r\n", .{tracking_clients});
+    try bw.print("tracking_clients:{d}\r\n", .{storage.server.tracking.clients.count()});
     try bw.writeAll("clients_in_timeout_table:0\r\n");
-    try bw.writeAll("total_watched_keys:0\r\n");
+    const watched = if (storage.turn) |turn| try turn.countWatchedKeys(allocator) else 0;
+    try bw.print("total_watched_keys:{d}\r\n", .{watched});
     try bw.writeAll("\r\n");
 }
 
@@ -492,7 +491,10 @@ fn buildStatsSection(
     try bw.print("active_defrag_key_hits:{d}\r\n", .{defrag_stats.keys_defragmented});
     try bw.print("active_defrag_key_misses:{d}\r\n", .{defrag_misses});
     try bw.writeAll("active_defrag_compactions:0\r\n");
-    try bw.writeAll("tracking_table_size:0\r\n");
+    const tracking = &storage.server.tracking;
+    try bw.print("tracking_total_keys:{d}\r\n", .{tracking.readers.count()});
+    try bw.print("tracking_total_items:{d}\r\n", .{tracking.reads_count});
+    try bw.print("tracking_total_prefixes:{d}\r\n", .{tracking.audiences.count()});
     try bw.writeAll("total_reads_processed:0\r\n");
     try bw.writeAll("total_writes_processed:0\r\n");
     try bw.writeAll("io_threaded_reads_processed:0\r\n");
@@ -881,7 +883,6 @@ test "INFO server section" {
 
     const stats = ServerStats{
         .client_count = 1,
-        .tracking_clients = 0,
         .total_commands_processed = 100,
         .total_connections_received = 50,
         .start_time_seconds = 1000000,
@@ -920,7 +921,6 @@ test "INFO clients section" {
 
     const stats = ServerStats{
         .client_count = 5,
-        .tracking_clients = 0,
         .total_commands_processed = 100,
         .total_connections_received = 50,
         .start_time_seconds = 1000000,
@@ -962,7 +962,6 @@ test "INFO keyspace section with data" {
 
     const stats = ServerStats{
         .client_count = 1,
-        .tracking_clients = 0,
         .total_commands_processed = 100,
         .total_connections_received = 50,
         .start_time_seconds = 1000000,
@@ -1000,7 +999,6 @@ test "INFO default shows multiple sections" {
 
     const stats = ServerStats{
         .client_count = 1,
-        .tracking_clients = 0,
         .total_commands_processed = 100,
         .total_connections_received = 50,
         .start_time_seconds = 1000000,
@@ -1046,7 +1044,6 @@ test "INFO server section uptime is reasonable (not Unix timestamp)" {
     const now = clock.unix_s(std.testing.io);
     const stats = ServerStats{
         .client_count = 1,
-        .tracking_clients = 0,
         .total_commands_processed = 0,
         .total_connections_received = 0,
         .start_time_seconds = now,
@@ -1093,7 +1090,6 @@ test "INFO server section lru_clock is 24-bit truncated" {
 
     const stats = ServerStats{
         .client_count = 1,
-        .tracking_clients = 0,
         .total_commands_processed = 0,
         .total_connections_received = 0,
         .start_time_seconds = clock.unix_s(std.testing.io),
@@ -1138,7 +1134,6 @@ test "INFO stats section shows real command/connection counts" {
 
     const stats = ServerStats{
         .client_count = 3,
-        .tracking_clients = 0,
         .total_commands_processed = 42,
         .total_connections_received = 7,
         .start_time_seconds = clock.unix_s(std.testing.io),
@@ -1182,7 +1177,6 @@ test "INFO stats section shows keyspace hits and misses" {
 
     const stats = ServerStats{
         .client_count = 1,
-        .tracking_clients = 0,
         .total_commands_processed = 3,
         .total_connections_received = 1,
         .start_time_seconds = clock.unix_s(std.testing.io),
@@ -1220,7 +1214,6 @@ test "INFO commandstats section is empty when no commands recorded" {
 
     const stats = ServerStats{
         .client_count = 0,
-        .tracking_clients = 0,
         .total_commands_processed = 0,
         .total_connections_received = 0,
         .start_time_seconds = clock.unix_s(std.testing.io),
@@ -1262,7 +1255,6 @@ test "INFO commandstats section shows recorded commands" {
 
     const stats = ServerStats{
         .client_count = 1,
-        .tracking_clients = 0,
         .total_commands_processed = 3,
         .total_connections_received = 1,
         .start_time_seconds = clock.unix_s(std.testing.io),
@@ -1305,7 +1297,6 @@ test "INFO errorstats section shows recorded errors" {
 
     const stats = ServerStats{
         .client_count = 1,
-        .tracking_clients = 0,
         .total_commands_processed = 3,
         .total_connections_received = 1,
         .start_time_seconds = clock.unix_s(std.testing.io),
@@ -1346,7 +1337,6 @@ test "INFO ALL includes commandstats and errorstats sections" {
 
     const stats = ServerStats{
         .client_count = 1,
-        .tracking_clients = 0,
         .total_commands_processed = 1,
         .total_connections_received = 1,
         .start_time_seconds = clock.unix_s(std.testing.io),
@@ -1385,7 +1375,6 @@ test "INFO cluster section appears in default and all" {
     };
     const stats = ServerStats{
         .client_count = 0,
-        .tracking_clients = 0,
         .total_commands_processed = 0,
         .total_connections_received = 0,
         .start_time_seconds = clock.unix_s(std.testing.io),
@@ -1437,7 +1426,6 @@ test "INFO modules section appears in default and all" {
     };
     const stats = ServerStats{
         .client_count = 0,
-        .tracking_clients = 0,
         .total_commands_processed = 0,
         .total_connections_received = 0,
         .start_time_seconds = clock.unix_s(std.testing.io),
@@ -1483,7 +1471,6 @@ test "INFO keyspace shows avg_ttl for keys with expiry" {
     };
     const stats = ServerStats{
         .client_count = 0,
-        .tracking_clients = 0,
         .total_commands_processed = 0,
         .total_connections_received = 0,
         .start_time_seconds = clock.unix_s(std.testing.io),
@@ -1526,7 +1513,6 @@ test "INFO keyspace avg_ttl is 0 when no keys have expiry" {
     };
     const stats = ServerStats{
         .client_count = 0,
-        .tracking_clients = 0,
         .total_commands_processed = 0,
         .total_connections_received = 0,
         .start_time_seconds = clock.unix_s(std.testing.io),
@@ -1574,7 +1560,6 @@ test "INFO keyspace multi-database shows all non-empty databases" {
     };
     const stats = ServerStats{
         .client_count = 0,
-        .tracking_clients = 0,
         .total_commands_processed = 0,
         .total_connections_received = 0,
         .start_time_seconds = clock.unix_s(std.testing.io),
@@ -1613,7 +1598,6 @@ test "INFO server section shows correct databases count" {
     };
     const stats = ServerStats{
         .client_count = 0,
-        .tracking_clients = 0,
         .total_commands_processed = 0,
         .total_connections_received = 0,
         .start_time_seconds = clock.unix_s(std.testing.io),
@@ -1649,7 +1633,6 @@ test "INFO memory section shows default maxmemory:0 and maxmemory_policy:noevict
     };
     const stats = ServerStats{
         .client_count = 0,
-        .tracking_clients = 0,
         .total_commands_processed = 0,
         .total_connections_received = 0,
         .start_time_seconds = clock.unix_s(std.testing.io),
@@ -1691,7 +1674,6 @@ test "INFO memory section reflects CONFIG SET maxmemory" {
     };
     const stats = ServerStats{
         .client_count = 0,
-        .tracking_clients = 0,
         .total_commands_processed = 0,
         .total_connections_received = 0,
         .start_time_seconds = clock.unix_s(std.testing.io),
@@ -1731,7 +1713,6 @@ test "INFO memory section reflects CONFIG SET maxmemory-policy" {
     };
     const stats = ServerStats{
         .client_count = 0,
-        .tracking_clients = 0,
         .total_commands_processed = 0,
         .total_connections_received = 0,
         .start_time_seconds = clock.unix_s(std.testing.io),
@@ -1873,7 +1854,6 @@ test "INFO persistence section shows rdb_last_save_time:0 initially" {
     };
     const stats = ServerStats{
         .client_count = 0,
-        .tracking_clients = 0,
         .total_commands_processed = 0,
         .total_connections_received = 0,
         .start_time_seconds = clock.unix_s(std.testing.io),
@@ -1915,7 +1895,6 @@ test "INFO persistence section shows real dirty count after writes" {
     };
     const stats = ServerStats{
         .client_count = 0,
-        .tracking_clients = 0,
         .total_commands_processed = 0,
         .total_connections_received = 0,
         .start_time_seconds = clock.unix_s(std.testing.io),
@@ -1958,7 +1937,6 @@ test "INFO persistence section rdb_changes_since_last_save resets after save" {
     };
     const stats = ServerStats{
         .client_count = 0,
-        .tracking_clients = 0,
         .total_commands_processed = 0,
         .total_connections_received = 0,
         .start_time_seconds = clock.unix_s(std.testing.io),
@@ -1997,7 +1975,6 @@ test "INFO memory section used_memory_peak grows monotonically" {
     };
     const stats = ServerStats{
         .client_count = 0,
-        .tracking_clients = 0,
         .total_commands_processed = 0,
         .total_connections_received = 0,
         .start_time_seconds = clock.unix_s(std.testing.io),
@@ -2045,7 +2022,6 @@ test "INFO memory section total_system_memory is non-negative" {
     };
     const stats = ServerStats{
         .client_count = 0,
-        .tracking_clients = 0,
         .total_commands_processed = 0,
         .total_connections_received = 0,
         .start_time_seconds = clock.unix_s(std.testing.io),
@@ -2059,44 +2035,6 @@ test "INFO memory section total_system_memory is non-negative" {
     try std.testing.expect(std.mem.find(u8, result, "total_system_memory:") != null);
     // On supported platforms (macOS/Linux), system memory should be non-zero
     // On other platforms, it falls back to 0 — we just require the field exists
-}
-
-test "INFO clients section tracking_clients matches count" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    const config = ServerConfig{
-        .port = 6379,
-        .bind = "127.0.0.1",
-        .maxmemory = 0,
-        .maxmemory_policy = "noeviction",
-        .timeout = 0,
-        .tcp_keepalive = 300,
-        .save = "",
-        .appendonly = false,
-        .appendfsync = "everysec",
-        .databases = 16,
-    };
-    // 2 tracking clients
-    const stats = ServerStats{
-        .client_count = 5,
-        .tracking_clients = 2,
-        .total_commands_processed = 10,
-        .total_connections_received = 5,
-        .start_time_seconds = clock.unix_s(std.testing.io),
-    };
-
-    const args = [_][]const u8{ "INFO", "clients" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "connected_clients:5\r\n") != null);
-    try std.testing.expect(std.mem.find(u8, result, "tracking_clients:2\r\n") != null);
 }
 
 test "Storage updatePeakMemory tracks maximum" {
@@ -2132,7 +2070,7 @@ test "INFO clients section includes cluster_connections and maxclients" {
     var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
     const config = ServerConfig{ .port = 6379, .bind = "127.0.0.1", .maxmemory = 0, .maxmemory_policy = "noeviction", .timeout = 0, .tcp_keepalive = 300, .save = "", .appendonly = false, .appendfsync = "everysec", .databases = 1 };
-    const stats = ServerStats{ .client_count = 3, .tracking_clients = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
+    const stats = ServerStats{ .client_count = 3, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
 
     const args = [_][]const u8{ "INFO", "clients" };
     const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
@@ -2152,7 +2090,7 @@ test "INFO clients section includes blocking and watched key fields" {
     var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
     const config = ServerConfig{ .port = 6379, .bind = "127.0.0.1", .maxmemory = 0, .maxmemory_policy = "noeviction", .timeout = 0, .tcp_keepalive = 300, .save = "", .appendonly = false, .appendfsync = "everysec", .databases = 1 };
-    const stats = ServerStats{ .client_count = 0, .tracking_clients = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
+    const stats = ServerStats{ .client_count = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
 
     const args = [_][]const u8{ "INFO", "clients" };
     const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
@@ -2172,7 +2110,7 @@ test "INFO stats section includes active defrag fields" {
     var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
     const config = ServerConfig{ .port = 6379, .bind = "127.0.0.1", .maxmemory = 0, .maxmemory_policy = "noeviction", .timeout = 0, .tcp_keepalive = 300, .save = "", .appendonly = false, .appendfsync = "everysec", .databases = 1 };
-    const stats = ServerStats{ .client_count = 0, .tracking_clients = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
+    const stats = ServerStats{ .client_count = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
 
     const args = [_][]const u8{ "INFO", "stats" };
     const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
@@ -2198,7 +2136,7 @@ test "INFO clients section maxclients defaults to 10000 when not configured" {
     var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
     const config = ServerConfig{ .port = 6379, .bind = "127.0.0.1", .maxmemory = 0, .maxmemory_policy = "noeviction", .timeout = 0, .tcp_keepalive = 300, .save = "", .appendonly = false, .appendfsync = "everysec", .databases = 1 };
-    const stats = ServerStats{ .client_count = 0, .tracking_clients = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
+    const stats = ServerStats{ .client_count = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
 
     const args = [_][]const u8{ "INFO", "clients" };
     const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
@@ -2216,7 +2154,7 @@ test "INFO replication includes master_failover_state (Redis 7.x)" {
     var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
     const config = ServerConfig{ .port = 6379, .bind = "127.0.0.1", .maxmemory = 0, .maxmemory_policy = "noeviction", .timeout = 0, .tcp_keepalive = 300, .save = "", .appendonly = false, .appendfsync = "everysec", .databases = 1 };
-    const stats = ServerStats{ .client_count = 0, .tracking_clients = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
+    const stats = ServerStats{ .client_count = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
 
     const args = [_][]const u8{ "INFO", "replication" };
     const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
@@ -2234,7 +2172,7 @@ test "INFO replication includes master_replid2 (Redis 7.x)" {
     var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
     const config = ServerConfig{ .port = 6379, .bind = "127.0.0.1", .maxmemory = 0, .maxmemory_policy = "noeviction", .timeout = 0, .tcp_keepalive = 300, .save = "", .appendonly = false, .appendfsync = "everysec", .databases = 1 };
-    const stats = ServerStats{ .client_count = 0, .tracking_clients = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
+    const stats = ServerStats{ .client_count = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
 
     const args = [_][]const u8{ "INFO", "replication" };
     const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
@@ -2255,7 +2193,7 @@ test "INFO replication repl_backlog_size reads from config" {
     var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
     const config = ServerConfig{ .port = 6379, .bind = "127.0.0.1", .maxmemory = 0, .maxmemory_policy = "noeviction", .timeout = 0, .tcp_keepalive = 300, .save = "", .appendonly = false, .appendfsync = "everysec", .databases = 1 };
-    const stats = ServerStats{ .client_count = 0, .tracking_clients = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
+    const stats = ServerStats{ .client_count = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
 
     const args = [_][]const u8{ "INFO", "replication" };
     const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
@@ -2273,7 +2211,7 @@ test "INFO replication repl_backlog_active is 0 when no replicas connected" {
     var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
     const config = ServerConfig{ .port = 6379, .bind = "127.0.0.1", .maxmemory = 0, .maxmemory_policy = "noeviction", .timeout = 0, .tcp_keepalive = 300, .save = "", .appendonly = false, .appendfsync = "everysec", .databases = 1 };
-    const stats = ServerStats{ .client_count = 0, .tracking_clients = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
+    const stats = ServerStats{ .client_count = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
 
     const args = [_][]const u8{ "INFO", "replication" };
     const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
@@ -2292,7 +2230,7 @@ test "INFO memory section includes used_memory_peak_perc (Redis 7.2+)" {
     var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
     const config = ServerConfig{ .port = 6379, .bind = "127.0.0.1", .maxmemory = 0, .maxmemory_policy = "noeviction", .timeout = 0, .tcp_keepalive = 300, .save = "", .appendonly = false, .appendfsync = "everysec", .databases = 1 };
-    const stats = ServerStats{ .client_count = 0, .tracking_clients = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
+    const stats = ServerStats{ .client_count = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
 
     const args = [_][]const u8{ "INFO", "memory" };
     const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
@@ -2314,7 +2252,7 @@ test "INFO memory section includes Lua and script fields (Redis 7.2+)" {
     var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
     const config = ServerConfig{ .port = 6379, .bind = "127.0.0.1", .maxmemory = 0, .maxmemory_policy = "noeviction", .timeout = 0, .tcp_keepalive = 300, .save = "", .appendonly = false, .appendfsync = "everysec", .databases = 1 };
-    const stats = ServerStats{ .client_count = 0, .tracking_clients = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
+    const stats = ServerStats{ .client_count = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
 
     const args = [_][]const u8{ "INFO", "memory" };
     const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
@@ -2336,7 +2274,7 @@ test "INFO memory section includes mem fragmentation and replication fields (Red
     var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
     const config = ServerConfig{ .port = 6379, .bind = "127.0.0.1", .maxmemory = 0, .maxmemory_policy = "noeviction", .timeout = 0, .tcp_keepalive = 300, .save = "", .appendonly = false, .appendfsync = "everysec", .databases = 1 };
-    const stats = ServerStats{ .client_count = 0, .tracking_clients = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
+    const stats = ServerStats{ .client_count = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
 
     const args = [_][]const u8{ "INFO", "memory" };
     const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
@@ -2360,7 +2298,7 @@ test "INFO stats section includes Redis 7.2+ fields" {
     var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
     const config = ServerConfig{ .port = 6379, .bind = "127.0.0.1", .maxmemory = 0, .maxmemory_policy = "noeviction", .timeout = 0, .tcp_keepalive = 300, .save = "", .appendonly = false, .appendfsync = "everysec", .databases = 1 };
-    const stats = ServerStats{ .client_count = 0, .tracking_clients = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
+    const stats = ServerStats{ .client_count = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
 
     const args = [_][]const u8{ "INFO", "stats" };
     const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
@@ -2399,7 +2337,6 @@ test "INFO cpu section includes Redis 7.0+ main thread fields" {
     };
     const stats = ServerStats{
         .client_count = 1,
-        .tracking_clients = 0,
         .total_commands_processed = 0,
         .total_connections_received = 0,
         .start_time_seconds = clock.unix_s(std.testing.io),
@@ -2433,7 +2370,6 @@ test "INFO cpu section has all 6 fields" {
     };
     const stats = ServerStats{
         .client_count = 1,
-        .tracking_clients = 0,
         .total_commands_processed = 0,
         .total_connections_received = 0,
         .start_time_seconds = clock.unix_s(std.testing.io),
@@ -2485,7 +2421,6 @@ test "INFO cpu section values are in decimal format with 6 places" {
     };
     const stats = ServerStats{
         .client_count = 1,
-        .tracking_clients = 0,
         .total_commands_processed = 0,
         .total_connections_received = 0,
         .start_time_seconds = clock.unix_s(std.testing.io),
@@ -2521,7 +2456,6 @@ test "INFO everything includes all sections including latencystats" {
     };
     const stats = ServerStats{
         .client_count = 0,
-        .tracking_clients = 0,
         .total_commands_processed = 0,
         .total_connections_received = 0,
         .start_time_seconds = clock.unix_s(std.testing.io),
@@ -2562,7 +2496,6 @@ test "INFO default does NOT include latencystats (only all/everything)" {
     };
     const stats = ServerStats{
         .client_count = 0,
-        .tracking_clients = 0,
         .total_commands_processed = 0,
         .total_connections_received = 0,
         .start_time_seconds = clock.unix_s(std.testing.io),

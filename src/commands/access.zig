@@ -8,7 +8,8 @@ const command_keys = @import("command_keys.zig");
 const command_table = @import("command_table.zig");
 const memory = @import("../storage/memory.zig");
 const Call = @import("call.zig").Call;
-const ClientRegistry = @import("client.zig").ClientRegistry;
+const client = @import("client.zig");
+const ClientRegistry = @import("../storage/clients.zig").ClientRegistry;
 const TxState = @import("transactions.zig").TxState;
 
 const Allocator = std.mem.Allocator;
@@ -128,7 +129,7 @@ fn note(arena: Allocator, storage: *memory.Storage, source: Source, event: Event
         },
         .username = event.username,
         .object = event.object,
-        .client = try source.registry.describe(arena, source.client_id) orelse "",
+        .client = try client.describe(arena, storage, source.registry, source.client_id),
         .time_ms = clock.awake_ms(storage.io),
     }, entries_max);
 }

@@ -14,6 +14,7 @@ const cluster_mod = @import("cluster.zig");
 const memory = @import("memory.zig");
 const AclLog = @import("acl_log.zig").Log;
 const ScriptStore = @import("../scripting/scripts.zig").ScriptStore;
+const Tracking = @import("tracking.zig").Tracking;
 const Users = @import("acl.zig").Users;
 
 const Allocator = std.mem.Allocator;
@@ -28,6 +29,8 @@ pub const ServerState = struct {
     /// The users and what each may do.
     users: Users,
     acl_log: AclLog,
+    /// Who is told when a key changes.
+    tracking: Tracking,
     cluster: memory.ClusterState,
     /// Where the state of the cluster is saved.
     cluster_config_path: []const u8 = "nodes.conf",
@@ -97,6 +100,7 @@ pub const ServerState = struct {
             .tls_config = tls_config,
             .users = users,
             .acl_log = .{ .gpa = gpa },
+            .tracking = .init(gpa),
             .cluster = undefined, // It is too large for the stack
             .sentinel = .init(gpa, io),
             .scripts = .init(gpa),
@@ -131,6 +135,7 @@ pub const ServerState = struct {
         self.tls_config.deinit();
         self.users.deinit();
         self.acl_log.deinit();
+        self.tracking.deinit();
         self.cluster.deinit();
         self.sentinel.deinit();
         self.scripts.deinit();

@@ -310,6 +310,28 @@ pub const CommandTurn = struct {
         return self.waits.first != null or self.watching.first != null;
     }
 
+    /// Number of keys that transactions watch.
+    pub fn countWatchedKeys(self: *const CommandTurn, gpa: std.mem.Allocator) !usize {
+        var databases: std.AutoHashMapUnmanaged(*const Storage, std.StringHashMapUnmanaged(void)) =
+            .empty;
+        defer databases.deinit(gpa);
+        defer {
+            var sets = databases.valueIterator();
+            while (sets.next()) |keys| keys.deinit(gpa);
+        }
+        var count: usize = 0;
+        var node = self.watching.first;
+        while (node) |current| : (node = current.next) {
+            const transaction: *const TxState = @fieldParentPtr("node", current);
+            for (transaction.watched_keys.items) |watched| {
+                const keys = try databases.getOrPutValue(gpa, watched.storage, .empty);
+                const entry = try keys.value_ptr.getOrPut(gpa, watched.key);
+                if (!entry.found_existing) count += 1;
+            }
+        }
+        return count;
+    }
+
     /// End the wait of a client (CLIENT UNBLOCK). Returns whether it was waiting.
     pub fn unblock(self: *CommandTurn, client_id: u64, mode: UnblockMode) bool {
         const wait = self.findWait(client_id) orelse return false;
@@ -323,7 +345,11 @@ pub const CommandTurn = struct {
         if (self.findWait(client_id)) |wait| wait.makeReady();
     }
 
-    fn findWait(self: *CommandTurn, client_id: u64) ?*Wait {
+    pub fn isWaiting(self: *const CommandTurn, client_id: u64) bool {
+        return self.findWait(client_id) != null;
+    }
+
+    fn findWait(self: *const CommandTurn, client_id: u64) ?*Wait {
         var node = self.waits.first;
         while (node) |current| : (node = current.next) {
             const wait: *Wait = @fieldParentPtr("node", current);

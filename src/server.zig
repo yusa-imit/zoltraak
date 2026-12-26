@@ -10,6 +10,7 @@ const repl_mod = @import("storage/replication.zig");
 const client_mod = @import("commands/client.zig");
 const cluster_mod = @import("storage/cluster.zig");
 const command_table = @import("commands/command_table.zig");
+const write_commands = @import("commands/write_commands.zig");
 const resp3_nulls = @import("network/resp3_nulls.zig");
 const listener_mod = @import("network/listener.zig");
 const stream_io = @import("network/stream_io.zig");
@@ -657,7 +658,7 @@ pub const Server = struct {
     fn listen(self: *Server) !std.Io.net.Server {
         const address = try std.Io.net.IpAddress.parse(self.config.host, self.config.port);
         const backlog = @min(self.setting("tcp-backlog", 511), 1 << 16);
-        return listener_mod.listen(address, @intCast(backlog));
+        return listener_mod.listen(self.io, address, @intCast(backlog));
     }
 
     /// A setting that is a number, at least 0.
@@ -676,6 +677,7 @@ pub const Server = struct {
         connection.tx.deinit();
         self.pubsub.remove(connection.id);
         self.client_registry.unregisterClient(connection.id);
+        self.state.tracking.disable(connection.id);
     }
 
     /// Run the commands of a client as they arrive.
@@ -746,11 +748,16 @@ pub const Server = struct {
         const io = self.io;
         const arena = connection.arena.allocator();
         const outbox = connection.outbox.?;
+        const texts = try protocol.texts(arena, words);
+        try self.awaitPause(connection, texts);
         try self.turn.takeOrBorrow();
         defer self.turn.pass();
         if (connection.killed or !self.running.load(.monotonic)) return .disconnect;
 
-        const name = words[0].bulk_string;
+        const name = texts[0];
+        if (command_table.findCalled(texts)) |info| {
+            self.client_registry.noteCommand(connection.id, info.name);
+        }
         const is_psync = std.ascii.eqlIgnoreCase(name, "PSYNC");
         var replica_index: ?usize = null;
         if (is_psync) {
@@ -780,7 +787,7 @@ pub const Server = struct {
             },
         };
         const elapsed_us: u64 = @intCast(@max(0, clock.awake_us(io) - start_us));
-        self.recordStats(connection.id, storage, words, reply, elapsed_us);
+        self.recordStats(storage, words, reply, elapsed_us);
         const has_to_stop = self.shutdown_state.isRequested() and self.running.load(.monotonic);
         if (has_to_stop) self.performShutdown() catch {
             reply = "-ERR Errors trying to SHUTDOWN. Check logs.\r\n";
@@ -789,8 +796,14 @@ pub const Server = struct {
         if (self.client_registry.getProtocol(connection.id) == .RESP3) {
             reply = try resp3_nulls.convert(arena, reply);
         }
-        outbox.append(reply, null);
-        connection.unsent_len += reply.len;
+        // What a client listens to is told with a message and not with a reply
+        const is_message = std.ascii.endsWithIgnoreCase(name, "subscribe") and reply[0] != '-';
+        if (!self.client_registry.endReply(connection.id) or is_message) {
+            outbox.append(reply, null);
+            connection.unsent_len += reply.len;
+        }
+        const goes_on = connection.tx.active or std.ascii.eqlIgnoreCase(name, "client");
+        if (!goes_on) self.state.tracking.endCommand(connection.id);
 
         // REPLICAOF has connected to a primary
         self.followPrimary();
@@ -798,6 +811,22 @@ pub const Server = struct {
         const is_quit = std.ascii.eqlIgnoreCase(name, "QUIT");
         const is_last = is_psync or is_quit or connection.killed;
         return if (is_last or !self.running.load(.monotonic)) .disconnect else .read_on;
+    }
+
+    /// CLIENT PAUSE holds commands back before they get their turn.
+    fn awaitPause(
+        self: *Server,
+        connection: *Connection,
+        words: []const []const u8,
+    ) std.Io.Cancelable!void {
+        const registry = &self.client_registry;
+        if (!registry.isPaused(true)) return;
+        const is_exec = std.ascii.eqlIgnoreCase(words[0], "exec");
+        const is_write = write_commands.mayReplicate(words) or
+            is_exec and connection.tx.may_write;
+        if (!registry.isPaused(is_write)) return;
+        self.sendReplies(connection);
+        try registry.awaitPause(is_write);
     }
 
     /// Send what a command has caused for other clients than the one that it came from: published
@@ -810,13 +839,16 @@ pub const Server = struct {
             self.push(source, target, &.{self.pubsub.messages(id)});
         }
         while (self.client_registry.takePushTarget()) |id| {
-            const messages = self.client_registry.takePendingInvalidations(id) orelse continue;
+            const messages = self.client_registry.takePushes(id) orelse continue;
             const gpa = self.client_registry.allocator;
             defer gpa.free(messages);
             defer for (messages) |message| gpa.free(message);
             const target = self.connections.get(id) orelse continue;
             self.push(source, target, messages);
         }
+        if (self.state.tracking.hasNews()) self.deliverNews(source) catch |err| {
+            std.log.warn("Could not tell clients which keys have changed yet: {t}", .{err});
+        };
         while (self.client_registry.takeKilledClient()) |id| {
             const target = self.connections.get(id) orelse continue;
             target.killed = true;
@@ -824,6 +856,17 @@ pub const Server = struct {
             if (target == source) continue;
             if (target.outbox) |outbox| outbox.disconnect();
             self.turn.checkClient(id);
+        }
+    }
+
+    /// Tell clients which of the keys that they have copies of have changed.
+    fn deliverNews(self: *Server, source: ?*Connection) !void {
+        var arena_state = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        for (try client_mod.takeNews(arena, self.state, &self.client_registry)) |news| {
+            const target = self.connections.get(news.to) orelse continue;
+            self.push(source, target, &.{news.bytes});
         }
     }
 
@@ -843,7 +886,6 @@ pub const Server = struct {
     /// Record a command that has run, for INFO, CLIENT LIST and CLUSTER SLOT-STATS.
     fn recordStats(
         self: *Server,
-        client_id: u64,
         storage: *Storage,
         words: []const protocol.RespValue,
         reply: []const u8,
@@ -863,7 +905,6 @@ pub const Server = struct {
         }
         self.stats.recordCommand();
         self.databases[0].incrementCommandsProcessed();
-        self.client_registry.updateLastCommand(client_id, name);
     }
 
     /// The connection that a command came from.
@@ -893,7 +934,8 @@ pub const Server = struct {
             // If the file could not be written before, it may be possible now
             if (self.aof) |aof| if (aof.failing) aof.commit(self.databases) catch {};
             self.turn.startCommand(.{ .id = source.id, .stream = source.stream });
-            self.turn.keeps_expired = self.repl.role == .replica;
+            const is_replica = self.repl.role == .replica;
+            self.turn.keeps_expired = is_replica or self.client_registry.isPaused(true);
         }
         const result = commands.executeCommand(
             arena,
