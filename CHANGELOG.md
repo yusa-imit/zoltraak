@@ -109,6 +109,11 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - A key that has expired is not there, for every command. Only some commands looked at the time, so
   `HSET`, `RPUSH`, `SADD`, `ZADD`, `PFADD` and others wrote to the old value, which was gone at the
   next read, and `LRANGE`, `DEL`, `RENAME`, `SUNIONSTORE` and others still found it.
+- The same holds for the fields of a hash that have expired. `HSET` of a field that was to expire
+  kept the old expiry, so the new value was gone soon after; now the field stays, as in Redis.
+  `HKEYS`, `HLEN`, `HEXISTS`, `HSETNX`, `HINCRBY` and `HDEL` took expired fields for present ones.
+- `HEXPIRE`, its relatives and `HPERSIST` answer for each field what happened to it. They answered
+  with as many ones as there were changes, whichever fields these were. `HTTL` rounds up.
 - `SET` with a time that has passed (`EXAT`, `PXAT`) deletes the key. It ended the server.
 - `XADD ... NOMKSTREAM` for a key that is missing leaves none behind. It left one without a value,
   and the next command for it could end the server.

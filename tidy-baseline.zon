@@ -155,7 +155,7 @@
     },
     .{
         .file = "storage/search.zig",
-        .long_lines = 28,
+        .long_lines = 27,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -375,7 +375,7 @@
     },
     .{
         .file = "storage/memory.zig",
-        .long_lines = 191,
+        .long_lines = 174,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 2,
@@ -771,7 +771,7 @@
     },
     .{
         .file = "commands/hashes.zig",
-        .long_lines = 55,
+        .long_lines = 38,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -1079,12 +1079,7 @@
     .{
         .file = "storage/memory.zig",
         .name = "restoreValue",
-        .lines = 286,
-    },
-    .{
-        .file = "storage/memory.zig",
-        .name = "deepCopyValueWithAllocator",
-        .lines = 150,
+        .lines = 275,
     },
     .{
         .file = "storage/acl.zig",
@@ -1330,31 +1325,6 @@
         .file = "commands/hashes.zig",
         .name = "cmdHrandfield",
         .lines = 103,
-    },
-    .{
-        .file = "commands/hashes.zig",
-        .name = "cmdHexpire",
-        .lines = 118,
-    },
-    .{
-        .file = "commands/hashes.zig",
-        .name = "cmdHpexpire",
-        .lines = 114,
-    },
-    .{
-        .file = "commands/hashes.zig",
-        .name = "cmdHexpireat",
-        .lines = 111,
-    },
-    .{
-        .file = "commands/hashes.zig",
-        .name = "cmdHpexpireat",
-        .lines = 109,
-    },
-    .{
-        .file = "commands/hashes.zig",
-        .name = "cmdHpersist",
-        .lines = 74,
     },
     .{
         .file = "commands/hashes.zig",

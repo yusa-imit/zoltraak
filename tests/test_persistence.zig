@@ -374,7 +374,7 @@ test "persistence: a snapshot keeps field expiries, consumer groups and idempote
     const storage = &saved.databases[1];
     const later = Storage.getCurrentTimestamp(std.testing.io) + 60_000;
     _ = try storage.hset("hash", &.{"field"}, &.{"1"}, null);
-    storage.data.getPtr("hash").?.hash.data.getPtr("field").?.expires_at = later;
+    try std.testing.expect(storage.data.getPtr("hash").?.hash.data.expire("field", later, 0));
     const fields = [_][]const u8{ "name", "value" };
     const idmp: memory.XAddOptions = .{ .idmp = .{ .manual = .{ .producer_id = "p", .idempotent_id = "i" } } };
     _ = try storage.xadd("stream", "5-1", &fields, null, idmp);
@@ -397,7 +397,7 @@ test "persistence: a snapshot keeps field expiries, consumer groups and idempote
 
     try std.testing.expectEqual(@as(usize, 0), loaded.databases[0].dbSize());
     const data = &loaded.databases[1].data;
-    const field = data.getPtr("hash").?.hash.data.get("field").?;
+    const field = data.getPtr("hash").?.hash.data.get("field", 0).?;
     try std.testing.expectEqual(later, field.expires_at.?);
     const stream = &data.getPtr("stream").?.stream;
     const group = stream.consumer_groups.get("group").?;
