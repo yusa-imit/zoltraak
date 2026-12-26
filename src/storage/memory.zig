@@ -1970,6 +1970,13 @@ pub const Storage = struct {
         return (try self.find(key, .string)).?;
     }
 
+    /// The same for a hash. Until it has a field, nobody else finds it.
+    pub fn findOrMakeHash(self: *Storage, key: []const u8) !*Value.HashValue {
+        if (try self.find(key, .hash)) |hash| return hash;
+        try self.put(key, .{ .hash = .{ .data = .init(self.allocator), .expires_at = null } });
+        return &self.data.map.getPtr(key).?.hash;
+    }
+
     /// No command makes a string longer than that.
     pub fn stringLengthMax(self: *Storage) usize {
         const default = 512 * 1024 * 1024;
@@ -1978,7 +1985,7 @@ pub const Storage = struct {
         return std.math.cast(usize, length) orelse default;
     }
 
-    // Strings, lists, sets and sorted sets for whoever fills or reads them without a command
+    // Values for whoever fills or reads them without a command
 
     pub fn set(self: *Storage, key: []const u8, value: []const u8, expires_at: ?i64) !void {
         self.mutex.lockUncancelable(self.io);
@@ -2107,370 +2114,56 @@ pub const Storage = struct {
         return try set_value.data.copyAll(allocator);
     }
 
+    /// Returns how many of the fields are new.
+    pub fn hset(
+        self: *Storage,
+        key: []const u8,
+        names: []const []const u8,
+        values: []const []const u8,
+        expires_at: ?i64,
+    ) !usize {
+        const hash = try self.findOrMakeHash(key);
+        if (hash.data.storedCount() == 0) hash.expires_at = expires_at;
+        var added: usize = 0;
+        for (names, values) |name, value| {
+            const expiry: HashFields.Expiry = .{ .at_ms = null };
+            if (try hash.data.put(name, value, expiry, self.nowMs())) added += 1;
+        }
+        self.noteChange(key);
+        return added;
+    }
+
+    pub fn hget(self: *Storage, key: []const u8, name: []const u8) ?[]const u8 {
+        const hash = (self.find(key, .hash) catch return null) orelse return null;
+        const field = hash.data.get(name, self.nowMs()) orelse return null;
+        return field.data;
+    }
+
+    pub fn hlen(self: *Storage, key: []const u8) ?usize {
+        const hash = (self.find(key, .hash) catch return null) orelse return null;
+        return hash.data.count(self.nowMs());
+    }
+
+    /// Each name with its value after it. Only the slice is for the caller to free.
+    pub fn hgetall(self: *Storage, allocator: std.mem.Allocator, key: []const u8) !?[][]const u8 {
+        const hash = (self.find(key, .hash) catch return null) orelse return null;
+        var parts: std.ArrayList([]const u8) = .empty;
+        errdefer parts.deinit(allocator);
+        var it = hash.data.iterator(self.nowMs());
+        while (it.next()) |entry| {
+            try parts.appendSlice(allocator, &.{ entry.name, entry.field.data });
+        }
+        return try parts.toOwnedSlice(allocator);
+    }
+
     /// Count a change of a key.
     pub fn noteChange(self: *Storage, key: []const u8) void {
         self.bumpKeyVersionLocked(key);
         self.incrementDirty(1);
     }
 
-    // Hash operations
-
-    /// Set field-value pairs in a hash
-    /// Returns count of fields actually added (not updated)
-    /// Returns error.WrongType if key exists and is not a hash
-    pub fn hset(
-        self: *Storage,
-        key: []const u8,
-        fields: []const []const u8,
-        values: []const []const u8,
-        expires_at: ?i64,
-    ) !usize {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const is_new_key = !self.data.contains(key);
-        const hash = try self.hashAt(key);
-        errdefer self.removeEmptyHash(key);
-        const now_ms = self.nowMs();
-        var added_count: usize = 0;
-        for (fields, values) |field, value| {
-            if (try hash.data.put(field, value, .{ .at_ms = null }, now_ms)) added_count += 1;
-        }
-        if (is_new_key) hash.expires_at = expires_at;
-        self.bumpKeyVersionLocked(key);
-        self.incrementDirty(1);
-        return added_count;
-    }
-
-    /// The hash of a key, for a command that puts a field into it. If the key is missing it gets a
-    /// hash without a field, which `removeEmptyHash` removes if the command fails.
-    fn hashAt(self: *Storage, key: []const u8) !*Value.HashValue {
-        if (self.data.getPtr(key)) |value| {
-            return if (value.* == .hash) &value.hash else error.WrongType;
-        }
-        const owned_key = try self.allocator.dupe(u8, key);
-        errdefer self.allocator.free(owned_key);
-        try self.data.put(owned_key, .{
-            .hash = .{ .data = .init(self.allocator), .expires_at = null },
-        });
-        return &self.data.map.getPtr(key).?.hash;
-    }
-
-    /// Remove the key of a hash that has no field left.
-    fn removeEmptyHash(self: *Storage, key: []const u8) void {
-        const entry = self.data.map.getEntry(key) orelse return;
-        if (entry.value_ptr.* != .hash) return;
-        if (entry.value_ptr.hash.data.storedCount() > 0) return;
-        self.destroyKey(key);
-    }
-
-    /// Get value of a field in a hash
-    /// Returns null if key doesn't exist, field doesn't exist, or key is not a hash
-    pub fn hget(
-        self: *Storage,
-        key: []const u8,
-        field: []const u8,
-    ) ?[]const u8 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const value = self.data.getPtr(key) orelse return null;
-        if (value.* != .hash) return null;
-        const found = value.hash.data.get(field, self.nowMs()) orelse return null;
-        return found.data;
-    }
-
-    /// Delete fields from a hash
-    /// Returns count of fields actually deleted
-    /// Returns 0 if key doesn't exist
-    /// Auto-deletes key if hash becomes empty
-    pub fn hdel(
-        self: *Storage,
-        key: []const u8,
-        fields: []const []const u8,
-    ) !usize {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const value = self.data.getPtr(key) orelse return 0;
-        if (value.* != .hash) return error.WrongType;
-        const now_ms = self.nowMs();
-        var deleted_count: usize = 0;
-        for (fields) |field| {
-            if (value.hash.data.remove(field, now_ms)) deleted_count += 1;
-        }
-        self.removeEmptyHash(key);
-        return deleted_count;
-    }
-
-    /// Which part of its fields a command wants of a hash.
-    const HashPart = enum { names, values, both };
-
-    /// Get all fields and values in a hash
-    /// Returns array where even indices are fields, odd indices are values
-    /// Returns null if key doesn't exist or is not a hash
-    pub fn hgetall(self: *Storage, allocator: std.mem.Allocator, key: []const u8) !?[][]const u8 {
-        return self.hashParts(allocator, key, .both);
-    }
-
-    /// Get all field names in a hash
-    /// Returns null if key doesn't exist or is not a hash
-    pub fn hkeys(self: *Storage, allocator: std.mem.Allocator, key: []const u8) !?[][]const u8 {
-        return self.hashParts(allocator, key, .names);
-    }
-
-    /// Get all values in a hash
-    /// Returns null if key doesn't exist or is not a hash
-    pub fn hvals(self: *Storage, allocator: std.mem.Allocator, key: []const u8) !?[][]const u8 {
-        return self.hashParts(allocator, key, .values);
-    }
-
-    fn hashParts(
-        self: *Storage,
-        allocator: std.mem.Allocator,
-        key: []const u8,
-        part: HashPart,
-    ) !?[][]const u8 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const value = self.data.getPtr(key) orelse return null;
-        if (value.* != .hash) return null;
-        const now_ms = self.nowMs();
-        const factor: usize = if (part == .both) 2 else 1;
-        const parts = try allocator.alloc([]const u8, value.hash.data.count(now_ms) * factor);
-        var index: usize = 0;
-        var it = value.hash.data.iterator(now_ms);
-        while (it.next()) |entry| {
-            if (part != .values) {
-                parts[index] = entry.name;
-                index += 1;
-            }
-            if (part != .names) {
-                parts[index] = entry.field.data;
-                index += 1;
-            }
-        }
-        assert(index == parts.len);
-        return parts;
-    }
-
-    /// Check if field exists in hash
-    /// Returns true if field exists, false otherwise
-    /// Returns false if key doesn't exist
-    /// Returns error.WrongType if key is not a hash
-    pub fn hexists(
-        self: *Storage,
-        key: []const u8,
-        field: []const u8,
-    ) !bool {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const value = self.data.getPtr(key) orelse return false;
-        if (value.* != .hash) return error.WrongType;
-        return value.hash.data.contains(field, self.nowMs());
-    }
-
-    /// Get number of fields in a hash
-    /// Returns null if key doesn't exist or is not a hash
-    pub fn hlen(
-        self: *Storage,
-        key: []const u8,
-    ) ?usize {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const value = self.data.getPtr(key) orelse return null;
-        if (value.* != .hash) return null;
-        return value.hash.data.count(self.nowMs());
-    }
-
-    /// Increment integer field in hash by increment
-    /// Creates field with value 0 if it does not exist
-    /// Returns new integer value after increment
-    /// Returns error.WrongType if key is not a hash
-    /// Returns error.InvalidValue if field value is not an integer
-    /// Returns error.Overflow if increment would overflow i64 range
-    pub fn hincrby(
-        self: *Storage,
-        allocator: std.mem.Allocator,
-        key: []const u8,
-        field: []const u8,
-        increment: i64,
-    ) !i64 {
-        _ = allocator;
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const hash = try self.hashAt(key);
-        errdefer self.removeEmptyHash(key);
-        const now_ms = self.nowMs();
-        const current_str = if (hash.data.get(field, now_ms)) |found| found.data else "0";
-        const current = numbers.parseInt(i64, current_str) catch return error.InvalidValue;
-        const new_value = std.math.add(i64, current, increment) catch return error.Overflow;
-        var buf: [32]u8 = undefined;
-        const new_str = std.fmt.bufPrint(&buf, "{d}", .{new_value}) catch return error.InvalidValue;
-        _ = try hash.data.put(field, new_str, .keep, now_ms);
-        return new_value;
-    }
-
-    /// Increment float field in hash by increment
-    /// Creates field with value 0 if it does not exist
-    /// Returns new float value after increment
-    /// Returns error.WrongType if key is not a hash
-    /// Returns error.InvalidValue if field value is not a float
-    pub fn hincrbyfloat(
-        self: *Storage,
-        allocator: std.mem.Allocator,
-        key: []const u8,
-        field: []const u8,
-        increment: numbers.LongFloat,
-    ) ![]const u8 {
-        _ = allocator;
-        if (!std.math.isFinite(increment)) return error.NanOrInfinity;
-
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const hash = try self.hashAt(key);
-        errdefer self.removeEmptyHash(key);
-        const now_ms = self.nowMs();
-        const current_text = if (hash.data.get(field, now_ms)) |found| found.data else "0";
-        const current = numbers.parseFloat(numbers.LongFloat, current_text) catch
-            return error.InvalidValue;
-        const sum = current + increment;
-        if (!std.math.isFinite(sum)) return error.NanOrInfinity;
-        var buffer: [numbers.long_text_max]u8 = undefined;
-        _ = try hash.data.put(field, numbers.formatLong(&buffer, sum), .keep, now_ms);
-        return hash.data.get(field, now_ms).?.data;
-    }
-
-    /// Set field in hash only if field does not already exist.
-    /// Creates key if it does not exist.
-    /// Returns true if field was set (new), false if field already existed.
-    /// Returns error.WrongType if key is not a hash.
-    pub fn hsetnx(
-        self: *Storage,
-        allocator: std.mem.Allocator,
-        key: []const u8,
-        field: []const u8,
-        value: []const u8,
-    ) !bool {
-        _ = allocator;
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const hash = try self.hashAt(key);
-        errdefer self.removeEmptyHash(key);
-        const now_ms = self.nowMs();
-        if (hash.data.contains(field, now_ms)) return false;
-        _ = try hash.data.put(field, value, .keep, now_ms);
-        return true;
-    }
-
-    /// Get the string length of the value associated with field in the hash.
-    /// Returns 0 if the field does not exist.
-    /// Returns error.WrongType if key is not a hash.
-    pub fn hstrlen(
-        self: *Storage,
-        key: []const u8,
-        field: []const u8,
-    ) error{WrongType}!usize {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const value = self.data.getPtr(key) orelse return 0;
-        if (value.* != .hash) return error.WrongType;
-        const found = value.hash.data.get(field, self.nowMs()) orelse return 0;
-        return found.data.len;
-    }
-
-    /// Return random field(s) from hash
-    /// If count is null, returns a single field
-    /// If count is positive, returns up to count distinct fields (no repeats)
-    /// If count is negative, may return repeated fields (allows duplicates)
-    /// If with_values is true, returns field-value pairs (field1, value1, field2, value2, ...)
-    /// Otherwise returns just fields
-    /// Returns null if key doesn't exist
-    /// Caller must free the returned slice
-    pub fn hrandfield(
-        self: *Storage,
-        allocator: std.mem.Allocator,
-        key: []const u8,
-        count: ?i64,
-        with_values: bool,
-    ) error{ WrongType, OutOfMemory }!?[]const []const u8 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const value = self.data.getPtr(key) orelse return null;
-        if (value.* != .hash) return error.WrongType;
-        const now_ms = self.nowMs();
-        var entries: std.ArrayList(HashFields.Iterator.Entry) = .empty;
-        defer entries.deinit(allocator);
-        var it = value.hash.data.iterator(now_ms);
-        while (it.next()) |entry| try entries.append(allocator, entry);
-        const field_count = entries.items.len;
-        assert(field_count > 0); // A hash without fields is no value of a database
-
-        const start: usize = @intCast(@mod(clock.unix_ns(self.io), field_count));
-        const count_wanted = count orelse {
-            const result = try allocator.alloc([]const u8, 1);
-            result[0] = entries.items[start].name;
-            return result;
-        };
-        const may_repeat = count_wanted < 0;
-        const count_max = std.math.cast(usize, @abs(count_wanted)) orelse return error.OutOfMemory;
-        const result_count = if (may_repeat) count_max else @min(count_max, field_count);
-        const width: usize = if (with_values) 2 else 1;
-        const size = std.math.mul(usize, result_count, width) catch return error.OutOfMemory;
-        const result = try allocator.alloc([]const u8, size);
-        errdefer allocator.free(result);
-        for (0..result_count) |i| {
-            // Neighbors differ, so nothing repeats before every field has had its turn
-            const entry = entries.items[(start + i) % field_count];
-            result[i * width] = entry.name;
-            if (with_values) result[i * width + 1] = entry.field.data;
-        }
-        return result;
-    }
-
-    /// Set when fields of a hash expire. For each field, `results` gets what HEXPIRE answers.
-    /// options: bit flags (NX=1, XX=2, GT=4, LT=8)
-    pub fn hexpire(
-        self: *Storage,
-        key: []const u8,
-        fields: []const []const u8,
-        expires_at_ms: i64,
-        options: u8,
-        results: []i64,
-    ) error{WrongType}!void {
-        assert(results.len == fields.len);
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        @memset(results, -2);
-        const value = self.data.getPtr(key) orelse return;
-        if (value.* != .hash) return error.WrongType;
-        const now_ms = self.nowMs();
-        for (fields, results) |field, *result| {
-            const found = value.hash.data.get(field, now_ms) orelse continue;
-            if (!mayExpireAt(found.expires_at, expires_at_ms, options)) {
-                result.* = 0;
-            } else if (expires_at_ms <= now_ms) {
-                assert(value.hash.data.remove(field, now_ms));
-                result.* = 2;
-            } else {
-                assert(value.hash.data.expire(field, expires_at_ms, now_ms));
-                result.* = 1;
-            }
-        }
-        self.removeEmptyHash(key);
-    }
-
     /// What the options of EXPIRE and HEXPIRE say about what expires at `current`, or never.
-    fn mayExpireAt(current: ?i64, wanted: i64, options: u8) bool {
+    pub fn mayExpireAt(current: ?i64, wanted: i64, options: u8) bool {
         const nx_flag = (options & 1) != 0; // NX: set expiry only if field has no expiry
         const xx_flag = (options & 2) != 0; // XX: set expiry only if field has expiry
         const gt_flag = (options & 4) != 0; // GT: set expiry only if new expiry > current
@@ -2480,157 +2173,6 @@ pub const Storage = struct {
         if (gt_flag and wanted <= expires_at) return false;
         if (lt_flag and wanted >= expires_at) return false;
         return true;
-    }
-
-    /// Let fields of a hash stay. For each field, `results` gets what HPERSIST answers.
-    pub fn hpersist(
-        self: *Storage,
-        key: []const u8,
-        fields: []const []const u8,
-        results: []i64,
-    ) error{WrongType}!void {
-        assert(results.len == fields.len);
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        @memset(results, -2);
-        const value = self.data.getPtr(key) orelse return;
-        if (value.* != .hash) return error.WrongType;
-        const now_ms = self.nowMs();
-        for (fields, results) |field, *result| {
-            const found = value.hash.data.get(field, now_ms) orelse continue;
-            result.* = if (found.expires_at == null) -1 else 1;
-            assert(value.hash.data.expire(field, null, now_ms));
-        }
-    }
-
-    /// When fields of a hash expire, in milliseconds of the Unix time: -1 if never, -2 if there is
-    /// no such field. The slice is for the caller to free.
-    pub fn hpexpiretime(
-        self: *Storage,
-        allocator: std.mem.Allocator,
-        key: []const u8,
-        fields: []const []const u8,
-    ) error{ WrongType, OutOfMemory }![]i64 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const value = self.data.getPtr(key);
-        if (value) |found| if (found.* != .hash) return error.WrongType;
-        const now_ms = self.nowMs();
-        const times_ms = try allocator.alloc(i64, fields.len);
-        for (times_ms, fields) |*time_ms, name| {
-            const field = if (value) |found| found.hash.data.get(name, now_ms) else null;
-            time_ms.* = if (field) |found| found.expires_at orelse -1 else -2;
-        }
-        return times_ms;
-    }
-
-    /// HGETDEL — Atomically get hash field values and delete the fields
-    /// Returns array of values (null for non-existent fields)
-    /// Automatically deletes the hash key when all fields are removed
-    /// Caller must free the returned slice and all string values within it
-    /// Returns error.WrongType if key is not a hash
-    pub fn hgetdel(
-        self: *Storage,
-        allocator: std.mem.Allocator,
-        key: []const u8,
-        fields: []const []const u8,
-    ) error{ WrongType, OutOfMemory }![]?[]const u8 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const value = self.data.getPtr(key);
-        if (value) |found| if (found.* != .hash) return error.WrongType;
-        const hash = if (value) |found| &found.hash else null;
-        const values = try copyFields(allocator, hash, fields, self.nowMs());
-        if (hash) |found| {
-            for (fields) |field| _ = found.data.remove(field, self.nowMs());
-            self.removeEmptyHash(key);
-        }
-        return values;
-    }
-
-    /// The values of fields, null for each that is missing. The slice and the values are copies.
-    fn copyFields(
-        allocator: std.mem.Allocator,
-        hash: ?*const Value.HashValue,
-        names: []const []const u8,
-        now_ms: i64,
-    ) error{OutOfMemory}![]?[]const u8 {
-        const values = try allocator.alloc(?[]const u8, names.len);
-        errdefer allocator.free(values);
-        @memset(values, null);
-        errdefer for (values) |value| if (value) |copy| allocator.free(copy);
-        const found = hash orelse return values;
-        for (values, names) |*value, name| {
-            const field = found.data.get(name, now_ms) orelse continue;
-            value.* = try allocator.dupe(u8, field.data);
-        }
-        return values;
-    }
-
-    /// HGETEX — Atomically get hash field values and set/update field expiration
-    /// Returns array of values (null for non-existent fields)
-    /// Caller must free the returned slice and all string values within it
-    /// Returns error.WrongType if key is not a hash
-    pub fn hgetex(
-        self: *Storage,
-        allocator: std.mem.Allocator,
-        key: []const u8,
-        fields: []const []const u8,
-        expires_at_ms: ?i64, // null means PERSIST (remove expiration)
-    ) error{ WrongType, OutOfMemory }![]?[]const u8 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const value = self.data.getPtr(key);
-        if (value) |found| if (found.* != .hash) return error.WrongType;
-        const hash = if (value) |found| &found.hash else null;
-        const now_ms = self.nowMs();
-        const values = try copyFields(allocator, hash, fields, now_ms);
-        if (hash) |found| {
-            for (fields) |field| _ = found.data.expire(field, expires_at_ms, now_ms);
-        }
-        return values;
-    }
-
-    /// HSETEX — Atomically set hash fields with values and expiration
-    /// Returns 1 if all fields were set, 0 if conditional (fnx/fxx) failed
-    /// fnx: all fields must NOT exist (Field-Not-eXists)
-    /// fxx: all fields must exist (Field-eXists-eXists)
-    /// keep_ttl: preserve existing field TTL for updated fields, null for new fields
-    /// expires_at_ms: expiration time (null for no expiration, unless keep_ttl is true)
-    /// Returns error.WrongType if key exists but is not a hash
-    pub fn hsetex(
-        self: *Storage,
-        key: []const u8,
-        fields: []const []const u8,
-        values: []const []const u8,
-        fnx: bool, // Field-Not-eXists (all must be new)
-        fxx: bool, // Field-eXists-eXists (all must exist)
-        keep_ttl: bool, // Preserve existing field TTL
-        expires_at_ms: ?i64, // null for no expiration
-        expires_at: ?i64, // Key-level expiration (for new hashes)
-    ) error{ WrongType, OutOfMemory }!u8 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const hash = try self.hashAt(key);
-        defer self.removeEmptyHash(key);
-        const now_ms = self.nowMs();
-        const is_new_key = hash.data.count(now_ms) == 0;
-        for (fields) |field| {
-            const is_there = hash.data.contains(field, now_ms);
-            if (fnx and is_there) return 0;
-            if (fxx and !is_there) return 0;
-        }
-        const expiry: HashFields.Expiry = if (keep_ttl) .keep else .{ .at_ms = expires_at_ms };
-        for (fields, values) |field, value| {
-            _ = try hash.data.put(field, value, expiry, now_ms);
-        }
-        if (is_new_key) hash.expires_at = expires_at;
-        return 1;
     }
 
     /// Get current Unix timestamp in milliseconds

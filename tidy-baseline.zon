@@ -737,17 +737,6 @@
         .header_missing = true,
     },
     .{
-        .file = "commands/hashes.zig",
-        .long_lines = 35,
-        .debug_print = 0,
-        .time_calls = 0,
-        .catch_unreachable = 0,
-        .else_unreachable = 0,
-        .io_constructed = 0,
-        .usize_wire = 0,
-        .header_missing = true,
-    },
-    .{
         .file = "commands/sentinel.zig",
         .long_lines = 36,
         .debug_print = 0,
@@ -1249,26 +1238,6 @@
         .file = "commands/client.zig",
         .name = "cmdClientHelp",
         .lines = 83,
-    },
-    .{
-        .file = "commands/hashes.zig",
-        .name = "cmdHrandfield",
-        .lines = 103,
-    },
-    .{
-        .file = "commands/hashes.zig",
-        .name = "cmdHgetdel",
-        .lines = 82,
-    },
-    .{
-        .file = "commands/hashes.zig",
-        .name = "cmdHgetex",
-        .lines = 150,
-    },
-    .{
-        .file = "commands/hashes.zig",
-        .name = "cmdHsetex",
-        .lines = 154,
     },
     .{
         .file = "commands/hotkeys.zig",

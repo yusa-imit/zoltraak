@@ -102,20 +102,13 @@ fn parseOptions(call: *Call, start: usize, kind: enum { set, msetex, getex }) !O
         } else if (kind == .getex and call.is(index, "PERSIST")) {
             try options.setExpiry(call, .persist);
         } else {
-            const unit = parseUnit(call, index) orelse return call.failSyntax();
+            const unit = Call.TimeUnit.parse(call.words[index]) orelse return call.failSyntax();
             index += 1;
             if (index == call.words.len) return call.failSyntax();
             try options.setExpiry(call, .{ .time = .{ .unit = unit, .index = index } });
         }
     }
     return options;
-}
-
-fn parseUnit(call: *const Call, index: usize) ?Call.TimeUnit {
-    inline for (.{ "EX", "PX", "EXAT", "PXAT" }, std.enums.values(Call.TimeUnit)) |name, unit| {
-        if (call.is(index, name)) return unit;
-    }
-    return null;
 }
 
 /// SET key value [NX | XX] [GET] [KEEPTTL | EX seconds | PX milliseconds | EXAT time | PXAT time]

@@ -12,10 +12,6 @@ const SetMembers = @import("../storage/set_members.zig").SetMembers;
 
 const Value = memory.Value;
 
-/// A client that asks for more members than that, each as often as it likes, would only use up
-/// the memory of the server.
-const repeats_max = 1 << 24;
-
 pub const commands = [_]struct { []const u8, Command }{
     .{ "SADD", sadd },
     .{ "SREM", srem },
@@ -165,28 +161,13 @@ fn srandmember(call: *Call) !void {
         var digits: SetMembers.Digits = undefined;
         return call.reply.text(set.data.at(places[0], &digits));
     }
-    const count = try call.integer(2);
-    if (count < -repeats_max) return call.fail("ERR value is out of range", .{});
+    const count = try call.choiceCount(2);
     const set = try call.storage.read(call.key(), .set) orelse return call.reply.array(0);
+    const places = try call.choosePlaces(set.data.count(), count);
     // This is an array in RESP3 too, because a member can be there more than once
-    if (count < 0) return replyWithRepeats(call, &set.data, @intCast(-count));
-    const count_max: usize = @min(@as(usize, @intCast(count)), set.data.count());
-    try call.reply.array(count_max);
+    try call.reply.array(places.len);
     var digits: SetMembers.Digits = undefined;
-    for (try call.randomPlaces(set.data.count(), count_max)) |place| {
-        try call.reply.text(set.data.at(place, &digits));
-    }
-}
-
-fn replyWithRepeats(call: *Call, members: *const SetMembers, count: usize) !void {
-    var source: std.Random.IoSource = .{ .io = call.storage.io };
-    const random = source.interface();
-    var digits: SetMembers.Digits = undefined;
-    try call.reply.array(count);
-    for (0..count) |_| {
-        const place = random.uintLessThan(usize, members.count());
-        try call.reply.text(members.at(place, &digits));
-    }
+    for (places) |place| try call.reply.text(set.data.at(place, &digits));
 }
 
 const Operation = enum { inter, @"union", diff };

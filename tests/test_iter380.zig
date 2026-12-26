@@ -1,16 +1,9 @@
 // Iteration 380: sailor v2.60.0 + RESP3 map type for XRANGE/XREVRANGE entry fields
-//                + RESP3 map type for HRANDFIELD WITHVALUES
 //
 // In RESP2, XRANGE/XREVRANGE entry fields are returned as:
 //   *2N\r\n field0 val0 field1 val1 ...   (flat array)
 //
 // In RESP3, XRANGE/XREVRANGE entry fields are returned as:
-//   %N\r\n field0 val0 field1 val1 ...    (map)
-//
-// In RESP2, HRANDFIELD key count WITHVALUES returns:
-//   *2N\r\n field0 val0 field1 val1 ...   (flat array)
-//
-// In RESP3, HRANDFIELD key count WITHVALUES returns:
 //   %N\r\n field0 val0 field1 val1 ...    (map)
 
 const std = @import("std");
@@ -252,90 +245,4 @@ test "iter380 - XRANGE RESP3 with COUNT returns map fields" {
     try testing.expect(std.mem.startsWith(u8, result, "*2\r\n"));
     try testing.expect(std.mem.indexOf(u8, result, "3000-0") == null);
     try testing.expect(std.mem.indexOf(u8, result, "%1\r\n") != null);
-}
-
-// ─── HRANDFIELD WITHVALUES RESP2 ─────────────────────────────────────────────
-
-test "iter380 - HRANDFIELD WITHVALUES RESP2 returns flat array" {
-    const allocator = testing.allocator;
-    var ctx = try setup(allocator, "6008");
-    defer ctx.storage.deinit();
-    defer ctx.registry.deinit();
-    defer ctx.ps.deinit();
-
-    allocator.free(try execCmd(allocator, ctx.storage, &ctx.registry, ctx.client_id, &ctx.ps, &.{ "HSET", "h", "f1", "v1", "f2", "v2" }));
-
-    const result = try execCmd(allocator, ctx.storage, &ctx.registry, ctx.client_id, &ctx.ps, &.{ "HRANDFIELD", "h", "2", "WITHVALUES" });
-    defer allocator.free(result);
-
-    // RESP2: flat array *4\r\n (2 field-value pairs = 4 items)
-    try testing.expect(std.mem.startsWith(u8, result, "*4\r\n"));
-    // Must NOT have map type in RESP2
-    try testing.expect(std.mem.indexOf(u8, result, "%2\r\n") == null);
-    try testing.expect(std.mem.indexOf(u8, result, "v1") != null or std.mem.indexOf(u8, result, "v2") != null);
-}
-
-// ─── HRANDFIELD WITHVALUES RESP3 ─────────────────────────────────────────────
-
-test "iter380 - HRANDFIELD WITHVALUES RESP3 returns map" {
-    const allocator = testing.allocator;
-    var ctx = try setup(allocator, "6009");
-    defer ctx.storage.deinit();
-    defer ctx.registry.deinit();
-    defer ctx.ps.deinit();
-
-    const hello = try execCmd(allocator, ctx.storage, &ctx.registry, ctx.client_id, &ctx.ps, &.{ "HELLO", "3" });
-    defer allocator.free(hello);
-
-    allocator.free(try execCmd(allocator, ctx.storage, &ctx.registry, ctx.client_id, &ctx.ps, &.{ "HSET", "h", "f1", "v1", "f2", "v2" }));
-
-    const result = try execCmd(allocator, ctx.storage, &ctx.registry, ctx.client_id, &ctx.ps, &.{ "HRANDFIELD", "h", "2", "WITHVALUES" });
-    defer allocator.free(result);
-
-    // RESP3: map %2\r\n (2 pairs)
-    try testing.expect(std.mem.startsWith(u8, result, "%2\r\n"));
-    // Must NOT have flat array *4\r\n in RESP3
-    try testing.expect(std.mem.indexOf(u8, result, "*4\r\n") == null);
-    try testing.expect(std.mem.indexOf(u8, result, "v1") != null or std.mem.indexOf(u8, result, "v2") != null);
-}
-
-// ─── HRANDFIELD without WITHVALUES RESP3 ─────────────────────────────────────
-
-test "iter380 - HRANDFIELD without WITHVALUES RESP3 still returns array" {
-    const allocator = testing.allocator;
-    var ctx = try setup(allocator, "6010");
-    defer ctx.storage.deinit();
-    defer ctx.registry.deinit();
-    defer ctx.ps.deinit();
-
-    const hello = try execCmd(allocator, ctx.storage, &ctx.registry, ctx.client_id, &ctx.ps, &.{ "HELLO", "3" });
-    defer allocator.free(hello);
-
-    allocator.free(try execCmd(allocator, ctx.storage, &ctx.registry, ctx.client_id, &ctx.ps, &.{ "HSET", "h", "f1", "v1", "f2", "v2" }));
-
-    const result = try execCmd(allocator, ctx.storage, &ctx.registry, ctx.client_id, &ctx.ps, &.{ "HRANDFIELD", "h", "2" });
-    defer allocator.free(result);
-
-    // Without WITHVALUES, always returns array even in RESP3
-    try testing.expect(std.mem.startsWith(u8, result, "*2\r\n"));
-    try testing.expect(std.mem.indexOf(u8, result, "%") == null);
-}
-
-// ─── HRANDFIELD WITHVALUES RESP3 empty hash ──────────────────────────────────
-
-test "iter380 - HRANDFIELD WITHVALUES RESP3 nonexistent key returns empty array" {
-    const allocator = testing.allocator;
-    var ctx = try setup(allocator, "6011");
-    defer ctx.storage.deinit();
-    defer ctx.registry.deinit();
-    defer ctx.ps.deinit();
-
-    const hello = try execCmd(allocator, ctx.storage, &ctx.registry, ctx.client_id, &ctx.ps, &.{ "HELLO", "3" });
-    defer allocator.free(hello);
-
-    const result = try execCmd(allocator, ctx.storage, &ctx.registry, ctx.client_id, &ctx.ps, &.{ "HRANDFIELD", "nokey", "3", "WITHVALUES" });
-    defer allocator.free(result);
-
-    // Non-existent key with count → empty array (not map, matches Redis behavior)
-    try testing.expectEqualStrings("*0\r\n", result);
 }
