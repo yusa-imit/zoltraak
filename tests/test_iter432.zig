@@ -213,7 +213,7 @@ test "iter432 - HyperLogLog + JSON keys round-trip through the in-memory replica
     const fresh = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer fresh.deinit();
     const fresh_databases = fresh[0..1];
-    const loaded = try Persistence.loadFromBytes(fresh_databases, bytes, allocator);
+    const loaded = try Persistence.loadFromBytes(fresh_databases, bytes);
     try testing.expectEqual(@as(usize, 3), loaded);
 
     var fresh_registry = ClientRegistry.init(allocator, std.testing.io);

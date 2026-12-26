@@ -88,17 +88,6 @@
         .header_missing = true,
     },
     .{
-        .file = "utils/glob.zig",
-        .long_lines = 1,
-        .debug_print = 0,
-        .time_calls = 0,
-        .catch_unreachable = 0,
-        .else_unreachable = 0,
-        .io_constructed = 0,
-        .usize_wire = 0,
-        .header_missing = false,
-    },
-    .{
         .file = "protocol/writer.zig",
         .long_lines = 0,
         .debug_print = 0,
@@ -189,17 +178,6 @@
     .{
         .file = "storage/vector.zig",
         .long_lines = 3,
-        .debug_print = 0,
-        .time_calls = 0,
-        .catch_unreachable = 0,
-        .else_unreachable = 0,
-        .io_constructed = 0,
-        .usize_wire = 0,
-        .header_missing = true,
-    },
-    .{
-        .file = "storage/lazyfree.zig",
-        .long_lines = 0,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -375,7 +353,7 @@
     },
     .{
         .file = "storage/memory.zig",
-        .long_lines = 116,
+        .long_lines = 92,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -425,7 +403,7 @@
         .catch_unreachable = 0,
         .else_unreachable = 0,
         .io_constructed = 0,
-        .usize_wire = 3,
+        .usize_wire = 1,
         .header_missing = false,
     },
     .{
@@ -572,17 +550,6 @@
         .header_missing = true,
     },
     .{
-        .file = "commands/keys.zig",
-        .long_lines = 89,
-        .debug_print = 0,
-        .time_calls = 0,
-        .catch_unreachable = 0,
-        .else_unreachable = 0,
-        .io_constructed = 0,
-        .usize_wire = 0,
-        .header_missing = true,
-    },
-    .{
         .file = "commands/tdigest.zig",
         .long_lines = 71,
         .debug_print = 0,
@@ -606,7 +573,7 @@
     },
     .{
         .file = "commands/utility.zig",
-        .long_lines = 68,
+        .long_lines = 67,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -837,7 +804,7 @@
     },
     .{
         .file = "commands/strings.zig",
-        .long_lines = 142,
+        .long_lines = 135,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -984,16 +951,6 @@
         .lines = 346,
     },
     .{
-        .file = "storage/memory.zig",
-        .name = "dumpValueLocked",
-        .lines = 136,
-    },
-    .{
-        .file = "storage/memory.zig",
-        .name = "restoreValue",
-        .lines = 257,
-    },
-    .{
         .file = "storage/acl.zig",
         .name = "clone",
         .lines = 120,
@@ -1112,36 +1069,6 @@
         .file = "commands/search.zig",
         .name = "cmdFtHybrid",
         .lines = 152,
-    },
-    .{
-        .file = "commands/keys.zig",
-        .name = "cmdScan",
-        .lines = 137,
-    },
-    .{
-        .file = "commands/keys.zig",
-        .name = "cmdHscan",
-        .lines = 149,
-    },
-    .{
-        .file = "commands/keys.zig",
-        .name = "cmdSscan",
-        .lines = 107,
-    },
-    .{
-        .file = "commands/keys.zig",
-        .name = "cmdZscan",
-        .lines = 113,
-    },
-    .{
-        .file = "commands/keys.zig",
-        .name = "cmdSort",
-        .lines = 234,
-    },
-    .{
-        .file = "commands/keys.zig",
-        .name = "cmdObject",
-        .lines = 250,
     },
     .{
         .file = "commands/tdigest.zig",

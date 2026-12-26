@@ -92,7 +92,7 @@ pub const TxState = struct {
         try self.watched_keys.append(self.allocator, .{
             .storage = storage,
             .key = owned,
-            .existed = storage.exists(key),
+            .existed = storage.data.contains(key),
         });
         if (self.turn == null) if (storage.turn) |turn| {
             turn.watching.append(&self.node);
@@ -131,7 +131,7 @@ pub const TxState = struct {
     /// The databases have been emptied or exchanged.
     pub fn everythingChanged(self: *TxState) void {
         for (self.watched_keys.items) |watched| {
-            if (watched.existed or watched.storage.exists(watched.key)) self.dirty = true;
+            if (watched.existed or watched.storage.data.contains(watched.key)) self.dirty = true;
         }
     }
 
@@ -140,7 +140,7 @@ pub const TxState = struct {
     pub fn mustAbort(self: *const TxState) bool {
         if (self.dirty) return true;
         for (self.watched_keys.items) |watched| {
-            if (watched.existed and !watched.storage.exists(watched.key)) return true;
+            if (watched.existed and !watched.storage.data.contains(watched.key)) return true;
         }
         return false;
     }

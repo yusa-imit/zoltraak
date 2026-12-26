@@ -18,7 +18,22 @@ const Kind = enum { string, list, set, zset, hash, stream };
 /// Send a command, whose words are separated by spaces, and read the reply.
 pub fn send(client: Io.net.Stream, arena: Allocator, line: []const u8) !RespValue {
     var request_buf: [4096]u8 = undefined;
-    const request = try write_script.encode(&request_buf, line, "");
+    return exchange(client, arena, try write_script.encode(&request_buf, line, ""));
+}
+
+/// The same for words with any bytes in them.
+pub fn sendWords(
+    client: Io.net.Stream,
+    arena: Allocator,
+    words: []const []const u8,
+) !RespValue {
+    var request: Io.Writer.Allocating = .init(arena);
+    try request.writer.print("*{d}\r\n", .{words.len});
+    for (words) |word| try request.writer.print("${d}\r\n{s}\r\n", .{ word.len, word });
+    return exchange(client, arena, request.written());
+}
+
+fn exchange(client: Io.net.Stream, arena: Allocator, request: []const u8) !RespValue {
     var writer = client.writer(testing.io, &.{});
     try writer.interface.writeAll(request);
 

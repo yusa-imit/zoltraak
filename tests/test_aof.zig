@@ -91,10 +91,10 @@ test "the record of a command has what changed data and nothing else" {
 
 test "a reply says whether the command has changed data" {
     const repliesWithChange = zoltraak.write_commands.repliesWithChange;
-    try testing.expect(repliesWithChange("DEL", ":1\r\n"));
-    try testing.expect(!repliesWithChange("DEL", ":0\r\n"));
-    try testing.expect(repliesWithChange("HSET", ":0\r\n"));
-    try testing.expect(!repliesWithChange("HSET", "-WRONGTYPE\r\n"));
+    try testing.expect(repliesWithChange("XDEL", ":1\r\n"));
+    try testing.expect(!repliesWithChange("XDEL", ":0\r\n"));
+    try testing.expect(repliesWithChange("TS.DEL", ":0\r\n"));
+    try testing.expect(!repliesWithChange("TS.DEL", "-WRONGTYPE\r\n"));
     try testing.expect(!repliesWithChange("XADD", "$-1\r\n"));
     try testing.expect(!repliesWithChange("XADD", "_\r\n"));
     try testing.expect(repliesWithChange("MIGRATE", "-ERR\r\n"));

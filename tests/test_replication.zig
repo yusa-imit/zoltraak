@@ -138,7 +138,7 @@ test "a blocking command that ran on the primary does not block its replica" {
     {
         replica.server.turn.takeUncancelable();
         defer replica.server.turn.pass();
-        _ = replica.server.databases[0].del(&.{"l"});
+        replica.server.databases[0].destroyKey("l");
     }
     try primary.run(&.{
         .{ "BLPOP l 0", "*2\r\n$1\r\nl\r\n$1\r\nc\r\n" },

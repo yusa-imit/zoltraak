@@ -32,6 +32,7 @@ pub const TDigestValue = struct {
     max: f64,
     total_count: u64,
     allocator: std.mem.Allocator,
+    expires_at: ?i64 = null,
 
     /// Initialize a new T-Digest with the given compression parameter.
     ///

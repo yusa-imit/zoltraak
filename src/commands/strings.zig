@@ -19,7 +19,10 @@ const streams = @import("streams.zig");
 const streams_adv = @import("streams_advanced.zig");
 const pubsub_cmds = @import("pubsub.zig");
 const tx_mod = @import("transactions.zig");
-pub const keys_cmds = @import("keys.zig");
+const keys_cmds = @import("keys.zig");
+const object_cmds = @import("object.zig");
+const scans = @import("scans.zig");
+const sort_cmds = @import("sort.zig");
 const client_cmds = @import("client.zig");
 const config_cmds = @import("config.zig");
 const command_cmds = @import("command.zig");
@@ -89,7 +92,8 @@ pub const aof_failing_message =
 /// The commands that take a `Call`. The others get their arguments one by one.
 const calls: std.StaticStringMap(call_mod.Command) = .initComptime(
     string_values.commands ++ bits.commands ++ sets.commands ++ lists.commands ++
-        sorted_sets.commands ++ geo_cmds.commands ++ hashes.commands ++ hyperloglogs.commands,
+        sorted_sets.commands ++ geo_cmds.commands ++ hashes.commands ++ hyperloglogs.commands ++
+        keys_cmds.commands ++ object_cmds.commands ++ scans.commands ++ sort_cmds.commands,
 );
 
 /// Get the RESP protocol version for a client (defaults to RESP2 if not found)
@@ -796,7 +800,14 @@ pub fn executeCommand(
         }
         if (calls.get(cmd_upper)) |command| {
             const is_resp3 = client_registry.getProtocol(client_id) == .RESP3;
-            const outcome = try call_mod.run(allocator, command, storage, words, is_resp3);
+            const outcome = try call_mod.run(
+                allocator,
+                command,
+                databases,
+                storage,
+                words,
+                is_resp3,
+            );
             has_changed = outcome.has_changed;
             break :blk outcome.reply;
         }
@@ -862,87 +873,8 @@ pub fn executeCommand(
                 break :blk try pubsub_mod.buildPingFrame(allocator, if (words.len > 1) words[1] else "");
             }
             break :blk try cmdPing(allocator, array);
-        } else if (std.mem.eql(u8, cmd_upper, "DEL")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try cmdDel(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "EXISTS")) {
-            break :blk try cmdExists(allocator, storage, array);
         }
-        // String counter commands
-        else if (std.mem.eql(u8, cmd_upper, "TTL")) {
-            break :blk try keys_cmds.cmdTtl(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "PTTL")) {
-            break :blk try keys_cmds.cmdPttl(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "EXPIRETIME")) {
-            break :blk try keys_cmds.cmdExpiretime(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "PEXPIRETIME")) {
-            break :blk try keys_cmds.cmdPexpiretime(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "EXPIRE")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try keys_cmds.cmdExpire(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "PEXPIRE")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try keys_cmds.cmdPexpire(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "EXPIREAT")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try keys_cmds.cmdExpireat(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "PEXPIREAT")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try keys_cmds.cmdPexpireat(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "PERSIST")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try keys_cmds.cmdPersist(allocator, storage, array, ps, selected_db);
-        }
-        // Keyspace commands
-        else if (std.mem.eql(u8, cmd_upper, "TYPE")) {
-            break :blk try keys_cmds.cmdType(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "KEYS")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try keys_cmds.cmdKeys(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "RENAME")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try keys_cmds.cmdRename(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "RENAMENX")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try keys_cmds.cmdRenamenx(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "RANDOMKEY")) {
-            break :blk try keys_cmds.cmdRandomkey(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "UNLINK")) {
-            break :blk try keys_cmds.cmdUnlink(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "DUMP")) {
-            break :blk try keys_cmds.cmdDump(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "RESTORE")) {
-            break :blk try keys_cmds.cmdRestore(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "COPY")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try keys_cmds.cmdCopy(allocator, storage, array, databases, num_databases, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "TOUCH")) {
-            break :blk try keys_cmds.cmdTouch(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "MOVE")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try keys_cmds.cmdMove(allocator, storage, array, databases, num_databases, selected_db);
-        }
-        // Hash commands
-        else if (std.mem.eql(u8, cmd_upper, "SCAN")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try keys_cmds.cmdScan(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "HSCAN")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try keys_cmds.cmdHscan(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "SSCAN")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try keys_cmds.cmdSscan(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "ZSCAN")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try keys_cmds.cmdZscan(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "SORT")) {
-            break :blk try keys_cmds.cmdSort(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "SORT_RO")) {
-            break :blk try keys_cmds.cmdSortRo(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "OBJECT")) {
-            break :blk try keys_cmds.cmdObject(allocator, storage, array);
-        }
-        // String range commands
+        // Stream commands
         else if (std.mem.eql(u8, cmd_upper, "XADD")) {
             const selected_db = client_registry.getSelectedDb(client_id);
             break :blk try streams.cmdXadd(allocator, storage, array, ps, selected_db);
@@ -1025,10 +957,6 @@ pub fn executeCommand(
             break :blk try cmdBgsave(allocator, databases);
         } else if (std.mem.eql(u8, cmd_upper, "BGREWRITEAOF")) {
             break :blk try cmdBgrewriteaof(allocator, databases, aof);
-        } else if (std.mem.eql(u8, cmd_upper, "DBSIZE")) {
-            break :blk try cmdDbsize(allocator, storage);
-        } else if (std.mem.eql(u8, cmd_upper, "FLUSHDB") or std.mem.eql(u8, cmd_upper, "FLUSHALL")) {
-            break :blk try cmdFlushall(allocator, storage, array);
         }
         // Replication commands
         else if (std.mem.eql(u8, cmd_upper, "REPLICAOF") or std.mem.eql(u8, cmd_upper, "SLAVEOF")) {
@@ -3094,71 +3022,6 @@ fn cmdPing(allocator: std.mem.Allocator, args: []const RespValue) ![]const u8 {
     }
 }
 
-/// DEL key [key ...]
-/// Returns integer count of deleted keys
-fn cmdDel(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 2) {
-        return w.writeError("ERR wrong number of arguments for 'del' command");
-    }
-
-    // Extract keys
-    var keys = try std.ArrayList([]const u8).initCapacity(allocator, args.len - 1);
-    defer keys.deinit(allocator);
-
-    for (args[1..]) |arg| {
-        const key = switch (arg) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid key"),
-        };
-        try keys.append(allocator, key);
-    }
-
-    // Publish notifications for keys that actually exist before deletion
-    for (keys.items) |del_key| {
-        if (storage.exists(del_key)) {
-            notifyKeyspaceEvent(allocator, storage, ps, db_index, del_key, .generic, "del");
-        }
-    }
-
-    // Check if lazyfree-lazy-user-del is enabled
-    const use_async = (storage.config.getConfigValue("lazyfree-lazy-user-del") catch ConfigValue{ .bool = false }).bool;
-
-    const deleted_count = if (use_async)
-        try storage.unlinkAsync(keys.items)
-    else
-        storage.del(keys.items);
-
-    return w.writeInteger(@intCast(deleted_count));
-}
-
-/// EXISTS key [key ...]
-/// Returns integer count of existing keys (duplicates counted multiple times)
-fn cmdExists(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 2) {
-        return w.writeError("ERR wrong number of arguments for 'exists' command");
-    }
-
-    var count: i64 = 0;
-    for (args[1..]) |arg| {
-        const key = switch (arg) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid key"),
-        };
-
-        if (storage.exists(key)) {
-            count += 1;
-        }
-    }
-
-    return w.writeInteger(count);
-}
-
 /// SAVE — synchronous snapshot of every database to dump.rdb
 /// Returns +OK on success, -ERR on failure
 fn cmdSave(allocator: std.mem.Allocator, databases: []Storage) ![]const u8 {
@@ -3208,58 +3071,6 @@ fn rewriteAof(gpa: std.mem.Allocator, databases: []Storage, aof: ?*Aof) !void {
     if (aof) |a| return a.rewrite(databases);
     const created = try Aof.create(gpa, databases[0].io, aof_mod.default_path, databases);
     created.close();
-}
-
-/// DBSIZE — return number of keys in current database
-fn cmdDbsize(allocator: std.mem.Allocator, storage: *Storage) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    const size: i64 = @intCast(storage.dbSize());
-    return w.writeInteger(size);
-}
-
-/// FLUSHDB / FLUSHALL — remove all keys
-/// Supports optional ASYNC/SYNC mode for lazy freeing
-fn cmdFlushall(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    // Parse optional ASYNC/SYNC argument
-    var is_async: ?bool = null;
-    if (args.len > 1) {
-        const mode_str = switch (args[1]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR syntax error"),
-        };
-
-        if (std.ascii.eqlIgnoreCase(mode_str, "ASYNC")) {
-            is_async = true;
-        } else if (std.ascii.eqlIgnoreCase(mode_str, "SYNC")) {
-            is_async = false;
-        } else {
-            return w.writeError("ERR syntax error");
-        }
-    }
-
-    if (args.len > 2) {
-        return w.writeError("ERR syntax error");
-    }
-
-    // If no explicit mode, check config for default
-    if (is_async == null) {
-        is_async = (storage.config.getConfigValue("lazyfree-lazy-user-flush") catch ConfigValue{ .bool = false }).bool;
-    }
-
-    if (is_async.?) {
-        // Submit flush work to background thread
-        try storage.flushAllAsync();
-    } else {
-        // Synchronous flush
-        storage.flushAll();
-    }
-
-    return w.writeSimpleString("OK");
 }
 
 /// PUBSUB subcommand [args...]
@@ -3359,161 +3170,6 @@ test "commands - PING too many arguments" {
     defer allocator.free(result);
 
     try std.testing.expectEqualStrings("-ERR wrong number of arguments for 'ping' command\r\n", result);
-}
-
-test "commands - DEL single key" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    try storage.set("key1", "value1", null);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "DEL" },
-        RespValue{ .bulk_string = "key1" },
-    };
-
-    var ps = PubSub.init(allocator);
-
-    defer ps.deinit();
-
-    var registry = ClientRegistry.init(allocator, std.testing.io);
-
-    defer registry.deinit();
-
-    const result = try cmdDel(allocator, storage, &args, &ps, 0, &registry, 0);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":1\r\n", result);
-    try std.testing.expect(storage.get("key1") == null);
-}
-
-test "commands - DEL multiple keys" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    try storage.set("key1", "value1", null);
-    try storage.set("key2", "value2", null);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "DEL" },
-        RespValue{ .bulk_string = "key1" },
-        RespValue{ .bulk_string = "key2" },
-        RespValue{ .bulk_string = "nosuchkey" },
-    };
-
-    var ps = PubSub.init(allocator);
-
-    defer ps.deinit();
-
-    var registry = ClientRegistry.init(allocator, std.testing.io);
-
-    defer registry.deinit();
-
-    const result = try cmdDel(allocator, storage, &args, &ps, 0, &registry, 0);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":2\r\n", result);
-}
-
-test "commands - DEL non-existent key" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "DEL" },
-        RespValue{ .bulk_string = "nosuchkey" },
-    };
-
-    var ps = PubSub.init(allocator);
-
-    defer ps.deinit();
-
-    var registry = ClientRegistry.init(allocator, std.testing.io);
-
-    defer registry.deinit();
-
-    const result = try cmdDel(allocator, storage, &args, &ps, 0, &registry, 0);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":0\r\n", result);
-}
-
-test "commands - EXISTS single existing key" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    try storage.set("key1", "value1", null);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "EXISTS" },
-        RespValue{ .bulk_string = "key1" },
-    };
-
-    const result = try cmdExists(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":1\r\n", result);
-}
-
-test "commands - EXISTS non-existent key" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "EXISTS" },
-        RespValue{ .bulk_string = "nosuchkey" },
-    };
-
-    const result = try cmdExists(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":0\r\n", result);
-}
-
-test "commands - EXISTS multiple keys" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    try storage.set("key1", "value1", null);
-    try storage.set("key2", "value2", null);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "EXISTS" },
-        RespValue{ .bulk_string = "key1" },
-        RespValue{ .bulk_string = "key2" },
-        RespValue{ .bulk_string = "nosuchkey" },
-    };
-
-    const result = try cmdExists(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":2\r\n", result);
-}
-
-test "commands - EXISTS with duplicate keys" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    try storage.set("key1", "value1", null);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "EXISTS" },
-        RespValue{ .bulk_string = "key1" },
-        RespValue{ .bulk_string = "key1" },
-        RespValue{ .bulk_string = "key1" },
-    };
-
-    const result = try cmdExists(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":3\r\n", result);
 }
 
 test "commands - executeCommand dispatches PING" {

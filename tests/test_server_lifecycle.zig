@@ -32,8 +32,15 @@ test "server lifecycle - the lazy-free thread frees unlinked values" {
 
     const db = &server.databases[3];
     try db.set("big", "value", null);
-    try testing.expectEqual(@as(usize, 1), try db.unlinkAsync(&.{"big"}));
+    db.destroyKeyLater("big");
+    try testing.expect(!db.data.contains("big"));
     try expect_freed(db, 1);
+
+    // All keys at once, each of which counts
+    for ([_][]const u8{ "a", "b", "c" }) |key| try db.set(key, "value", 1);
+    db.destroyAll(.later);
+    try testing.expectEqual(0, db.data.count());
+    try expect_freed(db, 4);
 }
 
 test "server lifecycle - SWAPDB moves the keys, which UNLINK still finds" {
@@ -66,8 +73,9 @@ test "server lifecycle - SWAPDB moves the keys, which UNLINK still finds" {
     try testing.expect(db_0.get("zero") == null);
     try testing.expect(db_1.get("one") == null);
 
-    try testing.expectEqual(1, try db_0.unlinkAsync(&.{"one"}));
-    try testing.expectEqual(1, try db_1.unlinkAsync(&.{"zero"}));
+    db_0.destroyKeyLater("one");
+    db_1.destroyKeyLater("zero");
+    try testing.expectEqual(0, db_0.data.count() + db_1.data.count());
     try expect_freed(db_0, 2);
 }
 

@@ -204,7 +204,7 @@ test "iter437 - vector set entries + attributes round-trip through the in-memory
     const fresh = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer fresh.deinit();
     const fresh_databases = fresh[0..1];
-    const loaded = try Persistence.loadFromBytes(fresh_databases, bytes, allocator);
+    const loaded = try Persistence.loadFromBytes(fresh_databases, bytes);
     // Two top-level keys: "myvec" (a vector set holding both v1 and v2 —
     // the two VADDs above add entries to the same key, not separate keys)
     // and "trailing".

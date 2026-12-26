@@ -4,6 +4,9 @@ const writer_mod = @import("../protocol/writer.zig");
 const clock = @import("../utils/clock.zig");
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 const Writer = writer_mod.Writer;
+const object = @import("object.zig");
+const typeName = @import("keys.zig").typeName;
+const value_codec = @import("../storage/value_codec.zig");
 const Storage = @import("../storage/memory.zig").Storage;
 const PubSub = @import("../storage/pubsub.zig").PubSub;
 const TxState = @import("transactions.zig").TxState;
@@ -369,62 +372,18 @@ pub fn cmdDebug(
         }
 
         const key = args[2];
-        if (storage.getType(key)) |value_type| {
-            var buf = std.ArrayList(u8).empty;
-            defer buf.deinit(allocator);
-            const buf_writer = ListWriter.init(&buf, allocator);
-
-            // Redis TYPE string (used in type: field — matches TYPE command output)
-            const type_str: []const u8 = switch (value_type) {
-                .string, .hyperloglog => "string",
-                .list => "list",
-                .set => "set",
-                .hash => "hash",
-                .sorted_set => "zset",
-                .stream => "stream",
-                else => "string",
-            };
-
-            // Actual encoding (simplified — avoids duplicating full OBJECT ENCODING logic)
-            const encoding: []const u8 = switch (value_type) {
-                .string => storage.peekStringEncoding(key) orelse "embstr",
-                .list => "quicklist",
-                .set => blk: {
-                    const members = &(try storage.find(key, .set)).?.data;
-                    break :blk if (members.* == .integers) "intset" else "hashtable";
-                },
-                .hash => blk: {
-                    const hl = storage.hlen(key) orelse 0;
-                    break :blk if (hl <= 128) "listpack" else "hashtable";
-                },
-                .sorted_set => blk: {
-                    const count = storage.zcard(key) orelse 0;
-                    break :blk if (count <= 128) "listpack" else "skiplist";
-                },
-                .stream => "stream",
-                .hyperloglog => "raw",
-                else => "raw",
-            };
-
-            // Idle time in seconds (LRU-based; 0 if not tracked or LFU policy active)
-            const idle_secs: u32 = storage.getObjectIdleTime(key) orelse 0;
-
-            // Format: matches real Redis DEBUG OBJECT output (Redis 7.4+ includes type: field)
-            try buf_writer.print(
-                "Value at:0x0 refcount:1 encoding:{s} serializedlength:0 lru:0 lru_seconds_idle:{d} type:{s}",
-                .{ encoding, idle_secs, type_str },
-            );
-            const result = try buf.toOwnedSlice(allocator);
-            defer allocator.free(result);
-            // RESP3: return verbatim string (txt: format tag) for human-readable text output.
-            // RESP2: return bulk string (matching Redis behaviour for DEBUG OBJECT).
-            if (protocol_version == 3) {
-                return try w.writeVerbatimString("txt", result);
-            }
-            return try w.writeBulkString(result);
-        } else {
-            return try w.writeError("ERR no such key");
-        }
+        const value = storage.data.getPtr(key) orelse return try w.writeError("ERR no such key");
+        const format = "Value at:0x0 refcount:1 encoding:{s} serializedlength:{d} lru:0 " ++
+            "lru_seconds_idle:{d} type:{s}";
+        const dump = try value_codec.dump(allocator, value, storage.nowMs());
+        defer allocator.free(dump);
+        const text = try std.fmt.allocPrint(allocator, format, .{
+            object.encodingOf(storage, value),           dump.len,
+            storage.lru_clock.getIdleTime(key) orelse 0, typeName(value),
+        });
+        defer allocator.free(text);
+        if (protocol_version == 3) return try w.writeVerbatimString("txt", text);
+        return try w.writeBulkString(text);
     } else if (std.ascii.eqlIgnoreCase(subcommand, "SET-ACTIVE-EXPIRE")) {
         // DEBUG SET-ACTIVE-EXPIRE 0|1 - toggle active expiration
         if (args.len != 3) {
@@ -473,8 +432,8 @@ pub fn cmdDebug(
         const database: []Storage = @as(*[1]Storage, storage);
         const snapshot = try Persistence.saveToBytes(database, allocator);
         defer allocator.free(snapshot);
-        storage.flushAll();
-        _ = try Persistence.loadFromBytes(database, snapshot, allocator);
+        storage.destroyAll(.now);
+        _ = try Persistence.loadFromBytes(database, snapshot);
 
         return try w.writeSimpleString("OK");
     } else if (std.ascii.eqlIgnoreCase(subcommand, "CHANGE-REPL-ID")) {
@@ -509,19 +468,10 @@ pub fn cmdDebug(
         defer allocator.free(value_data);
         @memset(value_data, 'x');
 
-        // Generate keys
-        var i: u64 = 0;
-        while (i < count) : (i += 1) {
-            var key_buf: [256]u8 = undefined;
-            const key = try std.fmt.bufPrint(&key_buf, "{s}{d}", .{ prefix, i });
-
-            const key_copy = try allocator.dupe(u8, key);
-            errdefer allocator.free(key_copy);
-
-            const val_copy = try allocator.dupe(u8, value_data);
-            errdefer allocator.free(val_copy);
-
-            try storage.set(key_copy, val_copy, null);
+        for (0..count) |index| {
+            const key = try std.fmt.allocPrint(allocator, "{s}{d}", .{ prefix, index });
+            defer allocator.free(key);
+            try storage.set(key, value_data, null);
         }
 
         return try w.writeSimpleString("OK");

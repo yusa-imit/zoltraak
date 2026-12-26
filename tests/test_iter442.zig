@@ -102,7 +102,7 @@ fn load(storage: *Storage, path: []const u8, allocator: std.mem.Allocator) !usiz
     const base = (try reader.base()).?;
     try testing.expectEqual(null, try reader.next());
     const databases = @as([*]Storage, @ptrCast(storage))[0..1];
-    return zoltraak.persistence.Persistence.loadFromBytes(databases, base.snapshot, allocator);
+    return zoltraak.persistence.Persistence.loadFromBytes(databases, base.snapshot);
 }
 
 test "iter442 - stream survives BGREWRITEAOF-style rewrite + replay (regression for silent drop)" {

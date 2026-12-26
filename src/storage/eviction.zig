@@ -94,6 +94,13 @@ pub const LRUClock = struct {
         }
     }
 
+    /// Forget all keys.
+    pub fn clear(self: *LRUClock) void {
+        var it = self.last_access.keyIterator();
+        while (it.next()) |key_ptr| self.allocator.free(key_ptr.*);
+        self.last_access.clearRetainingCapacity();
+    }
+
     /// Remove key from access tracking, freeing the owned key copy made by `touch`.
     pub fn remove(self: *LRUClock, key: []const u8) void {
         if (self.last_access.fetchRemove(key)) |kv| {
@@ -164,6 +171,11 @@ pub const LFUCounter = struct {
     /// Returns 0 if key not tracked
     pub fn getCounter(self: *const LFUCounter, key: []const u8) u8 {
         return self.counters.get(key) orelse 0;
+    }
+
+    /// Forget all keys.
+    pub fn clear(self: *LFUCounter) void {
+        self.counters.clearRetainingCapacity();
     }
 
     /// Remove key from frequency tracking

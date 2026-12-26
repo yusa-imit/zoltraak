@@ -82,7 +82,7 @@ test "a snapshot of an older version counts right again" {
 
     const loaded = try Storage.init(gpa, testing.io, 6379, "127.0.0.1");
     defer loaded.deinit();
-    try testing.expectEqual(1, try Persistence.loadFromBytes(loaded[0..1], bytes, gpa));
+    try testing.expectEqual(1, try Persistence.loadFromBytes(loaded[0..1], bytes));
     const data = (try loaded.find("h", .hyperloglog)).?.data;
     try testing.expectApproxEqRel(count, @as(f64, @floatFromInt(data.count())), 0.03);
     for (0..count) |number| _ = data.add(std.mem.asBytes(&number));

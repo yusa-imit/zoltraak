@@ -117,6 +117,7 @@ pub const VectorSetValue = struct {
     metric: DistanceMetric, // Distance metric
     quantization: QuantizationType, // Quantization type
     allocator: Allocator,
+    expires_at: ?i64 = null,
 
     /// Initialize a new vector set
     pub fn init(allocator: Allocator, dim: usize, metric: DistanceMetric) !VectorSetValue {

@@ -1,254 +1,139 @@
+//! Frees what a command has taken out of a database, so that the command need not wait for it.
+//!
+//! Allocation: the queue, and all that is in it, was made with `gpa`.
+
 const std = @import("std");
+const memory = @import("memory.zig");
+const KeyMap = @import("key_map.zig").KeyMap;
 
-/// Lazy freeing work item type
-pub const LazyFreeWorkType = enum {
-    /// Free a single key's value asynchronously
-    free_key,
-    /// Flush entire database asynchronously
-    flush_db,
-    /// Flush all databases asynchronously
-    flush_all,
-};
+const Allocator = std.mem.Allocator;
+const Value = memory.Value;
 
-/// Lazy freeing work item
-pub const LazyFreeWork = struct {
-    work_type: LazyFreeWorkType,
-    /// Key to free (only for free_key)
-    key: ?[]const u8,
-    /// Database number (only for flush_db)
-    db_num: ?u16,
-    /// Opaque pointer to Value (only for free_key) - will be cast to *Value in processWork
-    value_ptr: ?*anyopaque,
-    /// Allocator for cleanup
-    allocator: std.mem.Allocator,
+/// What nobody else has any more.
+pub const Garbage = union(enum) {
+    value: Value,
+    /// All keys of a database, with their values.
+    keys: KeyMap.Map,
 
-    pub fn deinit(self: *LazyFreeWork) void {
-        if (self.key) |k| {
-            self.allocator.free(k);
+    /// Returns the number of values.
+    fn free(self: *Garbage, gpa: Allocator) u64 {
+        switch (self.*) {
+            .value => |*value| {
+                value.deinit(gpa);
+                return 1;
+            },
+            .keys => |*keys| {
+                defer keys.deinit();
+                var it = keys.iterator();
+                while (it.next()) |entry| {
+                    gpa.free(entry.key_ptr.*);
+                    entry.value_ptr.deinit(gpa);
+                }
+                return keys.count();
+            },
         }
-        // CRITICAL: Also clean up value_ptr if not yet processed
-        // This handles the case where thread is never started or work is cancelled
-        if (self.value_ptr) |ptr| {
-            const memory_mod = @import("memory.zig");
-            const value: *memory_mod.Value = @ptrCast(@alignCast(ptr));
-            value.deinit(self.allocator);
-            self.allocator.destroy(value);
-        }
+    }
+
+    fn count(self: *const Garbage) usize {
+        return if (self.* == .keys) self.keys.count() else 1;
     }
 };
 
-/// Lazy freeing background task
 pub const LazyFreeTask = struct {
-    /// Work queue
-    queue: std.ArrayList(LazyFreeWork),
-    /// Mutex for queue access
-    mutex: std.Io.Mutex,
-    /// Background thread
-    thread: ?std.Thread,
-    /// Running flag (atomic)
-    running: std.atomic.Value(bool),
-    /// Allocator
-    allocator: std.mem.Allocator,
+    gpa: Allocator,
     io: std.Io,
-    /// Condition variable for signaling work
-    cond: std.Io.Condition,
-    /// Total objects freed by background lazy freeing (for INFO lazyfreed_objects)
-    freed_objects: std.atomic.Value(u64),
+    mutex: std.Io.Mutex = .init,
+    cond: std.Io.Condition = .init,
+    queue: std.ArrayList(Garbage) = .empty,
+    thread: ?std.Thread = null,
+    running: std.atomic.Value(bool) = .init(false),
+    /// The number of values that it still has to free, and of those that it has freed.
+    pending_count: std.atomic.Value(usize) = .init(0),
+    freed_count: std.atomic.Value(u64) = .init(0),
 
-    /// Initialize lazy free task
-    pub fn init(allocator: std.mem.Allocator, io: std.Io) !LazyFreeTask {
-        var queue = std.ArrayList(LazyFreeWork).empty;
-        errdefer queue.deinit(allocator);
-
-        return LazyFreeTask{
-            .queue = queue,
-            .mutex = .init,
-            .thread = null,
-            .running = std.atomic.Value(bool).init(false),
-            .allocator = allocator,
-            .io = io,
-            .cond = .init,
-            .freed_objects = std.atomic.Value(u64).init(0),
-        };
+    pub fn init(gpa: Allocator, io: std.Io) !LazyFreeTask {
+        return .{ .gpa = gpa, .io = io };
     }
 
-    /// Start background thread
+    /// The task must not move from here on.
     pub fn start(self: *LazyFreeTask) !void {
         self.running.store(true, .release);
-        self.thread = try std.Thread.spawn(.{}, workerLoop, .{self});
+        self.thread = try std.Thread.spawn(.{}, run, .{self});
     }
 
-    /// Stop background thread and wait
-    pub fn stop(self: *LazyFreeTask) void {
-        // Under the mutex, so the worker cannot miss the signal between its check of `running`
-        // and its wait.
-        self.mutex.lockUncancelable(self.io);
-        self.running.store(false, .release);
-        self.mutex.unlock(self.io);
-
-        // Signal condition to wake up worker
-        self.cond.signal(self.io);
-
-        if (self.thread) |thread| {
-            thread.join();
-            self.thread = null;
-        }
-    }
-
-    /// Deinitialize and clean up
     pub fn deinit(self: *LazyFreeTask) void {
-        self.stop();
-
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        // Free remaining work items
-        for (self.queue.items) |*item| {
-            item.deinit();
+        {
+            // Under the mutex, so that the thread cannot miss the signal between its look at
+            // `running` and its wait
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            self.running.store(false, .release);
         }
-        self.queue.deinit(self.allocator);
+        self.cond.signal(self.io);
+        if (self.thread) |thread| thread.join();
+        for (self.queue.items) |*garbage| _ = garbage.free(self.gpa);
+        self.queue.deinit(self.gpa);
     }
 
-    /// Submit work to background queue
-    /// Note: On error, caller must clean up the work item
-    pub fn submitWork(self: *LazyFreeTask, work: LazyFreeWork) !void {
+    /// Free it soon. If there is no memory to note it, free it now.
+    pub fn submit(self: *LazyFreeTask, garbage: Garbage) void {
+        var owned = garbage;
+        _ = self.pending_count.fetchAdd(owned.count(), .monotonic);
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-
-        // If append fails, caller must clean up work item
-        self.queue.append(self.allocator, work) catch |err| {
-            // Unlock mutex before cleaning up
-            return err;
-        };
-
-        // Signal condition variable to wake worker
+        self.queue.append(self.gpa, owned) catch return self.free(&owned);
         self.cond.signal(self.io);
     }
 
-    /// Worker loop (runs in background thread)
-    fn workerLoop(self: *LazyFreeTask) void {
+    fn run(self: *LazyFreeTask) void {
         while (self.running.load(.acquire)) {
-            self.mutex.lockUncancelable(self.io);
-
-            // Wait for work or shutdown signal
-            while (self.queue.items.len == 0 and self.running.load(.acquire)) {
-                self.cond.waitUncancelable(self.io, &self.mutex);
-            }
-
-            // Get work item if available
-            const work_opt = if (self.queue.items.len > 0)
-                self.queue.orderedRemove(0)
-            else
-                null;
-
-            self.mutex.unlock(self.io);
-
-            if (work_opt) |work| {
-                // Process work item
-                var mutable_work = work;
-                self.processWork(&mutable_work);
-                mutable_work.deinit();
-            }
+            var batch = self.waitForBatch();
+            defer batch.deinit(self.gpa);
+            for (batch.items) |*garbage| self.free(garbage);
         }
     }
 
-    /// Process a single work item
-    fn processWork(self: *LazyFreeTask, work: *LazyFreeWork) void {
-        switch (work.work_type) {
-            .free_key => {
-                // Free the value
-                if (work.value_ptr) |ptr| {
-                    // Import Value type to call deinit
-                    const memory_mod = @import("memory.zig");
-                    const value: *memory_mod.Value = @ptrCast(@alignCast(ptr));
-                    value.deinit(work.allocator);
-                    work.allocator.destroy(value);
-                    // Set to null to prevent double-free in deinit()
-                    work.value_ptr = null;
-                    _ = self.freed_objects.fetchAdd(1, .monotonic);
-                }
-            },
-            .flush_db, .flush_all => {
-                // For flush operations, individual keys are submitted as free_key work items
-                // This is handled in Storage.flushAllAsync
-            },
-        }
-    }
-
-    /// Get number of pending objects in the lazy free queue
-    /// Used for monitoring via INFO stats
-    pub fn getPendingCount(self: *LazyFreeTask) usize {
+    fn waitForBatch(self: *LazyFreeTask) std.ArrayList(Garbage) {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        return self.queue.items.len;
+        while (self.queue.items.len == 0 and self.running.load(.acquire)) {
+            self.cond.waitUncancelable(self.io, &self.mutex);
+        }
+        defer self.queue = .empty;
+        return self.queue;
     }
 
-    /// Get total number of objects freed by the background task
-    /// Used for INFO lazyfreed_objects
+    fn free(self: *LazyFreeTask, garbage: *Garbage) void {
+        const count = garbage.free(self.gpa);
+        _ = self.freed_count.fetchAdd(count, .monotonic);
+        _ = self.pending_count.fetchSub(count, .monotonic);
+    }
+
+    pub fn getPendingCount(self: *LazyFreeTask) usize {
+        return self.pending_count.load(.monotonic);
+    }
+
     pub fn getFreedCount(self: *LazyFreeTask) u64 {
-        return self.freed_objects.load(.monotonic);
+        return self.freed_count.load(.monotonic);
     }
 };
 
-test "LazyFreeTask init and deinit" {
-    const allocator = std.testing.allocator;
-
-    var task = try LazyFreeTask.init(allocator, std.testing.io);
-    defer task.deinit();
-
-    try std.testing.expect(!task.running.load(.acquire));
-}
-
-test "LazyFreeTask start and stop" {
-    const allocator = std.testing.allocator;
-
-    var task = try LazyFreeTask.init(allocator, std.testing.io);
-    defer task.deinit();
-
-    try task.start();
-    try std.testing.expect(task.running.load(.acquire));
-
-    task.stop();
-    try std.testing.expect(!task.running.load(.acquire));
-}
-
-test "LazyFreeTask submit work" {
-    const allocator = std.testing.allocator;
-
-    var task = try LazyFreeTask.init(allocator, std.testing.io);
-    defer task.deinit();
-
-    try task.start();
-
-    const key = try allocator.dupe(u8, "test_key");
-    const work = LazyFreeWork{
-        .work_type = .free_key,
-        .key = key,
-        .db_num = null,
-        .value_ptr = null,
-        .allocator = allocator,
-    };
-
-    try task.submitWork(work);
-
-    // Give worker time to process
-    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
-
-    task.stop();
-}
-
-test "LazyFreeWork deinit frees key" {
-    const allocator = std.testing.allocator;
-
-    const key = try allocator.dupe(u8, "test_key");
-    var work = LazyFreeWork{
-        .work_type = .free_key,
-        .key = key,
-        .db_num = null,
-        .value_ptr = null,
-        .allocator = allocator,
-    };
-
-    work.deinit();
-    // Memory leak check will verify key was freed
+test "what waits in the queue is freed, by the thread or at the end" {
+    const gpa = std.testing.allocator;
+    for ([_]bool{ true, false }) |has_thread| {
+        var task = try LazyFreeTask.init(gpa, std.testing.io);
+        defer task.deinit();
+        if (has_thread) try task.start();
+        const text = try gpa.dupe(u8, "text");
+        task.submit(.{ .value = .{ .string = .{ .data = text, .expires_at = null } } });
+        var keys: KeyMap.Map = .init(gpa);
+        for ([_][]const u8{ "a", "b" }) |name| {
+            const data = try gpa.dupe(u8, "text");
+            const key = try gpa.dupe(u8, name);
+            try keys.putNoClobber(key, .{ .string = .{ .data = data, .expires_at = null } });
+        }
+        task.submit(.{ .keys = keys });
+        if (!has_thread) try std.testing.expectEqual(3, task.getPendingCount());
+        while (has_thread and task.getFreedCount() < 3) try std.Thread.yield();
+    }
 }

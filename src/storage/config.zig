@@ -519,6 +519,20 @@ pub const Config = struct {
     }
 
     /// Whether a setting is "yes".
+    /// The value of a parameter that is an integer.
+    pub fn integer(self: *Config, name: []const u8) i64 {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.params.get(name).?.int;
+    }
+
+    /// Whether the value of a parameter is this text.
+    pub fn is(self: *Config, name: []const u8, text: []const u8) bool {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return std.mem.eql(u8, self.params.get(name).?.string, text);
+    }
+
     pub fn isOn(self: *Config, name: []const u8) bool {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);

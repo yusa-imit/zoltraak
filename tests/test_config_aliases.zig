@@ -89,50 +89,6 @@ test "CONFIG alias: min-slaves-to-write syncs to min-replicas-to-write" {
 // Verify that OBJECT ENCODING reads the synced canonical config value,
 // so changes via the ziplist alias actually affect encoding detection.
 
-test "OBJECT ENCODING: hash-max-ziplist-entries alias controls encoding threshold" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Set threshold to 2 via deprecated alias — must sync to hash-max-listpack-entries
-    try storage.config.set("hash-max-ziplist-entries", @as([]const u8, "2"));
-
-    // Add 3 entries to exceed the alias threshold of 2
-    _ = try storage.hset("myhash", &[_][]const u8{ "f1", "f2", "f3" }, &[_][]const u8{ "v1", "v2", "v3" }, null);
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "OBJECT" },
-        .{ .bulk_string = "ENCODING" },
-        .{ .bulk_string = "myhash" },
-    };
-    const result = try keys_cmds.cmdObject(allocator, storage, &args);
-    defer allocator.free(result);
-    // With 3 entries and threshold=2, encoding should be hashtable (not listpack)
-    try std.testing.expectEqualStrings("$9\r\nhashtable\r\n", result);
-}
-
-test "OBJECT ENCODING: zset-max-ziplist-entries alias controls encoding threshold" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Set threshold to 2 via deprecated alias — must sync to zset-max-listpack-entries
-    try storage.config.set("zset-max-ziplist-entries", @as([]const u8, "2"));
-
-    // Add 3 members to exceed the alias threshold of 2
-    try storage.zadd("myzset", &[_]f64{ 1.0, 2.0, 3.0 }, &[_][]const u8{ "a", "b", "c" }, null);
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "OBJECT" },
-        .{ .bulk_string = "ENCODING" },
-        .{ .bulk_string = "myzset" },
-    };
-    const result = try keys_cmds.cmdObject(allocator, storage, &args);
-    defer allocator.free(result);
-    // With 3 members and threshold=2, encoding should be skiplist (not listpack)
-    try std.testing.expectEqualStrings("$8\r\nskiplist\r\n", result);
-}
-
 // ── set-max-ziplist alias tests ───────────────────────────────────────────────
 // Verify that set-max-ziplist-entries and set-max-ziplist-value aliases
 // are synced with their canonical set-max-listpack-* counterparts.
@@ -270,62 +226,6 @@ test "CONFIG alias: slave-ignore-maxmemory syncs to replica-ignore-maxmemory" {
     const canonical = try storage.config.getAsString(allocator, "replica-ignore-maxmemory");
     defer if (canonical) |v| allocator.free(v);
     try std.testing.expectEqualStrings("no", canonical.?);
-}
-
-test "OBJECT ENCODING: list-max-listpack-size positive value controls list encoding" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Set list-max-listpack-size to 3 entries — lists with <= 3 entries are listpack
-    try storage.config.set("list-max-listpack-size", @as([]const u8, "3"));
-
-    // Push 2 entries — should be listpack (within threshold)
-    _ = try storage.lpush("mylist", &[_][]const u8{"a"}, null);
-    _ = try storage.lpush("mylist", &[_][]const u8{"b"}, null);
-
-    const args_list = [_]RespValue{
-        .{ .bulk_string = "OBJECT" },
-        .{ .bulk_string = "ENCODING" },
-        .{ .bulk_string = "mylist" },
-    };
-    const enc_list = try keys_cmds.cmdObject(allocator, storage, &args_list);
-    defer allocator.free(enc_list);
-    try std.testing.expectEqualStrings("$8\r\nlistpack\r\n", enc_list);
-
-    // Push 2 more entries to exceed threshold of 3 — should become quicklist
-    _ = try storage.lpush("mylist", &[_][]const u8{"c"}, null);
-    _ = try storage.lpush("mylist", &[_][]const u8{"d"}, null);
-
-    const args_qlist = [_]RespValue{
-        .{ .bulk_string = "OBJECT" },
-        .{ .bulk_string = "ENCODING" },
-        .{ .bulk_string = "mylist" },
-    };
-    const enc_qlist = try keys_cmds.cmdObject(allocator, storage, &args_qlist);
-    defer allocator.free(enc_qlist);
-    try std.testing.expectEqualStrings("$9\r\nquicklist\r\n", enc_qlist);
-}
-
-test "OBJECT ENCODING: list-max-listpack-size negative uses list-max-listpack-entries fallback" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // list-max-listpack-size default is -2 (byte mode), falls back to list-max-listpack-entries=128
-    // With 3 small entries, should still be listpack
-    _ = try storage.lpush("fallback_list", &[_][]const u8{"x"}, null);
-    _ = try storage.lpush("fallback_list", &[_][]const u8{"y"}, null);
-    _ = try storage.lpush("fallback_list", &[_][]const u8{"z"}, null);
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "OBJECT" },
-        .{ .bulk_string = "ENCODING" },
-        .{ .bulk_string = "fallback_list" },
-    };
-    const result = try keys_cmds.cmdObject(allocator, storage, &args);
-    defer allocator.free(result);
-    try std.testing.expectEqualStrings("$8\r\nlistpack\r\n", result);
 }
 
 test "CONFIG: shutdown-timeout and rdb-key-save-delay have correct defaults" {

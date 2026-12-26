@@ -394,7 +394,7 @@ test "persistence: a snapshot keeps field expiries, consumer groups and idempote
     var loaded: Pair = undefined;
     try loaded.init();
     defer loaded.deinit();
-    const count = try Persistence.loadFromBytes(&loaded.databases, bytes, gpa);
+    const count = try Persistence.loadFromBytes(&loaded.databases, bytes);
     try std.testing.expectEqual(@as(usize, 2), count);
     const bytes_again = try Persistence.saveToBytes(&loaded.databases, gpa);
     defer gpa.free(bytes_again);
@@ -422,7 +422,7 @@ test "persistence: a snapshot of version 1 still loads" {
     const gpa = std.testing.allocator;
     const storage = try Storage.init(gpa, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    const count = try Persistence.loadFromBytes(one(storage), &bytes, gpa);
+    const count = try Persistence.loadFromBytes(one(storage), &bytes);
     try std.testing.expectEqual(@as(usize, 3), count);
     try std.testing.expectEqualStrings("v", storage.get("k").?);
     try std.testing.expectEqualStrings("1", storage.hget("h", "f").?);
@@ -447,7 +447,7 @@ test "persistence: a snapshot that ends early is rejected" {
     for ("ZOLTRAAK".len + 2..end) |len| {
         @memcpy(cut[0..len], bytes[0..len]); // The last round has put its checksum there
         std.mem.writeInt(u32, cut[len..][0..4], std.hash.Crc32.hash(cut[0..len]), .little);
-        const result = Persistence.loadFromBytes(one(storage), cut[0 .. len + 4], gpa);
+        const result = Persistence.loadFromBytes(one(storage), cut[0 .. len + 4]);
         try std.testing.expectError(error.InvalidRdbFile, result);
     }
 }
