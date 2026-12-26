@@ -1,5127 +1,854 @@
-const std = @import("std");
-const numbers = @import("../utils/numbers.zig");
-const protocol = @import("../protocol/parser.zig");
-const writer_mod = @import("../protocol/writer.zig");
-const storage_mod = @import("../storage/memory.zig");
-const client_mod = @import("./client.zig");
-const notifications_mod = @import("../storage/notifications.zig");
-const pubsub_mod = @import("../storage/pubsub.zig");
-const command_turn = @import("../storage/command_turn.zig");
-const ListWriter = @import("../utils/list_writer.zig").ListWriter;
+//! The commands for sorted sets.
+//!
+//! A sorted set that is a value of a database has a member: a command that takes the last one
+//! away removes the key. Where a command reads several keys to combine them, a set will do too:
+//! each of its members has the score 1.
 
-const RespValue = protocol.RespValue;
-const Writer = writer_mod.Writer;
-const MapPair = writer_mod.MapPair;
-const Storage = storage_mod.Storage;
-const RespProtocol = client_mod.RespProtocol;
-const PubSub = pubsub_mod.PubSub;
+const std = @import("std");
+const assert = std.debug.assert;
+const command_turn = @import("../storage/command_turn.zig");
+const memory = @import("../storage/memory.zig");
+const numbers = @import("../utils/numbers.zig");
+const sorted_members = @import("../storage/sorted_members.zig");
+const Call = @import("call.zig").Call;
+const Command = @import("call.zig").Command;
+const PopOptions = @import("call.zig").PopOptions;
+const SetMembers = @import("../storage/set_members.zig").SetMembers;
+
+const Entry = sorted_members.Entry;
+const Places = sorted_members.Places;
+const SortedMembers = sorted_members.SortedMembers;
+const Value = memory.Value;
 const Wait = command_turn.Wait;
 
-const wrongtype_message = "WRONGTYPE Operation against a key holding the wrong kind of value";
+/// The most members that ZRANDMEMBER returns when they may repeat.
+const repeats_max = 1 << 24;
 
-/// Publish keyspace notification for a sorted set command
-fn notifyZsetEvent(
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-    pubsub_state: *PubSub,
-    db_index: u32,
-    key: []const u8,
-    event_name: []const u8,
-) void {
-    const config = storage.config;
-    const event = event_name;
-    notifications_mod.notify(allocator, config, pubsub_state, db_index, .sorted_set, key, event);
-}
+pub const commands = [_]struct { []const u8, Command }{
+    .{ "ZADD", zadd },
+    .{ "ZINCRBY", zincrby },
+    .{ "ZREM", zrem },
+    .{ "ZCARD", zcard },
+    .{ "ZSCORE", zscore },
+    .{ "ZMSCORE", zmscore },
+    .{ "ZRANK", zrank },
+    .{ "ZREVRANK", zrevrank },
+    .{ "ZCOUNT", zcount },
+    .{ "ZLEXCOUNT", zlexcount },
+    .{ "ZRANGE", zrange },
+    .{ "ZREVRANGE", zrevrange },
+    .{ "ZRANGEBYSCORE", zrangebyscore },
+    .{ "ZREVRANGEBYSCORE", zrevrangebyscore },
+    .{ "ZRANGEBYLEX", zrangebylex },
+    .{ "ZREVRANGEBYLEX", zrevrangebylex },
+    .{ "ZRANGESTORE", zrangestore },
+    .{ "ZREMRANGEBYRANK", zremrangebyrank },
+    .{ "ZREMRANGEBYSCORE", zremrangebyscore },
+    .{ "ZREMRANGEBYLEX", zremrangebylex },
+    .{ "ZPOPMIN", zpopmin },
+    .{ "ZPOPMAX", zpopmax },
+    .{ "BZPOPMIN", bzpopmin },
+    .{ "BZPOPMAX", bzpopmax },
+    .{ "ZMPOP", zmpop },
+    .{ "BZMPOP", bzmpop },
+    .{ "ZRANDMEMBER", zrandmember },
+    .{ "ZUNION", zunion },
+    .{ "ZINTER", zinter },
+    .{ "ZDIFF", zdiff },
+    .{ "ZUNIONSTORE", zunionstore },
+    .{ "ZINTERSTORE", zinterstore },
+    .{ "ZDIFFSTORE", zdiffstore },
+    .{ "ZINTERCARD", zintercard },
+};
 
-/// Publish keyspace notification for generic commands (e.g., del)
-fn notifyGenericEvent(
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-    pubsub_state: *PubSub,
-    db_index: u32,
-    key: []const u8,
-    event_name: []const u8,
-) void {
-    const config = storage.config;
-    const event = event_name;
-    notifications_mod.notify(allocator, config, pubsub_state, db_index, .generic, key, event);
-}
-
-/// Parse score from string, supporting +inf and -inf.
-/// Rejects NaN: any input that parses as NaN returns error.InvalidScore.
-fn parseScore(s: []const u8) !f64 {
-    if (std.mem.eql(u8, s, "+inf") or std.mem.eql(u8, s, "inf")) {
-        return std.math.inf(f64);
-    } else if (std.mem.eql(u8, s, "-inf")) {
-        return -std.math.inf(f64);
-    } else {
-        return numbers.parseFloat(f64, s) catch error.InvalidScore;
-    }
-}
+pub const AddOptions = struct {
+    /// NX: leave members alone that are there.
+    only_new: bool = false,
+    /// XX: add none.
+    only_old: bool = false,
+    /// GT and LT: a member that is there only gets a score that is greater or less.
+    only_greater: bool = false,
+    only_less: bool = false,
+    /// CH: count the members with another score too.
+    counts_changed: bool = false,
+    /// INCR: add to the score, and answer with the sum.
+    is_increment: bool = false,
+};
 
 /// ZADD key [NX|XX] [GT|LT] [CH] [INCR] score member [score member ...]
-/// Sets members with scores in a sorted set (Redis 6.2.0+: GT/LT/INCR options)
-/// Returns integer - count of new members added (or changed if CH flag set)
-/// With INCR: returns new score as bulk string (RESP2) or double (RESP3)
-pub fn cmdZadd(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32, protocol_version: RespProtocol) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 4) {
-        return w.writeError("ERR wrong number of arguments for 'zadd' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    // Parse options (NX, XX, CH, GT, LT, INCR)
-    // Bit layout: 0=NX, 1=XX, 2=CH, 3=GT, 4=LT
-    var options: u8 = 0;
-    var incr_flag = false;
-    var arg_idx: usize = 2;
-
-    while (arg_idx < args.len) {
-        const arg_str = switch (args[arg_idx]) {
-            .bulk_string => |s| s,
-            else => break,
-        };
-
-        if (std.ascii.eqlIgnoreCase(arg_str, "NX")) {
-            options |= 1;
-            arg_idx += 1;
-        } else if (std.ascii.eqlIgnoreCase(arg_str, "XX")) {
-            options |= 2;
-            arg_idx += 1;
-        } else if (std.ascii.eqlIgnoreCase(arg_str, "CH")) {
-            options |= 4;
-            arg_idx += 1;
-        } else if (std.ascii.eqlIgnoreCase(arg_str, "GT")) {
-            options |= 8;
-            arg_idx += 1;
-        } else if (std.ascii.eqlIgnoreCase(arg_str, "LT")) {
-            options |= 16;
-            arg_idx += 1;
-        } else if (std.ascii.eqlIgnoreCase(arg_str, "INCR")) {
-            incr_flag = true;
-            arg_idx += 1;
-        } else {
-            break; // Not an option, must be score
-        }
-    }
-
-    // Validate NX and XX are not both set
-    if ((options & 1) != 0 and (options & 2) != 0) {
-        return w.writeError("ERR XX and NX options at the same time are not compatible");
-    }
-    // Validate GT and LT are not both set
-    if ((options & 8) != 0 and (options & 16) != 0) {
-        return w.writeError("ERR GT, LT, and NX options at the same time are not compatible");
-    }
-    // Validate NX is not used with GT or LT
-    if ((options & 1) != 0 and ((options & 8) != 0 or (options & 16) != 0)) {
-        return w.writeError("ERR GT, LT, and NX options at the same time are not compatible");
-    }
-
-    // Validate score-member pairs
-    const remaining = args.len - arg_idx;
-    if (remaining == 0 or remaining % 2 != 0) {
-        return w.writeError("ERR syntax error");
-    }
-
-    // INCR mode: only one score-member pair allowed
-    if (incr_flag and remaining != 2) {
-        return w.writeError("ERR INCR option supports a single increment-element pair");
-    }
-
-    const pair_count = remaining / 2;
-    var scores = try std.ArrayList(f64).initCapacity(allocator, pair_count);
-    defer scores.deinit(allocator);
-    var members = try std.ArrayList([]const u8).initCapacity(allocator, pair_count);
-    defer members.deinit(allocator);
-
-    var i: usize = arg_idx;
-    while (i < args.len) : (i += 2) {
-        const score_str = switch (args[i]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR value is not a valid float"),
-        };
-        const score = parseScore(score_str) catch {
-            return w.writeError("ERR value is not a valid float");
-        };
-
-        const member = switch (args[i + 1]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid member"),
-        };
-
-        try scores.append(allocator, score);
-        try members.append(allocator, member);
-    }
-
-    // INCR mode: compute old_score + increment, then do ZADD with new_score
-    if (incr_flag) {
-        const incr = scores.items[0];
-        const member = members.items[0];
-
-        // Get current score (null if member doesn't exist)
-        const old_score_opt = storage.zscore(key, member);
-        const old_score = old_score_opt orelse 0.0;
-        const member_exists = old_score_opt != null;
-
-        // NX: only add new members — return null if member exists
-        if ((options & 1) != 0 and member_exists) {
-            return w.writeNull();
-        }
-        // XX: only update existing — return null if member doesn't exist
-        if ((options & 2) != 0 and !member_exists) {
-            return w.writeNull();
-        }
-
-        const new_score = old_score + incr;
-        // Reject NaN result (e.g. +inf + (-inf))
-        if (std.math.isNan(new_score)) {
-            return w.writeError("ERR resulting score is not a number (NaN)");
-        }
-        var new_scores = [_]f64{new_score};
-        var new_members = [_][]const u8{member};
-
-        // Pass GT/LT flags but strip NX/XX (already checked above)
-        const incr_options = options & ~@as(u8, 1 | 2);
-        const result = storage.zadd(key, &new_scores, &new_members, incr_options, null) catch |err| {
-            switch (err) {
-                error.WrongType => return w.writeError(wrongtype_message),
-                else => return err,
-            }
-        };
-
-        if (result.added > 0 or result.changed > 0) {
-            notifyZsetEvent(allocator, storage, ps, db_index, key, "zadd");
-        }
-
-        // When GT/LT blocks the update (no add or change), return null per Redis spec.
-        // This matches Redis behavior: ZADD key GT INCR -5 member when member score >= new_score
-        // returns nil, not the current score.
-        const has_gt_lt = (options & (8 | 16)) != 0;
-        if (has_gt_lt and result.added == 0 and result.changed == 0 and member_exists) {
-            return w.writeNull();
-        }
-
-        const final_score = storage.zscore(key, member) orelse new_score;
-        if (protocol_version == .RESP3) {
-            return w.writeDouble(final_score);
-        }
-        var score_buf: [numbers.double_text_max]u8 = undefined;
-        const score_str_out = numbers.formatDouble(&score_buf, final_score);
-        return w.writeBulkString(score_str_out);
-    }
-
-    // Execute ZADD
-    const result = storage.zadd(key, scores.items, members.items, options, null) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError(wrongtype_message),
-            else => return err,
-        }
-    };
-
-    // Publish notification if members were added or changed
-    if (result.added > 0 or result.changed > 0) {
-        notifyZsetEvent(allocator, storage, ps, db_index, key, "zadd");
-    }
-
-    // Return added or changed count depending on CH flag
-    const ch_flag = (options & 4) != 0;
-    const count = if (ch_flag) result.changed else result.added;
-    return w.writeInteger(@intCast(count));
-}
-
-/// ZREM key member [member ...]
-/// Removes members from a sorted set
-/// Returns integer - count of members removed
-pub fn cmdZrem(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 3) {
-        return w.writeError("ERR wrong number of arguments for 'zrem' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    var members = try std.ArrayList([]const u8).initCapacity(allocator, args.len - 2);
-    defer members.deinit(allocator);
-
-    for (args[2..]) |arg| {
-        const member = switch (arg) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid member"),
-        };
-        try members.append(allocator, member);
-    }
-
-    const removed_count = storage.zrem(key, members.items) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError(wrongtype_message),
-        }
-    };
-
-    // Publish notification if members were removed
-    if (removed_count > 0) {
-        notifyZsetEvent(allocator, storage, ps, db_index, key, "zrem");
-        if (!storage.exists(key)) {
-            notifyGenericEvent(allocator, storage, ps, db_index, key, "del");
-        }
-    }
-
-    return w.writeInteger(@intCast(removed_count));
-}
-
-/// ZRANGE key start stop [WITHSCORES]
-/// Get members by rank range
-/// Returns array of members (interleaved with scores if WITHSCORES)
-/// RESP3: returns map when WITHSCORES is used
-/// ZRANGE key start stop [BYSCORE | BYLEX] [REV] [LIMIT offset count] [WITHSCORES]
-/// Unified ZRANGE command supporting rank-based, score-based, and lexicographical ranges (Redis 6.2+)
-pub fn cmdZrange(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, protocol_version: RespProtocol) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 4) {
-        return w.writeError("ERR wrong number of arguments for 'zrange' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const min_arg = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR value is not an integer or out of range"),
-    };
-    const max_arg = switch (args[3]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR value is not an integer or out of range"),
-    };
-
-    // Parse options from remaining arguments (any order)
-    var by_score = false;
-    var by_lex = false;
-    var reverse = false;
-    var with_scores = false;
-    var limit_offset: ?usize = null;
-    var limit_count: ?usize = null;
-
-    var opt_idx: usize = 4;
-    while (opt_idx < args.len) {
-        const opt_str = switch (args[opt_idx]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR syntax error"),
-        };
-        const upper_opt = try std.ascii.allocUpperString(allocator, opt_str);
-        defer allocator.free(upper_opt);
-
-        if (std.mem.eql(u8, upper_opt, "BYSCORE")) {
-            by_score = true;
-            opt_idx += 1;
-        } else if (std.mem.eql(u8, upper_opt, "BYLEX")) {
-            by_lex = true;
-            opt_idx += 1;
-        } else if (std.mem.eql(u8, upper_opt, "REV")) {
-            reverse = true;
-            opt_idx += 1;
-        } else if (std.mem.eql(u8, upper_opt, "WITHSCORES")) {
-            with_scores = true;
-            opt_idx += 1;
-        } else if (std.mem.eql(u8, upper_opt, "LIMIT")) {
-            if (opt_idx + 2 >= args.len) {
-                return w.writeError("ERR syntax error");
-            }
-            const offset_str = switch (args[opt_idx + 1]) {
-                .bulk_string => |s| s,
-                else => return w.writeError("ERR value is not an integer or out of range"),
-            };
-            const count_str = switch (args[opt_idx + 2]) {
-                .bulk_string => |s| s,
-                else => return w.writeError("ERR value is not an integer or out of range"),
-            };
-            limit_offset = numbers.parseInt(usize, offset_str) catch {
-                return w.writeError("ERR value is not an integer or out of range");
-            };
-            const count_val = numbers.parseInt(i64, count_str) catch {
-                return w.writeError("ERR value is not an integer or out of range");
-            };
-            limit_count = if (count_val < 0) null else @intCast(count_val);
-            opt_idx += 3;
-        } else {
-            return w.writeError("ERR syntax error");
-        }
-    }
-
-    // Dispatch to appropriate implementation based on mode
-    var result_items: ?[]const []const u8 = null;
-    defer {
-        if (result_items) |items| {
-            if (by_lex) {
-                // zrangebylex dupes all member strings
-                for (items) |item| allocator.free(item);
-            } else if (with_scores) {
-                // zrange/zrangebyscore dupe score strings at odd indices
-                var idx: usize = 1;
-                while (idx < items.len) : (idx += 2) {
-                    allocator.free(items[idx]);
-                }
-            }
-            allocator.free(items);
-        }
-    }
-
-    if (by_score) {
-        // BYSCORE mode: query by score range
-        result_items = try handleZrangeByscore(allocator, storage, key, min_arg, max_arg, with_scores, reverse, limit_offset, limit_count);
-    } else if (by_lex) {
-        // BYLEX mode: query by lexicographical range
-        result_items = try handleZrangeBylex(allocator, storage, key, min_arg, max_arg, reverse, limit_offset, limit_count);
-    } else {
-        // Default: rank-based range
-        const start = numbers.parseInt(i64, min_arg) catch {
-            return w.writeError("ERR value is not an integer or out of range");
-        };
-        const stop = numbers.parseInt(i64, max_arg) catch {
-            return w.writeError("ERR value is not an integer or out of range");
-        };
-        result_items = try storage.zrange(allocator, key, start, stop, with_scores);
-    }
-
-    if (result_items) |items| {
-        // Format and return result
-        if (protocol_version == .RESP3 and with_scores and items.len > 0 and !by_lex) {
-            const map_len = items.len / 2;
-            const map_pairs = try allocator.alloc(MapPair, map_len);
-            defer allocator.free(map_pairs);
-
-            var i: usize = 0;
-            var pair_idx: usize = 0;
-            while (i < items.len) : (i += 2) {
-                const score_val = parseScore(items[i + 1]) catch 0.0;
-                map_pairs[pair_idx] = MapPair{
-                    .key = RespValue{ .bulk_string = items[i] },
-                    .value = RespValue{ .double = score_val },
-                };
-                pair_idx += 1;
-            }
-
-            return w.writeMap(map_pairs);
-        } else {
-            // RESP2 or no WITHSCORES: flat array
-            var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, items.len);
-            defer resp_values.deinit(allocator);
-
-            for (items) |item| {
-                try resp_values.append(allocator, RespValue{ .bulk_string = item });
-            }
-
-            return w.writeArray(resp_values.items);
-        }
-    } else {
-        // Empty result
-        if (protocol_version == .RESP3 and with_scores and !by_lex) {
-            return w.writeMap(&[_]MapPair{});
-        } else {
-            return w.writeArray(&[_]RespValue{});
-        }
-    }
-}
-
-/// Handle ZRANGE BYSCORE mode: query by score range
-/// Returns owned slice of member strings (and scores if with_scores=true)
-/// Caller must free score strings at odd indices when with_scores=true
-/// Caller must free the returned slice
-fn handleZrangeByscore(
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-    key: []const u8,
-    min_arg: []const u8,
-    max_arg: []const u8,
-    with_scores: bool,
-    reverse: bool,
-    limit_offset: ?usize,
-    limit_count: ?usize,
-) !?[]const []const u8 {
-    var min_exclusive = false;
-    var min_str = min_arg;
-    if (min_str.len > 0 and min_str[0] == '(') {
-        min_exclusive = true;
-        min_str = min_str[1..];
-    }
-    const min_score = parseScore(min_str) catch {
-        return null;
-    };
-
-    var max_exclusive = false;
-    var max_str = max_arg;
-    if (max_str.len > 0 and max_str[0] == '(') {
-        max_exclusive = true;
-        max_str = max_str[1..];
-    }
-    const max_score = parseScore(max_str) catch {
-        return null;
-    };
-
-    // When reverse is true, swap min and max (because args are max-first in reversed)
-    var actual_min = min_score;
-    var actual_max = max_score;
-    var actual_min_exclusive = min_exclusive;
-    var actual_max_exclusive = max_exclusive;
-
-    if (reverse) {
-        actual_min = max_score;
-        actual_max = min_score;
-        actual_min_exclusive = max_exclusive;
-        actual_max_exclusive = min_exclusive;
-    }
-
-    const result = try storage.zrangebyscore(
-        allocator,
-        key,
-        actual_min,
-        actual_max,
-        actual_min_exclusive,
-        actual_max_exclusive,
-        with_scores,
-        limit_offset,
-        limit_count,
-    );
-
-    if (result) |items| {
-        if (reverse) {
-            // Guard against empty array or single element
-            if (items.len == 0) return items;
-            if (with_scores and items.len < 2) return items; // Not enough for a pair
-
-            // Reverse the array in place
-            var start: usize = 0;
-            var end: usize = if (with_scores) items.len - 2 else items.len - 1;
-
-            // Swap pairs when with_scores, individual items otherwise
-            while (start < end) {
-                if (with_scores) {
-                    // Swap member-score pairs
-                    const tmp_m = items[start];
-                    const tmp_s = items[start + 1];
-                    items[start] = items[end];
-                    items[start + 1] = items[end + 1];
-                    items[end] = tmp_m;
-                    items[end + 1] = tmp_s;
-                    start += 2;
-                    if (end < 2) break;
-                    end -= 2;
-                } else {
-                    // Swap individual items
-                    const tmp = items[start];
-                    items[start] = items[end];
-                    items[end] = tmp;
-                    start += 1;
-                    if (end == 0) break;
-                    end -= 1;
-                }
-            }
-        }
-        return items;
-    }
-
-    return null;
-}
-
-/// Handle ZRANGE BYLEX mode: lexicographical range query
-/// Returns owned slice of member strings
-/// Caller must free the returned slice
-fn handleZrangeBylex(
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-    key: []const u8,
-    min_arg: []const u8,
-    max_arg: []const u8,
-    reverse: bool,
-    limit_offset: ?usize,
-    limit_count: ?usize,
-) !?[]const []const u8 {
-    var actual_min = min_arg;
-    var actual_max = max_arg;
-
-    if (reverse) {
-        // When reversed, swap min and max
-        actual_min = max_arg;
-        actual_max = min_arg;
-    }
-
-    const members = storage.zrangebylex(allocator, key, actual_min, actual_max, limit_offset, limit_count) catch |err| {
-        switch (err) {
-            error.WrongType, error.InvalidLexRange => return null,
-            else => return err,
-        }
-    };
-
-    if (reverse) {
-        // Guard against empty array or single element
-        if (members.len < 2) return members;
-
-        // Reverse the result
-        var start: usize = 0;
-        var end: usize = members.len - 1;
-
-        while (start < end) {
-            const tmp = members[start];
-            members[start] = members[end];
-            members[end] = tmp;
-            start += 1;
-            if (end == 0) break;
-            end -= 1;
-        }
-    }
-
-    return members;
-}
-
-/// ZRANGEBYSCORE key min max [WITHSCORES] [LIMIT offset count]
-/// Get members with scores in range [min, max]
-/// Supports exclusive intervals with ( prefix, and -inf/+inf
-/// RESP3: WITHSCORES returns map type (%) instead of flat array.
-pub fn cmdZrangebyscore(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, protocol_version: RespProtocol) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 4) {
-        return w.writeError("ERR wrong number of arguments for 'zrangebyscore' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    // Parse min score
-    const min_arg = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR min or max is not a float"),
-    };
-    var min_exclusive = false;
-    var min_str = min_arg;
-    if (min_str.len > 0 and min_str[0] == '(') {
-        min_exclusive = true;
-        min_str = min_str[1..];
-    }
-    const min_score = parseScore(min_str) catch {
-        return w.writeError("ERR min or max is not a float");
-    };
-
-    // Parse max score
-    const max_arg = switch (args[3]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR min or max is not a float"),
-    };
-    var max_exclusive = false;
-    var max_str = max_arg;
-    if (max_str.len > 0 and max_str[0] == '(') {
-        max_exclusive = true;
-        max_str = max_str[1..];
-    }
-    const max_score = parseScore(max_str) catch {
-        return w.writeError("ERR min or max is not a float");
-    };
-
-    // Parse optional WITHSCORES and LIMIT
-    var with_scores = false;
-    var limit_offset: ?usize = null;
-    var limit_count: ?usize = null;
-
-    var opt_idx: usize = 4;
-    while (opt_idx < args.len) {
-        const opt_str = switch (args[opt_idx]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR syntax error"),
-        };
-        const upper_opt = try std.ascii.allocUpperString(allocator, opt_str);
-        defer allocator.free(upper_opt);
-
-        if (std.mem.eql(u8, upper_opt, "WITHSCORES")) {
-            with_scores = true;
-            opt_idx += 1;
-        } else if (std.mem.eql(u8, upper_opt, "LIMIT")) {
-            if (opt_idx + 2 >= args.len) {
-                return w.writeError("ERR syntax error");
-            }
-            const offset_str = switch (args[opt_idx + 1]) {
-                .bulk_string => |s| s,
-                else => return w.writeError("ERR value is not an integer or out of range"),
-            };
-            const count_str = switch (args[opt_idx + 2]) {
-                .bulk_string => |s| s,
-                else => return w.writeError("ERR value is not an integer or out of range"),
-            };
-            limit_offset = numbers.parseInt(usize, offset_str) catch {
-                return w.writeError("ERR value is not an integer or out of range");
-            };
-            const count_val = numbers.parseInt(i64, count_str) catch {
-                return w.writeError("ERR value is not an integer or out of range");
-            };
-            // Negative count means no limit (take all)
-            limit_count = if (count_val < 0) null else @intCast(count_val);
-            opt_idx += 3;
-        } else {
-            return w.writeError("ERR syntax error");
-        }
-    }
-
-    const result = try storage.zrangebyscore(
-        allocator,
-        key,
-        min_score,
-        max_score,
-        min_exclusive,
-        max_exclusive,
-        with_scores,
-        limit_offset,
-        limit_count,
-    );
-
-    if (result) |items| {
-        defer {
-            if (with_scores) {
-                // Free score strings (odd indices - allocated by zrangebyscore)
-                var idx: usize = 1;
-                while (idx < items.len) : (idx += 2) {
-                    allocator.free(items[idx]);
-                }
-            }
-            allocator.free(items);
-        }
-
-        // RESP3: WITHSCORES returns map (member → score)
-        if (with_scores and protocol_version == .RESP3 and items.len > 0) {
-            const map_len = items.len / 2;
-            const map_pairs = try allocator.alloc(MapPair, map_len);
-            errdefer allocator.free(map_pairs);
-            defer allocator.free(map_pairs);
-            var pair_idx: usize = 0;
-            var i: usize = 0;
-            while (i < items.len) : (i += 2) {
-                const score_val = parseScore(items[i + 1]) catch 0.0;
-                map_pairs[pair_idx] = MapPair{
-                    .key = RespValue{ .bulk_string = items[i] },
-                    .value = RespValue{ .double = score_val },
-                };
-                pair_idx += 1;
-            }
-            return w.writeMap(map_pairs);
-        }
-        if (with_scores and protocol_version == .RESP3) {
-            return w.writeMap(&[_]MapPair{});
-        }
-
-        var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, items.len);
-        defer resp_values.deinit(allocator);
-
-        for (items) |item| {
-            try resp_values.append(allocator, RespValue{ .bulk_string = item });
-        }
-
-        return w.writeArray(resp_values.items);
-    } else {
-        if (with_scores and protocol_version == .RESP3) return w.writeMap(&[_]MapPair{});
-        return w.writeArray(&[_]RespValue{});
-    }
-}
-
-/// ZSCORE key member
-/// Get score of member in sorted set
-/// Returns bulk string (score) or null if not found
-pub fn cmdZscore(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, protocol_version: RespProtocol) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len != 3) {
-        return w.writeError("ERR wrong number of arguments for 'zscore' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const member = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid member"),
-    };
-
-    const score = storage.zscore(key, member);
-
-    if (score) |s| {
-        if (protocol_version == .RESP3) {
-            return w.writeDouble(s);
-        }
-        var score_buf: [numbers.double_text_max]u8 = undefined;
-        const score_str = numbers.formatDouble(&score_buf, s);
-        return w.writeBulkString(score_str);
-    } else {
-        return w.writeNull();
-    }
-}
-
-/// ZCARD key
-/// Get number of members in sorted set
-/// Returns integer - 0 for non-existent key
-pub fn cmdZcard(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len != 2) {
-        return w.writeError("ERR wrong number of arguments for 'zcard' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const count = storage.zcard(key);
-    return w.writeInteger(@intCast(count orelse 0));
-}
-
-/// ZRANK key member [WITHSCORE]
-/// Returns rank (0-based) of member in sorted set (ascending order)
-/// Returns null bulk string if member not found
-/// If WITHSCORE is given, returns two-element array [rank, score]
-pub fn cmdZrank(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, protocol_version: RespProtocol) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 3) {
-        return w.writeError("ERR wrong number of arguments for 'zrank' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const member = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid member"),
-    };
-
-    var with_score = false;
-    if (args.len >= 4) {
-        const opt_str = switch (args[3]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR syntax error"),
-        };
-        const upper_opt = try std.ascii.allocUpperString(allocator, opt_str);
-        defer allocator.free(upper_opt);
-        if (std.mem.eql(u8, upper_opt, "WITHSCORE")) {
-            with_score = true;
-        } else {
-            return w.writeError("ERR syntax error");
-        }
-    }
-
-    const rank = storage.zrank(key, member, false);
-    if (rank == null) {
-        return w.writeNull();
-    }
-
-    if (with_score) {
-        const score = storage.zrankScore(key, member) orelse return w.writeNull();
-        if (protocol_version == .RESP3) {
-            const items = [_]RespValue{
-                .{ .integer = @intCast(rank.?) },
-                .{ .double = score },
-            };
-            return w.writeArray(&items);
-        } else {
-            var score_buf: [numbers.double_text_max]u8 = undefined;
-            const score_str = numbers.formatDouble(&score_buf, score);
-            const owned_score = try allocator.dupe(u8, score_str);
-            defer allocator.free(owned_score);
-            const items = [_]RespValue{
-                .{ .integer = @intCast(rank.?) },
-                .{ .bulk_string = owned_score },
-            };
-            return w.writeArray(&items);
-        }
-    }
-
-    return w.writeInteger(@intCast(rank.?));
-}
-
-/// ZREVRANK key member [WITHSCORE]
-/// Returns rank (0-based) of member in sorted set (descending order)
-/// Returns null bulk string if member not found
-pub fn cmdZrevrank(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, protocol_version: RespProtocol) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 3) {
-        return w.writeError("ERR wrong number of arguments for 'zrevrank' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const member = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid member"),
-    };
-
-    var with_score = false;
-    if (args.len >= 4) {
-        const opt_str = switch (args[3]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR syntax error"),
-        };
-        const upper_opt = try std.ascii.allocUpperString(allocator, opt_str);
-        defer allocator.free(upper_opt);
-        if (std.mem.eql(u8, upper_opt, "WITHSCORE")) {
-            with_score = true;
-        } else {
-            return w.writeError("ERR syntax error");
-        }
-    }
-
-    const rank = storage.zrank(key, member, true);
-    if (rank == null) {
-        return w.writeNull();
-    }
-
-    if (with_score) {
-        const score = storage.zrankScore(key, member) orelse return w.writeNull();
-        if (protocol_version == .RESP3) {
-            const items = [_]RespValue{
-                .{ .integer = @intCast(rank.?) },
-                .{ .double = score },
-            };
-            return w.writeArray(&items);
-        } else {
-            var score_buf: [numbers.double_text_max]u8 = undefined;
-            const score_str = numbers.formatDouble(&score_buf, score);
-            const owned_score = try allocator.dupe(u8, score_str);
-            defer allocator.free(owned_score);
-            const items = [_]RespValue{
-                .{ .integer = @intCast(rank.?) },
-                .{ .bulk_string = owned_score },
-            };
-            return w.writeArray(&items);
-        }
-    }
-
-    return w.writeInteger(@intCast(rank.?));
+fn zadd(call: *Call) !void {
+    try add(call, .{});
 }
 
 /// ZINCRBY key increment member
-/// Increment score of member in sorted set by increment
-/// Returns new score as bulk string
-pub fn cmdZincrby(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32, protocol_version: RespProtocol) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len != 4) {
-        return w.writeError("ERR wrong number of arguments for 'zincrby' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const incr_str = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR value is not a valid float"),
-    };
-
-    const increment = parseScore(incr_str) catch {
-        return w.writeError("ERR value is not a valid float");
-    };
-
-    const member = switch (args[3]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid member"),
-    };
-
-    const new_score = storage.zincrby(allocator, key, increment, member) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError(wrongtype_message),
-            error.NanResult => return w.writeError("ERR resulting score is not a number (NaN)"),
-            else => return err,
-        }
-    };
-
-    // Publish notification
-    notifyZsetEvent(allocator, storage, ps, db_index, key, "zincrby");
-
-    if (protocol_version == .RESP3) {
-        return w.writeDouble(new_score);
-    }
-    var score_buf: [numbers.double_text_max]u8 = undefined;
-    const score_str = numbers.formatDouble(&score_buf, new_score);
-    return w.writeBulkString(score_str);
+fn zincrby(call: *Call) !void {
+    try add(call, .{ .is_increment = true });
 }
 
-/// ZCOUNT key min max
-/// Count members in sorted set with scores in [min, max]
-/// Supports exclusive bounds with ( prefix, and -inf/+inf
-/// Returns integer count
-pub fn cmdZcount(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len != 4) {
-        return w.writeError("ERR wrong number of arguments for 'zcount' command");
+fn add(call: *Call, defaults: AddOptions) !void {
+    var options = defaults;
+    const start = parseAddOptions(call, &options);
+    const pairs = call.words[start..];
+    if (pairs.len == 0 or pairs.len % 2 != 0) return call.failSyntax();
+    if (options.only_new and options.only_old) {
+        return call.fail("ERR XX and NX options at the same time are not compatible", .{});
     }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const min_arg = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR min or max is not a float"),
-    };
-    var min_excl = false;
-    var min_str = min_arg;
-    if (min_str.len > 0 and min_str[0] == '(') {
-        min_excl = true;
-        min_str = min_str[1..];
+    const only_new = options.only_new;
+    if ((options.only_greater and (only_new or options.only_less)) or
+        (options.only_less and only_new))
+    {
+        return call.fail("ERR GT, LT, and/or NX options at the same time are not compatible", .{});
     }
-    const min_score = parseScore(min_str) catch {
-        return w.writeError("ERR min or max is not a float");
-    };
-
-    const max_arg = switch (args[3]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR min or max is not a float"),
-    };
-    var max_excl = false;
-    var max_str = max_arg;
-    if (max_str.len > 0 and max_str[0] == '(') {
-        max_excl = true;
-        max_str = max_str[1..];
+    if (options.is_increment and pairs.len > 2) {
+        return call.fail("ERR INCR option supports a single increment-element pair", .{});
     }
-    const max_score = parseScore(max_str) catch {
-        return w.writeError("ERR min or max is not a float");
-    };
-
-    const count = storage.zcount(key, min_score, max_score, min_excl, max_excl);
-    return w.writeInteger(@intCast(count));
+    const entries = try call.arena.alloc(Entry, pairs.len / 2);
+    for (entries, 0..) |*entry, i| {
+        entry.* = .{ .score = try parseScore(call, pairs[2 * i]), .member = pairs[2 * i + 1] };
+    }
+    try addEntries(call, options, entries);
 }
 
-/// ZPOPMIN key [count]
-/// Remove and return lowest-score members.
-/// RESP3: scores are returned as doubles (,score\r\n). RESP2: scores as bulk strings.
-pub fn cmdZpopmin(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32, protocol_version: RespProtocol) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 2 or args.len > 3) {
-        return w.writeError("ERR wrong number of arguments for 'zpopmin' command");
+/// Put entries into the first key of a command, in their order.
+pub fn addEntries(call: *Call, options: AddOptions, entries: []const Entry) !void {
+    const is_there = try call.storage.find(call.key(), .sorted_set) != null;
+    if (!is_there and options.only_old) return replyUnchanged(call, options);
+    const set = try call.storage.findOrMakeSortedSet(call.key());
+    errdefer removeIfEmpty(call, set);
+    var added: usize = 0;
+    var changed: usize = 0;
+    var last_score: ?f64 = null;
+    for (entries) |entry| {
+        const old_score = set.data.scoreOf(entry.member);
+        last_score = try nextScore(call, options, old_score, entry.score) orelse continue;
+        if (old_score == last_score) continue;
+        try set.data.put(call.storage.allocator, entry.member, last_score.?);
+        if (old_score == null) added += 1 else changed += 1;
     }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const count: usize = if (args.len == 3) blk: {
-        const cs = switch (args[2]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR value is not an integer or out of range"),
-        };
-        const n = numbers.parseInt(i64, cs) catch {
-            return w.writeError("ERR value is not an integer or out of range");
-        };
-        if (n < 0) return w.writeError("ERR value is not an integer or out of range");
-        break :blk @as(usize, @intCast(n));
-    } else 1;
-
-    const popped = storage.zpopmin(allocator, key, count) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError(wrongtype_message),
-            else => return err,
-        }
-    };
-
-    if (popped) |members| {
-        defer {
-            for (members) |sm| allocator.free(sm.member);
-            allocator.free(members);
-        }
-        if (members.len > 0) {
-            notifyZsetEvent(allocator, storage, ps, db_index, key, "zpopmin");
-            if (!storage.exists(key)) {
-                notifyGenericEvent(allocator, storage, ps, db_index, key, "del");
-            }
-        }
-        var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, members.len * 2);
-        defer resp_values.deinit(allocator);
-        // Collect allocated score strings (RESP2 only) so we can free them after writeArray
-        var score_strings = try std.ArrayList([]const u8).initCapacity(allocator, members.len);
-        defer {
-            for (score_strings.items) |s| allocator.free(s);
-            score_strings.deinit(allocator);
-        }
-        for (members) |sm| {
-            try resp_values.append(allocator, RespValue{ .bulk_string = sm.member });
-            if (protocol_version == .RESP3) {
-                try resp_values.append(allocator, RespValue{ .double = sm.score });
-            } else {
-                var score_buf: [numbers.double_text_max]u8 = undefined;
-                const score_str = numbers.formatDouble(&score_buf, sm.score);
-                const owned_score = try allocator.dupe(u8, score_str);
-                try score_strings.append(allocator, owned_score);
-                try resp_values.append(allocator, RespValue{ .bulk_string = owned_score });
-            }
-        }
-        return w.writeArray(resp_values.items);
+    if (added + changed > 0) {
+        call.noteChange(.sorted_set, if (options.is_increment) "zincr" else "zadd", call.key());
     }
-    return w.writeArray(&[_]RespValue{});
+    if (options.is_increment) {
+        return if (last_score) |sum| call.reply.double(sum) else call.reply.nothing();
+    }
+    try call.reply.integer(if (options.counts_changed) added + changed else added);
 }
 
-/// ZPOPMAX key [count]
-/// Remove and return highest-score members.
-/// RESP3: scores are returned as doubles (,score\r\n). RESP2: scores as bulk strings.
-pub fn cmdZpopmax(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32, protocol_version: RespProtocol) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 2 or args.len > 3) {
-        return w.writeError("ERR wrong number of arguments for 'zpopmax' command");
+/// Returns the index of the first word that is no option.
+fn parseAddOptions(call: *Call, options: *AddOptions) usize {
+    for (call.words[2..], 2..) |_, index| {
+        if (call.is(index, "NX")) {
+            options.only_new = true;
+        } else if (call.is(index, "XX")) {
+            options.only_old = true;
+        } else if (call.is(index, "GT")) {
+            options.only_greater = true;
+        } else if (call.is(index, "LT")) {
+            options.only_less = true;
+        } else if (call.is(index, "CH")) {
+            options.counts_changed = true;
+        } else if (call.is(index, "INCR")) {
+            options.is_increment = true;
+        } else return index;
     }
+    return call.words.len;
+}
 
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
+fn parseScore(call: *Call, word: []const u8) !f64 {
+    return numbers.parseFloat(f64, word) catch call.fail("ERR value is not a valid float", .{});
+}
 
-    const count: usize = if (args.len == 3) blk: {
-        const cs = switch (args[2]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR value is not an integer or out of range"),
-        };
-        const n = numbers.parseInt(i64, cs) catch {
-            return w.writeError("ERR value is not an integer or out of range");
-        };
-        if (n < 0) return w.writeError("ERR value is not an integer or out of range");
-        break :blk @as(usize, @intCast(n));
-    } else 1;
+fn replyUnchanged(call: *Call, options: AddOptions) !void {
+    try if (options.is_increment) call.reply.nothing() else call.reply.integer(0);
+}
 
-    const popped = storage.zpopmax(allocator, key, count) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError(wrongtype_message),
-            else => return err,
-        }
-    };
-
-    if (popped) |members| {
-        defer {
-            for (members) |sm| allocator.free(sm.member);
-            allocator.free(members);
-        }
-        if (members.len > 0) {
-            notifyZsetEvent(allocator, storage, ps, db_index, key, "zpopmax");
-            if (!storage.exists(key)) {
-                notifyGenericEvent(allocator, storage, ps, db_index, key, "del");
-            }
-        }
-        var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, members.len * 2);
-        defer resp_values.deinit(allocator);
-        var score_strings = try std.ArrayList([]const u8).initCapacity(allocator, members.len);
-        defer {
-            for (score_strings.items) |s| allocator.free(s);
-            score_strings.deinit(allocator);
-        }
-        for (members) |sm| {
-            try resp_values.append(allocator, RespValue{ .bulk_string = sm.member });
-            if (protocol_version == .RESP3) {
-                try resp_values.append(allocator, RespValue{ .double = sm.score });
-            } else {
-                var score_buf: [numbers.double_text_max]u8 = undefined;
-                const score_str = numbers.formatDouble(&score_buf, sm.score);
-                const owned_score = try allocator.dupe(u8, score_str);
-                try score_strings.append(allocator, owned_score);
-                try resp_values.append(allocator, RespValue{ .bulk_string = owned_score });
-            }
-        }
-        return w.writeArray(resp_values.items);
+/// The score that a member gets, or null if it stays as it is.
+fn nextScore(call: *Call, options: AddOptions, old_score: ?f64, score: f64) !?f64 {
+    const old = old_score orelse return if (options.only_old) null else score;
+    if (options.only_new) return null;
+    const new = if (options.is_increment) old + score else score;
+    if (std.math.isNan(new)) {
+        return call.fail("ERR resulting score is not a number (NaN)", .{});
     }
-    return w.writeArray(&[_]RespValue{});
+    if (options.only_greater and new <= old) return null;
+    if (options.only_less and new >= old) return null;
+    return new;
+}
+
+/// Only while a command fails: nobody hears of a key that was never there.
+fn removeIfEmpty(call: *Call, set: *const Value.SortedSetValue) void {
+    if (set.data.count() == 0) call.storage.destroyKey(call.key());
+}
+
+fn findSet(call: *Call, key: []const u8) !?*SortedMembers {
+    const value = try call.storage.find(key, .sorted_set) orelse return null;
+    return &value.data;
+}
+
+/// Say that a command has taken members away, and remove the key with the last one.
+fn noteRemoval(call: *Call, event: []const u8, key: []const u8, set: *const SortedMembers) void {
+    call.noteChange(.sorted_set, event, key);
+    if (set.count() == 0) call.removeKey(key);
+}
+
+/// ZREM key member [member ...]
+fn zrem(call: *Call) !void {
+    const set = try findSet(call, call.key()) orelse return call.reply.integer(0);
+    var removed: usize = 0;
+    for (call.words[2..]) |member| {
+        if (set.remove(call.storage.allocator, member)) removed += 1;
+    }
+    if (removed > 0) noteRemoval(call, "zrem", call.key(), set);
+    try call.reply.integer(removed);
+}
+
+/// ZCARD key
+fn zcard(call: *Call) !void {
+    const set = try findSet(call, call.key()) orelse return call.reply.integer(0);
+    try call.reply.integer(set.count());
+}
+
+/// ZSCORE key member
+fn zscore(call: *Call) !void {
+    const set = try findSet(call, call.key()) orelse return call.reply.nothing();
+    try replyScore(call, set.scoreOf(call.words[2]));
 }
 
 /// ZMSCORE key member [member ...]
-/// Bulk ZSCORE. Returns array of scores (null bulk string for missing members).
-pub fn cmdZmscore(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, protocol_version: RespProtocol) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 3) {
-        return w.writeError("ERR wrong number of arguments for 'zmscore' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    var members = try std.ArrayList([]const u8).initCapacity(allocator, args.len - 2);
-    defer members.deinit(allocator);
-
-    for (args[2..]) |arg| {
-        const member = switch (arg) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid member"),
-        };
-        try members.append(allocator, member);
-    }
-
-    const scores = storage.zmscore(allocator, key, members.items) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError(wrongtype_message),
-            else => return err,
-        }
-    };
-    defer allocator.free(scores);
-
-    if (protocol_version == .RESP3) {
-        // RESP3: return array of doubles (or null bulk string for missing members)
-        var buf = std.ArrayList(u8).empty;
-        errdefer buf.deinit(allocator);
-        try buf.print(allocator, "*{d}\r\n", .{scores.len});
-        for (scores) |maybe_score| {
-            if (maybe_score) |score| {
-                var double_buf: [numbers.double_text_max]u8 = undefined;
-                const text = numbers.formatDouble(&double_buf, score);
-                try buf.print(allocator, ",{s}\r\n", .{text});
-            } else {
-                try buf.appendSlice(allocator, "$-1\r\n");
-            }
-        }
-        return buf.toOwnedSlice(allocator);
-    }
-
-    var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, scores.len);
-    defer resp_values.deinit(allocator);
-
-    var score_strings = try std.ArrayList([]const u8).initCapacity(allocator, scores.len);
-    defer {
-        for (score_strings.items) |s| allocator.free(s);
-        score_strings.deinit(allocator);
-    }
-    for (scores) |maybe_score| {
-        if (maybe_score) |score| {
-            var score_buf: [numbers.double_text_max]u8 = undefined;
-            const score_str = numbers.formatDouble(&score_buf, score);
-            const owned_score = try allocator.dupe(u8, score_str);
-            try score_strings.append(allocator, owned_score);
-            try resp_values.append(allocator, RespValue{ .bulk_string = owned_score });
-        } else {
-            try resp_values.append(allocator, RespValue{ .null_bulk_string = {} });
-        }
-    }
-
-    return w.writeArray(resp_values.items);
-}
-
-/// ZREVRANGE key start stop [WITHSCORES]
-/// Reverse-order range by index (deprecated but needed for compatibility).
-pub fn cmdZrevrange(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, protocol_version: RespProtocol) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 4) {
-        return w.writeError("ERR wrong number of arguments for 'zrevrange' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const start_str = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR value is not an integer or out of range"),
-    };
-    const stop_str = switch (args[3]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR value is not an integer or out of range"),
-    };
-
-    const start = numbers.parseInt(i64, start_str) catch {
-        return w.writeError("ERR value is not an integer or out of range");
-    };
-    const stop = numbers.parseInt(i64, stop_str) catch {
-        return w.writeError("ERR value is not an integer or out of range");
-    };
-
-    var with_scores = false;
-    if (args.len >= 5) {
-        const opt = switch (args[4]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR syntax error"),
-        };
-        const opt_upper = try std.ascii.allocUpperString(allocator, opt);
-        defer allocator.free(opt_upper);
-        if (std.mem.eql(u8, opt_upper, "WITHSCORES")) {
-            with_scores = true;
-        } else {
-            return w.writeError("ERR syntax error");
-        }
-    }
-
-    const members = storage.zrevrange(allocator, key, start, stop) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError(wrongtype_message),
-            else => return err,
-        }
-    };
-
-    if (members) |ms| {
-        defer {
-            for (ms) |sm| allocator.free(sm.member);
-            allocator.free(ms);
-        }
-
-        // RESP3 with WITHSCORES: return as map (member -> score as double)
-        if (protocol_version == .RESP3 and with_scores and ms.len > 0) {
-            const map_pairs = try allocator.alloc(MapPair, ms.len);
-            defer allocator.free(map_pairs);
-
-            for (ms, 0..) |sm, i| {
-                map_pairs[i] = MapPair{
-                    .key = RespValue{ .bulk_string = sm.member },
-                    .value = RespValue{ .double = sm.score },
-                };
-            }
-
-            return w.writeMap(map_pairs);
-        } else {
-            // RESP2 or no WITHSCORES: flat array
-            const result_len = if (with_scores) ms.len * 2 else ms.len;
-            var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, result_len);
-            defer resp_values.deinit(allocator);
-            var score_strings = try std.ArrayList([]const u8).initCapacity(allocator, ms.len);
-            defer {
-                for (score_strings.items) |s| allocator.free(s);
-                score_strings.deinit(allocator);
-            }
-            for (ms) |sm| {
-                try resp_values.append(allocator, RespValue{ .bulk_string = sm.member });
-                if (with_scores) {
-                    var score_buf: [numbers.double_text_max]u8 = undefined;
-                    const score_str = numbers.formatDouble(&score_buf, sm.score);
-                    const owned_score = try allocator.dupe(u8, score_str);
-                    try score_strings.append(allocator, owned_score);
-                    try resp_values.append(allocator, RespValue{ .bulk_string = owned_score });
-                }
-            }
-            return w.writeArray(resp_values.items);
-        }
-    }
-
-    // Empty result
-    if (protocol_version == .RESP3 and with_scores) {
-        return w.writeMap(&[_]MapPair{});
-    } else {
-        return w.writeArray(&[_]RespValue{});
-    }
-}
-
-/// ZREVRANGEBYSCORE key max min [WITHSCORES] [LIMIT offset count]
-/// Score range descending (max first).
-/// RESP3: WITHSCORES returns map type (%) instead of flat array.
-pub fn cmdZrevrangebyscore(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, protocol_version: RespProtocol) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 4) {
-        return w.writeError("ERR wrong number of arguments for 'zrevrangebyscore' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const max_str = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR min or max is not a float"),
-    };
-    const min_str = switch (args[3]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR min or max is not a float"),
-    };
-
-    const max_score = parseScore(max_str) catch {
-        return w.writeError("ERR min or max is not a float");
-    };
-    const min_score = parseScore(min_str) catch {
-        return w.writeError("ERR min or max is not a float");
-    };
-
-    var with_scores = false;
-    var offset: usize = 0;
-    var limit: i64 = -1;
-
-    var i: usize = 4;
-    while (i < args.len) : (i += 1) {
-        const opt = switch (args[i]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR syntax error"),
-        };
-        const opt_upper = try std.ascii.allocUpperString(allocator, opt);
-        defer allocator.free(opt_upper);
-        if (std.mem.eql(u8, opt_upper, "WITHSCORES")) {
-            with_scores = true;
-        } else if (std.mem.eql(u8, opt_upper, "LIMIT")) {
-            i += 1;
-            if (i >= args.len) return w.writeError("ERR syntax error");
-            const off_str = switch (args[i]) {
-                .bulk_string => |s| s,
-                else => return w.writeError("ERR syntax error"),
-            };
-            offset = numbers.parseCount(off_str) catch {
-                return w.writeError("ERR value is not an integer or out of range");
-            };
-            i += 1;
-            if (i >= args.len) return w.writeError("ERR syntax error");
-            const cnt_str = switch (args[i]) {
-                .bulk_string => |s| s,
-                else => return w.writeError("ERR syntax error"),
-            };
-            limit = numbers.parseInt(i64, cnt_str) catch {
-                return w.writeError("ERR value is not an integer or out of range");
-            };
-        } else {
-            return w.writeError("ERR syntax error");
-        }
-    }
-
-    const members = storage.zrevrangebyscore(allocator, key, max_score, min_score, offset, limit) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError(wrongtype_message),
-            else => return err,
-        }
-    };
-
-    if (members) |ms| {
-        defer {
-            for (ms) |sm| allocator.free(sm.member);
-            allocator.free(ms);
-        }
-
-        // RESP3: WITHSCORES returns map (member → double score)
-        if (with_scores and protocol_version == .RESP3) {
-            var pairs = try std.ArrayList(MapPair).initCapacity(allocator, ms.len);
-            defer pairs.deinit(allocator);
-            for (ms) |sm| {
-                try pairs.append(allocator, MapPair{
-                    .key = RespValue{ .bulk_string = sm.member },
-                    .value = RespValue{ .double = sm.score },
-                });
-            }
-            return w.writeMap(pairs.items);
-        }
-
-        const result_len = if (with_scores) ms.len * 2 else ms.len;
-        var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, result_len);
-        defer resp_values.deinit(allocator);
-        var score_strings = try std.ArrayList([]const u8).initCapacity(allocator, ms.len);
-        defer {
-            for (score_strings.items) |s| allocator.free(s);
-            score_strings.deinit(allocator);
-        }
-        for (ms) |sm| {
-            try resp_values.append(allocator, RespValue{ .bulk_string = sm.member });
-            if (with_scores) {
-                var score_buf: [numbers.double_text_max]u8 = undefined;
-                const score_str = numbers.formatDouble(&score_buf, sm.score);
-                const owned_score = try allocator.dupe(u8, score_str);
-                try score_strings.append(allocator, owned_score);
-                try resp_values.append(allocator, RespValue{ .bulk_string = owned_score });
-            }
-        }
-        return w.writeArray(resp_values.items);
-    }
-    if (with_scores and protocol_version == .RESP3) return w.writeMap(&[_]MapPair{});
-    return w.writeArray(&[_]RespValue{});
-}
-
-/// ZRANDMEMBER key [count [WITHSCORES]]
-/// Return random member(s) from sorted set.
-/// RESP3: positive count with WITHSCORES returns map type (%) since members are unique.
-pub fn cmdZrandmember(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, protocol_version: RespProtocol) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 2 or args.len > 4) {
-        return w.writeError("ERR wrong number of arguments for 'zrandmember' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const has_count = args.len >= 3;
-    const count: i64 = if (has_count) blk: {
-        const cs = switch (args[2]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR value is not an integer or out of range"),
-        };
-        break :blk numbers.parseInt(i64, cs) catch {
-            return w.writeError("ERR value is not an integer or out of range");
-        };
-    } else 1;
-
-    var with_scores = false;
-    if (args.len == 4) {
-        const opt = switch (args[3]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR syntax error"),
-        };
-        const opt_upper = try std.ascii.allocUpperString(allocator, opt);
-        defer allocator.free(opt_upper);
-        if (std.mem.eql(u8, opt_upper, "WITHSCORES")) {
-            with_scores = true;
-        } else {
-            return w.writeError("ERR syntax error");
-        }
-    }
-
-    const members = storage.zrandmember(allocator, key, count) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError(wrongtype_message),
-            else => return err,
-        }
-    };
-
-    if (!has_count) {
-        if (members) |ms| {
-            defer {
-                for (ms) |sm| allocator.free(sm.member);
-                allocator.free(ms);
-            }
-            if (ms.len > 0) return w.writeBulkString(ms[0].member);
-        }
-        return w.writeBulkString(null);
-    } else {
-        if (members) |ms| {
-            defer {
-                for (ms) |sm| allocator.free(sm.member);
-                allocator.free(ms);
-            }
-
-            // RESP3: positive count with WITHSCORES → map (unique members, double scores)
-            if (with_scores and count > 0 and protocol_version == .RESP3) {
-                var pairs = try std.ArrayList(MapPair).initCapacity(allocator, ms.len);
-                defer pairs.deinit(allocator);
-                for (ms) |sm| {
-                    try pairs.append(allocator, MapPair{
-                        .key = RespValue{ .bulk_string = sm.member },
-                        .value = RespValue{ .double = sm.score },
-                    });
-                }
-                return w.writeMap(pairs.items);
-            }
-
-            const result_len = if (with_scores) ms.len * 2 else ms.len;
-            var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, result_len);
-            defer resp_values.deinit(allocator);
-            var score_strings = try std.ArrayList([]const u8).initCapacity(allocator, ms.len);
-            defer {
-                for (score_strings.items) |s| allocator.free(s);
-                score_strings.deinit(allocator);
-            }
-            for (ms) |sm| {
-                try resp_values.append(allocator, RespValue{ .bulk_string = sm.member });
-                if (with_scores) {
-                    var score_buf: [numbers.double_text_max]u8 = undefined;
-                    const score_str = numbers.formatDouble(&score_buf, sm.score);
-                    const owned_score = try allocator.dupe(u8, score_str);
-                    try score_strings.append(allocator, owned_score);
-                    try resp_values.append(allocator, RespValue{ .bulk_string = owned_score });
-                }
-            }
-            return w.writeArray(resp_values.items);
-        }
-        // RESP3: positive count with WITHSCORES → empty map
-        if (with_scores and count > 0 and protocol_version == .RESP3) return w.writeMap(&[_]MapPair{});
-        return w.writeArray(&[_]RespValue{});
-    }
-}
-
-/// ZRANGESTORE dest source start stop [WITHSCORES]
-/// Store a range of members from a sorted set into a destination sorted set
-/// Returns integer - count of members stored
-pub fn cmdZrangestore(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 5) {
-        return w.writeError("ERR wrong number of arguments for 'zrangestore' command");
-    }
-
-    const dest = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid destination key"),
-    };
-
-    const source = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid source key"),
-    };
-
-    const start_str = switch (args[3]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid start index"),
-    };
-    const start = numbers.parseInt(i64, start_str) catch {
-        return w.writeError("ERR value is not an integer or out of range");
-    };
-
-    const stop_str = switch (args[4]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid stop index"),
-    };
-    const stop = numbers.parseInt(i64, stop_str) catch {
-        return w.writeError("ERR value is not an integer or out of range");
-    };
-
-    // ZRANGESTORE takes no extra options at rank-range level — reject anything after stop
-    if (args.len >= 6) {
-        return w.writeError("ERR syntax error");
-    }
-
-    const count = storage.zrangestore(allocator, dest, source, start, stop, false) catch |err| switch (err) {
-        error.WrongType => return w.writeError(wrongtype_message),
-        else => return err,
-    };
-
-    return w.writeInteger(@intCast(count));
-}
-
-/// ZINTERCARD numkeys key [key ...] [LIMIT limit]
-/// Return the cardinality of the intersection of multiple sorted sets
-/// Returns integer - intersection count (up to limit if specified)
-pub fn cmdZintercard(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 3) {
-        return w.writeError("ERR wrong number of arguments for 'zintercard' command");
-    }
-
-    const numkeys_str = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR numkeys must be a number"),
-    };
-    const numkeys = numbers.parseCount(numkeys_str) catch {
-        return w.writeError("ERR numkeys must be a number");
-    };
-
-    if (numkeys == 0) {
-        return w.writeError("ERR at least 1 input key is needed for 'zintercard' command");
-    }
-
-    if (args.len < 2 + numkeys) {
-        return w.writeError("ERR syntax error");
-    }
-
-    // Collect keys
-    var keys = try std.ArrayList([]const u8).initCapacity(allocator, numkeys);
-    defer keys.deinit(allocator);
-
-    for (0..numkeys) |i| {
-        const key = switch (args[2 + i]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid key"),
-        };
-        try keys.append(allocator, key);
-    }
-
-    // Parse LIMIT option if present
-    var limit: usize = 0; // 0 means no limit
-    if (args.len > 2 + numkeys) {
-        if (args.len < 2 + numkeys + 2) {
-            return w.writeError("ERR syntax error");
-        }
-        const limit_keyword = switch (args[2 + numkeys]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR syntax error"),
-        };
-        const upper_keyword = try std.ascii.allocUpperString(allocator, limit_keyword);
-        defer allocator.free(upper_keyword);
-
-        if (!std.mem.eql(u8, upper_keyword, "LIMIT")) {
-            return w.writeError("ERR syntax error");
-        }
-
-        const limit_str = switch (args[2 + numkeys + 1]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR limit must be a number"),
-        };
-        limit = numbers.parseCount(limit_str) catch {
-            return w.writeError("ERR limit must be a number");
-        };
-    }
-
-    const count = storage.zintercard(allocator, keys.items, limit) catch |err| switch (err) {
-        error.WrongType => return w.writeError(wrongtype_message),
-    };
-
-    return w.writeInteger(@intCast(count));
-}
-
-// Embedded unit tests
-
-test "cmdZadd - basic add" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "ZADD" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "one" },
-    };
-
-    const response = try cmdZadd(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings(":1\r\n", response);
-}
-
-test "cmdZadd - multiple members" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "ZADD" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "one" },
-        .{ .bulk_string = "2" },
-        .{ .bulk_string = "two" },
-        .{ .bulk_string = "3" },
-        .{ .bulk_string = "three" },
-    };
-
-    const response = try cmdZadd(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings(":3\r\n", response);
-}
-
-test "cmdZadd - with NX option" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Add initial member
-    const args1 = [_]RespValue{
-        .{ .bulk_string = "ZADD" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "one" },
-    };
-    _ = try cmdZadd(allocator, storage, &args1);
-
-    // NX: skip existing member
-    const args2 = [_]RespValue{
-        .{ .bulk_string = "ZADD" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "NX" },
-        .{ .bulk_string = "5" },
-        .{ .bulk_string = "one" },
-    };
-    const response = try cmdZadd(allocator, storage, &args2);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings(":0\r\n", response);
-}
-
-test "cmdZadd - with CH option" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Add initial member
-    const args1 = [_]RespValue{
-        .{ .bulk_string = "ZADD" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "one" },
-    };
-    _ = try cmdZadd(allocator, storage, &args1);
-
-    // CH: return changed count (existing updated + new added)
-    const args2 = [_]RespValue{
-        .{ .bulk_string = "ZADD" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "CH" },
-        .{ .bulk_string = "5" },
-        .{ .bulk_string = "one" }, // Updated (changed)
-        .{ .bulk_string = "2" },
-        .{ .bulk_string = "two" }, // New (changed)
-    };
-    const response = try cmdZadd(allocator, storage, &args2);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings(":2\r\n", response);
-}
-
-test "cmdZadd - invalid score returns error" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "ZADD" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "notanumber" },
-        .{ .bulk_string = "member" },
-    };
-
-    const response = try cmdZadd(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expect(std.mem.startsWith(u8, response, "-ERR"));
-}
-
-test "cmdZadd - WRONGTYPE error" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    try storage.set("mykey", "string", null);
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "ZADD" },
-        .{ .bulk_string = "mykey" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "member" },
-    };
-
-    const response = try cmdZadd(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expect(std.mem.startsWith(u8, response, "-WRONGTYPE"));
-}
-
-test "cmdZadd - GT option updates only when new score is greater" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const ps = try @import("../storage/pubsub.zig").PubSub.init(allocator);
-    defer ps.deinit();
-
-    // Add initial member with score 5
-    const add_args = [_]RespValue{
-        .{ .bulk_string = "ZADD" }, .{ .bulk_string = "zs" },
-        .{ .bulk_string = "5" },    .{ .bulk_string = "m" },
-    };
-    _ = try cmdZadd(allocator, storage, &add_args, ps, 0);
-
-    // GT with higher score should update (5 → 10)
-    const gt_high = [_]RespValue{
-        .{ .bulk_string = "ZADD" }, .{ .bulk_string = "zs" }, .{ .bulk_string = "GT" },
-        .{ .bulk_string = "10" },   .{ .bulk_string = "m" },
-    };
-    const r1 = try cmdZadd(allocator, storage, &gt_high, ps, 0);
-    defer allocator.free(r1);
-    try std.testing.expectEqualStrings(":0\r\n", r1); // added=0 (not a new element)
-
-    // Verify score is now 10
-    const score_high = storage.zscore("zs", "m");
-    try std.testing.expectEqual(@as(?f64, 10.0), score_high);
-
-    // GT with lower score should NOT update (10 → 3)
-    const gt_low = [_]RespValue{
-        .{ .bulk_string = "ZADD" }, .{ .bulk_string = "zs" }, .{ .bulk_string = "GT" },
-        .{ .bulk_string = "3" },    .{ .bulk_string = "m" },
-    };
-    const r2 = try cmdZadd(allocator, storage, &gt_low, ps, 0);
-    defer allocator.free(r2);
-    try std.testing.expectEqualStrings(":0\r\n", r2);
-
-    // Verify score is still 10
-    const score_unchanged = storage.zscore("zs", "m");
-    try std.testing.expectEqual(@as(?f64, 10.0), score_unchanged);
-}
-
-test "cmdZadd - LT option updates only when new score is less" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const ps = try @import("../storage/pubsub.zig").PubSub.init(allocator);
-    defer ps.deinit();
-
-    // Add initial member with score 5
-    const add_args = [_]RespValue{
-        .{ .bulk_string = "ZADD" }, .{ .bulk_string = "zs" },
-        .{ .bulk_string = "5" },    .{ .bulk_string = "m" },
-    };
-    _ = try cmdZadd(allocator, storage, &add_args, ps, 0);
-
-    // LT with lower score should update (5 → 2)
-    const lt_low = [_]RespValue{
-        .{ .bulk_string = "ZADD" }, .{ .bulk_string = "zs" }, .{ .bulk_string = "LT" },
-        .{ .bulk_string = "2" },    .{ .bulk_string = "m" },
-    };
-    const r1 = try cmdZadd(allocator, storage, &lt_low, ps, 0);
-    defer allocator.free(r1);
-    try std.testing.expectEqualStrings(":0\r\n", r1);
-
-    // Verify score is now 2
-    const score_low = storage.zscore("zs", "m");
-    try std.testing.expectEqual(@as(?f64, 2.0), score_low);
-
-    // LT with higher score should NOT update (2 → 7)
-    const lt_high = [_]RespValue{
-        .{ .bulk_string = "ZADD" }, .{ .bulk_string = "zs" }, .{ .bulk_string = "LT" },
-        .{ .bulk_string = "7" },    .{ .bulk_string = "m" },
-    };
-    const r2 = try cmdZadd(allocator, storage, &lt_high, ps, 0);
-    defer allocator.free(r2);
-    try std.testing.expectEqualStrings(":0\r\n", r2);
-
-    // Verify score is still 2
-    const score_unchanged = storage.zscore("zs", "m");
-    try std.testing.expectEqual(@as(?f64, 2.0), score_unchanged);
-}
-
-test "cmdZadd - GT adds new members regardless" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const ps = try @import("../storage/pubsub.zig").PubSub.init(allocator);
-    defer ps.deinit();
-
-    // GT should still add new members (no existing score to compare)
-    const gt_new = [_]RespValue{
-        .{ .bulk_string = "ZADD" }, .{ .bulk_string = "zs" },        .{ .bulk_string = "GT" },
-        .{ .bulk_string = "3" },    .{ .bulk_string = "newmember" },
-    };
-    const r = try cmdZadd(allocator, storage, &gt_new, ps, 0);
-    defer allocator.free(r);
-    try std.testing.expectEqualStrings(":1\r\n", r); // 1 new member added
-
-    const score = storage.zscore("zs", "newmember");
-    try std.testing.expectEqual(@as(?f64, 3.0), score);
-}
-
-test "cmdZadd - INCR mode works like ZINCRBY" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const ps = try @import("../storage/pubsub.zig").PubSub.init(allocator);
-    defer ps.deinit();
-
-    // INCR on new member: starts at 0 + 5 = 5
-    const incr_new = [_]RespValue{
-        .{ .bulk_string = "ZADD" }, .{ .bulk_string = "zs" }, .{ .bulk_string = "INCR" },
-        .{ .bulk_string = "5" },    .{ .bulk_string = "m" },
-    };
-    const r1 = try cmdZadd(allocator, storage, &incr_new, ps, 0);
-    defer allocator.free(r1);
-    try std.testing.expectEqualStrings("$1\r\n5\r\n", r1); // bulk string "5"
-
-    // INCR on existing member: 5 + 3 = 8
-    const incr_existing = [_]RespValue{
-        .{ .bulk_string = "ZADD" }, .{ .bulk_string = "zs" }, .{ .bulk_string = "INCR" },
-        .{ .bulk_string = "3" },    .{ .bulk_string = "m" },
-    };
-    const r2 = try cmdZadd(allocator, storage, &incr_existing, ps, 0);
-    defer allocator.free(r2);
-    try std.testing.expectEqualStrings("$1\r\n8\r\n", r2); // bulk string "8"
-}
-
-test "cmdZadd - INCR with NX returns null if member exists" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const ps = try @import("../storage/pubsub.zig").PubSub.init(allocator);
-    defer ps.deinit();
-
-    // Add member first
-    const add_args = [_]RespValue{
-        .{ .bulk_string = "ZADD" }, .{ .bulk_string = "zs" },
-        .{ .bulk_string = "5" },    .{ .bulk_string = "m" },
-    };
-    _ = try cmdZadd(allocator, storage, &add_args, ps, 0);
-
-    // INCR NX on existing member: should return null
-    const incr_nx = [_]RespValue{
-        .{ .bulk_string = "ZADD" }, .{ .bulk_string = "zs" },
-        .{ .bulk_string = "NX" },   .{ .bulk_string = "INCR" },
-        .{ .bulk_string = "3" },    .{ .bulk_string = "m" },
-    };
-    const r = try cmdZadd(allocator, storage, &incr_nx, ps, 0);
-    defer allocator.free(r);
-    try std.testing.expectEqualStrings("$-1\r\n", r); // null bulk string
-}
-
-test "cmdZadd - INCR with XX returns null if member does not exist" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const ps = try @import("../storage/pubsub.zig").PubSub.init(allocator);
-    defer ps.deinit();
-
-    // INCR XX on nonexistent member: should return null
-    const incr_xx = [_]RespValue{
-        .{ .bulk_string = "ZADD" }, .{ .bulk_string = "zs" },
-        .{ .bulk_string = "XX" },   .{ .bulk_string = "INCR" },
-        .{ .bulk_string = "3" },    .{ .bulk_string = "newmember" },
-    };
-    const r = try cmdZadd(allocator, storage, &incr_xx, ps, 0);
-    defer allocator.free(r);
-    try std.testing.expectEqualStrings("$-1\r\n", r); // null bulk string
-}
-
-test "cmdZadd - GT and LT are incompatible" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const ps = try @import("../storage/pubsub.zig").PubSub.init(allocator);
-    defer ps.deinit();
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "ZADD" }, .{ .bulk_string = "zs" },
-        .{ .bulk_string = "GT" },   .{ .bulk_string = "LT" },
-        .{ .bulk_string = "5" },    .{ .bulk_string = "m" },
-    };
-    const r = try cmdZadd(allocator, storage, &args, ps, 0);
-    defer allocator.free(r);
-    try std.testing.expect(std.mem.startsWith(u8, r, "-ERR"));
-}
-
-test "cmdZadd - NX and GT are incompatible" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const ps = try @import("../storage/pubsub.zig").PubSub.init(allocator);
-    defer ps.deinit();
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "ZADD" }, .{ .bulk_string = "zs" },
-        .{ .bulk_string = "NX" },   .{ .bulk_string = "GT" },
-        .{ .bulk_string = "5" },    .{ .bulk_string = "m" },
-    };
-    const r = try cmdZadd(allocator, storage, &args, ps, 0);
-    defer allocator.free(r);
-    try std.testing.expect(std.mem.startsWith(u8, r, "-ERR"));
-}
-
-test "cmdZadd - INCR with multiple pairs returns error" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const ps = try @import("../storage/pubsub.zig").PubSub.init(allocator);
-    defer ps.deinit();
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "ZADD" }, .{ .bulk_string = "zs" }, .{ .bulk_string = "INCR" },
-        .{ .bulk_string = "1" },    .{ .bulk_string = "a" },  .{ .bulk_string = "2" },
-        .{ .bulk_string = "b" },
-    };
-    const r = try cmdZadd(allocator, storage, &args, ps, 0);
-    defer allocator.free(r);
-    try std.testing.expect(std.mem.startsWith(u8, r, "-ERR"));
-}
-
-test "cmdZadd - INCR with GT returns null when condition not met" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const ps = try @import("../storage/pubsub.zig").PubSub.init(allocator);
-    defer ps.deinit();
-
-    // Add member with score 10
-    const init_args = [_]RespValue{
-        .{ .bulk_string = "ZADD" }, .{ .bulk_string = "zs" },
-        .{ .bulk_string = "10" },   .{ .bulk_string = "m" },
-    };
-    _ = try cmdZadd(allocator, storage, &init_args, ps, 0);
-
-    // GT INCR -5: new_score=5, 5 < 10, GT condition NOT met → return null
-    const gt_incr = [_]RespValue{
-        .{ .bulk_string = "ZADD" }, .{ .bulk_string = "zs" },
-        .{ .bulk_string = "GT" },   .{ .bulk_string = "INCR" },
-        .{ .bulk_string = "-5" },   .{ .bulk_string = "m" },
-    };
-    const r = try cmdZadd(allocator, storage, &gt_incr, ps, 0);
-    defer allocator.free(r);
-    // Redis returns null bulk string when GT blocks INCR
-    try std.testing.expectEqualStrings("$-1\r\n", r);
-
-    // Score should still be 10
-    const score = storage.zscore("zs", "m");
-    try std.testing.expectEqual(@as(?f64, 10.0), score);
-}
-
-test "cmdZadd - INCR with LT returns null when condition not met" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const ps = try @import("../storage/pubsub.zig").PubSub.init(allocator);
-    defer ps.deinit();
-
-    // Add member with score 5
-    const init_args = [_]RespValue{
-        .{ .bulk_string = "ZADD" }, .{ .bulk_string = "zs" },
-        .{ .bulk_string = "5" },    .{ .bulk_string = "m" },
-    };
-    _ = try cmdZadd(allocator, storage, &init_args, ps, 0);
-
-    // LT INCR 3: new_score=8, 8 > 5, LT condition NOT met → return null
-    const lt_incr = [_]RespValue{
-        .{ .bulk_string = "ZADD" }, .{ .bulk_string = "zs" },
-        .{ .bulk_string = "LT" },   .{ .bulk_string = "INCR" },
-        .{ .bulk_string = "3" },    .{ .bulk_string = "m" },
-    };
-    const r = try cmdZadd(allocator, storage, &lt_incr, ps, 0);
-    defer allocator.free(r);
-    // Redis returns null bulk string when LT blocks INCR
-    try std.testing.expectEqualStrings("$-1\r\n", r);
-
-    // Score should still be 5
-    const score = storage.zscore("zs", "m");
-    try std.testing.expectEqual(@as(?f64, 5.0), score);
-}
-
-test "cmdZrem - remove members" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Add members
-    const zadd_args = [_]RespValue{
-        .{ .bulk_string = "ZADD" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "one" },
-        .{ .bulk_string = "2" },
-        .{ .bulk_string = "two" },
-    };
-    _ = try cmdZadd(allocator, storage, &zadd_args);
-
-    // Remove one member
-    const zrem_args = [_]RespValue{
-        .{ .bulk_string = "ZREM" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "one" },
-    };
-    const response = try cmdZrem(allocator, storage, &zrem_args);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings(":1\r\n", response);
-}
-
-test "cmdZrange - basic range" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Add members
-    const zadd_args = [_]RespValue{
-        .{ .bulk_string = "ZADD" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "one" },
-        .{ .bulk_string = "2" },
-        .{ .bulk_string = "two" },
-        .{ .bulk_string = "3" },
-        .{ .bulk_string = "three" },
-    };
-    _ = try cmdZadd(allocator, storage, &zadd_args);
-
-    // Range all
-    const args = [_]RespValue{
-        .{ .bulk_string = "ZRANGE" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "0" },
-        .{ .bulk_string = "-1" },
-    };
-    const response = try cmdZrange(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings("*3\r\n$3\r\none\r\n$3\r\ntwo\r\n$5\r\nthree\r\n", response);
-}
-
-test "cmdZrange - with WITHSCORES" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const zadd_args = [_]RespValue{
-        .{ .bulk_string = "ZADD" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "one" },
-    };
-    _ = try cmdZadd(allocator, storage, &zadd_args);
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "ZRANGE" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "0" },
-        .{ .bulk_string = "-1" },
-        .{ .bulk_string = "WITHSCORES" },
-    };
-    const response = try cmdZrange(allocator, storage, &args);
-    defer allocator.free(response);
-
-    // Should return array with 2 elements: "one" and "1"
-    try std.testing.expect(std.mem.startsWith(u8, response, "*2\r\n"));
-}
-
-test "cmdZrangebyscore - score range" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const zadd_args = [_]RespValue{
-        .{ .bulk_string = "ZADD" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "one" },
-        .{ .bulk_string = "2" },
-        .{ .bulk_string = "two" },
-        .{ .bulk_string = "3" },
-        .{ .bulk_string = "three" },
-    };
-    _ = try cmdZadd(allocator, storage, &zadd_args);
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "ZRANGEBYSCORE" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "2" },
-    };
-    const response = try cmdZrangebyscore(allocator, storage, &args, .RESP2);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings("*2\r\n$3\r\none\r\n$3\r\ntwo\r\n", response);
-}
-
-test "cmdZrangebyscore - with -inf and +inf" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const zadd_args = [_]RespValue{
-        .{ .bulk_string = "ZADD" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "one" },
-        .{ .bulk_string = "2" },
-        .{ .bulk_string = "two" },
-    };
-    _ = try cmdZadd(allocator, storage, &zadd_args);
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "ZRANGEBYSCORE" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "-inf" },
-        .{ .bulk_string = "+inf" },
-    };
-    const response = try cmdZrangebyscore(allocator, storage, &args, .RESP2);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings("*2\r\n$3\r\none\r\n$3\r\ntwo\r\n", response);
-}
-
-test "cmdZscore - get score" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const zadd_args = [_]RespValue{
-        .{ .bulk_string = "ZADD" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "1.5" },
-        .{ .bulk_string = "member" },
-    };
-    _ = try cmdZadd(allocator, storage, &zadd_args);
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "ZSCORE" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "member" },
-    };
-    const response = try cmdZscore(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expect(std.mem.startsWith(u8, response, "$"));
-    try std.testing.expect(std.mem.find(u8, response, "1.5") != null);
-}
-
-test "cmdZscore - non-existent member returns null" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "ZSCORE" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "nosuchmember" },
-    };
-    const response = try cmdZscore(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings("$-1\r\n", response);
-}
-
-test "cmdZcard - get count" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const zadd_args = [_]RespValue{
-        .{ .bulk_string = "ZADD" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "one" },
-        .{ .bulk_string = "2" },
-        .{ .bulk_string = "two" },
-    };
-    _ = try cmdZadd(allocator, storage, &zadd_args);
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "ZCARD" },
-        .{ .bulk_string = "myzset" },
-    };
-    const response = try cmdZcard(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings(":2\r\n", response);
-}
-
-test "cmdZcard - non-existent key returns 0" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "ZCARD" },
-        .{ .bulk_string = "nosuchkey" },
-    };
-    const response = try cmdZcard(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings(":0\r\n", response);
-}
-
-test "cmdZrank - get rank ascending" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const zadd_args = [_]RespValue{
-        .{ .bulk_string = "ZADD" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "one" },
-        .{ .bulk_string = "2" },
-        .{ .bulk_string = "two" },
-        .{ .bulk_string = "3" },
-        .{ .bulk_string = "three" },
-    };
-    _ = try cmdZadd(allocator, storage, &zadd_args);
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "ZRANK" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "two" },
-    };
-    const response = try cmdZrank(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings(":1\r\n", response);
-}
-
-test "cmdZrank - non-existent member returns null" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "ZRANK" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "nosuch" },
-    };
-    const response = try cmdZrank(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings("$-1\r\n", response);
-}
-
-test "cmdZrevrank - get rank descending" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const zadd_args = [_]RespValue{
-        .{ .bulk_string = "ZADD" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "one" },
-        .{ .bulk_string = "2" },
-        .{ .bulk_string = "two" },
-        .{ .bulk_string = "3" },
-        .{ .bulk_string = "three" },
-    };
-    _ = try cmdZadd(allocator, storage, &zadd_args);
-
-    // "three" has score 3, so in descending order it's rank 0
-    const args = [_]RespValue{
-        .{ .bulk_string = "ZREVRANK" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "three" },
-    };
-    const response = try cmdZrevrank(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings(":0\r\n", response);
-}
-
-test "cmdZincrby - increment new member" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "ZINCRBY" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "2.5" },
-        .{ .bulk_string = "member" },
-    };
-    const response = try cmdZincrby(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expect(std.mem.startsWith(u8, response, "$"));
-    try std.testing.expect(std.mem.find(u8, response, "2.5") != null);
-}
-
-test "cmdZincrby - increment existing member" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const zadd_args = [_]RespValue{
-        .{ .bulk_string = "ZADD" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "one" },
-    };
-    _ = try cmdZadd(allocator, storage, &zadd_args);
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "ZINCRBY" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "4" },
-        .{ .bulk_string = "one" },
-    };
-    const response = try cmdZincrby(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expect(std.mem.find(u8, response, "5") != null);
-}
-
-test "cmdZcount - count members in range" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const zadd_args = [_]RespValue{
-        .{ .bulk_string = "ZADD" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "one" },
-        .{ .bulk_string = "2" },
-        .{ .bulk_string = "two" },
-        .{ .bulk_string = "3" },
-        .{ .bulk_string = "three" },
-    };
-    _ = try cmdZadd(allocator, storage, &zadd_args);
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "ZCOUNT" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "2" },
-    };
-    const response = try cmdZcount(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings(":2\r\n", response);
-}
-
-test "cmdZcount - with -inf and +inf" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const zadd_args = [_]RespValue{
-        .{ .bulk_string = "ZADD" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "one" },
-        .{ .bulk_string = "2" },
-        .{ .bulk_string = "two" },
-    };
-    _ = try cmdZadd(allocator, storage, &zadd_args);
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "ZCOUNT" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "-inf" },
-        .{ .bulk_string = "+inf" },
-    };
-    const response = try cmdZcount(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings(":2\r\n", response);
-}
-
-test "cmdZcount - exclusive bounds" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const zadd_args = [_]RespValue{
-        .{ .bulk_string = "ZADD" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "1" },
-        .{ .bulk_string = "one" },
-        .{ .bulk_string = "2" },
-        .{ .bulk_string = "two" },
-        .{ .bulk_string = "3" },
-        .{ .bulk_string = "three" },
-    };
-    _ = try cmdZadd(allocator, storage, &zadd_args);
-
-    // (1, 3] -> scores >1 and <=3, should be two and three
-    const args = [_]RespValue{
-        .{ .bulk_string = "ZCOUNT" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "(1" },
-        .{ .bulk_string = "3" },
-    };
-    const response = try cmdZcount(allocator, storage, &args);
-    defer allocator.free(response);
-
-    try std.testing.expectEqualStrings(":2\r\n", response);
-}
-
-/// ZMPOP numkeys key [key ...] MIN|MAX [COUNT count]
-/// Pops members with the highest or lowest scores from the first non-empty sorted set.
-/// Returns array [key, [member, score, ...]] or null if all sorted sets are empty.
-/// RESP3: scores in the inner array are returned as doubles (,score\r\n). RESP2: scores as bulk strings.
-pub fn cmdZmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32, protocol_version: RespProtocol) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 4) {
-        return w.writeError("ERR wrong number of arguments for 'zmpop' command");
-    }
-
-    // Parse numkeys
-    const numkeys_str = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR numkeys is not an integer or out of range"),
-    };
-    const numkeys = numbers.parseInt(i64, numkeys_str) catch {
-        return w.writeError("ERR numkeys is not an integer or out of range");
-    };
-    if (numkeys <= 0) {
-        return w.writeError("ERR numkeys should be greater than 0");
-    }
-
-    const numkeys_usize = @as(usize, @intCast(numkeys));
-    if (args.len < 2 + numkeys_usize + 1) {
-        return w.writeError("ERR syntax error");
-    }
-
-    // Parse modifier (MIN or MAX)
-    const modifier_idx = 2 + numkeys_usize;
-    const modifier = switch (args[modifier_idx]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR syntax error"),
-    };
-
-    const pop_min = if (std.ascii.eqlIgnoreCase(modifier, "MIN"))
-        true
-    else if (std.ascii.eqlIgnoreCase(modifier, "MAX"))
-        false
-    else
-        return w.writeError("ERR syntax error");
-
-    // Parse optional COUNT
-    var count: usize = 1;
-    if (args.len > modifier_idx + 1) {
-        if (args.len < modifier_idx + 3) {
-            return w.writeError("ERR syntax error");
-        }
-        const count_keyword = switch (args[modifier_idx + 1]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR syntax error"),
-        };
-        if (!std.ascii.eqlIgnoreCase(count_keyword, "COUNT")) {
-            return w.writeError("ERR syntax error");
-        }
-        const count_str = switch (args[modifier_idx + 2]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR count is not an integer or out of range"),
-        };
-        const count_i64 = numbers.parseInt(i64, count_str) catch {
-            return w.writeError("ERR count is not an integer or out of range");
-        };
-        if (count_i64 <= 0) {
-            return w.writeError("ERR count should be greater than 0");
-        }
-        count = @as(usize, @intCast(count_i64));
-    }
-
-    // Try to pop from each key in order
-    for (args[2 .. 2 + numkeys_usize]) |arg| {
-        const key = switch (arg) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid key"),
-        };
-
-        // Try popping from this key
-        const popped = if (pop_min)
-            storage.zpopmin(allocator, key, count)
-        else
-            storage.zpopmax(allocator, key, count);
-
-        const members = (popped catch |err| {
-            switch (err) {
-                error.WrongType => return w.writeError(wrongtype_message),
-                else => return err,
-            }
-        }) orelse continue;
-
-        defer {
-            for (members) |sm| allocator.free(sm.member);
-            allocator.free(members);
-        }
-
-        if (members.len > 0) {
-            // Publish notification before returning
-            const event_name = if (pop_min) "zpopmin" else "zpopmax";
-            notifyZsetEvent(allocator, storage, ps, db_index, key, event_name);
-            if (!storage.exists(key)) {
-                notifyGenericEvent(allocator, storage, ps, db_index, key, "del");
-            }
-
-            // Return [key, [member, score, ...]]
-            // Build member-score array; RESP3: scores as double (,val\r\n), RESP2: bulk strings
-            var member_score_buf = std.ArrayList(u8).empty;
-            defer member_score_buf.deinit(allocator);
-            const ms_writer = ListWriter.init(&member_score_buf, allocator);
-
-            // Array of member-score pairs
-            try ms_writer.print("*{d}\r\n", .{members.len * 2});
-            for (members) |sm| {
-                try ms_writer.print("${d}\r\n{s}\r\n", .{ sm.member.len, sm.member });
-
-                if (protocol_version == .RESP3) {
-                    var double_buf: [numbers.double_text_max]u8 = undefined;
-                    const text = numbers.formatDouble(&double_buf, sm.score);
-                    try ms_writer.print(",{s}\r\n", .{text});
-                } else {
-                    var score_buf: [numbers.double_text_max]u8 = undefined;
-                    const score_str = numbers.formatDouble(&score_buf, sm.score);
-                    try ms_writer.print("${d}\r\n{s}\r\n", .{ score_str.len, score_str });
-                }
-            }
-
-            const ms_str = try member_score_buf.toOwnedSlice(allocator);
-            defer allocator.free(ms_str);
-
-            // Build final response: *2\r\n$<keylen>\r\n<key>\r\n<member_score_array>
-            var final_buf = std.ArrayList(u8).empty;
-            defer final_buf.deinit(allocator);
-            const final_writer = ListWriter.init(&final_buf, allocator);
-            try final_writer.print("*2\r\n${d}\r\n{s}\r\n{s}", .{ key.len, key, ms_str });
-
-            return try final_buf.toOwnedSlice(allocator);
-        }
-    }
-
-    // All sorted sets were empty — Redis returns null array (*-1\r\n), not null bulk string
-    return w.writeArray(null);
-}
-
-/// BZMPOP timeout numkeys key [key ...] MIN|MAX [COUNT count]
-/// Blocking version of ZMPOP - pops members from the first non-empty sorted set.
-/// Returns array [key, [member, score, ...]] or null if all sorted sets are empty.
-/// BZMPOP timeout numkeys key [key ...] <MIN | MAX> [COUNT count]
-/// Blocking version of ZMPOP - blocks until an element is available.
-/// RESP3: scores in inner array are returned as doubles (,score\r\n). RESP2: bulk strings.
-/// Returns [key, [member, score, ...]] or null if timeout expires.
-pub fn cmdBzmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32, protocol_version: RespProtocol) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 5) {
-        return w.writeError("ERR wrong number of arguments for 'bzmpop' command");
-    }
-
-    const timeout_ms = command_turn.parseTimeout(args[1].bulk_string) catch |err| {
-        return w.writeError(command_turn.describeTimeoutError(err));
-    };
-
-    const numkeys_str = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR numkeys is not an integer or out of range"),
-    };
-    const numkeys = numbers.parseInt(i64, numkeys_str) catch {
-        return w.writeError("ERR numkeys is not an integer or out of range");
-    };
-    if (numkeys <= 0) {
-        return w.writeError("ERR numkeys should be greater than 0");
-    }
-
-    const numkeys_usize = @as(usize, @intCast(numkeys));
-    if (args.len < 3 + numkeys_usize + 1) {
-        return w.writeError("ERR syntax error");
-    }
-
-    // Parse modifier (MIN or MAX)
-    const modifier_idx = 3 + numkeys_usize;
-    const modifier = switch (args[modifier_idx]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR syntax error"),
-    };
-
-    const pop_min = if (std.ascii.eqlIgnoreCase(modifier, "MIN"))
-        true
-    else if (std.ascii.eqlIgnoreCase(modifier, "MAX"))
-        false
-    else
-        return w.writeError("ERR syntax error");
-
-    var count: usize = 1;
-    if (args.len > modifier_idx + 1) {
-        if (args.len < modifier_idx + 3) {
-            return w.writeError("ERR syntax error");
-        }
-        const count_keyword = switch (args[modifier_idx + 1]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR syntax error"),
-        };
-        if (!std.ascii.eqlIgnoreCase(count_keyword, "COUNT")) {
-            return w.writeError("ERR syntax error");
-        }
-        const count_str = switch (args[modifier_idx + 2]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR count is not an integer or out of range"),
-        };
-        const count_i64 = numbers.parseInt(i64, count_str) catch {
-            return w.writeError("ERR count is not an integer or out of range");
-        };
-        if (count_i64 <= 0) {
-            return w.writeError("ERR count should be greater than 0");
-        }
-        count = @as(usize, @intCast(count_i64));
-    }
-
-    const keys = try protocol.texts(allocator, args[3 .. 3 + numkeys_usize]);
-    defer allocator.free(keys);
-    var wait = Wait.init(storage, keys, timeout_ms);
-    defer wait.deinit();
-
-    while (true) {
-        // Try to pop from each key in order
-        for (args[3 .. 3 + numkeys_usize]) |arg| {
-            const key = switch (arg) {
-                .bulk_string => |s| s,
-                else => return w.writeError("ERR invalid key"),
-            };
-
-            // Try popping from this key
-            const popped = if (pop_min)
-                storage.zpopmin(allocator, key, count)
-            else
-                storage.zpopmax(allocator, key, count);
-
-            const members = (popped catch |err| {
-                switch (err) {
-                    error.WrongType => {
-                        if (wait.hasWaited()) continue;
-                        return w.writeError(wrongtype_message);
-                    },
-                    else => return err,
-                }
-            }) orelse continue;
-
-            defer {
-                for (members) |sm| allocator.free(sm.member);
-                allocator.free(members);
-            }
-
-            if (members.len > 0) {
-                // Fire notification for successful pop
-                const event_name = if (pop_min) "zpopmin" else "zpopmax";
-                notifyZsetEvent(allocator, storage, ps, db_index, key, event_name);
-
-                // Check if sorted set is now empty and fire "del" generic event
-                if (storage.get(key) == null) {
-                    notifyGenericEvent(allocator, storage, ps, db_index, key, "del");
-                }
-
-                // Return [key, [member, score, ...]]
-                // Build member-score array; RESP3: scores as double (,val\r\n), RESP2: bulk strings
-                var member_score_buf = std.ArrayList(u8).empty;
-                defer member_score_buf.deinit(allocator);
-                const ms_writer = ListWriter.init(&member_score_buf, allocator);
-
-                // Array of member-score pairs
-                try ms_writer.print("*{d}\r\n", .{members.len * 2});
-                for (members) |sm| {
-                    try ms_writer.print("${d}\r\n{s}\r\n", .{ sm.member.len, sm.member });
-
-                    if (protocol_version == .RESP3) {
-                        var double_buf: [numbers.double_text_max]u8 = undefined;
-                        const text = numbers.formatDouble(&double_buf, sm.score);
-                        try ms_writer.print(",{s}\r\n", .{text});
-                    } else {
-                        var score_buf: [numbers.double_text_max]u8 = undefined;
-                        const score_str = numbers.formatDouble(&score_buf, sm.score);
-                        try ms_writer.print("${d}\r\n{s}\r\n", .{ score_str.len, score_str });
-                    }
-                }
-
-                const ms_str = try member_score_buf.toOwnedSlice(allocator);
-                defer allocator.free(ms_str);
-
-                // Build final response: *2\r\n$<keylen>\r\n<key>\r\n<member_score_array>
-                var final_buf = std.ArrayList(u8).empty;
-                defer final_buf.deinit(allocator);
-                const final_writer = ListWriter.init(&final_buf, allocator);
-                try final_writer.print("*2\r\n${d}\r\n{s}\r\n{s}", .{ key.len, key, ms_str });
-
-                return try final_buf.toOwnedSlice(allocator);
-            }
-        }
-
-        // Nothing there: wait until one of the keys changes
-        switch (try wait.next()) {
-            .changed => {},
-            .timed_out => break,
-            .unblocked => return w.writeError(command_turn.unblocked_message),
-        }
-    }
-
-    // Timeout expired — Redis returns null array (*-1\r\n), not null bulk string
-    return w.writeArray(null);
-}
-
-/// BZPOPMIN key [key ...] timeout
-/// Blocking version of ZPOPMIN - blocks until an element is available.
-/// RESP3: score is returned as double (,score\r\n). RESP2: score as bulk string.
-/// Returns array [key, member, score] or null if timeout expires.
-pub fn cmdBzpopmin(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32, protocol_version: RespProtocol) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 3) {
-        return w.writeError("ERR wrong number of arguments for 'bzpopmin' command");
-    }
-
-    const timeout_ms = command_turn.parseTimeout(args[args.len - 1].bulk_string) catch |err| {
-        return w.writeError(command_turn.describeTimeoutError(err));
-    };
-
-    const keys = try protocol.texts(allocator, args[1 .. args.len - 1]);
-    defer allocator.free(keys);
-    var wait = Wait.init(storage, keys, timeout_ms);
-    defer wait.deinit();
-
-    while (true) {
-        // Try to pop from each key in order
-        for (args[1 .. args.len - 1]) |arg| {
-            const key = switch (arg) {
-                .bulk_string => |s| s,
-                else => return w.writeError("ERR invalid key"),
-            };
-
-            const popped = storage.zpopmin(allocator, key, 1) catch |err| {
-                switch (err) {
-                    error.WrongType => {
-                        if (wait.hasWaited()) continue;
-                        return w.writeError(wrongtype_message);
-                    },
-                    else => return err,
-                }
-            };
-
-            if (popped) |members| {
-                defer {
-                    for (members) |sm| allocator.free(sm.member);
-                    allocator.free(members);
-                }
-
-                if (members.len > 0) {
-                    notifyZsetEvent(allocator, storage, ps, db_index, key, "zpopmin");
-
-                    // Check if sorted set is now empty and fire "del" generic event
-                    if (storage.get(key) == null) {
-                        notifyGenericEvent(allocator, storage, ps, db_index, key, "del");
-                    }
-
-                    // Return [key, member, score]; RESP3: score as double
-                    var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, 3);
-                    defer resp_values.deinit(allocator);
-
-                    try resp_values.append(allocator, RespValue{ .bulk_string = key });
-                    try resp_values.append(allocator, RespValue{ .bulk_string = members[0].member });
-
-                    var score_buf: [numbers.double_text_max]u8 = undefined;
-                    if (protocol_version == .RESP3) {
-                        try resp_values.append(allocator, RespValue{ .double = members[0].score });
-                    } else {
-                        const score_str = numbers.formatDouble(&score_buf, members[0].score);
-                        try resp_values.append(allocator, RespValue{ .bulk_string = score_str });
-                    }
-
-                    return w.writeArray(resp_values.items);
-                }
-            }
-        }
-
-        // Nothing there: wait until one of the keys changes
-        switch (try wait.next()) {
-            .changed => {},
-            .timed_out => break,
-            .unblocked => return w.writeError(command_turn.unblocked_message),
-        }
-    }
-
-    // Timeout expired - return null
-    return w.writeNull();
-}
-
-/// BZPOPMAX key [key ...] timeout
-/// Blocking version of ZPOPMAX - blocks until an element is available.
-/// RESP3: score is returned as double (,score\r\n). RESP2: score as bulk string.
-/// Returns array [key, member, score] or null if timeout expires.
-pub fn cmdBzpopmax(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32, protocol_version: RespProtocol) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 3) {
-        return w.writeError("ERR wrong number of arguments for 'bzpopmax' command");
-    }
-
-    const timeout_ms = command_turn.parseTimeout(args[args.len - 1].bulk_string) catch |err| {
-        return w.writeError(command_turn.describeTimeoutError(err));
-    };
-
-    const keys = try protocol.texts(allocator, args[1 .. args.len - 1]);
-    defer allocator.free(keys);
-    var wait = Wait.init(storage, keys, timeout_ms);
-    defer wait.deinit();
-
-    while (true) {
-        // Try to pop from each key in order
-        for (args[1 .. args.len - 1]) |arg| {
-            const key = switch (arg) {
-                .bulk_string => |s| s,
-                else => return w.writeError("ERR invalid key"),
-            };
-
-            const popped = storage.zpopmax(allocator, key, 1) catch |err| {
-                switch (err) {
-                    error.WrongType => {
-                        if (wait.hasWaited()) continue;
-                        return w.writeError(wrongtype_message);
-                    },
-                    else => return err,
-                }
-            };
-
-            if (popped) |members| {
-                defer {
-                    for (members) |sm| allocator.free(sm.member);
-                    allocator.free(members);
-                }
-
-                if (members.len > 0) {
-                    notifyZsetEvent(allocator, storage, ps, db_index, key, "zpopmax");
-
-                    // Check if sorted set is now empty and fire "del" generic event
-                    if (storage.get(key) == null) {
-                        notifyGenericEvent(allocator, storage, ps, db_index, key, "del");
-                    }
-
-                    // Return [key, member, score]; RESP3: score as double
-                    var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, 3);
-                    defer resp_values.deinit(allocator);
-
-                    try resp_values.append(allocator, RespValue{ .bulk_string = key });
-                    try resp_values.append(allocator, RespValue{ .bulk_string = members[0].member });
-
-                    var score_buf: [numbers.double_text_max]u8 = undefined;
-                    if (protocol_version == .RESP3) {
-                        try resp_values.append(allocator, RespValue{ .double = members[0].score });
-                    } else {
-                        const score_str = numbers.formatDouble(&score_buf, members[0].score);
-                        try resp_values.append(allocator, RespValue{ .bulk_string = score_str });
-                    }
-
-                    return w.writeArray(resp_values.items);
-                }
-            }
-        }
-
-        // Nothing there: wait until one of the keys changes
-        switch (try wait.next()) {
-            .changed => {},
-            .timed_out => break,
-            .unblocked => return w.writeError(command_turn.unblocked_message),
-        }
-    }
-
-    // Timeout expired - return null
-    return w.writeNull();
-}
-
-// ── Unit tests for ZMPOP/BZMPOP commands ──────────────────────────────────────
-
-test "sorted_sets - ZMPOP pops min from first non-empty sorted set" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-    var ps = PubSub.init(allocator);
-    defer ps.deinit();
-
-    // Setup
-    const setup_args = [_]RespValue{
-        RespValue{ .bulk_string = "ZADD" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "1.0" },
-        RespValue{ .bulk_string = "one" },
-        RespValue{ .bulk_string = "2.0" },
-        RespValue{ .bulk_string = "two" },
-        RespValue{ .bulk_string = "3.0" },
-        RespValue{ .bulk_string = "three" },
-    };
-    const setup_result = try cmdZadd(allocator, storage, &setup_args);
-    defer allocator.free(setup_result);
-
-    // Test ZMPOP MIN
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "ZMPOP" },
-        RespValue{ .bulk_string = "1" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "MIN" },
-    };
-
-    const result = try cmdZmpop(allocator, storage, &args, &ps, 0, .RESP2);
-    defer allocator.free(result);
-
-    // Should return [myzset, [one, 1]]
-    try std.testing.expect(std.mem.find(u8, result, "myzset") != null);
-    try std.testing.expect(std.mem.find(u8, result, "one") != null);
-    try std.testing.expect(std.mem.find(u8, result, "1") != null);
-}
-
-test "sorted_sets - ZMPOP pops max with COUNT" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-    var ps = PubSub.init(allocator);
-    defer ps.deinit();
-
-    // Setup
-    const setup_args = [_]RespValue{
-        RespValue{ .bulk_string = "ZADD" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "1.0" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "2.0" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "3.0" },
-        RespValue{ .bulk_string = "c" },
-        RespValue{ .bulk_string = "4.0" },
-        RespValue{ .bulk_string = "d" },
-    };
-    const setup_result = try cmdZadd(allocator, storage, &setup_args);
-    defer allocator.free(setup_result);
-
-    // Test ZMPOP MAX COUNT 2
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "ZMPOP" },
-        RespValue{ .bulk_string = "1" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "MAX" },
-        RespValue{ .bulk_string = "COUNT" },
-        RespValue{ .bulk_string = "2" },
-    };
-
-    const result = try cmdZmpop(allocator, storage, &args, &ps, 0, .RESP2);
-    defer allocator.free(result);
-
-    // Should return [myzset, [d, 4, c, 3]]
-    try std.testing.expect(std.mem.find(u8, result, "myzset") != null);
-    try std.testing.expect(std.mem.find(u8, result, "d") != null);
-    try std.testing.expect(std.mem.find(u8, result, "c") != null);
-}
-
-test "sorted_sets - ZMPOP on all empty sorted sets returns null" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-    var ps = PubSub.init(allocator);
-    defer ps.deinit();
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "ZMPOP" },
-        RespValue{ .bulk_string = "2" },
-        RespValue{ .bulk_string = "empty1" },
-        RespValue{ .bulk_string = "empty2" },
-        RespValue{ .bulk_string = "MIN" },
-    };
-
-    const result = try cmdZmpop(allocator, storage, &args, &ps, 0, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("*-1\r\n", result);
-}
-
-test "sorted_sets - BZMPOP pops min from first non-empty sorted set" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-    var ps = PubSub.init(allocator);
-    defer ps.deinit();
-
-    // Setup
-    const setup_args = [_]RespValue{
-        RespValue{ .bulk_string = "ZADD" },
-        RespValue{ .bulk_string = "zset2" },
-        RespValue{ .bulk_string = "10.0" },
-        RespValue{ .bulk_string = "ten" },
-        RespValue{ .bulk_string = "20.0" },
-        RespValue{ .bulk_string = "twenty" },
-    };
-    const setup_result = try cmdZadd(allocator, storage, &setup_args);
-    defer allocator.free(setup_result);
-
-    // Test BZMPOP (should behave like ZMPOP with timeout ignored)
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "BZMPOP" },
-        RespValue{ .bulk_string = "0" },
-        RespValue{ .bulk_string = "2" },
-        RespValue{ .bulk_string = "zset1" },
-        RespValue{ .bulk_string = "zset2" },
-        RespValue{ .bulk_string = "MIN" },
-    };
-
-    const result = try cmdBzmpop(allocator, storage, &args, &ps, 0, .RESP2);
-    defer allocator.free(result);
-
-    // Should return [zset2, [ten, 10]]
-    try std.testing.expect(std.mem.find(u8, result, "zset2") != null);
-    try std.testing.expect(std.mem.find(u8, result, "ten") != null);
-}
-
-test "sorted_sets - BZMPOP with MAX and COUNT" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-    var ps = PubSub.init(allocator);
-    defer ps.deinit();
-
-    // Setup
-    const setup_args = [_]RespValue{
-        RespValue{ .bulk_string = "ZADD" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "1.0" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "2.0" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "3.0" },
-        RespValue{ .bulk_string = "c" },
-    };
-    const setup_result = try cmdZadd(allocator, storage, &setup_args);
-    defer allocator.free(setup_result);
-
-    // Test BZMPOP MAX COUNT 2
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "BZMPOP" },
-        RespValue{ .bulk_string = "1.5" },
-        RespValue{ .bulk_string = "1" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "MAX" },
-        RespValue{ .bulk_string = "COUNT" },
-        RespValue{ .bulk_string = "2" },
-    };
-
-    const result = try cmdBzmpop(allocator, storage, &args, &ps, 0, .RESP2);
-    defer allocator.free(result);
-
-    // Should return [myzset, [c, 3, b, 2]]
-    try std.testing.expect(std.mem.find(u8, result, "myzset") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$1\r\nc\r\n") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$1\r\nb\r\n") != null);
-}
-
-// ── Unit tests for blocking sorted set commands ──────────────────────────────
-
-test "sorted_sets - BZPOPMIN returns from first non-empty sorted set" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-    var ps = PubSub.init(allocator);
-    defer ps.deinit();
-
-    // Setup: zset2 has data
-    const setup = [_]RespValue{
-        RespValue{ .bulk_string = "ZADD" },
-        RespValue{ .bulk_string = "zset2" },
-        RespValue{ .bulk_string = "1" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "2" },
-        RespValue{ .bulk_string = "b" },
-    };
-    const sr = try cmdZadd(allocator, storage, &setup);
-    defer allocator.free(sr);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "BZPOPMIN" },
-        RespValue{ .bulk_string = "zset1" },
-        RespValue{ .bulk_string = "zset2" },
-        RespValue{ .bulk_string = "0" },
-    };
-    const result = try cmdBzpopmin(allocator, storage, &args, &ps, 0, .RESP2);
-    defer allocator.free(result);
-
-    // Should return [zset2, a, 1]
-    try std.testing.expect(std.mem.find(u8, result, "*3\r\n") != null);
-    try std.testing.expect(std.mem.find(u8, result, "zset2") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$1\r\na") != null);
-}
-
-// ── Unit tests for ZRANGESTORE and ZINTERCARD ────────────────────────────────
-
-test "sorted_sets - ZRANGESTORE basic range" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Setup: Add sorted set
-    const setup = [_]RespValue{
-        RespValue{ .bulk_string = "ZADD" },
-        RespValue{ .bulk_string = "source" },
-        RespValue{ .bulk_string = "1" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "2" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "3" },
-        RespValue{ .bulk_string = "c" },
-    };
-    _ = try cmdZadd(allocator, storage, &setup);
-
-    // Test ZRANGESTORE
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "ZRANGESTORE" },
-        RespValue{ .bulk_string = "dest" },
-        RespValue{ .bulk_string = "source" },
-        RespValue{ .bulk_string = "0" },
-        RespValue{ .bulk_string = "1" },
-    };
-    const result = try cmdZrangestore(allocator, storage, &args);
-    defer allocator.free(result);
-
-    // Should return 2
-    try std.testing.expectEqualStrings(":2\r\n", result);
-
-    // Verify destination has correct members
-    const check_args = [_]RespValue{
-        RespValue{ .bulk_string = "ZRANGE" },
-        RespValue{ .bulk_string = "dest" },
-        RespValue{ .bulk_string = "0" },
-        RespValue{ .bulk_string = "-1" },
-    };
-    const check_result = try cmdZrange(allocator, storage, &check_args, .RESP2);
-    defer allocator.free(check_result);
-    try std.testing.expect(std.mem.find(u8, check_result, "$1\r\na") != null);
-    try std.testing.expect(std.mem.find(u8, check_result, "$1\r\nb") != null);
-}
-
-test "sorted_sets - ZRANGESTORE empty range deletes destination" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Setup: Add sorted set and destination
-    const setup1 = [_]RespValue{
-        RespValue{ .bulk_string = "ZADD" },
-        RespValue{ .bulk_string = "source" },
-        RespValue{ .bulk_string = "1" },
-        RespValue{ .bulk_string = "a" },
-    };
-    _ = try cmdZadd(allocator, storage, &setup1);
-
-    const setup2 = [_]RespValue{
-        RespValue{ .bulk_string = "ZADD" },
-        RespValue{ .bulk_string = "dest" },
-        RespValue{ .bulk_string = "1" },
-        RespValue{ .bulk_string = "old" },
-    };
-    _ = try cmdZadd(allocator, storage, &setup2);
-
-    // Test ZRANGESTORE with empty range
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "ZRANGESTORE" },
-        RespValue{ .bulk_string = "dest" },
-        RespValue{ .bulk_string = "source" },
-        RespValue{ .bulk_string = "5" },
-        RespValue{ .bulk_string = "10" },
-    };
-    const result = try cmdZrangestore(allocator, storage, &args);
-    defer allocator.free(result);
-
-    // Should return 0
-    try std.testing.expectEqualStrings(":0\r\n", result);
-
-    // Verify destination was deleted by checking ZCARD returns 0
-    const check_args = [_]RespValue{
-        RespValue{ .bulk_string = "ZCARD" },
-        RespValue{ .bulk_string = "dest" },
-    };
-    const check_result = try cmdZcard(allocator, storage, &check_args);
-    defer allocator.free(check_result);
-    try std.testing.expectEqualStrings(":0\r\n", check_result);
-}
-
-test "sorted_sets - ZINTERCARD basic intersection" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Setup: Add two sorted sets
-    const setup1 = [_]RespValue{
-        RespValue{ .bulk_string = "ZADD" },
-        RespValue{ .bulk_string = "zset1" },
-        RespValue{ .bulk_string = "1" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "2" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "3" },
-        RespValue{ .bulk_string = "c" },
-    };
-    _ = try cmdZadd(allocator, storage, &setup1);
-
-    const setup2 = [_]RespValue{
-        RespValue{ .bulk_string = "ZADD" },
-        RespValue{ .bulk_string = "zset2" },
-        RespValue{ .bulk_string = "10" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "20" },
-        RespValue{ .bulk_string = "c" },
-        RespValue{ .bulk_string = "30" },
-        RespValue{ .bulk_string = "d" },
-    };
-    _ = try cmdZadd(allocator, storage, &setup2);
-
-    // Test ZINTERCARD
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "ZINTERCARD" },
-        RespValue{ .bulk_string = "2" },
-        RespValue{ .bulk_string = "zset1" },
-        RespValue{ .bulk_string = "zset2" },
-    };
-    const result = try cmdZintercard(allocator, storage, &args);
-    defer allocator.free(result);
-
-    // Should return 2 (b and c are common)
-    try std.testing.expectEqualStrings(":2\r\n", result);
-}
-
-test "sorted_sets - ZINTERCARD with LIMIT" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Setup: Add two sorted sets with 3 common members
-    const setup1 = [_]RespValue{
-        RespValue{ .bulk_string = "ZADD" },
-        RespValue{ .bulk_string = "zset1" },
-        RespValue{ .bulk_string = "1" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "2" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "3" },
-        RespValue{ .bulk_string = "c" },
-    };
-    _ = try cmdZadd(allocator, storage, &setup1);
-
-    const setup2 = [_]RespValue{
-        RespValue{ .bulk_string = "ZADD" },
-        RespValue{ .bulk_string = "zset2" },
-        RespValue{ .bulk_string = "10" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "20" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "30" },
-        RespValue{ .bulk_string = "c" },
-    };
-    _ = try cmdZadd(allocator, storage, &setup2);
-
-    // Test ZINTERCARD with LIMIT 2
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "ZINTERCARD" },
-        RespValue{ .bulk_string = "2" },
-        RespValue{ .bulk_string = "zset1" },
-        RespValue{ .bulk_string = "zset2" },
-        RespValue{ .bulk_string = "LIMIT" },
-        RespValue{ .bulk_string = "2" },
-    };
-    const result = try cmdZintercard(allocator, storage, &args);
-    defer allocator.free(result);
-
-    // Should return 2 (limited to 2 even though 3 are common)
-    try std.testing.expectEqualStrings(":2\r\n", result);
-}
-
-test "sorted_sets - ZINTERCARD no intersection" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Setup: Add two sorted sets with no common members
-    const setup1 = [_]RespValue{
-        RespValue{ .bulk_string = "ZADD" },
-        RespValue{ .bulk_string = "zset1" },
-        RespValue{ .bulk_string = "1" },
-        RespValue{ .bulk_string = "a" },
-    };
-    _ = try cmdZadd(allocator, storage, &setup1);
-
-    const setup2 = [_]RespValue{
-        RespValue{ .bulk_string = "ZADD" },
-        RespValue{ .bulk_string = "zset2" },
-        RespValue{ .bulk_string = "10" },
-        RespValue{ .bulk_string = "b" },
-    };
-    _ = try cmdZadd(allocator, storage, &setup2);
-
-    // Test ZINTERCARD
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "ZINTERCARD" },
-        RespValue{ .bulk_string = "2" },
-        RespValue{ .bulk_string = "zset1" },
-        RespValue{ .bulk_string = "zset2" },
-    };
-    const result = try cmdZintercard(allocator, storage, &args);
-    defer allocator.free(result);
-
-    // Should return 0
-    try std.testing.expectEqualStrings(":0\r\n", result);
-}
-
-/// ZUNION numkeys key [key ...] [WITHSCORES]
-/// Return the union of multiple sorted sets
-pub fn cmdZunion(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, protocol_version: RespProtocol) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 3) {
-        return w.writeError("ERR wrong number of arguments for 'zunion' command");
-    }
-
-    const numkeys_str = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR numkeys must be a number"),
-    };
-    const numkeys = numbers.parseCount(numkeys_str) catch {
-        return w.writeError("ERR numkeys must be a valid integer");
-    };
-
-    if (numkeys == 0) {
-        return w.writeError("ERR at least 1 input key is needed for 'zunion' command");
-    }
-
-    if (args.len < 2 + numkeys) {
-        return w.writeError("ERR syntax error");
-    }
-
-    var keys = try std.ArrayList([]const u8).initCapacity(allocator, numkeys);
-    defer keys.deinit(allocator);
-
-    for (args[2 .. 2 + numkeys]) |arg| {
-        const key = switch (arg) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid key"),
-        };
-        try keys.append(allocator, key);
-    }
-
-    // Check for WITHSCORES option
-    var with_scores = false;
-    if (args.len > 2 + numkeys) {
-        const opt = switch (args[2 + numkeys]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR syntax error"),
-        };
-        const upper_opt = try std.ascii.allocUpperString(allocator, opt);
-        defer allocator.free(upper_opt);
-        if (std.mem.eql(u8, upper_opt, "WITHSCORES")) {
-            with_scores = true;
-        }
-    }
-
-    const members = storage.zunion(allocator, keys.items) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError(wrongtype_message),
-            else => return err,
-        }
-    };
-    defer {
-        for (members) |m| allocator.free(m.member);
-        allocator.free(members);
-    }
-
-    if (with_scores) {
-        if (protocol_version == .RESP3) {
-            // Return as RESP3 map: member -> double score
-            var pairs = try std.ArrayList(MapPair).initCapacity(allocator, members.len);
-            defer pairs.deinit(allocator);
-            for (members) |sm| {
-                try pairs.append(allocator, MapPair{
-                    .key = RespValue{ .bulk_string = sm.member },
-                    .value = RespValue{ .double = sm.score },
-                });
-            }
-            return w.writeMap(pairs.items);
-        } else {
-            // Return flat array: [member1, score1, member2, score2, ...]
-            var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, members.len * 2);
-            defer resp_values.deinit(allocator);
-            for (members) |sm| {
-                var score_buf: [numbers.double_text_max]u8 = undefined;
-                const score_str = numbers.formatDouble(&score_buf, sm.score);
-                try resp_values.append(allocator, RespValue{ .bulk_string = sm.member });
-                try resp_values.append(allocator, RespValue{ .bulk_string = score_str });
-            }
-            return w.writeArray(resp_values.items);
-        }
-    } else {
-        var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, members.len);
-        defer resp_values.deinit(allocator);
-        for (members) |sm| {
-            try resp_values.append(allocator, RespValue{ .bulk_string = sm.member });
-        }
-        return w.writeArray(resp_values.items);
-    }
-}
-
-/// ZINTER numkeys key [key ...] [WITHSCORES]
-/// Return the intersection of multiple sorted sets
-pub fn cmdZinter(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, protocol_version: RespProtocol) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 3) {
-        return w.writeError("ERR wrong number of arguments for 'zinter' command");
-    }
-
-    const numkeys_str = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR numkeys must be a number"),
-    };
-    const numkeys = numbers.parseCount(numkeys_str) catch {
-        return w.writeError("ERR numkeys must be a valid integer");
-    };
-
-    if (numkeys == 0) {
-        return w.writeError("ERR at least 1 input key is needed for 'zinter' command");
-    }
-
-    if (args.len < 2 + numkeys) {
-        return w.writeError("ERR syntax error");
-    }
-
-    var keys = try std.ArrayList([]const u8).initCapacity(allocator, numkeys);
-    defer keys.deinit(allocator);
-
-    for (args[2 .. 2 + numkeys]) |arg| {
-        const key = switch (arg) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid key"),
-        };
-        try keys.append(allocator, key);
-    }
-
-    // Check for WITHSCORES option
-    var with_scores = false;
-    if (args.len > 2 + numkeys) {
-        const opt = switch (args[2 + numkeys]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR syntax error"),
-        };
-        const upper_opt = try std.ascii.allocUpperString(allocator, opt);
-        defer allocator.free(upper_opt);
-        if (std.mem.eql(u8, upper_opt, "WITHSCORES")) {
-            with_scores = true;
-        }
-    }
-
-    const members = storage.zinter(allocator, keys.items) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError(wrongtype_message),
-            else => return err,
-        }
-    };
-    defer {
-        for (members) |m| allocator.free(m.member);
-        allocator.free(members);
-    }
-
-    if (with_scores) {
-        if (protocol_version == .RESP3) {
-            // Return as RESP3 map: member -> double score
-            var pairs = try std.ArrayList(MapPair).initCapacity(allocator, members.len);
-            defer pairs.deinit(allocator);
-            for (members) |sm| {
-                try pairs.append(allocator, MapPair{
-                    .key = RespValue{ .bulk_string = sm.member },
-                    .value = RespValue{ .double = sm.score },
-                });
-            }
-            return w.writeMap(pairs.items);
-        } else {
-            // Return flat array: [member1, score1, member2, score2, ...]
-            var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, members.len * 2);
-            defer resp_values.deinit(allocator);
-            for (members) |sm| {
-                var score_buf: [numbers.double_text_max]u8 = undefined;
-                const score_str = numbers.formatDouble(&score_buf, sm.score);
-                try resp_values.append(allocator, RespValue{ .bulk_string = sm.member });
-                try resp_values.append(allocator, RespValue{ .bulk_string = score_str });
-            }
-            return w.writeArray(resp_values.items);
-        }
-    } else {
-        var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, members.len);
-        defer resp_values.deinit(allocator);
-        for (members) |sm| {
-            try resp_values.append(allocator, RespValue{ .bulk_string = sm.member });
-        }
-        return w.writeArray(resp_values.items);
-    }
-}
-
-/// ZDIFF numkeys key [key ...] [WITHSCORES]
-/// Return the difference of multiple sorted sets
-pub fn cmdZdiff(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, protocol_version: RespProtocol) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 3) {
-        return w.writeError("ERR wrong number of arguments for 'zdiff' command");
-    }
-
-    const numkeys_str = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR numkeys must be a number"),
-    };
-    const numkeys = numbers.parseCount(numkeys_str) catch {
-        return w.writeError("ERR numkeys must be a valid integer");
-    };
-
-    if (numkeys == 0) {
-        return w.writeError("ERR at least 1 input key is needed for 'zdiff' command");
-    }
-
-    if (args.len < 2 + numkeys) {
-        return w.writeError("ERR syntax error");
-    }
-
-    var keys = try std.ArrayList([]const u8).initCapacity(allocator, numkeys);
-    defer keys.deinit(allocator);
-
-    for (args[2 .. 2 + numkeys]) |arg| {
-        const key = switch (arg) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid key"),
-        };
-        try keys.append(allocator, key);
-    }
-
-    // Check for WITHSCORES option
-    var with_scores = false;
-    if (args.len > 2 + numkeys) {
-        const opt = switch (args[2 + numkeys]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR syntax error"),
-        };
-        const upper_opt = try std.ascii.allocUpperString(allocator, opt);
-        defer allocator.free(upper_opt);
-        if (std.mem.eql(u8, upper_opt, "WITHSCORES")) {
-            with_scores = true;
-        }
-    }
-
-    const members = storage.zdiff(allocator, keys.items) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError(wrongtype_message),
-            else => return err,
-        }
-    };
-    defer {
-        for (members) |m| allocator.free(m.member);
-        allocator.free(members);
-    }
-
-    if (with_scores) {
-        if (protocol_version == .RESP3) {
-            // Return as RESP3 map: member -> double score
-            var pairs = try std.ArrayList(MapPair).initCapacity(allocator, members.len);
-            defer pairs.deinit(allocator);
-            for (members) |sm| {
-                try pairs.append(allocator, MapPair{
-                    .key = RespValue{ .bulk_string = sm.member },
-                    .value = RespValue{ .double = sm.score },
-                });
-            }
-            return w.writeMap(pairs.items);
-        } else {
-            // Return flat array: [member1, score1, member2, score2, ...]
-            var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, members.len * 2);
-            defer resp_values.deinit(allocator);
-            for (members) |sm| {
-                var score_buf: [numbers.double_text_max]u8 = undefined;
-                const score_str = numbers.formatDouble(&score_buf, sm.score);
-                try resp_values.append(allocator, RespValue{ .bulk_string = sm.member });
-                try resp_values.append(allocator, RespValue{ .bulk_string = score_str });
-            }
-            return w.writeArray(resp_values.items);
-        }
-    } else {
-        var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, members.len);
-        defer resp_values.deinit(allocator);
-        for (members) |sm| {
-            try resp_values.append(allocator, RespValue{ .bulk_string = sm.member });
-        }
-        return w.writeArray(resp_values.items);
-    }
-}
-
-/// ZUNIONSTORE destination numkeys key [key ...]
-/// Store union of sorted sets in destination
-pub fn cmdZunionstore(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 4) {
-        return w.writeError("ERR wrong number of arguments for 'zunionstore' command");
-    }
-
-    const dest = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid destination"),
-    };
-
-    const numkeys_str = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR numkeys must be a number"),
-    };
-    const numkeys = numbers.parseCount(numkeys_str) catch {
-        return w.writeError("ERR numkeys must be a valid integer");
-    };
-
-    if (numkeys == 0) {
-        return w.writeError("ERR at least 1 input key is needed for 'zunionstore' command");
-    }
-
-    if (args.len < 3 + numkeys) {
-        return w.writeError("ERR syntax error");
-    }
-
-    var keys = try std.ArrayList([]const u8).initCapacity(allocator, numkeys);
-    defer keys.deinit(allocator);
-
-    for (args[3 .. 3 + numkeys]) |arg| {
-        const key = switch (arg) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid key"),
-        };
-        try keys.append(allocator, key);
-    }
-
-    const count = storage.zunionstore(allocator, dest, keys.items) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError(wrongtype_message),
-            else => return err,
-        }
-    };
-
-    // Publish notification on destination only
-    notifyZsetEvent(allocator, storage, ps, db_index, dest, "zunionstore");
-    if (count == 0) {
-        notifyGenericEvent(allocator, storage, ps, db_index, dest, "del");
-    }
-
-    return w.writeInteger(@intCast(count));
-}
-
-/// ZINTERSTORE destination numkeys key [key ...]
-/// Store intersection of sorted sets in destination
-pub fn cmdZinterstore(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 4) {
-        return w.writeError("ERR wrong number of arguments for 'zinterstore' command");
-    }
-
-    const dest = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid destination"),
-    };
-
-    const numkeys_str = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR numkeys must be a number"),
-    };
-    const numkeys = numbers.parseCount(numkeys_str) catch {
-        return w.writeError("ERR numkeys must be a valid integer");
-    };
-
-    if (numkeys == 0) {
-        return w.writeError("ERR at least 1 input key is needed for 'zinterstore' command");
-    }
-
-    if (args.len < 3 + numkeys) {
-        return w.writeError("ERR syntax error");
-    }
-
-    var keys = try std.ArrayList([]const u8).initCapacity(allocator, numkeys);
-    defer keys.deinit(allocator);
-
-    for (args[3 .. 3 + numkeys]) |arg| {
-        const key = switch (arg) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid key"),
-        };
-        try keys.append(allocator, key);
-    }
-
-    const count = storage.zinterstore(allocator, dest, keys.items) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError(wrongtype_message),
-            else => return err,
-        }
-    };
-
-    // Publish notification on destination only
-    notifyZsetEvent(allocator, storage, ps, db_index, dest, "zinterstore");
-    if (count == 0) {
-        notifyGenericEvent(allocator, storage, ps, db_index, dest, "del");
-    }
-
-    return w.writeInteger(@intCast(count));
-}
-
-/// ZDIFFSTORE destination numkeys key [key ...]
-/// Store difference of sorted sets in destination
-pub fn cmdZdiffstore(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 4) {
-        return w.writeError("ERR wrong number of arguments for 'zdiffstore' command");
-    }
-
-    const dest = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid destination"),
-    };
-
-    const numkeys_str = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR numkeys must be a number"),
-    };
-    const numkeys = numbers.parseCount(numkeys_str) catch {
-        return w.writeError("ERR numkeys must be a valid integer");
-    };
-
-    if (numkeys == 0) {
-        return w.writeError("ERR at least 1 input key is needed for 'zdiffstore' command");
-    }
-
-    if (args.len < 3 + numkeys) {
-        return w.writeError("ERR syntax error");
-    }
-
-    var keys = try std.ArrayList([]const u8).initCapacity(allocator, numkeys);
-    defer keys.deinit(allocator);
-
-    for (args[3 .. 3 + numkeys]) |arg| {
-        const key = switch (arg) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid key"),
-        };
-        try keys.append(allocator, key);
-    }
-
-    const count = storage.zdiffstore(allocator, dest, keys.items) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError(wrongtype_message),
-            else => return err,
-        }
-    };
-
-    // Publish notification on destination only
-    notifyZsetEvent(allocator, storage, ps, db_index, dest, "zdiffstore");
-    if (count == 0) {
-        notifyGenericEvent(allocator, storage, ps, db_index, dest, "del");
-    }
-
-    return w.writeInteger(@intCast(count));
-}
-
-/// ZREMRANGEBYRANK key start stop
-/// Remove all members in a sorted set within the given ranks
-pub fn cmdZremrangebyrank(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len != 4) {
-        return w.writeError("ERR wrong number of arguments for 'zremrangebyrank' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const start_str = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid start index"),
-    };
-    const start = numbers.parseInt(i64, start_str) catch {
-        return w.writeError("ERR value is not an integer or out of range");
-    };
-
-    const stop_str = switch (args[3]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid stop index"),
-    };
-    const stop = numbers.parseInt(i64, stop_str) catch {
-        return w.writeError("ERR value is not an integer or out of range");
-    };
-
-    const removed = storage.zremrangebyrank(key, start, stop) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError(wrongtype_message),
-            else => return err,
-        }
-    };
-
-    // Publish notification if members were removed
-    if (removed > 0) {
-        notifyZsetEvent(allocator, storage, ps, db_index, key, "zremrangebyrank");
-        if (!storage.exists(key)) {
-            notifyGenericEvent(allocator, storage, ps, db_index, key, "del");
-        }
-    }
-
-    return w.writeInteger(@intCast(removed));
-}
-
-/// ZREMRANGEBYSCORE key min max
-/// Remove all members in a sorted set within the given scores
-pub fn cmdZremrangebyscore(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len != 4) {
-        return w.writeError("ERR wrong number of arguments for 'zremrangebyscore' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const min_str = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid min score"),
-    };
-
-    const max_str = switch (args[3]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid max score"),
-    };
-
-    // Parse min/max with exclusive support
-    const min_exclusive = min_str.len > 0 and min_str[0] == '(';
-    const max_exclusive = max_str.len > 0 and max_str[0] == '(';
-
-    const min_val = if (min_exclusive) min_str[1..] else min_str;
-    const max_val = if (max_exclusive) max_str[1..] else max_str;
-
-    const min = parseScore(min_val) catch {
-        return w.writeError("ERR min or max is not a float");
-    };
-    const max = parseScore(max_val) catch {
-        return w.writeError("ERR min or max is not a float");
-    };
-
-    const removed = storage.zremrangebyscore(key, min, max, min_exclusive, max_exclusive) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError(wrongtype_message),
-            else => return err,
-        }
-    };
-
-    // Publish notification if members were removed
-    if (removed > 0) {
-        notifyZsetEvent(allocator, storage, ps, db_index, key, "zremrangebyscore");
-        if (!storage.exists(key)) {
-            notifyGenericEvent(allocator, storage, ps, db_index, key, "del");
-        }
-    }
-
-    return w.writeInteger(@intCast(removed));
-}
-
-/// ZREMRANGEBYLEX key min max
-/// Remove all members in a sorted set between the given lexicographical range
-pub fn cmdZremrangebylex(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len != 4) {
-        return w.writeError("ERR wrong number of arguments for 'zremrangebylex' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const min = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid min"),
-    };
-
-    const max = switch (args[3]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid max"),
-    };
-
-    const removed = storage.zremrangebylex(key, min, max) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError(wrongtype_message),
-            error.InvalidLexRange => return w.writeError("ERR min or max not valid string range item"),
-            else => return err,
-        }
-    };
-
-    // Publish notification if members were removed
-    if (removed > 0) {
-        notifyZsetEvent(allocator, storage, ps, db_index, key, "zremrangebylex");
-        if (!storage.exists(key)) {
-            notifyGenericEvent(allocator, storage, ps, db_index, key, "del");
-        }
-    }
-
-    return w.writeInteger(@intCast(removed));
-}
-
-/// ZRANGEBYLEX key min max [LIMIT offset count]
-/// Return members in a sorted set within the given lexicographical range
-pub fn cmdZrangebylex(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 4) {
-        return w.writeError("ERR wrong number of arguments for 'zrangebylex' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const min = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid min"),
-    };
-
-    const max = switch (args[3]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid max"),
-    };
-
-    var offset: ?usize = null;
-    var count: ?usize = null;
-
-    // Parse LIMIT option
-    var i: usize = 4;
-    while (i < args.len) {
-        const arg_str = switch (args[i]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR syntax error"),
-        };
-
-        const upper_arg = try std.ascii.allocUpperString(allocator, arg_str);
-        defer allocator.free(upper_arg);
-
-        if (std.mem.eql(u8, upper_arg, "LIMIT")) {
-            if (i + 2 >= args.len) {
-                return w.writeError("ERR syntax error");
-            }
-
-            const offset_str = switch (args[i + 1]) {
-                .bulk_string => |s| s,
-                else => return w.writeError("ERR value is not an integer or out of range"),
-            };
-            offset = numbers.parseCount(offset_str) catch {
-                return w.writeError("ERR value is not an integer or out of range");
-            };
-
-            const count_str = switch (args[i + 2]) {
-                .bulk_string => |s| s,
-                else => return w.writeError("ERR value is not an integer or out of range"),
-            };
-            count = numbers.parseCount(count_str) catch {
-                return w.writeError("ERR value is not an integer or out of range");
-            };
-
-            i += 3;
-        } else {
-            return w.writeError("ERR syntax error");
-        }
-    }
-
-    const members = storage.zrangebylex(allocator, key, min, max, offset, count) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError(wrongtype_message),
-            error.InvalidLexRange => return w.writeError("ERR min or max not valid string range item"),
-            else => return err,
-        }
-    };
-    defer {
-        for (members) |m| allocator.free(m);
-        allocator.free(members);
-    }
-
-    // Convert to RespValue array
-    var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, members.len);
-    defer resp_values.deinit(allocator);
-
+fn zmscore(call: *Call) !void {
+    const set = try findSet(call, call.key());
+    const members = call.words[2..];
+    try call.reply.array(members.len);
     for (members) |member| {
-        try resp_values.append(allocator, RespValue{ .bulk_string = member });
+        try replyScore(call, if (set) |present| present.scoreOf(member) else null);
     }
-
-    return w.writeArray(resp_values.items);
 }
 
-/// ZREVRANGEBYLEX key max min [LIMIT offset count]
-/// Return members in a sorted set within the given lexicographical range in reverse order
-pub fn cmdZrevrangebylex(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
+fn replyScore(call: *Call, score: ?f64) !void {
+    try if (score) |present| call.reply.double(present) else call.reply.nothing();
+}
 
-    if (args.len < 4) {
-        return w.writeError("ERR wrong number of arguments for 'zrevrangebylex' command");
+/// ZRANK key member [WITHSCORE]
+fn zrank(call: *Call) !void {
+    try rank(call, false);
+}
+
+/// ZREVRANK key member [WITHSCORE]
+fn zrevrank(call: *Call) !void {
+    try rank(call, true);
+}
+
+fn rank(call: *Call, is_reverse: bool) !void {
+    const with_score = call.words.len > 3;
+    if (call.words.len > 4) {
+        const name = if (is_reverse) "zrevrank" else "zrank";
+        return call.fail("ERR wrong number of arguments for '{s}' command", .{name});
     }
+    if (with_score and !call.is(3, "WITHSCORE")) return call.failSyntax();
+    const set = try findSet(call, call.key());
+    const place = (if (set) |present| present.placeOf(call.words[2]) else null) orelse
+        return if (with_score) call.reply.noArray() else call.reply.nothing();
+    if (with_score) try call.reply.array(2);
+    try call.reply.integer(if (is_reverse) set.?.count() - 1 - place else place);
+    if (with_score) try call.reply.double(set.?.entries.items[place].score);
+}
 
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const max = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid max"),
-    };
-
-    const min = switch (args[3]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid min"),
-    };
-
-    var offset: ?usize = null;
-    var count: ?usize = null;
-
-    // Parse LIMIT option
-    var i: usize = 4;
-    while (i < args.len) {
-        const arg_str = switch (args[i]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR syntax error"),
-        };
-
-        const upper_arg = try std.ascii.allocUpperString(allocator, arg_str);
-        defer allocator.free(upper_arg);
-
-        if (std.mem.eql(u8, upper_arg, "LIMIT")) {
-            if (i + 2 >= args.len) {
-                return w.writeError("ERR syntax error");
-            }
-
-            const offset_str = switch (args[i + 1]) {
-                .bulk_string => |s| s,
-                else => return w.writeError("ERR value is not an integer or out of range"),
-            };
-            offset = numbers.parseCount(offset_str) catch {
-                return w.writeError("ERR value is not an integer or out of range");
-            };
-
-            const count_str = switch (args[i + 2]) {
-                .bulk_string => |s| s,
-                else => return w.writeError("ERR value is not an integer or out of range"),
-            };
-            count = numbers.parseCount(count_str) catch {
-                return w.writeError("ERR value is not an integer or out of range");
-            };
-
-            i += 3;
-        } else {
-            return w.writeError("ERR syntax error");
-        }
-    }
-
-    const members = storage.zrevrangebylex(allocator, key, max, min, offset, count) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError(wrongtype_message),
-            error.InvalidLexRange => return w.writeError("ERR min or max not valid string range item"),
-            else => return err,
-        }
-    };
-    defer {
-        for (members) |m| allocator.free(m);
-        allocator.free(members);
-    }
-
-    // Convert to RespValue array
-    var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, members.len);
-    defer resp_values.deinit(allocator);
-
-    for (members) |member| {
-        try resp_values.append(allocator, RespValue{ .bulk_string = member });
-    }
-
-    return w.writeArray(resp_values.items);
+/// ZCOUNT key min max
+fn zcount(call: *Call) !void {
+    const limits: Limits = try .parse(call, .score, call.words[2], call.words[3]);
+    try replyCount(call, limits);
 }
 
 /// ZLEXCOUNT key min max
-/// Count members in a sorted set within the given lexicographical range
-pub fn cmdZlexcount(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
+fn zlexcount(call: *Call) !void {
+    const limits: Limits = try .parse(call, .lex, call.words[2], call.words[3]);
+    try replyCount(call, limits);
+}
 
-    if (args.len != 4) {
-        return w.writeError("ERR wrong number of arguments for 'zlexcount' command");
+fn replyCount(call: *Call, limits: Limits) !void {
+    const set = try findSet(call, call.key()) orelse return call.reply.integer(0);
+    try call.reply.integer(limits.of(set, false).count());
+}
+
+const Unit = enum { rank, score, lex };
+
+/// The words that say where a range begins and where it ends.
+const Limits = union(Unit) {
+    rank: struct { i64, i64 },
+    score: struct { sorted_members.ScoreLimit, sorted_members.ScoreLimit },
+    lex: struct { sorted_members.MemberLimit, sorted_members.MemberLimit },
+
+    fn parse(call: *Call, unit: Unit, first: []const u8, last: []const u8) !Limits {
+        return switch (unit) {
+            .rank => .{ .rank = .{ try parseRank(call, first), try parseRank(call, last) } },
+            .score => .{
+                .score = .{ try parseScoreLimit(call, first), try parseScoreLimit(call, last) },
+            },
+            .lex => .{
+                .lex = .{ try parseMemberLimit(call, first), try parseMemberLimit(call, last) },
+            },
+        };
     }
 
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const min = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid min"),
-    };
-
-    const max = switch (args[3]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid max"),
-    };
-
-    const count = storage.zlexcount(key, min, max) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError(wrongtype_message),
-            error.InvalidLexRange => return w.writeError("ERR min or max not valid string range item"),
+    fn of(self: Limits, set: *const SortedMembers, is_reverse: bool) Places {
+        switch (self) {
+            .rank => |limits| {
+                const places = numbers.indexRange(limits[0], limits[1], set.count());
+                return .{ .start = places.start, .end = places.end };
+            },
+            .score => |limits| return set.betweenScores(limits[0], limits[1]),
+            .lex => |limits| return set.betweenMembers(limits[0], limits[1], is_reverse),
         }
-    };
+    }
+};
 
-    return w.writeInteger(@intCast(count));
+fn parseRank(call: *Call, word: []const u8) !i64 {
+    return numbers.parseInt(i64, word) catch
+        call.fail("ERR value is not an integer or out of range", .{});
 }
 
-test "sorted_sets - BZPOPMAX returns from first non-empty sorted set" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-    var ps = PubSub.init(allocator);
-    defer ps.deinit();
-
-    // Setup: zset2 has data
-    const setup = [_]RespValue{
-        RespValue{ .bulk_string = "ZADD" },
-        RespValue{ .bulk_string = "zset2" },
-        RespValue{ .bulk_string = "1" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "2" },
-        RespValue{ .bulk_string = "b" },
-    };
-    const sr = try cmdZadd(allocator, storage, &setup);
-    defer allocator.free(sr);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "BZPOPMAX" },
-        RespValue{ .bulk_string = "zset1" },
-        RespValue{ .bulk_string = "zset2" },
-        RespValue{ .bulk_string = "1" },
-    };
-    const result = try cmdBzpopmax(allocator, storage, &args, &ps, 0, .RESP2);
-    defer allocator.free(result);
-
-    // Should return [zset2, b, 2]
-    try std.testing.expect(std.mem.find(u8, result, "*3\r\n") != null);
-    try std.testing.expect(std.mem.find(u8, result, "zset2") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$1\r\nb") != null);
+/// 1.5 or, without the limit itself, (1.5
+fn parseScoreLimit(call: *Call, word: []const u8) !sorted_members.ScoreLimit {
+    const is_included = !std.mem.startsWith(u8, word, "(");
+    const digits = if (is_included) word else word[1..];
+    // Without any digits it is zero for Redis
+    const score = if (digits.len == 0) 0 else numbers.parseFloat(f64, digits) catch
+        return call.fail("ERR min or max is not a float", .{});
+    return .{ .score = score, .is_included = is_included };
 }
 
-test "sorted_sets - BZPOPMIN on all empty sorted sets returns null" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-    var ps = PubSub.init(allocator);
-    defer ps.deinit();
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "BZPOPMIN" },
-        RespValue{ .bulk_string = "zset1" },
-        RespValue{ .bulk_string = "zset2" },
-        RespValue{ .bulk_string = "0.1" },
-    };
-    const result = try cmdBzpopmin(allocator, storage, &args, &ps, 0, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("$-1\r\n", result);
+/// [text or (text, or - and + for no limit
+fn parseMemberLimit(call: *Call, word: []const u8) !sorted_members.MemberLimit {
+    if (std.mem.eql(u8, word, "-")) return .least;
+    if (std.mem.eql(u8, word, "+")) return .most;
+    if (std.mem.startsWith(u8, word, "[")) return .{ .included = word[1..] };
+    if (std.mem.startsWith(u8, word, "(")) return .{ .excluded = word[1..] };
+    return call.fail("ERR min or max not valid string range item", .{});
 }
 
-// ============================================================================
-// Unified ZRANGE command tests (Redis 6.2+)
-// ============================================================================
+/// What a command of the ZRANGE family returns or stores.
+const Query = struct {
+    unit: Unit = .rank,
+    is_reverse: bool = false,
+    /// Whether BYSCORE, BYLEX and REV may say otherwise.
+    is_open: bool = false,
+    with_scores: bool = false,
+    offset: i64 = 0,
+    /// No limit if it is negative.
+    limit: i64 = -1,
+};
 
-test "ZRANGE unified - BYSCORE basic range query" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Setup: add members with scores
-    const zadd_args = [_]RespValue{
-        RespValue{ .bulk_string = "ZADD" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "1.0" },
-        RespValue{ .bulk_string = "one" },
-        RespValue{ .bulk_string = "2.0" },
-        RespValue{ .bulk_string = "two" },
-        RespValue{ .bulk_string = "3.0" },
-        RespValue{ .bulk_string = "three" },
-    };
-    _ = try cmdZadd(allocator, storage, &zadd_args);
-
-    // Test: ZRANGE myzset 1.0 2.0 BYSCORE
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "ZRANGE" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "1.0" },
-        RespValue{ .bulk_string = "2.0" },
-        RespValue{ .bulk_string = "BYSCORE" },
-    };
-    const result = try cmdZrange(allocator, storage, &args, .RESP2);
-    defer allocator.free(result);
-
-    // Expected: members "one" and "two" (scores 1.0 and 2.0)
-    try std.testing.expect(std.mem.find(u8, result, "$3\r\none") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$3\r\ntwo") != null);
-    try std.testing.expect(std.mem.find(u8, result, "three") == null);
+/// ZRANGE key start stop [BYSCORE|BYLEX] [REV] [LIMIT offset count] [WITHSCORES]
+fn zrange(call: *Call) !void {
+    try range(call, .{ .is_open = true });
 }
 
-test "ZRANGE unified - BYSCORE with exclusive bounds" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const zadd_args = [_]RespValue{
-        RespValue{ .bulk_string = "ZADD" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "1.0" },
-        RespValue{ .bulk_string = "one" },
-        RespValue{ .bulk_string = "2.0" },
-        RespValue{ .bulk_string = "two" },
-        RespValue{ .bulk_string = "3.0" },
-        RespValue{ .bulk_string = "three" },
-    };
-    _ = try cmdZadd(allocator, storage, &zadd_args);
-
-    // Test: ZRANGE myzset (1.0 (3.0 BYSCORE (exclusive bounds)
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "ZRANGE" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "(1.0" },
-        RespValue{ .bulk_string = "(3.0" },
-        RespValue{ .bulk_string = "BYSCORE" },
-    };
-    const result = try cmdZrange(allocator, storage, &args, .RESP2);
-    defer allocator.free(result);
-
-    // Expected: only "two" (score 2.0), excluding 1.0 and 3.0
-    try std.testing.expect(std.mem.find(u8, result, "$3\r\ntwo") != null);
-    try std.testing.expect(std.mem.find(u8, result, "one") == null);
-    try std.testing.expect(std.mem.find(u8, result, "three") == null);
+/// ZREVRANGE key start stop [WITHSCORES]
+fn zrevrange(call: *Call) !void {
+    try range(call, .{ .is_reverse = true });
 }
 
-test "ZRANGE unified - BYSCORE with WITHSCORES" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const zadd_args = [_]RespValue{
-        RespValue{ .bulk_string = "ZADD" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "1.5" },
-        RespValue{ .bulk_string = "one" },
-        RespValue{ .bulk_string = "2.5" },
-        RespValue{ .bulk_string = "two" },
-    };
-    _ = try cmdZadd(allocator, storage, &zadd_args);
-
-    // Test: ZRANGE myzset 1.0 3.0 BYSCORE WITHSCORES
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "ZRANGE" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "1.0" },
-        RespValue{ .bulk_string = "3.0" },
-        RespValue{ .bulk_string = "BYSCORE" },
-        RespValue{ .bulk_string = "WITHSCORES" },
-    };
-    const result = try cmdZrange(allocator, storage, &args, .RESP2);
-    defer allocator.free(result);
-
-    // Expected: array with [member, score, member, score]
-    try std.testing.expect(std.mem.find(u8, result, "$3\r\none") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$3\r\n1.5") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$3\r\ntwo") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$3\r\n2.5") != null);
+/// ZRANGEBYSCORE key min max [WITHSCORES] [LIMIT offset count]
+fn zrangebyscore(call: *Call) !void {
+    try range(call, .{ .unit = .score });
 }
 
-test "ZRANGE unified - BYSCORE with LIMIT" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const zadd_args = [_]RespValue{
-        RespValue{ .bulk_string = "ZADD" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "1.0" },
-        RespValue{ .bulk_string = "one" },
-        RespValue{ .bulk_string = "2.0" },
-        RespValue{ .bulk_string = "two" },
-        RespValue{ .bulk_string = "3.0" },
-        RespValue{ .bulk_string = "three" },
-        RespValue{ .bulk_string = "4.0" },
-        RespValue{ .bulk_string = "four" },
-    };
-    _ = try cmdZadd(allocator, storage, &zadd_args);
-
-    // Test: ZRANGE myzset 0 10 BYSCORE LIMIT 1 2 (skip 1, take 2)
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "ZRANGE" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "0" },
-        RespValue{ .bulk_string = "10" },
-        RespValue{ .bulk_string = "BYSCORE" },
-        RespValue{ .bulk_string = "LIMIT" },
-        RespValue{ .bulk_string = "1" },
-        RespValue{ .bulk_string = "2" },
-    };
-    const result = try cmdZrange(allocator, storage, &args, .RESP2);
-    defer allocator.free(result);
-
-    // Expected: "two" and "three" (skip "one", take 2)
-    try std.testing.expect(std.mem.find(u8, result, "$3\r\ntwo") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$5\r\nthree") != null);
-    try std.testing.expect(std.mem.find(u8, result, "one") == null);
-    try std.testing.expect(std.mem.find(u8, result, "four") == null);
+/// ZREVRANGEBYSCORE key max min [WITHSCORES] [LIMIT offset count]
+fn zrevrangebyscore(call: *Call) !void {
+    try range(call, .{ .unit = .score, .is_reverse = true });
 }
 
-test "ZRANGE unified - BYSCORE with REV" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const zadd_args = [_]RespValue{
-        RespValue{ .bulk_string = "ZADD" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "1.0" },
-        RespValue{ .bulk_string = "one" },
-        RespValue{ .bulk_string = "2.0" },
-        RespValue{ .bulk_string = "two" },
-        RespValue{ .bulk_string = "3.0" },
-        RespValue{ .bulk_string = "three" },
-    };
-    _ = try cmdZadd(allocator, storage, &zadd_args);
-
-    // Test: ZRANGE myzset 3.0 1.0 REV BYSCORE (note: max first when reversed)
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "ZRANGE" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "3.0" },
-        RespValue{ .bulk_string = "1.0" },
-        RespValue{ .bulk_string = "REV" },
-        RespValue{ .bulk_string = "BYSCORE" },
-    };
-    const result = try cmdZrange(allocator, storage, &args, .RESP2);
-    defer allocator.free(result);
-
-    // Expected: members in reverse order: "three", "two", "one"
-    const three_pos = std.mem.find(u8, result, "three").?;
-    const two_pos = std.mem.find(u8, result, "two").?;
-    const one_pos = std.mem.find(u8, result, "one").?;
-    try std.testing.expect(three_pos < two_pos);
-    try std.testing.expect(two_pos < one_pos);
+/// ZRANGEBYLEX key min max [LIMIT offset count]
+fn zrangebylex(call: *Call) !void {
+    try range(call, .{ .unit = .lex });
 }
 
-test "ZRANGE unified - BYLEX basic range query" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Setup: add members with same score for lexicographical ordering
-    const zadd_args = [_]RespValue{
-        RespValue{ .bulk_string = "ZADD" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "0" },
-        RespValue{ .bulk_string = "alpha" },
-        RespValue{ .bulk_string = "0" },
-        RespValue{ .bulk_string = "beta" },
-        RespValue{ .bulk_string = "0" },
-        RespValue{ .bulk_string = "gamma" },
-        RespValue{ .bulk_string = "0" },
-        RespValue{ .bulk_string = "delta" },
-    };
-    _ = try cmdZadd(allocator, storage, &zadd_args);
-
-    // Test: ZRANGE myzset [alpha [delta BYLEX
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "ZRANGE" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "[alpha" },
-        RespValue{ .bulk_string = "[delta" },
-        RespValue{ .bulk_string = "BYLEX" },
-    };
-    const result = try cmdZrange(allocator, storage, &args, .RESP2);
-    defer allocator.free(result);
-
-    // Expected: "alpha", "beta", "delta" (inclusive range)
-    try std.testing.expect(std.mem.find(u8, result, "$5\r\nalpha") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$4\r\nbeta") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$5\r\ndelta") != null);
+/// ZREVRANGEBYLEX key max min [LIMIT offset count]
+fn zrevrangebylex(call: *Call) !void {
+    try range(call, .{ .unit = .lex, .is_reverse = true });
 }
 
-test "ZRANGE unified - BYLEX with unbounded range (-/+)" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const zadd_args = [_]RespValue{
-        RespValue{ .bulk_string = "ZADD" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "0" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "0" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "0" },
-        RespValue{ .bulk_string = "c" },
-    };
-    _ = try cmdZadd(allocator, storage, &zadd_args);
-
-    // Test: ZRANGE myzset - + BYLEX (all members)
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "ZRANGE" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "-" },
-        RespValue{ .bulk_string = "+" },
-        RespValue{ .bulk_string = "BYLEX" },
-    };
-    const result = try cmdZrange(allocator, storage, &args, .RESP2);
-    defer allocator.free(result);
-
-    // Expected: all members
-    try std.testing.expect(std.mem.find(u8, result, "$1\r\na") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$1\r\nb") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$1\r\nc") != null);
+fn range(call: *Call, defaults: Query) !void {
+    const query, const limits = try parseQuery(call, 2, defaults);
+    const set = try findSet(call, call.key()) orelse return call.reply.array(0);
+    const entries = select(set, query, limits);
+    try replyPairs(call, entries.len, query.with_scores);
+    for (0..entries.len) |i| {
+        const entry = entries[if (query.is_reverse) entries.len - 1 - i else i];
+        try replyEntry(call, entry, query.with_scores);
+    }
 }
 
-test "ZRANGE unified - BYLEX with exclusive bounds" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const zadd_args = [_]RespValue{
-        RespValue{ .bulk_string = "ZADD" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "0" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "0" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "0" },
-        RespValue{ .bulk_string = "c" },
-    };
-    _ = try cmdZadd(allocator, storage, &zadd_args);
-
-    // Test: ZRANGE myzset (a [c BYLEX (exclusive min, inclusive max)
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "ZRANGE" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "(a" },
-        RespValue{ .bulk_string = "[c" },
-        RespValue{ .bulk_string = "BYLEX" },
-    };
-    const result = try cmdZrange(allocator, storage, &args, .RESP2);
-    defer allocator.free(result);
-
-    // Expected: "b" and "c" (excluding "a")
-    try std.testing.expect(std.mem.find(u8, result, "$1\r\nb") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$1\r\nc") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$1\r\na") == null);
+/// In RESP3 a member and its score are an array of their own.
+fn replyPairs(call: *Call, count: usize, with_scores: bool) !void {
+    try call.reply.array(if (with_scores and !call.reply.is_resp3) 2 * count else count);
 }
 
-test "ZRANGE unified - BYLEX with LIMIT" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const zadd_args = [_]RespValue{
-        RespValue{ .bulk_string = "ZADD" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "0" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "0" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "0" },
-        RespValue{ .bulk_string = "c" },
-        RespValue{ .bulk_string = "0" },
-        RespValue{ .bulk_string = "d" },
-    };
-    _ = try cmdZadd(allocator, storage, &zadd_args);
-
-    // Test: ZRANGE myzset - + BYLEX LIMIT 1 2 (skip 1, take 2)
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "ZRANGE" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "-" },
-        RespValue{ .bulk_string = "+" },
-        RespValue{ .bulk_string = "BYLEX" },
-        RespValue{ .bulk_string = "LIMIT" },
-        RespValue{ .bulk_string = "1" },
-        RespValue{ .bulk_string = "2" },
-    };
-    const result = try cmdZrange(allocator, storage, &args, .RESP2);
-    defer allocator.free(result);
-
-    // Expected: "b" and "c" (skip "a", take 2)
-    try std.testing.expect(std.mem.find(u8, result, "$1\r\nb") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$1\r\nc") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$1\r\na") == null);
-    try std.testing.expect(std.mem.find(u8, result, "$1\r\nd") == null);
+fn replyEntry(call: *Call, entry: Entry, with_score: bool) !void {
+    if (with_score and call.reply.is_resp3) try call.reply.array(2);
+    try call.reply.text(entry.member);
+    if (with_score) try call.reply.double(entry.score);
 }
 
-test "ZRANGE unified - BYLEX with REV" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const zadd_args = [_]RespValue{
-        RespValue{ .bulk_string = "ZADD" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "0" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "0" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "0" },
-        RespValue{ .bulk_string = "c" },
-    };
-    _ = try cmdZadd(allocator, storage, &zadd_args);
-
-    // Test: ZRANGE myzset [c [a REV BYLEX (max first when reversed)
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "ZRANGE" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "[c" },
-        RespValue{ .bulk_string = "[a" },
-        RespValue{ .bulk_string = "REV" },
-        RespValue{ .bulk_string = "BYLEX" },
-    };
-    const result = try cmdZrange(allocator, storage, &args, .RESP2);
-    defer allocator.free(result);
-
-    // Expected: members in reverse order: "c", "b", "a"
-    const c_pos = std.mem.find(u8, result, "$1\r\nc").?;
-    const b_pos = std.mem.find(u8, result, "$1\r\nb").?;
-    const a_pos = std.mem.find(u8, result, "$1\r\na").?;
-    try std.testing.expect(c_pos < b_pos);
-    try std.testing.expect(b_pos < a_pos);
+/// `start` is the index of the first limit. What comes after the two limits are options.
+fn parseQuery(call: *Call, start: usize, defaults: Query) !struct { Query, Limits } {
+    var query = defaults;
+    const is_store = start > 2;
+    var is_free = defaults.is_open;
+    var index = start + 2;
+    while (index < call.words.len) : (index += 1) {
+        if (!is_store and call.is(index, "WITHSCORES")) {
+            query.with_scores = true;
+        } else if (call.is(index, "LIMIT") and index + 2 < call.words.len) {
+            query.offset = try call.integer(index + 1);
+            query.limit = try call.integer(index + 2);
+            index += 2;
+        } else if (defaults.is_open and !query.is_reverse and call.is(index, "REV")) {
+            query.is_reverse = true;
+        } else if (is_free and call.is(index, "BYLEX")) {
+            query.unit = .lex;
+            is_free = false;
+        } else if (is_free and call.is(index, "BYSCORE")) {
+            query.unit = .score;
+            is_free = false;
+        } else return call.failSyntax();
+    }
+    if (query.limit != -1 and query.unit == .rank) {
+        return call.fail("ERR syntax error, LIMIT is only supported in combination with " ++
+            "either BYSCORE or BYLEX", .{});
+    }
+    if (query.with_scores and query.unit == .lex) {
+        return call.fail("ERR syntax error, WITHSCORES not supported in combination with " ++
+            "BYLEX", .{});
+    }
+    // The first one is always where the reply begins, so it is the greatest score then
+    const is_swapped = query.is_reverse and query.unit != .rank;
+    const words = call.words[start..][0..2];
+    const least, const most = if (is_swapped) .{ words[1], words[0] } else words.*;
+    return .{ query, try .parse(call, query.unit, least, most) };
 }
 
-test "ZRANGE unified - combined options (REV + BYSCORE + LIMIT + WITHSCORES)" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const zadd_args = [_]RespValue{
-        RespValue{ .bulk_string = "ZADD" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "1.0" },
-        RespValue{ .bulk_string = "one" },
-        RespValue{ .bulk_string = "2.0" },
-        RespValue{ .bulk_string = "two" },
-        RespValue{ .bulk_string = "3.0" },
-        RespValue{ .bulk_string = "three" },
-        RespValue{ .bulk_string = "4.0" },
-        RespValue{ .bulk_string = "four" },
-    };
-    _ = try cmdZadd(allocator, storage, &zadd_args);
-
-    // Test: ZRANGE myzset 4.0 1.0 REV BYSCORE LIMIT 1 2 WITHSCORES
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "ZRANGE" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "4.0" },
-        RespValue{ .bulk_string = "1.0" },
-        RespValue{ .bulk_string = "REV" },
-        RespValue{ .bulk_string = "BYSCORE" },
-        RespValue{ .bulk_string = "LIMIT" },
-        RespValue{ .bulk_string = "1" },
-        RespValue{ .bulk_string = "2" },
-        RespValue{ .bulk_string = "WITHSCORES" },
-    };
-    const result = try cmdZrange(allocator, storage, &args, .RESP2);
-    defer allocator.free(result);
-
-    // Expected: "three" and "two" (reverse order, skip "four", take 2, with scores)
-    try std.testing.expect(std.mem.find(u8, result, "$5\r\nthree") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$1\r\n3") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$3\r\ntwo") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$1\r\n2") != null);
-    try std.testing.expect(std.mem.find(u8, result, "four") == null);
-    try std.testing.expect(std.mem.find(u8, result, "one") == null);
+/// The entries that a query is about, in the order of the set.
+fn select(set: *const SortedMembers, query: Query, limits: Limits) []const Entry {
+    const places = limits.of(set, query.is_reverse);
+    const entries = set.entries.items;
+    if (query.unit == .rank) {
+        if (!query.is_reverse) return entries[places.start..places.end];
+        // Ranks count from the other end
+        return entries[entries.len - places.end .. entries.len - places.start];
+    }
+    const found = entries[places.start..places.end];
+    const offset = std.math.cast(usize, query.offset) orelse return &.{};
+    if (offset >= found.len) return &.{};
+    const count = @min(std.math.cast(usize, query.limit) orelse found.len, found.len - offset);
+    if (query.is_reverse) return found[found.len - offset - count ..][0..count];
+    return found[offset..][0..count];
 }
 
-test "ZRANGE unified - RESP3 map with BYSCORE + WITHSCORES" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const zadd_args = [_]RespValue{
-        RespValue{ .bulk_string = "ZADD" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "1.5" },
-        RespValue{ .bulk_string = "one" },
-        RespValue{ .bulk_string = "2.5" },
-        RespValue{ .bulk_string = "two" },
-    };
-    _ = try cmdZadd(allocator, storage, &zadd_args);
-
-    // Test: ZRANGE myzset 1.0 3.0 BYSCORE WITHSCORES with RESP3
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "ZRANGE" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "1.0" },
-        RespValue{ .bulk_string = "3.0" },
-        RespValue{ .bulk_string = "BYSCORE" },
-        RespValue{ .bulk_string = "WITHSCORES" },
-    };
-    const result = try cmdZrange(allocator, storage, &args, .RESP3);
-    defer allocator.free(result);
-
-    // Expected: RESP3 map (%) with member->score pairs
-    try std.testing.expect(std.mem.startsWith(u8, result, "%"));
-    try std.testing.expect(std.mem.find(u8, result, "$3\r\none") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$3\r\n1.5") != null);
+/// ZRANGESTORE destination source start stop [BYSCORE|BYLEX] [REV] [LIMIT offset count]
+fn zrangestore(call: *Call) !void {
+    const query, const limits = try parseQuery(call, 3, .{ .is_open = true });
+    const set = try findSet(call, call.words[2]);
+    const entries = if (set) |present| select(present, query, limits) else &.{};
+    try store(call, call.key(), entries, "zrangestore");
 }
 
-test "ZRANGE unified - error on wrong syntax" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Test: ZRANGE myzset 1 2 INVALID
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "ZRANGE" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "1" },
-        RespValue{ .bulk_string = "2" },
-        RespValue{ .bulk_string = "INVALID" },
-    };
-    const result = try cmdZrange(allocator, storage, &args, .RESP2);
-    defer allocator.free(result);
-
-    // Expected: syntax error
-    try std.testing.expect(std.mem.find(u8, result, "-ERR") != null);
-    try std.testing.expect(std.mem.find(u8, result, "syntax") != null);
+/// The result takes the place of whatever the destination was, also if it is empty. `entries` are
+/// in order.
+pub fn store(
+    call: *Call,
+    destination: []const u8,
+    entries: []const Entry,
+    event: []const u8,
+) !void {
+    try call.reply.integer(entries.len);
+    if (entries.len > 0) {
+        const gpa = call.storage.allocator;
+        var members: SortedMembers = try .fromSorted(gpa, entries);
+        errdefer members.deinit(gpa);
+        const value: Value = .{ .sorted_set = .{ .data = members, .expires_at = null } };
+        try call.storage.put(destination, value);
+        call.noteChange(.sorted_set, event, destination);
+    } else if (call.storage.exists(destination)) {
+        call.removeKey(destination);
+    }
 }
 
-test "ZRANGE unified - empty range returns empty array" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const zadd_args = [_]RespValue{
-        RespValue{ .bulk_string = "ZADD" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "1.0" },
-        RespValue{ .bulk_string = "one" },
-    };
-    _ = try cmdZadd(allocator, storage, &zadd_args);
-
-    // Test: ZRANGE myzset 10.0 20.0 BYSCORE (no members in range)
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "ZRANGE" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "10.0" },
-        RespValue{ .bulk_string = "20.0" },
-        RespValue{ .bulk_string = "BYSCORE" },
-    };
-    const result = try cmdZrange(allocator, storage, &args, .RESP2);
-    defer allocator.free(result);
-
-    // Expected: empty array
-    try std.testing.expectEqualStrings("*0\r\n", result);
+/// ZREMRANGEBYRANK key start stop
+fn zremrangebyrank(call: *Call) !void {
+    try removeRange(call, .rank, "zremrangebyrank");
 }
 
-test "ZRANGE unified - non-existent key returns empty array" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Test: ZRANGE nonexistent 0 10 BYSCORE
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "ZRANGE" },
-        RespValue{ .bulk_string = "nonexistent" },
-        RespValue{ .bulk_string = "0" },
-        RespValue{ .bulk_string = "10" },
-        RespValue{ .bulk_string = "BYSCORE" },
-    };
-    const result = try cmdZrange(allocator, storage, &args, .RESP2);
-    defer allocator.free(result);
-
-    // Expected: empty array
-    try std.testing.expectEqualStrings("*0\r\n", result);
+/// ZREMRANGEBYSCORE key min max
+fn zremrangebyscore(call: *Call) !void {
+    try removeRange(call, .score, "zremrangebyscore");
 }
 
-test "ZRANGE unified - BYLEX error on mixed-score sorted set" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Setup: add members with different scores
-    const zadd_args = [_]RespValue{
-        RespValue{ .bulk_string = "ZADD" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "1.0" },
-        RespValue{ .bulk_string = "alpha" },
-        RespValue{ .bulk_string = "2.0" },
-        RespValue{ .bulk_string = "beta" },
-    };
-    _ = try cmdZadd(allocator, storage, &zadd_args);
-
-    // Test: ZRANGE myzset [alpha [beta BYLEX (should fail on mixed scores)
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "ZRANGE" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "[alpha" },
-        RespValue{ .bulk_string = "[beta" },
-        RespValue{ .bulk_string = "BYLEX" },
-    };
-    const result = try cmdZrange(allocator, storage, &args, .RESP2);
-    defer allocator.free(result);
-
-    // Expected: error message about mixed scores
-    // Note: Redis allows BYLEX even with mixed scores, but only compares members with same score
-    // This test validates that the implementation handles this case (may succeed or error)
-    try std.testing.expect(result.len > 0);
+/// ZREMRANGEBYLEX key min max
+fn zremrangebylex(call: *Call) !void {
+    try removeRange(call, .lex, "zremrangebylex");
 }
 
-test "sorted_sets - ZMPOP accepts lowercase modifier" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-    var ps = PubSub.init(allocator);
-    defer ps.deinit();
-
-    // Setup: add members to sorted set
-    const setup_args = [_]RespValue{
-        RespValue{ .bulk_string = "ZADD" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "1.0" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "2.0" },
-        RespValue{ .bulk_string = "b" },
-    };
-    const setup_result = try cmdZadd(allocator, storage, &setup_args);
-    defer allocator.free(setup_result);
-
-    // Test ZMPOP with lowercase "min"
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "ZMPOP" },
-        RespValue{ .bulk_string = "1" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "min" },
-    };
-    const result = try cmdZmpop(allocator, storage, &args, &ps, 0, .RESP2);
-    defer allocator.free(result);
-
-    // Should return the key and the popped member
-    try std.testing.expect(std.mem.find(u8, result, "myzset") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$1\r\na\r\n") != null);
+fn removeRange(call: *Call, unit: Unit, event: []const u8) !void {
+    const limits: Limits = try .parse(call, unit, call.words[2], call.words[3]);
+    const set = try findSet(call, call.key()) orelse return call.reply.integer(0);
+    const places = limits.of(set, false);
+    set.removePlaces(call.storage.allocator, places);
+    if (places.count() > 0) noteRemoval(call, event, call.key(), set);
+    try call.reply.integer(places.count());
 }
 
-test "sorted_sets - ZMPOP accepts lowercase COUNT keyword" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-    var ps = PubSub.init(allocator);
-    defer ps.deinit();
-
-    const setup_args = [_]RespValue{
-        RespValue{ .bulk_string = "ZADD" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "1.0" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "2.0" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "3.0" },
-        RespValue{ .bulk_string = "c" },
-    };
-    const setup_result = try cmdZadd(allocator, storage, &setup_args);
-    defer allocator.free(setup_result);
-
-    // Test ZMPOP with lowercase "max" and lowercase "count"
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "ZMPOP" },
-        RespValue{ .bulk_string = "1" },
-        RespValue{ .bulk_string = "myzset" },
-        RespValue{ .bulk_string = "MAX" },
-        RespValue{ .bulk_string = "count" },
-        RespValue{ .bulk_string = "2" },
-    };
-    const result = try cmdZmpop(allocator, storage, &args, &ps, 0, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "myzset") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$1\r\nc\r\n") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$1\r\nb\r\n") != null);
+/// ZPOPMIN key [count]
+fn zpopmin(call: *Call) !void {
+    try popOne(call, false);
 }
 
-// ── Iteration 340: NaN score validation tests ─────────────────────────────────
-
-test "ZADD - rejects NaN score" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    var pubsub = try PubSub.init(allocator);
-    defer pubsub.deinit();
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "ZADD" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "nan" },
-        .{ .bulk_string = "member" },
-    };
-    const result = try cmdZadd(allocator, storage, &args, &pubsub, 0);
-    defer allocator.free(result);
-    try std.testing.expectEqualStrings("-ERR value is not a valid float\r\n", result);
+/// ZPOPMAX key [count]
+fn zpopmax(call: *Call) !void {
+    try popOne(call, true);
 }
 
-test "ZADD - rejects NaN score uppercase" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    var pubsub = try PubSub.init(allocator);
-    defer pubsub.deinit();
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "ZADD" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "NaN" },
-        .{ .bulk_string = "member" },
-    };
-    const result = try cmdZadd(allocator, storage, &args, &pubsub, 0);
-    defer allocator.free(result);
-    try std.testing.expectEqualStrings("-ERR value is not a valid float\r\n", result);
+fn popOne(call: *Call, is_last: bool) !void {
+    if (call.words.len > 3) return call.failSyntax();
+    const has_count = call.words.len == 3;
+    const count = if (has_count)
+        try call.count(2, "value is out of range, must be positive")
+    else
+        1;
+    const set = try findSet(call, call.key()) orelse return call.reply.array(0);
+    if (count == 0) return call.reply.array(0);
+    // Without a count, a member and its score are not an array of their own in RESP3 either
+    const is_nested = has_count and call.reply.is_resp3;
+    const popped = @min(count, set.count());
+    try call.reply.array(if (is_nested) popped else 2 * popped);
+    try pop(call, call.key(), set, is_last, popped, is_nested);
 }
 
-test "ZADD - accepts +inf and -inf scores" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    var pubsub = try PubSub.init(allocator);
-    defer pubsub.deinit();
-
-    const args_pos = [_]RespValue{
-        .{ .bulk_string = "ZADD" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "+inf" },
-        .{ .bulk_string = "posmember" },
-    };
-    const r1 = try cmdZadd(allocator, storage, &args_pos, &pubsub, 0);
-    defer allocator.free(r1);
-    try std.testing.expectEqualStrings(":1\r\n", r1);
-
-    const args_neg = [_]RespValue{
-        .{ .bulk_string = "ZADD" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "-inf" },
-        .{ .bulk_string = "negmember" },
-    };
-    const r2 = try cmdZadd(allocator, storage, &args_neg, &pubsub, 0);
-    defer allocator.free(r2);
-    try std.testing.expectEqualStrings(":1\r\n", r2);
+/// Move `count` members into the reply, beginning with the first or the last one.
+fn pop(
+    call: *Call,
+    key: []const u8,
+    set: *SortedMembers,
+    is_last: bool,
+    count: usize,
+    is_nested: bool,
+) !void {
+    const len = set.count();
+    for (0..count) |i| {
+        const entry = set.entries.items[if (is_last) len - 1 - i else i];
+        if (is_nested) try call.reply.array(2);
+        try call.reply.text(entry.member);
+        try call.reply.double(entry.score);
+    }
+    const start = if (is_last) len - count else 0;
+    set.removePlaces(call.storage.allocator, .{ .start = start, .end = start + count });
+    noteRemoval(call, if (is_last) "zpopmax" else "zpopmin", key, set);
 }
 
-test "ZADD INCR - rejects NaN result from pos-inf incremented by neg-inf" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    var pubsub = try PubSub.init(allocator);
-    defer pubsub.deinit();
-
-    // Add member with +inf score
-    const args_setup = [_]RespValue{
-        .{ .bulk_string = "ZADD" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "+inf" },
-        .{ .bulk_string = "member" },
-    };
-    const setup = try cmdZadd(allocator, storage, &args_setup, &pubsub, 0);
-    defer allocator.free(setup);
-
-    // INCR by -inf: +inf + (-inf) = NaN
-    const args = [_]RespValue{
-        .{ .bulk_string = "ZADD" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "INCR" },
-        .{ .bulk_string = "-inf" },
-        .{ .bulk_string = "member" },
-    };
-    const result = try cmdZadd(allocator, storage, &args, &pubsub, 0);
-    defer allocator.free(result);
-    try std.testing.expectEqualStrings("-ERR resulting score is not a number (NaN)\r\n", result);
+/// ZMPOP numkeys key [key ...] MIN|MAX [COUNT count]
+fn zmpop(call: *Call) !void {
+    const options = try call.popOptions(1, "MIN", "MAX");
+    if (!try popFirst(call, options, false)) try call.reply.noArray();
 }
 
-test "ZINCRBY - rejects NaN increment" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    var pubsub = try PubSub.init(allocator);
-    defer pubsub.deinit();
-
-    const args = [_]RespValue{
-        .{ .bulk_string = "ZINCRBY" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "nan" },
-        .{ .bulk_string = "member" },
-    };
-    const result = try cmdZincrby(allocator, storage, &args, &pubsub, 0);
-    defer allocator.free(result);
-    try std.testing.expectEqualStrings("-ERR value is not a valid float\r\n", result);
+/// Pop from the first key that is there. Returns false if there is none.
+fn popFirst(call: *Call, options: PopOptions, has_waited: bool) !bool {
+    for (options.keys) |key| {
+        const set = try findToPop(call, key, has_waited) orelse continue;
+        const count = @min(options.count, set.count());
+        try call.reply.array(2);
+        try call.reply.text(key);
+        try call.reply.array(count);
+        try pop(call, key, set, options.is_last, count, true);
+        return true;
+    }
+    return false;
 }
 
-test "ZINCRBY - rejects NaN result from pos-inf incremented by neg-inf" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    var pubsub = try PubSub.init(allocator);
-    defer pubsub.deinit();
-
-    // Add member with +inf score
-    const args_setup = [_]RespValue{
-        .{ .bulk_string = "ZADD" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "+inf" },
-        .{ .bulk_string = "member" },
-    };
-    const setup = try cmdZadd(allocator, storage, &args_setup, &pubsub, 0);
-    defer allocator.free(setup);
-
-    // ZINCRBY by -inf: +inf + (-inf) = NaN
-    const args = [_]RespValue{
-        .{ .bulk_string = "ZINCRBY" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "-inf" },
-        .{ .bulk_string = "member" },
-    };
-    const result = try cmdZincrby(allocator, storage, &args, &pubsub, 0);
-    defer allocator.free(result);
-    try std.testing.expectEqualStrings("-ERR resulting score is not a number (NaN)\r\n", result);
+fn findToPop(call: *Call, key: []const u8, has_waited: bool) !?*SortedMembers {
+    return findSet(call, key) catch |err| if (has_waited) null else err;
 }
 
-test "ZINCRBY - valid pos-inf increment works" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
+/// BZMPOP timeout numkeys key [key ...] MIN|MAX [COUNT count]
+fn bzmpop(call: *Call) !void {
+    const options = try call.popOptions(2, "MIN", "MAX");
+    var wait = Wait.init(call.storage, options.keys, try call.timeout(1));
+    defer wait.deinit();
+    while (true) {
+        if (try popFirst(call, options, wait.hasWaited())) return;
+        if (!try call.waitAgain(&wait)) return call.reply.noArray();
+    }
+}
 
-    var pubsub = try PubSub.init(allocator);
-    defer pubsub.deinit();
+/// BZPOPMIN key [key ...] timeout
+fn bzpopmin(call: *Call) !void {
+    try waitToPop(call, false);
+}
 
-    // Start at 5, increment by +inf => +inf
-    const args_setup = [_]RespValue{
-        .{ .bulk_string = "ZADD" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "5" },
-        .{ .bulk_string = "member" },
-    };
-    const setup = try cmdZadd(allocator, storage, &args_setup, &pubsub, 0);
-    defer allocator.free(setup);
+/// BZPOPMAX key [key ...] timeout
+fn bzpopmax(call: *Call) !void {
+    try waitToPop(call, true);
+}
 
-    const args = [_]RespValue{
-        .{ .bulk_string = "ZINCRBY" },
-        .{ .bulk_string = "myzset" },
-        .{ .bulk_string = "+inf" },
-        .{ .bulk_string = "member" },
-    };
-    const result = try cmdZincrby(allocator, storage, &args, &pubsub, 0);
-    defer allocator.free(result);
-    try std.testing.expectEqualStrings("$4\r\n+inf\r\n", result);
+fn waitToPop(call: *Call, is_last: bool) !void {
+    const last = call.words.len - 1;
+    const keys = call.words[1..last];
+    var wait = Wait.init(call.storage, keys, try call.timeout(last));
+    defer wait.deinit();
+    while (true) {
+        for (keys) |key| {
+            const set = try findToPop(call, key, wait.hasWaited()) orelse continue;
+            try call.reply.array(3);
+            try call.reply.text(key);
+            return pop(call, key, set, is_last, 1, false);
+        }
+        if (!try call.waitAgain(&wait)) return call.reply.noArray();
+    }
+}
+
+/// ZRANDMEMBER key [count [WITHSCORES]]
+fn zrandmember(call: *Call) !void {
+    if (call.words.len == 2) {
+        const set = try findSet(call, call.key()) orelse return call.reply.nothing();
+        const places = try call.randomPlaces(set.count(), 1);
+        return call.reply.text(set.entries.items[places[0]].member);
+    }
+    const count = try call.integer(2);
+    const with_scores = call.is(3, "WITHSCORES");
+    if (call.words.len > 4 or (call.words.len == 4 and !with_scores)) return call.failSyntax();
+    if (count < -repeats_max) return call.fail("ERR value is out of range", .{});
+    const set = try findSet(call, call.key()) orelse return call.reply.array(0);
+    const entries = set.entries.items;
+    if (count < 0) {
+        var source: std.Random.IoSource = .{ .io = call.storage.io };
+        const random = source.interface();
+        try replyPairs(call, @intCast(-count), with_scores);
+        for (0..@as(usize, @intCast(-count))) |_| {
+            try replyEntry(call, entries[random.uintLessThan(usize, entries.len)], with_scores);
+        }
+        return;
+    }
+    const amount = @min(std.math.cast(usize, count).?, entries.len);
+    const places = try call.randomPlaces(entries.len, amount);
+    try replyPairs(call, places.len, with_scores);
+    for (places) |place| try replyEntry(call, entries[place], with_scores);
+}
+
+const Operation = enum { @"union", inter, diff };
+
+const Aggregate = enum {
+    sum,
+    min,
+    max,
+
+    fn of(self: Aggregate, a: f64, b: f64) f64 {
+        switch (self) {
+            .sum => {
+                const sum = a + b;
+                // The infinities cancel each other out
+                return if (std.math.isNan(sum)) 0 else sum;
+            },
+            .min => return if (b < a) b else a,
+            .max => return if (b > a) b else a,
+        }
+    }
+};
+
+/// A key that an operation reads.
+const Source = struct {
+    members: union(enum) { none, set: *const SetMembers, sorted: *const SortedMembers },
+    weight: f64 = 1,
+
+    fn count(self: Source) usize {
+        return switch (self.members) {
+            .none => 0,
+            inline else => |members| members.count(),
+        };
+    }
+
+    fn scoreOf(self: Source, member: []const u8) ?f64 {
+        return switch (self.members) {
+            .none => null,
+            .set => |set| if (set.contains(member)) 1 else null,
+            .sorted => |sorted| sorted.scoreOf(member),
+        };
+    }
+
+    /// The members with their scores, in the arena if they are not in memory like that.
+    fn entries(self: Source, arena: std.mem.Allocator) ![]const Entry {
+        switch (self.members) {
+            .none => return &.{},
+            .sorted => |sorted| return sorted.entries.items,
+            .set => |set| {
+                const all = try arena.alloc(Entry, set.count());
+                for (all, try set.copyAll(arena)) |*entry, member| {
+                    entry.* = .{ .score = 1, .member = member };
+                }
+                return all;
+            },
+        }
+    }
+
+    fn isSmaller(_: void, a: Source, b: Source) bool {
+        return a.count() < b.count();
+    }
+};
+
+const Combination = struct {
+    operation: Operation,
+    sources: []Source,
+    aggregate: Aggregate = .sum,
+    with_scores: bool = false,
+    /// Of ZINTERCARD. Zero stands for no limit.
+    limit: usize = 0,
+};
+
+/// ZUNION numkeys key [key ...] [WEIGHTS weight [weight ...]] [AGGREGATE SUM|MIN|MAX] [WITHSCORES]
+fn zunion(call: *Call) !void {
+    try combine(call, .@"union");
+}
+
+/// ZINTER numkeys key [key ...] [WEIGHTS weight [weight ...]] [AGGREGATE SUM|MIN|MAX] [WITHSCORES]
+fn zinter(call: *Call) !void {
+    try combine(call, .inter);
+}
+
+/// ZDIFF numkeys key [key ...] [WITHSCORES]
+fn zdiff(call: *Call) !void {
+    try combine(call, .diff);
+}
+
+fn combine(call: *Call, operation: Operation) !void {
+    const combination = try parseCombination(call, 1, operation, .reply);
+    const entries = try calculate(call, combination);
+    try replyPairs(call, entries.len, combination.with_scores);
+    for (entries) |entry| try replyEntry(call, entry, combination.with_scores);
+}
+
+/// ZUNIONSTORE destination numkeys key [key ...] [WEIGHTS weight [weight ...]]
+/// [AGGREGATE SUM|MIN|MAX]
+fn zunionstore(call: *Call) !void {
+    const combination = try parseCombination(call, 2, .@"union", .store);
+    try store(call, call.key(), try calculate(call, combination), "zunionstore");
+}
+
+/// ZINTERSTORE destination numkeys key [key ...] [WEIGHTS weight [weight ...]]
+/// [AGGREGATE SUM|MIN|MAX]
+fn zinterstore(call: *Call) !void {
+    const combination = try parseCombination(call, 2, .inter, .store);
+    try store(call, call.key(), try calculate(call, combination), "zinterstore");
+}
+
+/// ZDIFFSTORE destination numkeys key [key ...]
+fn zdiffstore(call: *Call) !void {
+    const combination = try parseCombination(call, 2, .diff, .store);
+    try store(call, call.key(), try calculate(call, combination), "zdiffstore");
+}
+
+/// ZINTERCARD numkeys key [key ...] [LIMIT limit]
+fn zintercard(call: *Call) !void {
+    const combination = try parseCombination(call, 1, .inter, .count);
+    const count = (try calculate(call, combination)).len;
+    const limit = combination.limit;
+    try call.reply.integer(if (limit == 0) count else @min(limit, count));
+}
+
+/// `start` is the index of the number of keys. `purpose` says which options there are.
+fn parseCombination(
+    call: *Call,
+    start: usize,
+    operation: Operation,
+    purpose: enum { reply, store, count },
+) !Combination {
+    const keys_count = try call.integer(start);
+    if (keys_count < 1) {
+        const name = try std.ascii.allocLowerString(call.arena, call.words[0]);
+        return call.fail("ERR at least 1 input key is needed for '{s}' command", .{name});
+    }
+    const rest = call.words[start + 1 ..];
+    if (keys_count > rest.len) return call.failSyntax();
+    const sources = try call.arena.alloc(Source, @intCast(keys_count));
+    for (sources, rest[0..sources.len]) |*source, key| source.* = try findSource(call, key);
+
+    var result: Combination = .{ .operation = operation, .sources = sources };
+    const has_scores = operation != .diff and purpose != .count;
+    var index = start + 1 + sources.len;
+    while (index < call.words.len) {
+        const left = call.words.len - index - 1;
+        if (has_scores and left >= sources.len and call.is(index, "WEIGHTS")) {
+            for (sources, call.words[index + 1 ..][0..sources.len]) |*source, word| {
+                source.weight = numbers.parseFloat(f64, word) catch
+                    return call.fail("ERR weight value is not a float", .{});
+            }
+            index += 1 + sources.len;
+        } else if (has_scores and left > 0 and call.is(index, "AGGREGATE")) {
+            result.aggregate = for (std.enums.values(Aggregate)) |aggregate| {
+                if (call.is(index + 1, @tagName(aggregate))) break aggregate;
+            } else return call.failSyntax();
+            index += 2;
+        } else if (purpose == .reply and call.is(index, "WITHSCORES")) {
+            result.with_scores = true;
+            index += 1;
+        } else if (purpose == .count and left > 0 and call.is(index, "LIMIT")) {
+            result.limit = try call.count(index + 1, "LIMIT can't be negative");
+            index += 2;
+        } else return call.failSyntax();
+    }
+    return result;
+}
+
+fn findSource(call: *Call, key: []const u8) !Source {
+    if (call.storage.find(key, .set)) |set| {
+        const present = set orelse return .{ .members = .none };
+        return .{ .members = .{ .set = &present.data } };
+    } else |_| {}
+    return .{ .members = .{ .sorted = (try findSet(call, key)).? } };
+}
+
+/// The entries of the result in their order.
+fn calculate(call: *Call, combination: Combination) ![]const Entry {
+    const sources = combination.sources;
+    var scores: std.StringArrayHashMapUnmanaged(f64) = .empty;
+    // The smallest first: that is the least work, and the order in which Redis adds the scores
+    if (combination.operation != .diff) {
+        std.mem.sort(Source, sources, {}, Source.isSmaller);
+    }
+    switch (combination.operation) {
+        .@"union" => for (sources) |source| {
+            for (try source.entries(call.arena)) |entry| {
+                const score = weigh(entry.score, source.weight);
+                const found = try scores.getOrPut(call.arena, entry.member);
+                found.value_ptr.* = if (found.found_existing)
+                    combination.aggregate.of(found.value_ptr.*, score)
+                else
+                    score;
+            }
+        },
+        .inter => for (try sources[0].entries(call.arena)) |entry| {
+            var score = weigh(entry.score, sources[0].weight);
+            const is_in_all = for (sources[1..]) |source| {
+                const other = source.scoreOf(entry.member) orelse break false;
+                score = combination.aggregate.of(score, other * source.weight);
+            } else true;
+            if (is_in_all) try scores.putNoClobber(call.arena, entry.member, score);
+        },
+        .diff => for (try sources[0].entries(call.arena)) |entry| {
+            const is_elsewhere = for (sources[1..]) |source| {
+                if (source.scoreOf(entry.member) != null) break true;
+            } else false;
+            if (!is_elsewhere) try scores.putNoClobber(call.arena, entry.member, entry.score);
+        },
+    }
+    const entries = try call.arena.alloc(Entry, scores.count());
+    for (entries, scores.keys(), scores.values()) |*entry, member, score| {
+        entry.* = .{ .score = score, .member = member };
+    }
+    SortedMembers.sort(entries);
+    return entries;
+}
+
+fn weigh(score: f64, weight: f64) f64 {
+    const product = score * weight;
+    // Infinity times zero
+    return if (std.math.isNan(product)) 0 else product;
 }

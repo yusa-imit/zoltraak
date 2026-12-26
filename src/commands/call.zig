@@ -96,7 +96,60 @@ pub const Call = struct {
         return command_turn.parseTimeout(self.words[index]) catch |err|
             self.fail("{s}", .{command_turn.describeTimeoutError(err)});
     }
+
+    /// Wait until it is worth to look again. Returns false if the time is over.
+    pub fn waitAgain(self: *Call, wait: *command_turn.Wait) !bool {
+        return switch (try wait.next()) {
+            .changed => true,
+            .timed_out => false,
+            .unblocked => self.fail("{s}", .{command_turn.unblocked_message}),
+        };
+    }
+
+    /// The words of LMPOP and ZMPOP: numkeys key [key ...] first|last [COUNT count]. `start` is
+    /// where the number of keys is.
+    pub fn popOptions(
+        self: *Call,
+        start: usize,
+        comptime first: []const u8,
+        comptime last: []const u8,
+    ) Error!PopOptions {
+        const keys_count = try self.integerFrom(start, 1, "numkeys should be greater than 0");
+        const keys_start = start + 1;
+        if (keys_count >= self.words.len - keys_start) return self.failSyntax();
+        const end = keys_start + keys_count;
+        if (!self.is(end, first) and !self.is(end, last)) return self.failSyntax();
+        const option = end + 1;
+        var pop_count: usize = 1;
+        if (option < self.words.len) {
+            if (!self.is(option, "COUNT")) return self.failSyntax();
+            if (option + 1 == self.words.len) return self.failSyntax();
+            pop_count = try self.integerFrom(option + 1, 1, "count should be greater than 0");
+            if (option + 2 < self.words.len) return self.failSyntax();
+        }
+        const keys = self.words[keys_start..end];
+        return .{ .keys = keys, .is_last = self.is(end, last), .count = pop_count };
+    }
+
+    /// `amount` different numbers below `end`.
+    pub fn randomPlaces(self: *Call, end: usize, amount: usize) ![]const usize {
+        std.debug.assert(amount <= end);
+        var source: std.Random.IoSource = .{ .io = self.storage.io };
+        const random = source.interface();
+        // Every choice is as likely as any other, and takes one random number for each place
+        var places: std.AutoArrayHashMapUnmanaged(usize, void) = .empty;
+        try places.ensureTotalCapacity(self.arena, amount);
+        for (end - amount..end) |last| {
+            const place = random.uintAtMost(usize, last);
+            const is_taken = places.contains(place);
+            places.putAssumeCapacityNoClobber(if (is_taken) last else place, {});
+        }
+        return places.keys();
+    }
 };
+
+/// Where to pop from, and how much.
+pub const PopOptions = struct { keys: []const []const u8, is_last: bool, count: usize };
 
 /// Run a command and return its reply, which is allocated with `gpa`.
 pub fn run(

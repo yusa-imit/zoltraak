@@ -152,7 +152,7 @@ test "persistence: save and load sorted set" {
 
     var scores = [_]f64{ 1.0, 2.0, 3.0 };
     var members = [_][]const u8{ "one", "two", "three" };
-    _ = try storage.zadd("myzset", &scores, &members, 0, null);
+    try storage.zadd("myzset", &scores, &members, null);
 
     const tmp_path = "/tmp/zoltraak_test_rdb_zset.rdb";
     try Persistence.save(one(storage), tmp_path, allocator);

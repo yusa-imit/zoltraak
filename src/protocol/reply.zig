@@ -62,6 +62,14 @@ pub const Reply = struct {
         try self.bytes.print(self.gpa, ",{s}\r\n", .{digits});
     }
 
+    /// A number with up to 17 digits after the point.
+    pub fn longDouble(self: *Reply, value: numbers.LongFloat) Allocator.Error!void {
+        var buffer: [numbers.long_text_max]u8 = undefined;
+        const digits = numbers.formatLong(&buffer, value);
+        if (!self.is_resp3) return self.text(digits);
+        try self.bytes.print(self.gpa, ",{s}\r\n", .{digits});
+    }
+
     /// There is no value, where there could be a text.
     pub fn nothing(self: *Reply) Allocator.Error!void {
         try self.bytes.appendSlice(self.gpa, if (self.is_resp3) "_\r\n" else "$-1\r\n");

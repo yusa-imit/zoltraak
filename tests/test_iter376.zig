@@ -113,8 +113,7 @@ test "iter376 - ZSCORE RESP3 non-existent member returns null" {
     const result = try execCmd(allocator, storage, &registry, client_id, &ps, &.{ "ZSCORE", "zs376c", "nonexistent" });
     defer allocator.free(result);
 
-    // null remains $-1\r\n in both RESP2 and RESP3
-    try testing.expectEqualStrings("$-1\r\n", result);
+    try testing.expectEqualStrings("_\r\n", result);
 }
 
 // ─── ZINCRBY RESP3 double type ────────────────────────────────────────────────
@@ -237,7 +236,7 @@ test "iter376 - ZMSCORE RESP3 returns double type array" {
     defer allocator.free(result);
 
     // RESP3: array of doubles and null
-    try testing.expectEqualStrings("*3\r\n,1.5\r\n,2.5\r\n$-1\r\n", result);
+    try testing.expectEqualStrings("*3\r\n,1.5\r\n,2.5\r\n_\r\n", result);
 }
 
 // ─── HINCRBYFLOAT RESP3 double type ──────────────────────────────────────────

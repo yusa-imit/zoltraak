@@ -373,7 +373,7 @@ test "a snapshot whose keys expire later loads without them" {
     try storage.set("string", "v", null);
     _ = try storage.rpush("list", &.{ "a", "b" }, null);
     _ = try storage.sadd("set", &.{ "a", "b" }, null);
-    _ = try storage.zadd("sorted", &.{ 1, 2 }, &.{ "a", "b" }, 0, null);
+    try storage.zadd("sorted", &.{ 1, 2 }, &.{ "a", "b" }, null);
     _ = try storage.hset("hash", &.{ "f", "g" }, &.{ "1", "2" }, null);
     var results: [2]i64 = undefined;
     try storage.hexpire("hash", &.{ "f", "g" }, 1500, 0, &results);

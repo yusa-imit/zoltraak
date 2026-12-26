@@ -130,7 +130,7 @@ fn spop(call: *Call) !void {
     if (call.words.len > 3) return call.failSyntax();
     if (call.words.len == 2) {
         const set = try call.storage.find(call.key(), .set) orelse return call.reply.nothing();
-        const places = try randomPlaces(call, set.data.count(), 1);
+        const places = try call.randomPlaces(set.data.count(), 1);
         const members = try set.data.copyAt(call.arena, places);
         take(call, set, members);
         return call.reply.text(members[0]);
@@ -141,7 +141,7 @@ fn spop(call: *Call) !void {
     const members = if (count >= set.data.count())
         try set.data.copyAll(call.arena)
     else
-        try set.data.copyAt(call.arena, try randomPlaces(call, set.data.count(), count));
+        try set.data.copyAt(call.arena, try call.randomPlaces(set.data.count(), count));
     take(call, set, members);
     try call.reply.set(members.len);
     try call.reply.texts(members);
@@ -156,28 +156,12 @@ fn take(call: *Call, set: *Value.SetValue, members: []const []const u8) void {
     removeIfEmpty(call, call.key(), set);
 }
 
-/// `count` different numbers below `end`.
-fn randomPlaces(call: *Call, end: usize, count: usize) ![]const usize {
-    assert(count <= end);
-    var source: std.Random.IoSource = .{ .io = call.storage.io };
-    const random = source.interface();
-    // Every choice is as likely as any other, and takes one random number for each place
-    var places: std.AutoArrayHashMapUnmanaged(usize, void) = .empty;
-    try places.ensureTotalCapacity(call.arena, count);
-    for (end - count..end) |last| {
-        const place = random.uintAtMost(usize, last);
-        const is_taken = places.contains(place);
-        places.putAssumeCapacityNoClobber(if (is_taken) last else place, {});
-    }
-    return places.keys();
-}
-
 /// SRANDMEMBER key [count]
 fn srandmember(call: *Call) !void {
     if (call.words.len > 3) return call.failSyntax();
     if (call.words.len == 2) {
         const set = try call.storage.find(call.key(), .set) orelse return call.reply.nothing();
-        const places = try randomPlaces(call, set.data.count(), 1);
+        const places = try call.randomPlaces(set.data.count(), 1);
         var digits: SetMembers.Digits = undefined;
         return call.reply.text(set.data.at(places[0], &digits));
     }
@@ -189,7 +173,7 @@ fn srandmember(call: *Call) !void {
     const count_max: usize = @min(@as(usize, @intCast(count)), set.data.count());
     try call.reply.array(count_max);
     var digits: SetMembers.Digits = undefined;
-    for (try randomPlaces(call, set.data.count(), count_max)) |place| {
+    for (try call.randomPlaces(set.data.count(), count_max)) |place| {
         try call.reply.text(set.data.at(place, &digits));
     }
 }

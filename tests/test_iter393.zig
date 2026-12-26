@@ -242,7 +242,7 @@ test "iter393 - ZRANK WITHSCORE RESP3 non-existent member returns null" {
     defer allocator.free(resp);
 
     // Null reply
-    try testing.expectEqualStrings("$-1\r\n", resp);
+    try testing.expectEqualStrings("_\r\n", resp);
 }
 
 test "iter393 - ZREVRANK WITHSCORE RESP3 non-existent member returns null" {
@@ -258,7 +258,7 @@ test "iter393 - ZREVRANK WITHSCORE RESP3 non-existent member returns null" {
     defer allocator.free(resp);
 
     // Null reply
-    try testing.expectEqualStrings("$-1\r\n", resp);
+    try testing.expectEqualStrings("_\r\n", resp);
 }
 
 // ─── Floating point score precision ──────────────────────────────────────────

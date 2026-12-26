@@ -276,6 +276,7 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("storage/slowlog.zig");
     _ = @import("storage/intset.zig");
     _ = @import("storage/set_members.zig");
+    _ = @import("storage/sorted_members.zig");
     _ = @import("storage/list_elements.zig");
     _ = @import("protocol/reply.zig");
     _ = @import("commands/command_table.zig");
@@ -297,6 +298,7 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("network/reply_line.zig");
     _ = @import("utils/clock.zig");
     _ = @import("utils/list_writer.zig");
+    _ = @import("utils/geohash.zig");
     _ = @import("utils/numbers.zig");
     _ = @import("network/stream_io.zig");
     _ = @import("network/outbox.zig");
