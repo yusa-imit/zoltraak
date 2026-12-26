@@ -45,7 +45,6 @@ const ServerState = @import("server_state.zig").ServerState;
 pub const BlockedClient = blocking_mod.BlockedClient;
 pub const BlockedXreadgroupClient = blocking_mod.BlockedXreadgroupClient;
 pub const SlowLog = slowlog_mod.SlowLog;
-pub const LatencyMonitor = latency_mod.LatencyMonitor;
 pub const ClusterState = cluster_mod.ClusterState;
 pub const SentinelState = sentinel_mod.SentinelState;
 pub const SearchStore = search_mod.SearchStore;
@@ -64,8 +63,11 @@ pub const ModuleStore = modules_mod.ModuleStore;
 pub const CommandStatEntry = struct {
     calls: u64 = 0,
     usec: u64 = 0,
+    /// Those that were refused before they ran.
     rejected_calls: u64 = 0,
+    /// Those that ran and ended with an error.
     failed_calls: u64 = 0,
+    times: latency_mod.Histogram = .{},
 };
 
 pub const CommandStatSnapshot = struct { name: []const u8, entry: CommandStatEntry };
@@ -550,23 +552,28 @@ pub const Storage = struct {
         return self.server.expired_keys.load(.monotonic);
     }
 
-    /// Record a command invocation for INFO commandstats.
-    /// Increments calls and usec for the named command.
-    pub fn recordCommandStat(self: *Storage, name: []const u8, usec: u64) void {
-        self.server.command_stats_mutex.lockUncancelable(self.io);
-        defer self.server.command_stats_mutex.unlock(self.io);
+    /// A command has run.
+    pub fn recordCommandStat(self: *Storage, name: []const u8, usec: u64, has_failed: bool) void {
+        const entry = self.statEntry(name) catch return;
+        entry.calls += 1;
+        entry.usec += usec;
+        entry.times.add(usec);
+        if (has_failed) entry.failed_calls += 1;
+    }
 
-        const gop = self.server.command_stats.getOrPut(self.allocator, name) catch return;
-        if (!gop.found_existing) {
-            const owned = self.allocator.dupe(u8, name) catch {
-                _ = self.server.command_stats.remove(name);
-                return;
-            };
-            gop.key_ptr.* = owned;
-            gop.value_ptr.* = CommandStatEntry{};
-        }
-        gop.value_ptr.calls += 1;
-        gop.value_ptr.usec += usec;
+    /// A command was refused before it ran.
+    pub fn recordRefusedCommand(self: *Storage, name: []const u8) void {
+        const entry = self.statEntry(name) catch return;
+        entry.rejected_calls += 1;
+    }
+
+    fn statEntry(self: *Storage, name: []const u8) !*CommandStatEntry {
+        const stats = &self.server.command_stats;
+        if (stats.getPtr(name)) |entry| return entry;
+        const kept = try self.allocator.dupe(u8, name);
+        errdefer self.allocator.free(kept);
+        try stats.putNoClobber(self.allocator, kept, .{});
+        return stats.getPtr(name).?;
     }
 
     /// Record an error response type for INFO errorstats.
@@ -590,15 +597,8 @@ pub const Storage = struct {
     /// Reset command and error statistics (called by CONFIG RESETSTAT).
     pub fn resetCommandStats(self: *Storage) void {
         {
-            self.server.command_stats_mutex.lockUncancelable(self.io);
-            defer self.server.command_stats_mutex.unlock(self.io);
-            var it = self.server.command_stats.iterator();
-            while (it.next()) |entry| {
-                entry.value_ptr.calls = 0;
-                entry.value_ptr.usec = 0;
-                entry.value_ptr.rejected_calls = 0;
-                entry.value_ptr.failed_calls = 0;
-            }
+            var it = self.server.command_stats.valueIterator();
+            while (it.next()) |entry| entry.* = .{};
         }
         {
             self.server.error_stats_mutex.lockUncancelable(self.io);
@@ -612,9 +612,6 @@ pub const Storage = struct {
 
     /// Snapshot command stats for INFO commandstats (caller must free the slice).
     pub fn snapshotCommandStats(self: *Storage, allocator: std.mem.Allocator) ![]CommandStatSnapshot {
-        self.server.command_stats_mutex.lockUncancelable(self.io);
-        defer self.server.command_stats_mutex.unlock(self.io);
-
         var result = try std.ArrayList(CommandStatSnapshot).initCapacity(allocator, self.server.command_stats.count());
         var it = self.server.command_stats.iterator();
         while (it.next()) |kv| {
@@ -1622,9 +1619,9 @@ test "commandstats - recordCommandStat increments calls and usec" {
     const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    storage.recordCommandStat("GET", 10);
-    storage.recordCommandStat("GET", 20);
-    storage.recordCommandStat("SET", 5);
+    storage.recordCommandStat("GET", 10, false);
+    storage.recordCommandStat("GET", 20, false);
+    storage.recordCommandStat("SET", 5, false);
 
     const snap = try storage.snapshotCommandStats(allocator);
     defer allocator.free(snap);
@@ -1652,8 +1649,8 @@ test "commandstats - resetCommandStats zeroes all entries" {
     const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    storage.recordCommandStat("GET", 100);
-    storage.recordCommandStat("SET", 50);
+    storage.recordCommandStat("GET", 100, false);
+    storage.recordCommandStat("SET", 50, false);
     storage.resetCommandStats();
 
     const snap = try storage.snapshotCommandStats(allocator);

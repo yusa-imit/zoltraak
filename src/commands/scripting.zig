@@ -12,6 +12,7 @@ const memory_limit = @import("memory_limit.zig");
 const scripts_mod = @import("../scripting/scripts.zig");
 const strings = @import("strings.zig");
 const write_commands = @import("write_commands.zig");
+const timing = @import("timing.zig");
 const Call = @import("call.zig").Call;
 const Command = @import("call.zig").Command;
 const Storage = @import("../storage/memory.zig").Storage;
@@ -269,7 +270,7 @@ const Runner = struct {
         const storage = self.selected();
         const reply = try session.run(self.scratch.allocator(), storage, words, &self.tx);
         const elapsed_us = clock.awake_us(self.call.storage.io) - start_us;
-        storage.recordCommandStat(words[0], @intCast(@max(0, elapsed_us)));
+        timing.note(storage, null, words, .init(self.tx.has_run, reply, elapsed_us));
         return reply;
     }
 

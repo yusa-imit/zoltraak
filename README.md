@@ -22,7 +22,6 @@ Redis and to Zoltraak and compares each reply and what is stored.
 - **Files and values are not those of Redis.** `dump.rdb`, `appendonly.aof` and the answer of `DUMP` have
   formats of their own, so `RESTORE` and `MIGRATE` do not work between the two.
 - **Many settings are only kept and shown.** See [Settings](#settings) for those that do something.
-- `SLOWLOG` and `LATENCY` record nothing.
 - `GEOADD` gives other scores than Redis, so do not copy them with `ZADD`. Places and distances are right.
 - A HyperLogLog is a type of its own, and not a string that `GET` can read.
 - `SYNC`, `RESTORE-ASKING`, `PFDEBUG` and `PFSELFTEST` are missing.
@@ -121,9 +120,10 @@ be empty), and use `ACL SAVE` after a change. `CONFIG SET requirepass` sets the 
 - replicas: `min-replicas-to-write`, `min-replicas-max-lag`, `masterauth`, `masteruser`,
   `repl-timeout`, `repl-ping-replica-period`
 - scripts: `lua-time-limit`
+- what took long: `slowlog-log-slower-than`, `slowlog-max-len`, `latency-monitor-threshold`
 - what `OBJECT ENCODING` says: `set-max-intset-entries`, `list-max-listpack-size` and the like
 
-The others that Redis has, such as `slowlog-log-slower-than`, are kept and shown, and do nothing.
+The others that Redis has, such as `maxmemory-clients`, are kept and shown, and do nothing.
 
 ## Commands
 

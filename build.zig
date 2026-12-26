@@ -666,22 +666,6 @@ pub fn build(b: *std.Build) void {
     const run_iter395_tests = b.addRunArtifact(iter395_tests);
     test_step.dependOn(&run_iter395_tests.step);
 
-    // Iteration 396: RESP3 map for SLOWLOG GET + sailor v2.74.0
-    const iter396_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter396.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter396_tests, target);
-
-    const run_iter396_tests = b.addRunArtifact(iter396_tests);
-    test_step.dependOn(&run_iter396_tests.step);
-
     // Iteration 397: sailor v2.75.0 + RESP3 verbatim string for LOLWUT
     const iter397_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -1469,17 +1453,21 @@ pub fn build(b: *std.Build) void {
     const run_connections_tests = b.addRunArtifact(connections_tests);
     test_step.dependOn(&run_connections_tests.step);
 
-    // LATENCY command integration tests (Iteration 92)
-    const latency_tests = b.addTest(.{
+    // SLOWLOG, LATENCY and INFO commandstats
+    const slowlog_tests = b.addTest(.{
         .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_latency.zig"),
+            .root_source_file = b.path("tests/test_slowlog.zig"),
             .target = target,
             .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
         }),
     });
+    link_luajit(slowlog_tests, target);
 
-    const run_latency_tests = b.addRunArtifact(latency_tests);
-    integration_test_step.dependOn(&run_latency_tests.step);
+    const run_slowlog_tests = b.addRunArtifact(slowlog_tests);
+    test_step.dependOn(&run_slowlog_tests.step);
 
     // FAILOVER command integration tests (Iteration 97)
     const failover_tests = b.addTest(.{

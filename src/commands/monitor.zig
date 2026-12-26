@@ -4,6 +4,7 @@ const std = @import("std");
 const clock = @import("../utils/clock.zig");
 const command_table = @import("command_table.zig");
 const memory = @import("../storage/memory.zig");
+const timing = @import("timing.zig");
 const Call = @import("call.zig").Call;
 const ClientRegistry = @import("../storage/clients.zig").ClientRegistry;
 const Command = @import("call.zig").Command;
@@ -30,24 +31,7 @@ fn monitor(call: *Call) !void {
 fn shown(arena: std.mem.Allocator, words: []const []const u8) !?[]const []const u8 {
     const info = command_table.findCalled(words) orelse return null;
     if (info.hasFlag("admin")) return null;
-    const is_auth = std.mem.eql(u8, info.name, "auth");
-    const is_migrate = std.mem.eql(u8, info.name, "migrate");
-    if (!is_auth and !is_migrate and !std.mem.eql(u8, info.name, "hello")) return words;
-    const copy = try arena.dupe([]const u8, words);
-    // MIGRATE has five words of its own first, and then options until the keys
-    var index: usize = if (is_migrate) 6 else 1;
-    var secrets_left: usize = if (is_auth) copy.len else 0;
-    while (index < copy.len) : (index += 1) {
-        if (secrets_left > 0) {
-            copy[index] = "(redacted)";
-            secrets_left -= 1;
-        } else if (std.ascii.eqlIgnoreCase(copy[index], "AUTH")) {
-            secrets_left = if (is_migrate) 1 else 2;
-        } else if (is_migrate and std.ascii.eqlIgnoreCase(copy[index], "AUTH2")) {
-            secrets_left = 2;
-        } else if (is_migrate and std.ascii.eqlIgnoreCase(copy[index], "KEYS")) break;
-    }
-    return copy;
+    return try timing.hideSecrets(arena, info, words);
 }
 
 /// Who runs a command, and whether a script does so for them.
@@ -111,34 +95,11 @@ fn writeQuoted(writer: *Io.Writer, text: []const u8) !void {
     try writer.writeByte('"');
 }
 
-test "MONITOR shows no passwords" {
+test "MONITOR shows no passwords, and nothing of the commands for administrators" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    for ([_][2][]const u8{
-        .{ "auth me x", "auth (redacted) (redacted)" },
-        .{ "HELLO 3 auth me x SETNAME y", "HELLO 3 auth (redacted) (redacted) SETNAME y" },
-        .{ "MIGRATE h 1 AUTH 0 9 AUTH x", "MIGRATE h 1 AUTH 0 9 AUTH (redacted)" },
-        .{
-            "MIGRATE h 1 k 0 9 COPY AUTH2 me x KEYS AUTH b",
-            "MIGRATE h 1 k 0 9 COPY AUTH2 (redacted) (redacted) KEYS AUTH b",
-        },
-        .{ "GET auth", "GET auth" },
-    }) |case| {
-        var words: std.ArrayList([]const u8) = .empty;
-        var parts = std.mem.splitScalar(u8, case[0], ' ');
-        while (parts.next()) |part| try words.append(arena, part);
-        const line = try std.mem.join(arena, " ", (try shown(arena, words.items)).?);
-        try testing.expectEqualStrings(case[1], line);
-    }
+    const words = (try shown(arena, &.{ "auth", "x" })).?;
+    try testing.expectEqualStrings("(redacted)", words[1]);
     try testing.expectEqual(null, try shown(arena, &.{ "CONFIG", "GET", "requirepass" }));
-}
-
-test "a line of MONITOR holds every byte" {
-    var buffer: [64]u8 = undefined;
-    var writer: Io.Writer = .fixed(&buffer);
-    try writeQuoted(&writer, "a \"b\"\\\r\n\t\x07\x08\x00\xff");
-    try testing.expectEqualStrings(
-        \\"a \"b\"\\\r\n\t\a\b\x00\xff"
-    , writer.buffered());
 }

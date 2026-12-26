@@ -40,6 +40,16 @@ fn findAliasPeer(name: []const u8) ?[]const u8 {
     return null;
 }
 
+/// The settings of SLOWLOG and LATENCY.
+pub const TimeLimits = struct {
+    /// From how many microseconds on a command is in the slow log. Null if none is.
+    slow_us: ?u64 = 10_000,
+    /// How many commands the slow log keeps.
+    slow_len_max: u32 = 128,
+    /// From how many milliseconds on LATENCY takes note. 0 if it never does.
+    latency_ms: u32 = 0,
+};
+
 /// Configuration parameter value types
 pub const ConfigValue = union(enum) {
     string: []const u8,
@@ -102,6 +112,8 @@ pub const Config = struct {
     output_limits: OutputLimits = .{},
     /// How many replicas there have to be for a command that writes.
     replicas_needed: ReplicasNeeded = .{},
+    /// From when on a command takes long.
+    time_limits: TimeLimits = .{},
     /// What `appendfsync` says.
     sync_mode: SyncMode = .everysec,
     /// After how many seconds a client goes that does nothing. 0 stands for never.
@@ -554,6 +566,12 @@ pub const Config = struct {
             self.replicas_needed.lag_max_s = std.math.lossyCast(u32, value.int);
         } else if (std.mem.eql(u8, name, "appendfsync")) {
             self.sync_mode = std.meta.stringToEnum(SyncMode, value.string).?; // `parseText` knows
+        } else if (std.mem.eql(u8, name, "slowlog-log-slower-than")) {
+            self.time_limits.slow_us = std.math.cast(u64, value.int);
+        } else if (std.mem.eql(u8, name, "slowlog-max-len")) {
+            self.time_limits.slow_len_max = std.math.lossyCast(u32, value.int);
+        } else if (std.mem.eql(u8, name, "latency-monitor-threshold")) {
+            self.time_limits.latency_ms = std.math.lossyCast(u32, value.int);
         } else if (std.mem.eql(u8, name, "timeout")) {
             self.idle_max_s = std.math.lossyCast(u32, value.int);
         }
@@ -727,6 +745,9 @@ pub const Config = struct {
         const ranges = [_]struct { []const u8, i64, i64 }{
             .{ "timeout", 0, std.math.maxInt(i32) },
             .{ "tcp-keepalive", 0, std.math.maxInt(i32) },
+            .{ "slowlog-log-slower-than", -1, std.math.maxInt(i64) },
+            .{ "slowlog-max-len", 0, std.math.maxInt(i32) },
+            .{ "latency-monitor-threshold", 0, std.math.maxInt(i32) },
             .{ "min-replicas-to-write", 0, std.math.maxInt(i32) },
             .{ "min-replicas-max-lag", 0, std.math.maxInt(i32) },
             .{ "min-slaves-to-write", 0, std.math.maxInt(i32) },

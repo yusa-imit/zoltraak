@@ -315,6 +315,7 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("commands/monitor.zig");
     _ = @import("commands/command_keys.zig");
     _ = @import("storage/latency.zig");
+    _ = @import("commands/timing.zig");
     _ = @import("storage/cms.zig");
     _ = @import("scripting/scripts.zig");
     _ = @import("storage/json_value.zig");
