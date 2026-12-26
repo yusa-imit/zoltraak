@@ -227,8 +227,13 @@ test "every command treats what has expired as if it were not there" {
         // Each reply takes a megabyte to read
         defer _ = arena_state.reset(.retain_capacity);
         const missing = try sendFor(client, arena, case.command, case.index);
+        // What MOVE has moved there must not be in the way of the same key
+        _ = try stored_data.send(client, arena, "SELECT 9");
+        _ = try stored_data.send(client, arena, "FLUSHDB");
         _ = try stored_data.send(client, arena, "SELECT 0");
         const expired = try sendFor(client, arena, case.command, case.index);
+        _ = try stored_data.send(client, arena, "SELECT 9");
+        _ = try stored_data.send(client, arena, "FLUSHDB");
         _ = try stored_data.send(client, arena, "SELECT 1");
         testing.expectEqualDeep(missing, expired) catch |err| {
             std.debug.print("{s} after {s}\n", .{ case.command, case.setup.expiring });
