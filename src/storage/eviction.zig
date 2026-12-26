@@ -99,6 +99,10 @@ pub const Use = struct {
 
     const frequency_new = 5;
 
+    pub fn init(now_ms: i64) Use {
+        return .{ .used_at = tenths(now_ms) };
+    }
+
     pub fn note(self: *Use, limits: *const Limits, now_ms: i64, random: std.Random) void {
         if (limits.policy.countsUses()) {
             self.frequency = raise(self.frequencyAt(limits, now_ms), limits.log_factor, random);
@@ -234,7 +238,7 @@ test "uses count ever less, and less with time" {
     const random = source.random();
     const limits: Limits = .{ .policy = .@"allkeys-lfu" };
     var now_ms: i64 = 1_800_000_000_000;
-    var use: Use = .{};
+    var use: Use = .init(now_ms);
     use.note(&limits, now_ms, random);
     try std.testing.expectEqual(6, use.frequency);
     // About what the table in redis.conf says for the factor 10

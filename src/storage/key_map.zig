@@ -273,10 +273,7 @@ pub const KeyMap = struct {
 
     /// Of a key that is new.
     fn firstUse(self: *KeyMap) Use {
-        var use: Use = .{};
-        const storage = self.owner();
-        use.setIdleTime(0, storage.nowMs());
-        return use;
+        return .init(self.owner().nowMs());
     }
 
     fn owner(self: *KeyMap) *Storage {
