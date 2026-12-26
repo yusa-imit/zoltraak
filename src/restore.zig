@@ -4,9 +4,12 @@
 //! such file. The server does not start if it cannot read one of them: it would seem to work, with
 //! data missing, and write over what might still be saved.
 //!
+//! The users come from a file of their own, which ACL SAVE writes.
+//!
 //! Allocation: a file is read into memory as a whole.
 
 const std = @import("std");
+const acl = @import("commands/acl.zig");
 const aof = @import("storage/aof.zig");
 const command_keys = @import("commands/command_keys.zig");
 const persistence = @import("storage/persistence.zig");
@@ -21,6 +24,26 @@ const Value = @import("storage/memory.zig").Value;
 
 /// Appended to the names of the files of an older version, which are kept.
 const old_suffix = ".v1";
+
+/// Take the users from the file that the server was started with, if there is one. Logs the reason
+/// if it fails: a server without its users would let in everybody.
+pub fn restoreUsers(server: *Server) !void {
+    const path = server.config.acl_path orelse return;
+    var arena_state = std.heap.ArenaAllocator.init(server.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try server.state.config.setAtStart("aclfile", path);
+    var problems: std.Io.Writer.Allocating = .init(arena);
+    const storage = &server.databases[0];
+    const registry = &server.client_registry;
+    const is_loaded = acl.loadFile(arena, storage, registry, path, &problems.writer) catch |err| {
+        std.log.err("could not read the users from {s}: {t}", .{ path, err });
+        return err;
+    };
+    if (is_loaded) return;
+    std.log.err("{s}", .{problems.written()});
+    return error.InvalidUsers;
+}
 
 /// Fill the empty databases of `server` from the files in the current directory. Logs the reason
 /// if it fails.

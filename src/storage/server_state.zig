@@ -12,7 +12,9 @@ const assert = std.debug.assert;
 const clock = @import("../utils/clock.zig");
 const cluster_mod = @import("cluster.zig");
 const memory = @import("memory.zig");
+const AclLog = @import("acl_log.zig").Log;
 const ScriptStore = @import("../scripting/scripts.zig").ScriptStore;
+const Users = @import("acl.zig").Users;
 
 const Allocator = std.mem.Allocator;
 const Atomic = std.atomic.Value;
@@ -24,7 +26,8 @@ pub const ServerState = struct {
     config: *memory.Config,
     tls_config: memory.TlsConfig,
     /// The users and what each may do.
-    acl: *memory.ACLStore,
+    users: Users,
+    acl_log: AclLog,
     cluster: memory.ClusterState,
     /// Where the state of the cluster is saved.
     cluster_config_path: []const u8 = "nodes.conf",
@@ -79,10 +82,8 @@ pub const ServerState = struct {
         errdefer config.deinit();
         var tls_config = try memory.TlsConfig.init(gpa);
         errdefer tls_config.deinit();
-        const acl = try gpa.create(memory.ACLStore);
-        errdefer gpa.destroy(acl);
-        acl.* = try .init(gpa, io);
-        errdefer acl.deinit();
+        var users = try Users.init(gpa);
+        errdefer users.deinit();
         var latency_monitor = try memory.LatencyMonitor.init(gpa, io);
         errdefer latency_monitor.deinit();
         var lazyfree_task = try memory.LazyFreeTask.init(gpa, io);
@@ -94,7 +95,8 @@ pub const ServerState = struct {
             .io = io,
             .config = config,
             .tls_config = tls_config,
-            .acl = acl,
+            .users = users,
+            .acl_log = .{ .gpa = gpa },
             .cluster = undefined, // It is too large for the stack
             .sentinel = .init(gpa, io),
             .scripts = .init(gpa),
@@ -127,8 +129,8 @@ pub const ServerState = struct {
         self.lazyfree_task.deinit();
         self.defrag_task.deinit();
         self.tls_config.deinit();
-        self.acl.deinit();
-        gpa.destroy(self.acl);
+        self.users.deinit();
+        self.acl_log.deinit();
         self.cluster.deinit();
         self.sentinel.deinit();
         self.scripts.deinit();

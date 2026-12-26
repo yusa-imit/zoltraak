@@ -241,8 +241,10 @@ fn cmdConfigSet(
                 std.mem.eql(u8, value, "true");
             storage.updateLazyfreeFlags(param_lower, enabled);
         } else if (std.mem.eql(u8, param_lower, "requirepass")) {
-            // Sync requirepass to the default ACL user's password
-            storage.updateRequirepass(value);
+            // It is the password of the default user
+            try storage.server.users.setDefaultPassword(value);
+        } else if (std.mem.eql(u8, param_lower, "acl-pubsub-default")) {
+            storage.server.users.new_channels_are_all = std.mem.eql(u8, value, "allchannels");
         }
     }
 

@@ -24,10 +24,13 @@ pub const Reply = struct {
         return self.bytes.toOwnedSlice(self.gpa);
     }
 
-    /// Forget what is there and answer with an error. The message has no line break.
+    /// Forget what is there and answer with an error, which is always one line.
     pub fn refuse(self: *Reply, message: []const u8) Allocator.Error!void {
         self.bytes.clearRetainingCapacity();
         try self.bytes.print(self.gpa, "-{s}\r\n", .{message});
+        for (self.bytes.items[0 .. self.bytes.items.len - 2]) |*byte| {
+            if (byte.* == '\r' or byte.* == '\n') byte.* = ' ';
+        }
     }
 
     pub fn ok(self: *Reply) Allocator.Error!void {

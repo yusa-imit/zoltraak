@@ -69,6 +69,7 @@ fn usageText(buf: []u8, program_name: []const u8) std.fmt.BufPrintError![]const 
         \\  --host HOST                Bind address (default: 127.0.0.1)
         \\  -p, --port PORT            Listen port (default: 6379)
         \\  --replicaof HOST:PORT      Replicate from primary at HOST:PORT
+        \\  --aclfile PATH             File with the users, see ACL SAVE
         \\  -h, --help                 Show this help message
         \\
         \\Examples:
@@ -100,10 +101,13 @@ const ParsedArgs = struct {
     host_owned: ?[]u8,
     /// Owned copy of --replicaof host (or null if not provided)
     replicaof_host_owned: ?[]u8,
+    /// Owned copy of --aclfile (or null if not provided)
+    acl_path_owned: ?[]u8,
 
     fn deinit(self: *ParsedArgs, allocator: std.mem.Allocator) void {
         if (self.host_owned) |h| allocator.free(h);
         if (self.replicaof_host_owned) |h| allocator.free(h);
+        if (self.acl_path_owned) |path| allocator.free(path);
     }
 };
 
@@ -119,6 +123,7 @@ fn parseArgs(
         .{ .name = "host", .type = .string, .default = "127.0.0.1", .help = "Bind address (default: 127.0.0.1)" },
         .{ .name = "port", .short = 'p', .type = .int, .default = "6379", .help = "Listen port (default: 6379)" },
         .{ .name = "replicaof", .type = .string, .help = "Replicate from primary at HOST:PORT (format: HOST:PORT)" },
+        .{ .name = "aclfile", .type = .string, .help = "File with the users, see ACL SAVE" },
     };
 
     // Initialize parser
@@ -157,6 +162,7 @@ fn parseArgs(
         .config = Config{},
         .host_owned = null,
         .replicaof_host_owned = null,
+        .acl_path_owned = null,
     };
 
     // Get host
@@ -166,6 +172,12 @@ fn parseArgs(
 
     // Get port
     parsed.config.port = @intCast(parser.getInt("port", 6379));
+
+    if (parser.get("aclfile")) |path| {
+        const text = try path.asString();
+        parsed.acl_path_owned = try allocator.dupe(u8, text);
+        if (text.len > 0) parsed.config.acl_path = parsed.acl_path_owned;
+    }
 
     // Handle --replicaof if provided
     if (parser.get("replicaof")) |replica_val| {
@@ -220,6 +232,7 @@ pub fn main(init: std.process.Init) !void {
 
     // Any error has been logged. A replica too starts with its own data, which has to be there if
     // the primary cannot be reached or if the replica takes its place.
+    restore.restoreUsers(server_instance) catch std.process.exit(1);
     restore.restore(server_instance) catch std.process.exit(1);
 
     // Stop on SIGINT and SIGTERM. The handler only sets the event: logging or locking there
@@ -251,7 +264,7 @@ test "usageText - names every option and substitutes the program name" {
     var buf: [1024]u8 = undefined;
     const text = try usageText(&buf, "zoltraak-test");
     try std.testing.expect(std.mem.startsWith(u8, text, "Usage: zoltraak-test [OPTIONS]\n"));
-    for ([_][]const u8{ "--host HOST", "-p, --port PORT", "--replicaof HOST:PORT", "-h, --help" }) |opt| {
+    for ([_][]const u8{ "--host HOST", "-p, --port PORT", "--replicaof HOST:PORT", "--aclfile PATH", "-h, --help" }) |opt| {
         try std.testing.expect(std.mem.find(u8, text, opt) != null);
     }
     try std.testing.expect(std.mem.find(u8, text, "{s}") == null);
@@ -280,6 +293,8 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("storage/list_elements.zig");
     _ = @import("protocol/reply.zig");
     _ = @import("commands/command_table.zig");
+    _ = @import("storage/acl.zig");
+    _ = @import("storage/acl_log.zig");
     _ = @import("commands/command_keys.zig");
     _ = @import("storage/latency.zig");
     _ = @import("storage/cms.zig");

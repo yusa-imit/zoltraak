@@ -36,9 +36,9 @@ const geo_cmds = @import("geo.zig");
 const hyperloglogs = @import("hyperloglog.zig");
 const introspection_cmds = @import("introspection.zig");
 const info_cmds = @import("info.zig");
-const server_cmds = @import("server_commands.zig");
 const scripting_cmds = @import("scripting.zig");
 const scripting_mod = @import("../scripting/scripts.zig");
+const access = @import("access.zig");
 const acl_cmds = @import("acl.zig");
 const auth_cmds = @import("auth.zig");
 const cluster_cmds = @import("cluster.zig");
@@ -58,17 +58,12 @@ const utility_cmds = @import("utility.zig");
 const write_cmds = @import("write_commands.zig");
 const hotkeys_cmds = @import("hotkeys.zig");
 const modules_cmds = @import("modules.zig");
-const acl_storage = @import("../storage/acl.zig");
-const ACLStore = acl_storage.ACLStore;
-const AclUser = acl_storage.User;
 const command_registry = @import("command_registry.zig");
 const cluster_mod = @import("../storage/cluster.zig");
 const notifications_mod = @import("../storage/notifications.zig");
 
 const wrongtype_message = "WRONGTYPE Operation against a key holding the wrong kind of value";
 
-/// Access mode for key-based command permission checking
-pub const AccessMode = enum { read, write };
 pub const TxState = tx_mod.TxState;
 pub const ReplicationState = repl_mod.ReplicationState;
 pub const ScriptStore = scripting_mod.ScriptStore;
@@ -96,7 +91,8 @@ const calls: std.StaticStringMap(call_mod.Command) = .initComptime(
         sorted_sets.commands ++ geo_cmds.commands ++ hashes.commands ++ hyperloglogs.commands ++
         keys_cmds.commands ++ object_cmds.commands ++ scans.commands ++ sort_cmds.commands ++
         streams.commands ++ stream_groups.commands ++ stream_info.commands ++
-        pubsub_cmds.commands ++ scripting_cmds.commands ++ function_cmds.commands,
+        pubsub_cmds.commands ++ scripting_cmds.commands ++ function_cmds.commands ++
+        auth_cmds.commands ++ acl_cmds.commands,
 );
 
 /// Get the RESP protocol version for a client (defaults to RESP2 if not found)
@@ -108,274 +104,6 @@ fn getClientProtocol(client_registry: *ClientRegistry, client_id: u64) RespProto
         return client_info.protocol;
     }
     return .RESP2; // Default to RESP2
-}
-
-/// Check ACL key permissions for a command.
-/// Returns null if all key permissions are granted, or an error message if denied.
-/// Caller must free the returned error message if non-null.
-fn checkKeyPermissions(
-    allocator: std.mem.Allocator,
-    user: *const AclUser,
-    cmd_upper: []const u8,
-    args: []const RespValue,
-) !?[]const u8 {
-    // Classify command access mode and extract key positions
-    const access_mode = getCommandAccessMode(cmd_upper);
-    if (access_mode == null) {
-        // Command doesn't operate on keys — no check needed
-        return null;
-    }
-
-    const key_positions = getCommandKeyPositions(cmd_upper, args);
-    if (key_positions.len == 0) {
-        // No keys in this command — no check needed
-        return null;
-    }
-
-    // Check each key against ACL permissions
-    for (key_positions) |key_idx| {
-        if (key_idx >= args.len) continue; // Safety check
-        const key = switch (args[key_idx]) {
-            .bulk_string => |s| s,
-            else => continue,
-        };
-
-        // Check permission using User.hasKeyPermission()
-        const mode_str = if (access_mode.? == .read) "read" else "write";
-        if (!user.hasKeyPermission(key, mode_str)) {
-            // Permission denied — format error message
-            const err_msg = try std.fmt.allocPrint(
-                allocator,
-                "NOPERM this user has no permissions to access key '{s}'",
-                .{key},
-            );
-            return err_msg;
-        }
-    }
-
-    // All keys passed permission check
-    return null;
-}
-
-/// Get the access mode for a command (Read or Write).
-/// Returns null for commands that don't operate on keys.
-fn getCommandAccessMode(cmd_upper: []const u8) ?AccessMode {
-    // Read commands
-    const read_commands = [_][]const u8{
-        "GET",           "MGET",             "EXISTS",      "TTL",            "PTTL",
-        "TYPE",          "STRLEN",           "HGET",        "HMGET",          "HGETALL",
-        "HKEYS",         "HVALS",            "HLEN",        "HEXISTS",        "LLEN",
-        "LINDEX",        "LRANGE",           "LPOS",        "SMEMBERS",       "SCARD",
-        "SISMEMBER",     "SMISMEMBER",       "SRANDMEMBER", "ZRANGE",         "ZREVRANGE",
-        "ZRANGEBYSCORE", "ZREVRANGEBYSCORE", "ZRANGEBYLEX", "ZREVRANGEBYLEX", "ZCARD",
-        "ZCOUNT",        "ZLEXCOUNT",        "ZSCORE",      "ZMSCORE",        "ZRANK",
-        "ZREVRANK",      "ZRANDMEMBER",      "ZDIFF",       "ZINTER",         "ZUNION",
-        "SDIFF",         "SINTER",           "SUNION",      "XLEN",           "XRANGE",
-        "XREVRANGE",     "XREAD",            "XREADGROUP",  "XPENDING",       "XINFO",
-        "GETRANGE",      "SUBSTR",           "GETBIT",      "BITCOUNT",       "BITPOS",
-        "BITFIELD_RO",   "GEODIST",          "GEOPOS",      "GEORADIUS",      "GEORADIUSBYMEMBER",
-        "GEOHASH",       "GEOSEARCH",        "PFCOUNT",     "DUMP",           "OBJECT",
-        "LCS",           "SORT_RO",          "HRANDFIELD",  "HSCAN",          "TS.GET",
-        "TS.MGET",       "TS.RANGE",         "TS.REVRANGE", "TS.MRANGE",      "TS.MREVRANGE",
-        "TS.QUERYINDEX", "TS.INFO",          "VCARD",       "VDIM",           "VEMB",
-        "VISMEMBER",     "VRANDMEMBER",      "VGETATTR",    "VINFO",          "VSIM",
-        "VRANGE",        "VLINKS",           "EVAL_RO",     "EVALSHA_RO",     "FCALL_RO",
-    };
-    for (read_commands) |rc| {
-        if (std.mem.eql(u8, cmd_upper, rc)) return .read;
-    }
-
-    // Write commands
-    const write_commands = [_][]const u8{
-        "SET",            "SETEX",          "PSETEX",        "SETNX",         "MSET",
-        "MSETNX",         "MSETEX",         "SETRANGE",      "APPEND",        "INCR",
-        "DECR",           "INCRBY",         "DECRBY",        "INCRBYFLOAT",   "GETSET",
-        "GETDEL",         "GETEX",          "DEL",           "UNLINK",        "RENAME",
-        "RENAMENX",       "COPY",           "MOVE",          "EXPIRE",        "PEXPIRE",
-        "EXPIREAT",       "PEXPIREAT",      "PERSIST",       "TOUCH",         "HSET",
-        "HMSET",          "HSETNX",         "HINCRBY",       "HINCRBYFLOAT",  "HDEL",
-        "HGETDEL",        "HGETEX",         "HSETEX",        "LPUSH",         "RPUSH",
-        "LPUSHX",         "RPUSHX",         "LPOP",          "RPOP",          "LSET",
-        "LINSERT",        "LREM",           "LTRIM",         "LMOVE",         "RPOPLPUSH",
-        "BLPOP",          "BRPOP",          "BLMOVE",        "BRPOPLPUSH",    "LMPOP",
-        "BLMPOP",         "SADD",           "SREM",          "SPOP",          "SMOVE",
-        "SUNIONSTORE",    "SINTERSTORE",    "SDIFFSTORE",    "ZADD",          "ZREM",
-        "ZINCRBY",        "ZPOPMIN",        "ZPOPMAX",       "ZMPOP",         "BZPOPMIN",
-        "BZPOPMAX",       "BZMPOP",         "ZRANGESTORE",   "ZUNIONSTORE",   "ZINTERSTORE",
-        "ZDIFFSTORE",     "XADD",           "XDEL",          "XTRIM",         "XSETID",
-        "XCFGSET",        "XGROUP",         "XACK",          "XCLAIM",        "XAUTOCLAIM",
-        "XACKDEL",        "XDELEX",         "SETBIT",        "BITOP",         "BITFIELD",
-        "GEOADD",         "GEOSEARCHSTORE", "PFADD",         "PFMERGE",       "RESTORE",
-        "SORT",           "DELEX",          "MIGRATE",       "TS.CREATE",     "TS.ADD",
-        "TS.MADD",        "TS.INCRBY",      "TS.DECRBY",     "TS.DEL",        "TS.ALTER",
-        "TS.CREATERULE",  "TS.DELETERULE",  "TOPK.RESERVE",  "TOPK.ADD",      "TOPK.INCRBY",
-        "TDIGEST.CREATE", "TDIGEST.ADD",    "TDIGEST.RESET", "TDIGEST.MERGE", "VADD",
-        "VREM",           "VSETATTR",
-    };
-    for (write_commands) |wc| {
-        if (std.mem.eql(u8, cmd_upper, wc)) return .write;
-    }
-
-    // Commands that don't operate on keys
-    return null;
-}
-
-/// Get the argument positions containing keys for a command.
-/// Returns a slice of indexes (0-based) into the args array.
-/// This is a simplified version — production Redis uses command metadata.
-fn getCommandKeyPositions(cmd_upper: []const u8, args: []const RespValue) []const usize {
-    // Static array to hold key positions (max 64 keys per command)
-    const static = struct {
-        var positions: [64]usize = undefined;
-    };
-
-    var count: usize = 0;
-
-    // Single-key commands (key at position 1)
-    const single_key_commands = [_][]const u8{
-        "GET",              "SET",               "SETEX",          "PSETEX",     "SETNX",
-        "GETSET",           "GETDEL",            "GETEX",          "APPEND",     "STRLEN",
-        "SETRANGE",         "GETRANGE",          "INCR",           "DECR",       "INCRBY",
-        "DECRBY",           "INCRBYFLOAT",       "EXISTS",         "DEL",        "UNLINK",
-        "TYPE",             "TTL",               "PTTL",           "EXPIRE",     "PEXPIRE",
-        "EXPIREAT",         "PEXPIREAT",         "PERSIST",        "TOUCH",      "DUMP",
-        "OBJECT",           "HSET",              "HGET",           "HMSET",      "HMGET",
-        "HGETALL",          "HDEL",              "HEXISTS",        "HINCRBY",    "HINCRBYFLOAT",
-        "HKEYS",            "HVALS",             "HLEN",           "HSETNX",     "HGETDEL",
-        "HGETEX",           "HSETEX",            "HRANDFIELD",     "HSCAN",      "LPUSH",
-        "RPUSH",            "LPUSHX",            "RPUSHX",         "LPOP",       "RPOP",
-        "LLEN",             "LINDEX",            "LSET",           "LRANGE",     "LTRIM",
-        "LREM",             "LINSERT",           "LPOS",           "LMPOP",      "SADD",
-        "SREM",             "SMEMBERS",          "SISMEMBER",      "SMISMEMBER", "SCARD",
-        "SPOP",             "SRANDMEMBER",       "ZADD",           "ZREM",       "ZCARD",
-        "ZCOUNT",           "ZLEXCOUNT",         "ZRANGE",         "ZREVRANGE",  "ZRANGEBYSCORE",
-        "ZREVRANGEBYSCORE", "ZRANGEBYLEX",       "ZREVRANGEBYLEX", "ZSCORE",     "ZMSCORE",
-        "ZRANK",            "ZREVRANK",          "ZINCRBY",        "ZPOPMIN",    "ZPOPMAX",
-        "ZMPOP",            "ZRANDMEMBER",       "XADD",           "XDEL",       "XTRIM",
-        "XLEN",             "XRANGE",            "XREVRANGE",      "XREAD",      "XREADGROUP",
-        "XPENDING",         "XINFO",             "XSETID",         "XCFGSET",    "XGROUP",
-        "XACK",             "XCLAIM",            "XAUTOCLAIM",     "XACKDEL",    "XDELEX",
-        "SETBIT",           "GETBIT",            "BITCOUNT",       "BITPOS",     "BITOP",
-        "BITFIELD",         "BITFIELD_RO",       "GEOADD",         "GEODIST",    "GEOPOS",
-        "GEORADIUS",        "GEORADIUSBYMEMBER", "GEOHASH",        "GEOSEARCH",  "GEOSEARCHSTORE",
-        "PFADD",            "PFCOUNT",           "PFMERGE",        "LCS",        "DELEX",
-        "SORT",             "SORT_RO",
-    };
-    for (single_key_commands) |cmd| {
-        if (std.mem.eql(u8, cmd_upper, cmd)) {
-            if (args.len > 1) {
-                static.positions[0] = 1; // Key is at position 1
-                count = 1;
-            }
-            return static.positions[0..count];
-        }
-    }
-
-    // Multi-key commands
-    if (std.mem.eql(u8, cmd_upper, "MGET") or std.mem.eql(u8, cmd_upper, "DEL") or std.mem.eql(u8, cmd_upper, "UNLINK") or std.mem.eql(u8, cmd_upper, "EXISTS") or std.mem.eql(u8, cmd_upper, "TOUCH")) {
-        // All arguments after command name are keys
-        for (1..args.len) |i| {
-            if (count >= 64) break; // Prevent overflow
-            static.positions[count] = i;
-            count += 1;
-        }
-        return static.positions[0..count];
-    }
-
-    if (std.mem.eql(u8, cmd_upper, "MSET") or std.mem.eql(u8, cmd_upper, "MSETNX") or std.mem.eql(u8, cmd_upper, "MSETEX")) {
-        // Keys at odd positions: 1, 3, 5, ... (key-value pairs)
-        var i: usize = 1;
-        while (i < args.len) : (i += 2) {
-            if (count >= 64) break;
-            static.positions[count] = i;
-            count += 1;
-        }
-        return static.positions[0..count];
-    }
-
-    if (std.mem.eql(u8, cmd_upper, "RENAME") or std.mem.eql(u8, cmd_upper, "RENAMENX") or
-        std.mem.eql(u8, cmd_upper, "COPY") or std.mem.eql(u8, cmd_upper, "LMOVE") or
-        std.mem.eql(u8, cmd_upper, "BLMOVE") or std.mem.eql(u8, cmd_upper, "BRPOPLPUSH") or
-        std.mem.eql(u8, cmd_upper, "RPOPLPUSH") or std.mem.eql(u8, cmd_upper, "SMOVE"))
-    {
-        // Two keys: source and destination
-        if (args.len > 2) {
-            static.positions[0] = 1; // source key
-            static.positions[1] = 2; // dest key
-            count = 2;
-        }
-        return static.positions[0..count];
-    }
-
-    if (std.mem.eql(u8, cmd_upper, "BLPOP") or std.mem.eql(u8, cmd_upper, "BRPOP") or std.mem.eql(u8, cmd_upper, "BLMPOP") or std.mem.eql(u8, cmd_upper, "BZPOPMIN") or std.mem.eql(u8, cmd_upper, "BZPOPMAX") or std.mem.eql(u8, cmd_upper, "BZMPOP")) {
-        // All arguments except last (timeout) are keys
-        if (args.len > 2) {
-            for (1..args.len - 1) |i| {
-                if (count >= 64) break;
-                static.positions[count] = i;
-                count += 1;
-            }
-        }
-        return static.positions[0..count];
-    }
-
-    // Set operations with destination
-    if (std.mem.eql(u8, cmd_upper, "SUNIONSTORE") or std.mem.eql(u8, cmd_upper, "SINTERSTORE") or std.mem.eql(u8, cmd_upper, "SDIFFSTORE") or std.mem.eql(u8, cmd_upper, "ZUNIONSTORE") or std.mem.eql(u8, cmd_upper, "ZINTERSTORE") or std.mem.eql(u8, cmd_upper, "ZDIFFSTORE") or std.mem.eql(u8, cmd_upper, "ZRANGESTORE")) {
-        // First key is destination, rest are source keys
-        // All are keys and need write permission to destination
-        for (1..args.len) |i| {
-            if (count >= 64) break;
-            // Stop at WEIGHTS/AGGREGATE keywords for sorted set operations
-            const arg_str = switch (args[i]) {
-                .bulk_string => |s| s,
-                else => continue,
-            };
-            if (std.mem.eql(u8, arg_str, "WEIGHTS") or std.mem.eql(u8, arg_str, "AGGREGATE")) break;
-            static.positions[count] = i;
-            count += 1;
-        }
-        return static.positions[0..count];
-    }
-
-    // Set operations without destination (read-only)
-    if (std.mem.eql(u8, cmd_upper, "SUNION") or std.mem.eql(u8, cmd_upper, "SINTER") or std.mem.eql(u8, cmd_upper, "SDIFF") or std.mem.eql(u8, cmd_upper, "ZUNION") or std.mem.eql(u8, cmd_upper, "ZINTER") or std.mem.eql(u8, cmd_upper, "ZDIFF")) {
-        // All arguments after numkeys are keys
-        // Format: ZUNION numkeys key [key ...] [WEIGHTS ...] [AGGREGATE ...]
-        if (args.len > 2) {
-            // Skip command name and numkeys
-            const numkeys_arg = switch (args[1]) {
-                .bulk_string => |s| numbers.parseCount(s) catch 0,
-                else => 0,
-            };
-            for (2..@min(2 + numkeys_arg, args.len)) |i| {
-                if (count >= 64) break;
-                static.positions[count] = i;
-                count += 1;
-            }
-        }
-        return static.positions[0..count];
-    }
-
-    // No keys found
-    return static.positions[0..0];
-}
-
-/// Publish keyspace notification if enabled.
-/// This is a helper to call after successful command execution.
-/// - event_flag: the notification type (e.g., .string, .generic, .list)
-/// - event_name: the event name (e.g., "set", "del", "lpush")
-fn notifyKeyspaceEvent(
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-    pubsub_state: *PubSub,
-    db_index: u32,
-    key: []const u8,
-    event_flag: notifications_mod.NotificationFlag,
-    event_name: []const u8,
-) void {
-    const config = storage.config;
-    const event = event_name;
-    notifications_mod.notify(allocator, config, pubsub_state, db_index, event_flag, key, event);
 }
 
 /// Recursively frees a TOPK.*/TDIGEST.* command result's owned bulk_string payloads
@@ -448,27 +176,18 @@ pub const Session = struct {
         );
     }
 
-    /// Whether the client may run a command.
+    /// Whether the user of the client may run a command.
     pub fn mayRun(
         self: *const Session,
-        gpa: std.mem.Allocator,
+        arena: std.mem.Allocator,
         storage: *Storage,
         words: []const []const u8,
     ) !bool {
-        const acl_store = storage.acl orelse return true;
-        const username = try self.client_registry.getAuthenticatedUser(self.client_id, gpa);
-        defer gpa.free(username);
-        const user = acl_store.getUser(username) orelse return false;
-        const name = try std.ascii.allocUpperString(gpa, words[0]);
-        defer gpa.free(name);
-        if (!user.hasCommandPermission(name)) return false;
-
-        const values = try gpa.alloc(RespValue, words.len);
-        defer gpa.free(values);
-        for (words, values) |word, *value| value.* = .{ .bulk_string = word };
-        const problem = try checkKeyPermissions(gpa, user, name, values) orelse return true;
-        gpa.free(problem);
-        return false;
+        return access.mayRun(arena, storage, .{
+            .registry = self.client_registry,
+            .client_id = self.client_id,
+            .context = .script,
+        }, words);
     }
 };
 
@@ -539,95 +258,17 @@ pub fn executeCommand(
         tx.has_refused = true;
     };
 
-    if (command_table.find(cmd_name)) |info| {
-        if (!info.takes(words.len)) {
-            const message = "-ERR wrong number of arguments for '{s}' command\r\n";
-            return std.fmt.allocPrint(allocator, message, .{info.name});
-        }
-    } else if (storage.server.modules.getCommand(cmd_upper) == null) {
-        return replyUnknownCommand(allocator, words);
-    }
-
-    // ── NOAUTH / ACL Permission Check ────────────────────────────────────────
-    // Commands always allowed before authentication
-    const always_allowed = std.mem.eql(u8, cmd_upper, "AUTH") or
-        std.mem.eql(u8, cmd_upper, "HELLO") or
-        std.mem.eql(u8, cmd_upper, "QUIT") or
-        std.mem.eql(u8, cmd_upper, "RESET");
-
-    // The link to our primary has no user: the primary has already checked these commands
-    if (!always_allowed and !client_registry.isPrimaryLink(client_id)) {
-        // NOAUTH enforcement: if requirepass is configured, clients must authenticate first
-        if (!client_registry.isAuthenticated(client_id)) {
-            const rp = try storage.config.getAsString(allocator, "requirepass");
-            defer if (rp) |p| allocator.free(p);
-            if (rp) |requirepass| {
-                if (requirepass.len > 0) {
-                    // Log NOAUTH violation
-                    if (storage.acl) |acl_store| {
-                        const client_addr = try client_registry.getClientAddr(client_id, allocator);
-                        defer allocator.free(client_addr);
-                        acl_store.addLogEntry(.auth, cmd_upper, "(noauth)", client_addr);
-                    }
-                    var w = Writer.init(allocator);
-                    defer w.deinit();
-                    return w.writeError("NOAUTH Authentication required.");
-                }
-            }
-        }
-
-        // Get authenticated user (defaults to "default" if unauthenticated)
-        const username = try client_registry.getAuthenticatedUser(client_id, allocator);
-        defer allocator.free(username);
-
-        // Get ACL store
-        if (storage.acl) |acl_store| {
-            // Get user from ACL
-            if (acl_store.getUser(username)) |user| {
-                // Check if user has permission for this command
-                if (!user.hasCommandPermission(cmd_upper)) {
-                    const client_addr = try client_registry.getClientAddr(client_id, allocator);
-                    defer allocator.free(client_addr);
-                    acl_store.addLogEntry(.command, cmd_upper, username, client_addr);
-                    var w = Writer.init(allocator);
-                    defer w.deinit();
-                    return w.writeError("NOPERM this user has no permissions to run this command");
-                }
-
-                // ── ACL Key Permission Check ──────────────────────────────────
-                // Extract keys from command and check key-level permissions
-                const key_check_result = try checkKeyPermissions(
-                    allocator,
-                    user,
-                    cmd_upper,
-                    array,
-                );
-                if (key_check_result) |err_msg| {
-                    defer allocator.free(err_msg);
-                    // Log key permission violation
-                    const client_addr = try client_registry.getClientAddr(client_id, allocator);
-                    defer allocator.free(client_addr);
-                    acl_store.addLogEntry(.key, cmd_upper, username, client_addr);
-                    var w = Writer.init(allocator);
-                    defer w.deinit();
-                    return w.writeError(err_msg);
-                }
-            } else {
-                // User not found in ACL - deny
-                const client_addr = try client_registry.getClientAddr(client_id, allocator);
-                defer allocator.free(client_addr);
-                acl_store.addLogEntry(.command, cmd_upper, username, client_addr);
-                var w = Writer.init(allocator);
-                defer w.deinit();
-                return w.writeError("NOPERM user not found in ACL");
-            }
-        }
+    if (try refuseForm(allocator, storage, words)) |reply| return reply;
+    const source: access.Source = .init(client_registry, client_id, tx);
+    if (try access.refuse(allocator, storage, source, words)) |message| {
+        defer allocator.free(message);
+        return refuseCommand(allocator, tx, cmd_upper, message);
     }
 
     const is_lent = if (storage.turn) |turn| turn.isLent() else false;
     if (is_lent and !tx.is_in_script and !mayRunBesideScript(words)) {
         const is_function = script_store.running.?.called != null;
-        return refuseBesideScript(allocator, tx, cmd_upper, is_function);
+        return refuseCommand(allocator, tx, cmd_upper, scripting_cmds.busyMessage(is_function));
     }
 
     // ── MONITOR: Broadcast command to monitoring clients ──────────────────────
@@ -875,13 +516,8 @@ pub fn executeCommand(
             break :blk outcome.reply;
         }
 
-        // Server & Auth commands
-        if (std.mem.eql(u8, cmd_upper, "AUTH")) {
-            break :blk try auth_cmds.cmdAuth(allocator, array, storage, client_registry, client_id);
-        } else if (std.mem.eql(u8, cmd_upper, "HELLO")) {
-            const args_slice = if (array.len > 1) array[1..] else array[0..0];
-            break :blk try server_cmds.cmdHello(allocator, client_registry, client_id, storage, args_slice);
-        } else if (std.mem.eql(u8, cmd_upper, "ASKING")) {
+        // Server commands
+        if (std.mem.eql(u8, cmd_upper, "ASKING")) {
             // Convert RespValue array to string args
             var args = try allocator.alloc([]const u8, array.len);
             defer allocator.free(args);
@@ -2331,58 +1967,6 @@ pub fn executeCommand(
             }
         }
 
-        // ACL commands
-        else if (std.mem.eql(u8, cmd_upper, "ACL")) {
-            if (array.len < 2) {
-                var w = Writer.init(allocator);
-                defer w.deinit();
-                break :blk try w.writeError("ERR wrong number of arguments for 'acl' command");
-            }
-            const subcmd = switch (array[1]) {
-                .bulk_string => |s| s,
-                else => {
-                    var w = Writer.init(allocator);
-                    defer w.deinit();
-                    break :blk try w.writeError("ERR invalid subcommand format");
-                },
-            };
-            const subcmd_upper = try std.ascii.allocUpperString(allocator, subcmd);
-            defer allocator.free(subcmd_upper);
-
-            if (std.mem.eql(u8, subcmd_upper, "WHOAMI")) {
-                break :blk try acl_cmds.cmdACLWhoami(allocator, array[1..], client_registry, client_id);
-            } else if (std.mem.eql(u8, subcmd_upper, "LIST")) {
-                break :blk try acl_cmds.cmdACLList(allocator, array[1..], storage);
-            } else if (std.mem.eql(u8, subcmd_upper, "USERS")) {
-                break :blk try acl_cmds.cmdACLUsers(allocator, array[1..], storage);
-            } else if (std.mem.eql(u8, subcmd_upper, "GETUSER")) {
-                break :blk try acl_cmds.cmdACLGetuser(allocator, array[1..], storage, getClientProtocol(client_registry, client_id));
-            } else if (std.mem.eql(u8, subcmd_upper, "SETUSER")) {
-                break :blk try acl_cmds.cmdACLSetuser(allocator, storage, array[1..]);
-            } else if (std.mem.eql(u8, subcmd_upper, "DELUSER")) {
-                break :blk try acl_cmds.cmdACLDeluser(allocator, array[1..]);
-            } else if (std.mem.eql(u8, subcmd_upper, "CAT")) {
-                break :blk try acl_cmds.cmdACLCat(allocator, array[1..]);
-            } else if (std.mem.eql(u8, subcmd_upper, "LOG")) {
-                break :blk try acl_cmds.cmdACLLog(allocator, array[1..], storage);
-            } else if (std.mem.eql(u8, subcmd_upper, "SAVE")) {
-                break :blk try acl_cmds.cmdACLSave(allocator, storage, array[1..]);
-            } else if (std.mem.eql(u8, subcmd_upper, "LOAD")) {
-                break :blk try acl_cmds.cmdACLLoad(allocator, storage, array[1..]);
-            } else if (std.mem.eql(u8, subcmd_upper, "HELP")) {
-                break :blk try acl_cmds.cmdACLHelp(allocator, array[1..]);
-            } else if (std.mem.eql(u8, subcmd_upper, "GENPASS")) {
-                break :blk try acl_cmds.cmdACLGenpass(storage.io, allocator, array[1..]);
-            } else if (std.mem.eql(u8, subcmd_upper, "DRYRUN")) {
-                break :blk try acl_cmds.cmdACLDryrun(allocator, storage, array[1..]);
-            } else {
-                var w = Writer.init(allocator);
-                defer w.deinit();
-                var buf: [256]u8 = undefined;
-                const err_msg = try std.fmt.bufPrint(&buf, "ERR unknown ACL subcommand '{s}'", .{subcmd});
-                break :blk try w.writeError(err_msg);
-            }
-        }
         // Utility commands
         else if (std.mem.eql(u8, cmd_upper, "ECHO")) {
             var args = try allocator.alloc([]const u8, array.len);
@@ -2567,16 +2151,43 @@ fn mayRunBesideScript(words: []const []const u8) bool {
     return info.hasFlag("allow_busy");
 }
 
-fn refuseBesideScript(
+/// What to answer if the words are no command, or null.
+fn refuseForm(
+    gpa: std.mem.Allocator,
+    storage: *Storage,
+    words: []const []const u8,
+) !?[]const u8 {
+    const parent = command_table.find(words[0]) orelse {
+        const name = try std.ascii.allocUpperString(gpa, words[0]);
+        defer gpa.free(name);
+        if (storage.server.modules.getCommand(name) != null) return null;
+        return try replyUnknownCommand(gpa, words);
+    };
+    const command = command_table.findCalled(words) orelse {
+        const name = try std.ascii.allocUpperString(gpa, parent.name);
+        defer gpa.free(name);
+        const wrong = try gpa.dupe(u8, words[1][0..@min(words[1].len, 128)]);
+        defer gpa.free(wrong);
+        putOnOneLine(wrong);
+        return try std.fmt.allocPrint(gpa, "-ERR unknown subcommand '{s}'. Try {s} HELP.\r\n", .{
+            wrong, name,
+        });
+    };
+    if (command.takes(words.len)) return null;
+    const message = "-ERR wrong number of arguments for '{s}' command\r\n";
+    return try std.fmt.allocPrint(gpa, message, .{command.name});
+}
+
+/// EXEC runs nothing if it is refused.
+fn refuseCommand(
     gpa: std.mem.Allocator,
     tx: *TxState,
     name: []const u8,
-    is_function: bool,
+    message: []const u8,
 ) ![]const u8 {
     const is_exec = std.mem.eql(u8, name, "EXEC");
     if (is_exec) tx.reset();
     const start = if (is_exec) "EXECABORT Transaction discarded because of: " else "";
-    const message = scripting_cmds.busyMessage(is_function);
     return std.fmt.allocPrint(gpa, "-{s}{s}\r\n", .{ start, message });
 }
 
@@ -2592,13 +2203,17 @@ fn replyUnknownCommand(gpa: std.mem.Allocator, words: []const []const u8) ![]con
         if (used >= shown_max) break;
         try message.print(gpa, "'{s}' ", .{word[0..@min(word.len, shown_max - used)]});
     }
-    // An error is one line
-    for (message.items) |*byte| if (byte.* == '\r' or byte.* == '\n') {
-        byte.* = ' ';
-    };
+    putOnOneLine(message.items);
     try message.insert(gpa, 0, '-');
     try message.appendSlice(gpa, "\r\n");
     return message.toOwnedSlice(gpa);
+}
+
+/// As the text of an error has to be.
+fn putOnOneLine(text: []u8) void {
+    for (text) |*byte| if (byte.* == '\r' or byte.* == '\n') {
+        byte.* = ' ';
+    };
 }
 
 /// Note what a client that keeps copies of values has read, to tell it when that changes.

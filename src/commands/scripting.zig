@@ -214,12 +214,14 @@ const Runner = struct {
     }
 
     fn tryCall(self: *Runner, words: []const []const u8, is_resp3: bool) ![]const u8 {
-        const info = command_table.find(words[0]) orelse
+        const info = command_table.findCalled(words) orelse
             return "-ERR Unknown Redis command called from script\r\n";
         if (!info.takes(words.len)) {
             return "-ERR Wrong number of args calling Redis command from script\r\n";
         }
-        if (isRefused(info, words)) return "-ERR This Redis command is not allowed from script\r\n";
+        if (info.hasFlag("noscript")) {
+            return "-ERR This Redis command is not allowed from script\r\n";
+        }
         if (waitsForData(info, words)) return std.fmt.allocPrint(
             self.scratch.allocator(),
             "-ERR {s} command is not allowed with BLOCK option from scripts\r\n",
@@ -253,7 +255,7 @@ const Runner = struct {
 
     fn mayCall(context: *anyopaque, words: []const []const u8) ?bool {
         const self: *Runner = @ptrCast(@alignCast(context));
-        if (command_table.find(words[0]) == null) return null;
+        if (command_table.findCalled(words) == null) return null;
         _ = self.scratch.reset(.{ .retain_with_limit = scratch_kept_max });
         const session = self.call.client.session;
         return session.mayRun(self.scratch.allocator(), self.call.storage, words) catch false;
@@ -290,21 +292,6 @@ fn timeLimitMs(storage: *Storage) i64 {
     var value = storage.config.get("lua-time-limit") catch return 5000;
     defer value.deinit(storage.config.allocator);
     return if (value == .int) value.int else 5000;
-}
-
-/// Whether a command makes no sense in a script, or would not end with it.
-fn isRefused(info: *const command_table.Command, words: []const []const u8) bool {
-    if (info.hasFlag("noscript")) return true;
-    if (words.len < 2 or std.ascii.eqlIgnoreCase(words[1], "help")) return false;
-    // Of these the subcommands decide
-    if (std.mem.eql(u8, info.name, "cluster")) return std.ascii.eqlIgnoreCase(words[1], "reset");
-    const containers = [_][]const u8{
-        "acl", "client", "config", "function", "latency", "module", "script",
-    };
-    for (containers) |container| {
-        if (std.mem.eql(u8, info.name, container)) return true;
-    }
-    return false;
 }
 
 fn waitsForData(info: *const command_table.Command, words: []const []const u8) bool {

@@ -313,7 +313,7 @@ pub const Config = struct {
             .{ .name = "requirepass", .value = .{ .string = "" }, .read_only = false }, // Password required for AUTH (empty = no password)
             .{ .name = "protected-mode", .value = .{ .bool = true }, .read_only = false }, // Protected mode (blocks connections from non-loopback when no password set)
             .{ .name = "masterauth", .value = .{ .string = "" }, .read_only = false }, // Password to authenticate against primary
-            .{ .name = "aclfile", .value = .{ .string = "" }, .read_only = false }, // Path to ACL file (empty = inline ACL rules only)
+            .{ .name = "aclfile", .value = .{ .string = "" }, .read_only = true }, // The file with the users, from --aclfile
             .{ .name = "acllog-max-len", .value = .{ .int = 128 }, .read_only = false }, // Max entries in ACL log
             .{ .name = "enable-protected-configs", .value = .{ .string = "no" }, .read_only = false }, // Allow setting protected configs via CONFIG SET
             .{ .name = "enable-debug-command", .value = .{ .string = "yes" }, .read_only = false }, // Allow DEBUG commands (yes/no/local)
@@ -620,6 +620,15 @@ pub const Config = struct {
         errdefer new_value.deinit(self.allocator);
 
         try self.replace(name_lower, new_value);
+    }
+
+    /// Give a parameter of text its value from the command line, also one that CONFIG SET cannot
+    /// change.
+    pub fn setAtStart(self: *Config, name: []const u8, text: []const u8) !void {
+        std.debug.assert(self.params.get(name).? == .string);
+        const owned = try self.allocator.dupe(u8, text);
+        errdefer self.allocator.free(owned);
+        try self.replace(name, .{ .string = owned });
     }
 
     /// Give a parameter that exists, and the one that means the same under an older name, a new
