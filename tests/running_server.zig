@@ -32,7 +32,7 @@ pub const Running = struct {
         return self.startWith(testing.allocator, null);
     }
 
-    /// The append-only file of the server, which most tests do without.
+    /// The append-only log of the server, which most tests do without.
     pub const Log = struct { path: []const u8, io: Io };
 
     pub fn startWith(self: *Running, gpa: std.mem.Allocator, log: ?Log) !void {
@@ -40,7 +40,11 @@ pub const Running = struct {
             const port = try free_port();
             const server = try Server.init(gpa, testing.io, .{ .port = port });
             errdefer server.deinit();
-            if (log) |l| server.aof = try .create(gpa, l.io, l.path, server.databases);
+            // Not `full_fsync`, which goes around `Io` on a Mac
+            const options: zoltraak.aof_directory.Options = .{ .sync_policy = .fsync };
+            if (log) |l| {
+                server.aof = try .create(gpa, l.io, l.path, server.databases, options);
+            }
             self.* = .{
                 .server = server,
                 .port = port,

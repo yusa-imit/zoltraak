@@ -12,7 +12,7 @@
 // rewritten file, i.e. running BGREWRITEAOF permanently deleted that data from the AOF
 // (the in-memory copy survives until the next restart, then it's gone for good).
 //
-// The file now starts with a snapshot, in the format of `src/storage/persistence.zig`, which has
+// The log now starts with a snapshot, in the format of `src/storage/persistence.zig`, which has
 // every type. These tests write one from a real Storage populated via the command dispatcher.
 
 const std = @import("std");
@@ -87,22 +87,24 @@ fn setup(allocator: std.mem.Allocator, port_str: []const u8) !Ctx {
     return .{ .storage = storage, .registry = registry, .ps = ps, .client_id = client_id };
 }
 
-/// Write the file that BGREWRITEAOF leaves.
+/// Write the log that BGREWRITEAOF leaves.
 fn rewrite(storage: *Storage, path: []const u8, allocator: std.mem.Allocator) !void {
-    const aof = try Aof.create(allocator, testing.io, path, @as([*]Storage, @ptrCast(storage))[0..1]);
+    const databases = @as([*]Storage, @ptrCast(storage))[0..1];
+    const aof = try Aof.create(allocator, testing.io, path, databases, .{});
     aof.close();
 }
 
-/// Load that file the way the server does when it starts, and return the number of keys.
+/// Load that log the way the server does when it starts, and return the number of keys.
 fn load(storage: *Storage, path: []const u8, allocator: std.mem.Allocator) !usize {
-    const cwd = std.Io.Dir.cwd();
-    const data = try cwd.readFileAlloc(testing.io, path, allocator, .unlimited);
-    defer allocator.free(data);
-    var reader = zoltraak.aof.Reader{ .data = data };
-    const base = (try reader.base()).?;
-    try testing.expectEqual(null, try reader.next());
+    const directory = try zoltraak.aof_directory.Directory.open(testing.io, path, .{});
+    defer directory.close(testing.io);
+    var place: ?zoltraak.aof_directory.Place = null;
+    const overview = try directory.look(testing.io, allocator, &place);
+    try testing.expect(overview.was_ready);
+    const snapshot = try directory.readSnapshot(testing.io, allocator, overview.start.?.lsn);
+    defer allocator.free(snapshot);
     const databases = @as([*]Storage, @ptrCast(storage))[0..1];
-    return zoltraak.persistence.Persistence.loadFromBytes(databases, base.snapshot);
+    return zoltraak.persistence.Persistence.loadFromBytes(databases, snapshot);
 }
 
 test "iter442 - stream survives BGREWRITEAOF-style rewrite + replay (regression for silent drop)" {

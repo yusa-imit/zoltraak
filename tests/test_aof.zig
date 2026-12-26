@@ -1,10 +1,10 @@
-//! The append-only file, piece by piece. `test_restart.zig` has the way through a whole server.
+//! What is in the append-only log, piece by piece. `test_restart.zig` has the way through a whole server.
 
 const std = @import("std");
 const testing = std.testing;
 const zoltraak = @import("zoltraak");
 
-const aof = zoltraak.aof;
+const aof_file = zoltraak.aof_file;
 const RespValue = zoltraak.protocol.RespValue;
 
 test "a cut file ends after its last whole command or transaction" {
@@ -13,7 +13,7 @@ test "a cut file ends after its last whole command or transaction" {
     const transaction = "*1\r\n$5\r\nMULTI\r\n" ++ whole ++ "*1\r\n$4\r\nEXEC\r\n";
     const data = whole ++ transaction;
     for (0..data.len + 1) |len| {
-        const found = aof.extent(.{ .data = data[0..len] });
+        const found = aof_file.extent(.{ .data = data[0..len] });
         const ends = [_]usize{ 0, del.len, del.len + 8, whole.len, data.len };
         var end: usize = 0;
         for (ends) |candidate| {
@@ -34,7 +34,7 @@ test "bytes that are no record are damage, wherever they stand" {
     for (tails) |tail| {
         var buf: [64]u8 = undefined;
         const data = try std.fmt.bufPrint(&buf, "{s}{s}", .{ whole, tail });
-        const found = aof.extent(.{ .data = data });
+        const found = aof_file.extent(.{ .data = data });
         try testing.expectEqual(.damaged, found.reason);
         try testing.expectEqual(whole.len, found.end);
     }

@@ -55,7 +55,7 @@ const Disk = struct {
     }
 };
 
-/// A server that keeps its file in a directory of its own.
+/// A server that keeps its log in a directory of its own.
 const Logged = struct {
     running: Running,
     dir: testing.TmpDir,
@@ -81,7 +81,22 @@ const Logged = struct {
 
     fn isSynced(self: *Logged) bool {
         const aof = self.running.server.aof.?;
-        return aof.synced_count.load(.monotonic) >= aof.written_count.load(.monotonic);
+        return aof.isSynced(aof.end());
+    }
+
+    /// Whether a file of the log whose name starts with `prefix` has `text` in it.
+    fn holds(self: *Logged, prefix: []const u8, text: []const u8) !bool {
+        const dir = try self.dir.dir.openDir(testing.io, "log", .{ .iterate = true });
+        defer dir.close(testing.io);
+        var it = dir.iterate();
+        while (try it.next(testing.io)) |entry| {
+            if (!std.mem.startsWith(u8, entry.name, prefix)) continue;
+            const data =
+                try dir.readFileAlloc(testing.io, entry.name, testing.allocator, .unlimited);
+            defer testing.allocator.free(data);
+            if (std.mem.find(u8, data, text) != null) return true;
+        }
+        return false;
     }
 
     fn isFailing(self: *Logged) bool {
@@ -192,7 +207,7 @@ test "with everysec the changes get to the disk while nobody waits for them" {
     try testing.expect(logged.isSynced());
 }
 
-test "a change that the disk has not taken is not told, and comes back with the next file" {
+test "a change that the disk has not taken is not told, and the next snapshot has it" {
     var logged: Logged = undefined;
     try logged.start();
     defer logged.deinit();
@@ -211,10 +226,9 @@ test "a change that the disk has not taken is not told, and comes back with the 
     Disk.set(.works);
     try exchange(client, "SET second there\r\n", "+OK\r\n");
     try testing.expect(logged.isSynced());
-    const data = try logged.dir.dir.readFileAlloc(testing.io, "log", testing.allocator, .unlimited);
-    defer testing.allocator.free(data);
-    try testing.expect(std.mem.find(u8, data, "SET\r\n$5\r\nfirst") == null);
-    try testing.expect(std.mem.find(u8, data, "first").? < std.mem.find(u8, data, "second").?);
+    try testing.expect(try logged.holds("snapshot-", "first"));
+    try testing.expect(!try logged.holds("wal-", "first"));
+    try testing.expect(try logged.holds("wal-", "second"));
 
     // Without anyone who waits the server finds out itself, and takes no more changes
     try exchange(client, "CONFIG SET appendfsync everysec\r\n", "+OK\r\n");

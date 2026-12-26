@@ -77,7 +77,7 @@
         .header_missing = true,
     },
     .{
-        .file = "storage/aof.zig",
+        .file = "storage/aof_file.zig",
         .long_lines = 1,
         .debug_print = 0,
         .time_calls = 0,

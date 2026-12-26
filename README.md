@@ -19,7 +19,7 @@ Redis and to Zoltraak and compares each reply and what is stored.
 - **The file with settings is TOML**, and not a `redis.conf`. See [Settings](#settings) for how to move one.
 - **After a power failure the last second of writes can be missing**, unless `appendfsync` is `always`.
   See [Data on disk](#data-on-disk).
-- **Files and values are not those of Redis.** `dump.rdb`, `appendonly.aof` and the answer of `DUMP` have
+- **Files and values are not those of Redis.** `dump.rdb`, `appendonlydir` and the answer of `DUMP` have
   formats of their own, so `RESTORE` and `MIGRATE` do not work between the two.
 - **It has fewer settings.** `CONFIG SET` refuses a change that would do nothing here. See
   [Settings](#settings).
@@ -63,14 +63,17 @@ OK
 The server keeps its data in the directory where it was started, or in the one of `--dir`, so give each
 server its own.
 
-- `appendonly.aof` starts with a snapshot, and every command that changed data since follows it.
-  A client gets its reply after the change is in this file, and the server reads the file when it
-  starts. It grows until `BGREWRITEAOF` replaces it with a new snapshot.
+- `appendonlydir` has a snapshot, and a log with every command that changed data since. A client gets
+  its reply after the change is in the log, and the server reads both when it starts. The log grows
+  until `BGREWRITEAOF` replaces it with a new snapshot. Its files are written by
+  [strata](https://github.com/yusa-imit/strata). They belong together, so copy the whole directory,
+  while the server is stopped.
 - `dump.rdb` is the snapshot of `SAVE`. The server only reads it while there is no
-  `appendonly.aof`. To go back to a snapshot, stop the server, move `appendonly.aof` away and
-  start it again.
+  `appendonlydir`. To go back to a snapshot, stop the server, move `appendonlydir` away and start it
+  again.
 
-The server does not start if it cannot read its data, and says where the file is damaged.
+The server does not start if it cannot read its data, and says where a file is damaged. The end of a
+log that a crash has cut off is no damage: what is left of the last write is removed.
 
 The data survives a server that is killed. What survives a power failure is up to `appendfsync`:
 
@@ -82,7 +85,9 @@ The data survives a server that is killed. What survives a power failure is up t
 `appendonly` is always `yes`. There are no snapshots at certain times, so `save` can only be empty.
 
 A new version converts the files of version 0.2.14 and before when it first starts, and keeps
-them as `appendonly.aof.v1` and `dump.rdb.v1`. An older version cannot read the new files.
+them as `appendonly.aof.v1` and `dump.rdb.v1`. An older version cannot read the new files. If there
+is a new `appendonly.aof` beside `appendonlydir`, from an older version that ran here in between, the
+server does not start until you move one of the two away.
 
 ### Many clients
 

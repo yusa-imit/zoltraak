@@ -120,8 +120,8 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - `appendfsync` works. Nothing brought the append-only file to the disk before the server stopped, so
   a power failure could take back minutes of writes. With `everysec`, the default, it is about a
   second. With `always` a reply waits until the change is on the disk, and so does one to a client
-  that has read it. If the disk does not take what the server writes, the server makes a new file
-  with everything, and until that works no data can be changed.
+  that has read it. If the disk does not take what the server writes, the server makes a new
+  snapshot of everything, and until that works no data can be changed.
 - `SAVE`, `BGREWRITEAOF` and the like bring the name of the new file to the disk too. After a power
   failure the old file could be back.
 - `SLOWLOG` and `LATENCY` show the commands that took long. They were always empty, and replied to
@@ -146,18 +146,20 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - Data is there once, not twice, when the server starts after `SAVE` or `SHUTDOWN SAVE`.
 - Writes after `BGREWRITEAOF` survive a restart, and so do databases other than the selected one.
 - A `SET NX` that did nothing no longer overwrites the value at the next start.
-- `appendonly.aof` has a new format, and `dump.rdb` is only read while there is no such file. The
+- The directory `appendonlydir` takes the place of `appendonly.aof`: a snapshot, and a log that
+  [strata](https://github.com/yusa-imit/strata) writes. Each record has a checksum, so a damaged
+  one is found and not taken for data. `dump.rdb` is only read while there is no such directory. The
   first start converts the files of older versions and keeps them as `*.v1`. An older version
   cannot read the new files.
 - The server does not start if one of its files is damaged or if another server uses the same
   directory. A command that was only half written when the server was killed is removed.
-- If `appendonly.aof` cannot be written, commands that change data fail until it can.
+- If the log cannot be written, commands that change data fail until it can.
 - `SAVE` and `BGSAVE` store every database. They stored only the selected one.
 - A snapshot keeps the expiry of hash fields, the consumer groups of streams with their pending
   entries, and the idempotent producers of `XADD`. The format is now version 2. Version 1 is
   still read, but an older version of the server cannot read the new files.
 - `DEBUG RELOAD` no longer overwrites `dump.rdb`.
-- A server that starts with `--replicaof` has an `appendonly.aof` too. Without one, everything was
+- A server that starts with `--replicaof` has a log on disk too. Without one, everything was
   gone at its next start, also what clients wrote after `REPLICAOF NO ONE`. Like any other server,
   it needs a directory of its own.
 - A server that cannot reach the primary of `--replicaof` when it starts serves the data that it had
