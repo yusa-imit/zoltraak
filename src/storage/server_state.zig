@@ -11,6 +11,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const clock = @import("../utils/clock.zig");
 const cluster_mod = @import("cluster.zig");
+const latency = @import("latency.zig");
 const memory = @import("memory.zig");
 const AclLog = @import("acl_log.zig").Log;
 const CountedMemory = @import("counted_memory.zig").CountedMemory;
@@ -45,7 +46,7 @@ pub const ServerState = struct {
     scripts: ScriptStore,
     modules: memory.ModuleStore,
     slowlog: memory.SlowLog,
-    latency_monitor: memory.LatencyMonitor,
+    latency_monitor: latency.Monitor = .{},
     /// Null until HOTKEYS START.
     hotkey_tracker: ?*memory.HotkeyTracker = null,
     lazyfree_task: memory.LazyFreeTask,
@@ -73,7 +74,6 @@ pub const ServerState = struct {
     keyspace_misses: Atomic(u64) = .init(0),
     expired_keys: Atomic(u64) = .init(0),
     evicted_keys: Atomic(u64) = .init(0),
-    command_stats_mutex: std.Io.Mutex = .init,
     /// By the name of the command.
     command_stats: std.StringHashMapUnmanaged(memory.CommandStatEntry) = .empty,
     error_stats_mutex: std.Io.Mutex = .init,
@@ -96,8 +96,6 @@ pub const ServerState = struct {
         errdefer tls_config.deinit();
         var users = try Users.init(gpa);
         errdefer users.deinit();
-        var latency_monitor = try memory.LatencyMonitor.init(gpa, io);
-        errdefer latency_monitor.deinit();
         var lazyfree_task = try memory.LazyFreeTask.init(gpa, io);
         errdefer lazyfree_task.deinit();
         var defrag_task = try memory.DefragTask.init(gpa, io);
@@ -115,9 +113,7 @@ pub const ServerState = struct {
             .sentinel = .init(gpa, io),
             .scripts = .init(gpa),
             .modules = try .init(gpa, io),
-            // 128 entries, for commands that take 10 ms
-            .slowlog = .init(gpa, io, 128, 10_000),
-            .latency_monitor = latency_monitor,
+            .slowlog = .init(gpa),
             .lazyfree_task = lazyfree_task,
             .defrag_task = defrag_task,
             .random_source = .init(seed(io)),
@@ -137,7 +133,6 @@ pub const ServerState = struct {
     /// No database may use it any more.
     pub fn destroy(self: *ServerState) void {
         const gpa = self.gpa;
-        assert(self.command_stats_mutex.tryLock());
         assert(self.error_stats_mutex.tryLock());
         // First the threads, which use what the others own
         self.lazyfree_task.deinit();
@@ -151,7 +146,6 @@ pub const ServerState = struct {
         self.scripts.deinit();
         self.modules.deinit();
         self.slowlog.deinit();
-        self.latency_monitor.deinit();
         if (self.hotkey_tracker) |tracker| tracker.deinit();
         freeCounters(gpa, &self.command_stats);
         freeCounters(gpa, &self.error_stats);

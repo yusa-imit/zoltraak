@@ -40,6 +40,12 @@ pub fn makeRoom(databases: []Storage, aof: ?*Aof, repl: ?*ReplicationState) Stat
 
     const io = databases[0].io;
     const start_us = clock.awake_us(io);
+    defer server.latency_monitor.note(
+        .@"eviction-cycle",
+        clock.unix_s(io),
+        @intCast(@max(0, clock.awake_us(io) - start_us)),
+        server.config.time_limits.latency_ms,
+    );
     var keys_count: u32 = 0;
     while (true) {
         // Another thread frees what has gone already. No more has to go until it is done

@@ -46,6 +46,8 @@ pub const TxState = struct {
     dirty: bool,
     /// Whether a command of the block could not be queued, so that EXEC must run none of them.
     has_refused: bool = false,
+    /// Whether the last command ran, and was neither refused nor queued.
+    has_run: bool = false,
     /// Whether this is for the commands that EXEC runs, and not for those of a client.
     is_in_exec: bool = false,
     /// Whether CLIENT PAUSE WRITE holds back one of the commands in `queue`.

@@ -1076,9 +1076,9 @@ test "INFO commandstats section shows recorded commands" {
     var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    storage.recordCommandStat("GET", 15);
-    storage.recordCommandStat("GET", 25);
-    storage.recordCommandStat("SET", 10);
+    storage.recordCommandStat("GET", 15, false);
+    storage.recordCommandStat("GET", 25, false);
+    storage.recordCommandStat("SET", 10, false);
 
     var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();
@@ -1160,7 +1160,7 @@ test "INFO ALL includes commandstats and errorstats sections" {
     var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    storage.recordCommandStat("PING", 5);
+    storage.recordCommandStat("PING", 5, false);
 
     var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
     defer repl.deinit();

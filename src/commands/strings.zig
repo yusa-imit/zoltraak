@@ -34,7 +34,7 @@ const bits = @import("bits.zig");
 const string_values = @import("string_values.zig");
 const geo_cmds = @import("geo.zig");
 const hyperloglogs = @import("hyperloglog.zig");
-const introspection_cmds = @import("introspection.zig");
+const timing = @import("timing.zig");
 const info_cmds = @import("info.zig");
 const scripting_cmds = @import("scripting.zig");
 const scripting_mod = @import("../scripting/scripts.zig");
@@ -99,7 +99,7 @@ const calls: std.StaticStringMap(call_mod.Command) = .initComptime(
         streams.commands ++ stream_groups.commands ++ stream_info.commands ++
         pubsub_cmds.commands ++ scripting_cmds.commands ++ function_cmds.commands ++
         auth_cmds.commands ++ acl_cmds.commands ++ client_cmds.commands ++ monitor.commands ++
-        memory_cmds.commands,
+        memory_cmds.commands ++ timing.commands,
 );
 
 /// Get the RESP protocol version for a client (defaults to RESP2 if not found)
@@ -244,6 +244,7 @@ pub fn executeCommand(
     const words = try protocol.texts(allocator, array);
     defer allocator.free(words);
 
+    tx.has_run = false;
     // A command that is not queued in a MULTI block has been refused, and EXEC must run none
     const queued_count = tx.queue.items.len;
     const should_queue = tx.active and !runsInBlock(cmd_upper);
@@ -385,6 +386,7 @@ pub fn executeCommand(
 
     // ── Transaction command handling ──────────────────────────────────────────
     // MULTI, EXEC, DISCARD and WATCH are always handled immediately, even inside a MULTI block.
+    tx.has_run = !should_queue;
     if (std.mem.eql(u8, cmd_upper, "MULTI")) {
         const result = tx_mod.cmdMulti(allocator, tx, array);
         // After MULTI, multi_count=0 (transaction started, 0 commands queued)
@@ -441,6 +443,7 @@ pub fn executeCommand(
     const is_write_cmd = write_cmds.isWrite(cmd_upper, array);
     const aof_failing = if (aof) |a| a.failing else false;
     if (is_write_cmd and aof_failing and !client_registry.isPrimaryLink(client_id)) {
+        tx.has_run = false;
         var w = Writer.init(allocator);
         defer w.deinit();
         return w.writeError(aof_failing_message);
@@ -738,18 +741,6 @@ pub fn executeCommand(
                     return w.writeError(err_msg);
                 }
             }
-        }
-        // Server introspection commands
-        else if (std.mem.eql(u8, cmd_upper, "SLOWLOG")) {
-            const args = try extractBulkStrings(allocator, array[1..]);
-            defer allocator.free(args);
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try introspection_cmds.cmdSlowlog(allocator, storage, args, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "LATENCY")) {
-            const args = try extractBulkStrings(allocator, array[1..]);
-            defer allocator.free(args);
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try introspection_cmds.cmdLatency(allocator, storage, args, protocol_version);
         } else if (std.mem.eql(u8, cmd_upper, "HOTKEYS")) {
             break :blk try hotkeys_cmds.cmdHotkeys(allocator, storage, array[1..]);
         }
@@ -2358,6 +2349,7 @@ fn cmdExec(
         // A SELECT among the commands counts for those after it
         const database = client_registry.getSelectedDb(client_id);
         const selected = if (database < databases.len) &databases[database] else storage;
+        const start_us = clock.awake_us(storage.io);
         results[i] = executeCommand(
             allocator,
             selected,
@@ -2381,6 +2373,11 @@ fn cmdExec(
             const msg = std.fmt.bufPrint(&buf, "ERR command error: {any}", .{err}) catch "ERR internal error";
             break :blk try w.writeError(msg);
         };
+        const elapsed_us = clock.awake_us(storage.io) - start_us;
+        const words = try protocol.texts(allocator, parsed_cmd.array);
+        defer allocator.free(words);
+        const source: timing.Source = .{ .registry = client_registry, .client_id = client_id };
+        timing.note(selected, source, words, .init(inner_tx.has_run, results[i], elapsed_us));
         executed += 1;
     }
 

@@ -118,6 +118,10 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   with everything, and until that works no data can be changed.
 - `SAVE`, `BGREWRITEAOF` and the like bring the name of the new file to the disk too. After a power
   failure the old file could be back.
+- `SLOWLOG` and `LATENCY` show the commands that took long. They were always empty, and replied to
+  clients that speak RESP3 with maps that Redis does not have. Passwords are left out.
+- `INFO commandstats` counts `config|get` and other subcommands one by one, those that fail or are
+  refused, and those in a transaction when they run. `LATENCY HISTOGRAM` shows how long they took.
 - `WAITAOF 1 0 <timeout>` waits until the changes are on the disk. It said so without looking. To wait
   for replicas is an error, since they do not say what is on theirs.
 - `WAIT` counts the replicas that have the writes of the client. It was always 0. With a timeout of

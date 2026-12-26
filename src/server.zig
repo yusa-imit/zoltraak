@@ -11,6 +11,7 @@ const client_mod = @import("commands/client.zig");
 const cluster_mod = @import("storage/cluster.zig");
 const command_table = @import("commands/command_table.zig");
 const memory_limit = @import("commands/memory_limit.zig");
+const timing = @import("commands/timing.zig");
 const write_commands = @import("commands/write_commands.zig");
 const replica_link = @import("replica_link.zig");
 const resp3_nulls = @import("network/resp3_nulls.zig");
@@ -852,6 +853,12 @@ pub const Server = struct {
         const now_us = clock.awake_us(io);
         connection.active_ms.store(@divFloor(now_us, 1000), .monotonic);
         const elapsed_us: u64 = @intCast(@max(0, now_us - self.turn.started_us));
+        const source: timing.Source = .{
+            .registry = &self.client_registry,
+            .client_id = connection.id,
+        };
+        const outcome: timing.Outcome = .init(connection.tx.has_run, reply, @intCast(elapsed_us));
+        timing.note(storage, source, texts, outcome);
         self.recordStats(storage, words, reply, elapsed_us);
         const has_to_stop = self.shutdown_state.isRequested() and self.running.load(.monotonic);
         if (has_to_stop) self.performShutdown() catch {
@@ -951,7 +958,7 @@ pub const Server = struct {
         if (target != source) outbox.flush();
     }
 
-    /// Record a command that has run, for INFO, CLIENT LIST and CLUSTER SLOT-STATS.
+    /// Count a command that has come, for INFO and CLUSTER SLOT-STATS.
     fn recordStats(
         self: *Server,
         storage: *Storage,
@@ -960,7 +967,6 @@ pub const Server = struct {
         elapsed_us: u64,
     ) void {
         const name = words[0].bulk_string;
-        if (name.len > 0) storage.recordCommandStat(name, elapsed_us);
         // Only tracked in cluster mode: skipped on the (default) single-node hot path
         if (storage.cluster.enabled and name.len > 0) {
             recordSlotStats(storage, name, words, elapsed_us, reply.len);
@@ -1133,6 +1139,12 @@ pub const Server = struct {
             removed_count += step.removed_count;
             if (step.is_end) break true;
         } else false;
+        if (removed_count > 0) self.state.latency_monitor.note(
+            .@"expire-cycle",
+            clock.unix_s(self.io),
+            @intCast(@max(0, clock.awake_us(self.io) - start_us)),
+            self.state.config.time_limits.latency_ms,
+        );
         if (is_primary) self.tellOfExpired();
         const room = memory_limit.makeRoom(self.databases, self.aof, &self.repl);
         self.deliver(null);
