@@ -202,11 +202,13 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - `XDELEX` and `XACKDEL` with `ACKED` keep what a group has yet to read. They deleted it.
 - `XADD` with `IDMPAUTO` takes `a bc` and `ab c` for two messages. It dropped the second one.
 - `XSETID` refuses an ID below that of the last entry. New entries came before older ones after it.
-- `XCLAIM` and `XREADGROUP` of an entry that is deleted no longer leave it pending for good or hide
-  that it is. `XGROUP DESTROY` ends the wait of clients in `XREADGROUP BLOCK`.
-- `XINFO` and `XPENDING` count right: `XDEL` counts for the lag, a deleted entry for nobody's.
+- `XACK` used the name of a consumer after it was freed. That could end the server, and the consumer
+  went on having what it had acknowledged.
+- `XCLAIM` forgets an entry that is deleted, and `XREADGROUP` shows the ID of one that its consumer
+  still has. Such an entry stayed pending, and no client could see why.
+- `XINFO GROUPS` leaves deleted entries out of the lag.
 - All commands for streams answer what Redis does, errors, events and RESP3 included. `XACK`,
-  `XDEL` and `XCLAIM` take no longer in a stream with a million entries than in a short one.
+  `XDEL` and `XCLAIM` are about as fast in a long stream as in a short one.
 - `EXEC` runs nothing if a command before it was refused, because of its name or the number of its
   words. It ran the others.
 - `CLIENT TRACKING` notes the keys of every command that reads, and tells about them when any
