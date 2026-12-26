@@ -148,13 +148,19 @@ pub const Value = union(ValueType) {
     t_digest: TDigestValue,
     vector_set: VectorSetValue,
 
-    /// String value with optional expiration
     pub const StringValue = struct {
-        data: []const u8,
-        expires_at: ?i64, // Unix timestamp in milliseconds, null = no expiration
+        data: []u8,
+        expires_at: ?i64,
 
         pub fn deinit(self: *StringValue, allocator: std.mem.Allocator) void {
             allocator.free(self.data);
+        }
+
+        /// Make it longer, with zeros at the end, or shorter.
+        pub fn resize(self: *StringValue, allocator: std.mem.Allocator, len: usize) !void {
+            const len_before = self.data.len;
+            self.data = try allocator.realloc(self.data, len);
+            if (len > len_before) @memset(self.data[len_before..], 0);
         }
     };
 
@@ -1783,147 +1789,6 @@ pub const Storage = struct {
         }
     }
 
-    /// Set key to string value with optional expiration
-    /// Overwrites existing value if key exists
-    /// expires_at: Unix timestamp in milliseconds, null = no expiration
-    pub fn set(self: *Storage, key: []const u8, value: []const u8, expires_at: ?i64) !void {
-        if (expires_at) |exp| assert(exp >= 0); // Precondition: never a negative epoch-ms value.
-
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        // Such a key is gone at once.
-        if (expires_at) |exp| if (exp <= self.nowMs()) {
-            if (self.data.fetchRemove(key)) |kv| {
-                self.allocator.free(kv.key);
-                var old_value = kv.value;
-                old_value.deinit(self.allocator);
-            }
-            self.bumpKeyVersionLocked(key);
-            self.incrementDirty(1);
-            return;
-        };
-
-        self.data.removeExpired(key);
-        const existed_before = self.data.contains(key);
-        const count_before = self.data.count();
-
-        // Copy value
-        const owned_value = try self.allocator.dupe(u8, value);
-        errdefer self.allocator.free(owned_value);
-
-        const new_value = Value{
-            .string = .{
-                .data = owned_value,
-                .expires_at = expires_at,
-            },
-        };
-
-        // Check if key already exists
-        if (self.data.getEntry(key)) |entry| {
-            // Key exists - replace old value (lazily if lazy-server-del enabled)
-            const old_value = entry.value_ptr.*;
-            entry.value_ptr.* = new_value;
-            if (self.server.lazy_server_del.load(.acquire)) {
-                // lazyfree-lazy-server-del: defer old value freeing to background thread
-                self.submitLazyfreeValueOrFree(old_value);
-            } else {
-                var v = old_value;
-                v.deinit(self.allocator);
-            }
-        } else {
-            // New key - copy key and insert
-            const owned_key = try self.allocator.dupe(u8, key);
-            errdefer self.allocator.free(owned_key);
-
-            try self.data.put(owned_key, new_value);
-        }
-        self.bumpKeyVersionLocked(key);
-        self.incrementDirty(1);
-
-        assert(self.data.contains(key)); // Postcondition: SET always leaves the key present.
-        // Postcondition: count grows by exactly one on insert, stays flat on overwrite —
-        // an independent derivation of the same "did we insert or overwrite" fact.
-        if (existed_before) {
-            assert(self.data.count() == count_before);
-        } else {
-            assert(self.data.count() == count_before + 1);
-        }
-    }
-
-    /// Atomically set multiple keys with optional shared expiration
-    /// If nx_flag is true, only set if NONE of the keys exist
-    /// If xx_flag is true, only set if ALL of the keys exist
-    /// If keepttl_flag is true, preserve existing TTLs
-    /// Returns true if all keys were set, false otherwise
-    pub fn msetex(
-        self: *Storage,
-        keys: []const []const u8,
-        values: []const []const u8,
-        expires_at: ?i64,
-        nx_flag: bool,
-        xx_flag: bool,
-        keepttl_flag: bool,
-    ) !bool {
-        if (keys.len != values.len) return error.InvalidArgument;
-        if (keys.len == 0) return false;
-
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        // Phase 1: Check conditions (NX or XX)
-        if (nx_flag) {
-            // NX: fail if ANY key exists
-            for (keys) |key| {
-                if (self.data.contains(key)) return false;
-            }
-        } else if (xx_flag) {
-            // XX: fail if ANY key doesn't exist
-            for (keys) |key| {
-                if (!self.data.contains(key)) return false;
-            }
-        }
-
-        // Phase 2: Set all keys atomically
-        for (keys, values) |key, value| {
-            const owned_value = try self.allocator.dupe(u8, value);
-            errdefer self.allocator.free(owned_value);
-
-            // Determine expiration time
-            var final_expires_at: ?i64 = expires_at;
-            if (keepttl_flag) {
-                // Keep existing TTL if key exists
-                if (self.data.getEntry(key)) |entry| {
-                    final_expires_at = entry.value_ptr.getExpiration();
-                }
-            }
-
-            const new_value = Value{
-                .string = .{
-                    .data = owned_value,
-                    .expires_at = final_expires_at,
-                },
-            };
-
-            // Check if key already exists
-            if (self.data.getEntry(key)) |entry| {
-                // Key exists - free old value and update
-                var old_value = entry.value_ptr.*;
-                old_value.deinit(self.allocator);
-                entry.value_ptr.* = new_value;
-            } else {
-                // New key - copy key and insert
-                const owned_key = try self.allocator.dupe(u8, key);
-                errdefer self.allocator.free(owned_key);
-
-                try self.data.put(owned_key, new_value);
-            }
-            self.bumpKeyVersionLocked(key);
-        }
-
-        return true;
-    }
-
     /// Get string value for key
     /// Returns null if key doesn't exist, is expired, or is not a string
     /// Expired keys are lazily deleted.
@@ -1944,21 +1809,6 @@ pub const Storage = struct {
                 break :blk s.data;
             },
             else => null, // WRONGTYPE — do not track as hit or miss (will return WRONGTYPE error)
-        };
-    }
-
-    /// Get string value and expiration for SET GET/KEEPTTL options.
-    /// Returns error.WrongType if the key exists and is not a string.
-    /// Returns null if the key does not exist or has expired.
-    pub fn getStringWithExpiry(self: *Storage, key: []const u8) error{WrongType}!?struct { value: []const u8, expires_at: ?i64 } {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const entry = self.data.getEntry(key) orelse return null;
-
-        return switch (entry.value_ptr.*) {
-            .string => |s| .{ .value = s.data, .expires_at = s.expires_at },
-            else => error.WrongType,
         };
     }
 
@@ -2049,11 +1899,34 @@ pub const Storage = struct {
         };
     }
 
+    /// The same for a command that a client reads with, which counts how often it finds something.
+    pub fn read(
+        self: *Storage,
+        key: []const u8,
+        comptime tag: ValueType,
+    ) error{WrongType}!?*Payload(tag) {
+        const has_key = self.data.contains(key);
+        self.countRead(key, has_key);
+        return if (has_key) self.find(key, tag) else null;
+    }
+
+    fn countRead(self: *Storage, key: []const u8, has_key: bool) void {
+        const server = self.server;
+        const counter = if (has_key) &server.keyspace_hits else &server.keyspace_misses;
+        _ = counter.fetchAdd(1, .monotonic);
+        if (!has_key) self.notify(.missed, "keymiss", key);
+    }
+
     /// Give a key a value, which belongs to the database then, in place of the one that it has.
     pub fn put(self: *Storage, key: []const u8, value: Value) !void {
         if (self.data.getEntry(key)) |entry| {
-            entry.value_ptr.deinit(self.allocator);
+            var old_value = entry.value_ptr.*;
             entry.value_ptr.* = value;
+            if (self.server.lazy_server_del.load(.acquire)) {
+                self.submitLazyfreeValueOrFree(old_value);
+            } else {
+                old_value.deinit(self.allocator);
+            }
             return;
         }
         const owned = try self.allocator.dupe(u8, key);
@@ -2090,7 +1963,31 @@ pub const Storage = struct {
         return std.math.cast(usize, count) orelse 0;
     }
 
-    // Lists, sets and sorted sets for whoever fills or reads them without a command
+    /// The same for a string. An empty one may stay.
+    pub fn findOrMakeString(self: *Storage, key: []const u8) !*Value.StringValue {
+        if (try self.find(key, .string)) |string| return string;
+        try self.put(key, .{ .string = .{ .data = &.{}, .expires_at = null } });
+        return (try self.find(key, .string)).?;
+    }
+
+    /// No command makes a string longer than that.
+    pub fn stringLengthMax(self: *Storage) usize {
+        const default = 512 * 1024 * 1024;
+        const value = self.config.get("proto-max-bulk-len") catch return default;
+        const length = if (value == .int) value.int else return default;
+        return std.math.cast(usize, length) orelse default;
+    }
+
+    // Strings, lists, sets and sorted sets for whoever fills or reads them without a command
+
+    pub fn set(self: *Storage, key: []const u8, value: []const u8, expires_at: ?i64) !void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const data = try self.allocator.dupe(u8, value);
+        errdefer self.allocator.free(data);
+        try self.put(key, .{ .string = .{ .data = data, .expires_at = expires_at } });
+        self.noteChange(key);
+    }
 
     pub fn rpush(
         self: *Storage,
@@ -2844,166 +2741,7 @@ pub const Storage = struct {
 
     // ── String counter operations ─────────────────────────────────────────────
 
-    /// Increment a string value by delta. Creates key at "0" if missing.
-    /// Returns the new value, or error.WrongType if not a string,
-    /// or error.NotInteger if the value is not a parseable integer,
-    /// or error.Overflow if the operation would overflow.
-    pub fn incrby(self: *Storage, key: []const u8, delta: i64) !i64 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        var current: i64 = 0;
-        var current_exp: ?i64 = null;
-
-        if (self.data.getEntry(key)) |entry| {
-            switch (entry.value_ptr.*) {
-                .string => |*sv| {
-                    current = numbers.parseInt(i64, sv.data) catch return error.NotInteger;
-                    current_exp = sv.expires_at;
-                },
-                else => return error.WrongType,
-            }
-        }
-
-        const new_val = std.math.add(i64, current, delta) catch return error.Overflow;
-
-        // Format new value as string
-        var buf: [32]u8 = undefined;
-        const new_str = std.fmt.bufPrint(
-            &buf,
-            "{d}",
-            .{new_val},
-        ) catch unreachable; // i64 fits in 20, buf 32
-        const owned_str = try self.allocator.dupe(u8, new_str);
-        errdefer self.allocator.free(owned_str);
-
-        if (self.data.getEntry(key)) |entry| {
-            var old_value = entry.value_ptr.*;
-            old_value.deinit(self.allocator);
-            entry.value_ptr.* = Value{ .string = .{ .data = owned_str, .expires_at = current_exp } };
-        } else {
-            const owned_key = try self.allocator.dupe(u8, key);
-            errdefer self.allocator.free(owned_key);
-            try self.data.put(owned_key, Value{ .string = .{ .data = owned_str, .expires_at = current_exp } });
-        }
-
-        // Postcondition: the stored string now round-trips back to new_val — an
-        // independent derivation (re-parse) from the arithmetic result above.
-        assert(self.data.contains(key));
-        const stored = self.data.get(key).?.string.data;
-        // stored was formatted from new_val just above, so it always reparses.
-        assert((numbers.parseInt(i64, stored) catch unreachable) == new_val);
-        return new_val;
-    }
-
-    /// Add `delta` to the number in a string, which is 0 if it is missing. The new value belongs to
-    /// the storage and is good until the next change of the key.
-    pub fn incrbyfloat(self: *Storage, key: []const u8, delta: numbers.LongFloat) ![]const u8 {
-        if (!std.math.isFinite(delta)) return error.NanOrInfinity;
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const existing = self.data.getPtr(key);
-        if (existing) |value| if (value.* != .string) return error.WrongType;
-        const current_text = if (existing) |value| value.string.data else "0";
-        const current = numbers.parseFloat(numbers.LongFloat, current_text) catch
-            return error.NotFloat;
-        const sum = current + delta;
-        if (!std.math.isFinite(sum)) return error.NanOrInfinity;
-
-        var buffer: [numbers.long_text_max]u8 = undefined;
-        const text = try self.allocator.dupe(u8, numbers.formatLong(&buffer, sum));
-        errdefer self.allocator.free(text);
-        if (existing) |value| {
-            const expires_at = value.string.expires_at;
-            value.deinit(self.allocator);
-            value.* = .{ .string = .{ .data = text, .expires_at = expires_at } };
-        } else _ = try self.data.add(key, .{ .string = .{ .data = text, .expires_at = null } });
-        return text;
-    }
-
     // ── String mutation operations ────────────────────────────────────────────
-
-    /// Append suffix to a string value. Creates key as "" if missing.
-    /// Returns the new length, or error.WrongType if not a string.
-    pub fn appendString(self: *Storage, key: []const u8, suffix: []const u8) error{ WrongType, OutOfMemory, StringTooLarge }!usize {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const MAX_STRING_BYTES: usize = 512 * 1024 * 1024;
-
-        if (self.data.getEntry(key)) |entry| {
-            switch (entry.value_ptr.*) {
-                .string => |*sv| {
-                    // Build new string = existing + suffix
-                    const new_len = sv.data.len + suffix.len;
-                    if (new_len > MAX_STRING_BYTES) return error.StringTooLarge;
-                    const new_buf = try self.allocator.alloc(u8, new_len);
-                    errdefer self.allocator.free(new_buf);
-                    @memcpy(new_buf[0..sv.data.len], sv.data);
-                    @memcpy(new_buf[sv.data.len..], suffix);
-                    self.allocator.free(sv.data);
-                    sv.data = new_buf;
-                    return new_len;
-                },
-                else => return error.WrongType,
-            }
-        }
-
-        // Key doesn't exist (or was expired): create with suffix as value
-        if (suffix.len > MAX_STRING_BYTES) return error.StringTooLarge;
-        const owned_val = try self.allocator.dupe(u8, suffix);
-        errdefer self.allocator.free(owned_val);
-        const owned_key = try self.allocator.dupe(u8, key);
-        errdefer self.allocator.free(owned_key);
-        try self.data.put(owned_key, Value{ .string = .{ .data = owned_val, .expires_at = null } });
-        return suffix.len;
-    }
-
-    /// Get and delete a key.
-    /// Returns null if key doesn't exist. Returns error.WrongType if not a string.
-    /// Caller owns the returned slice and must free it.
-    pub fn getdel(self: *Storage, key: []const u8) !?[]u8 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const entry = self.data.getEntry(key) orelse return null;
-
-        switch (entry.value_ptr.*) {
-            .string => |sv| {
-                // Copy the value before deleting the key
-                const result = try self.allocator.dupe(u8, sv.data);
-                self.destroyKey(key);
-                return result;
-            },
-            else => return error.WrongType,
-        }
-    }
-
-    /// Get string value and optionally update its expiry.
-    /// Returns null if key doesn't exist. Returns error.WrongType if not a string.
-    /// If persist=true, removes any expiry. If expires_at is non-null, sets new expiry.
-    /// Caller owns the returned slice and must free it.
-    pub fn getex(self: *Storage, key: []const u8, expires_at: ?i64, persist: bool) !?[]u8 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const entry = self.data.getEntry(key) orelse return null;
-
-        switch (entry.value_ptr.*) {
-            .string => |*sv| {
-                const result = try self.allocator.dupe(u8, sv.data);
-                errdefer self.allocator.free(result);
-                if (persist) {
-                    sv.expires_at = null;
-                } else if (expires_at) |exp| {
-                    sv.expires_at = exp;
-                }
-                return result;
-            },
-            else => return error.WrongType,
-        }
-    }
 
     // ── Key rename operations ─────────────────────────────────────────────────
 
@@ -3843,589 +3581,7 @@ pub const Storage = struct {
 
     // ── String range operations ───────────────────────────────────────────────
 
-    /// Get range of string value bytes. Negative indices supported.
-    /// Returns empty string if key doesn't exist or range is out of bounds.
-    /// Caller owns the returned slice and must free it.
-    pub fn getrange(
-        self: *Storage,
-        allocator: std.mem.Allocator,
-        key: []const u8,
-        start: i64,
-        end: i64,
-    ) error{ WrongType, OutOfMemory }![]u8 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const entry = self.data.getEntry(key) orelse {
-            return try allocator.dupe(u8, "");
-        };
-
-        switch (entry.value_ptr.*) {
-            .string => |*sv| {
-                const slen = @as(i64, @intCast(sv.data.len));
-
-                // Normalize negative indices
-                const norm_start: i64 = if (start < 0) @max(slen + start, 0) else @min(start, slen);
-                const norm_end: i64 = if (end < 0) @max(slen + end, -1) else @min(end, slen - 1);
-
-                if (norm_start > norm_end or norm_start >= slen) {
-                    return try allocator.dupe(u8, "");
-                }
-
-                const s = @as(usize, @intCast(norm_start));
-                const e = @as(usize, @intCast(norm_end)) + 1;
-                return try allocator.dupe(u8, sv.data[s..e]);
-            },
-            else => return error.WrongType,
-        }
-    }
-
-    /// Overwrite bytes of string at offset. Zero-pads if offset > len.
-    /// Returns new total length.
-    /// Returns error.WrongType if key is not a string.
-    pub fn setrange(
-        self: *Storage,
-        key: []const u8,
-        offset: usize,
-        value: []const u8,
-    ) error{ WrongType, OutOfMemory }!usize {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const required_len = offset + value.len;
-
-        if (self.data.getEntry(key)) |entry| {
-            switch (entry.value_ptr.*) {
-                .string => |*sv| {
-                    const new_len = @max(sv.data.len, required_len);
-                    // Allocate a mutable buffer to perform the overwrite
-                    const new_buf = try self.allocator.alloc(u8, new_len);
-                    @memcpy(new_buf[0..sv.data.len], sv.data);
-                    if (new_len > sv.data.len) {
-                        @memset(new_buf[sv.data.len..], 0);
-                    }
-                    if (value.len > 0) {
-                        @memcpy(new_buf[offset .. offset + value.len], value);
-                    }
-                    self.allocator.free(sv.data);
-                    sv.data = new_buf;
-                    return sv.data.len;
-                },
-                else => return error.WrongType,
-            }
-        }
-
-        // Key doesn't exist: create zero-padded string
-        const new_buf = try self.allocator.alloc(u8, required_len);
-        errdefer self.allocator.free(new_buf);
-        @memset(new_buf, 0);
-        if (value.len > 0) {
-            @memcpy(new_buf[offset..], value);
-        }
-        const owned_key = try self.allocator.dupe(u8, key);
-        errdefer self.allocator.free(owned_key);
-        try self.data.put(owned_key, Value{
-            .string = .{ .data = new_buf, .expires_at = null },
-        });
-        return required_len;
-    }
-
     // ── Bit operations ────────────────────────────────────────────────────────
-
-    /// Set bit at offset to value (0 or 1)
-    /// Returns the original bit value at that position
-    pub fn setbit(
-        self: *Storage,
-        key: []const u8,
-        offset: usize,
-        value: u1,
-    ) error{ WrongType, OutOfMemory }!u1 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const byte_offset = offset / 8;
-        const bit_offset: u3 = @intCast(offset % 8);
-        const required_len = byte_offset + 1;
-
-        if (self.data.getEntry(key)) |entry| {
-            switch (entry.value_ptr.*) {
-                .string => |*sv| {
-                    // Expand if necessary
-                    if (sv.data.len < required_len) {
-                        const new_buf = try self.allocator.alloc(u8, required_len);
-                        @memcpy(new_buf[0..sv.data.len], sv.data);
-                        @memset(new_buf[sv.data.len..], 0);
-                        self.allocator.free(sv.data);
-                        sv.data = new_buf;
-                    }
-
-                    // Get original bit value
-                    const byte = sv.data[byte_offset];
-                    const original_bit: u1 = @intCast((byte >> (7 - bit_offset)) & 1);
-
-                    // Set new bit value
-                    const new_byte = if (value == 1)
-                        byte | (@as(u8, 1) << (7 - bit_offset))
-                    else
-                        byte & ~(@as(u8, 1) << (7 - bit_offset));
-
-                    // Modify in place (cast away const)
-                    const mutable_data: []u8 = @constCast(sv.data);
-                    mutable_data[byte_offset] = new_byte;
-
-                    return original_bit;
-                },
-                else => return error.WrongType,
-            }
-        }
-
-        // Key doesn't exist: create zero-padded string
-        const new_buf = try self.allocator.alloc(u8, required_len);
-        errdefer self.allocator.free(new_buf);
-        @memset(new_buf, 0);
-
-        // Set the bit
-        if (value == 1) {
-            new_buf[byte_offset] = @as(u8, 1) << (7 - bit_offset);
-        }
-
-        const owned_key = try self.allocator.dupe(u8, key);
-        errdefer self.allocator.free(owned_key);
-        try self.data.put(owned_key, Value{
-            .string = .{ .data = new_buf, .expires_at = null },
-        });
-        return 0; // Original bit was 0
-    }
-
-    /// Get bit at offset (returns 0 or 1)
-    pub fn getbit(
-        self: *Storage,
-        key: []const u8,
-        offset: usize,
-    ) error{WrongType}!u1 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const byte_offset = offset / 8;
-        const bit_offset: u3 = @intCast(offset % 8);
-
-        if (self.data.get(key)) |value| {
-            switch (value) {
-                .string => |sv| {
-                    if (byte_offset >= sv.data.len) {
-                        return 0;
-                    }
-                    const byte = sv.data[byte_offset];
-                    return @intCast((byte >> (7 - bit_offset)) & 1);
-                },
-                else => return error.WrongType,
-            }
-        }
-
-        return 0; // Key doesn't exist
-    }
-
-    /// Count set bits (population count) in string
-    /// unit: RangeUnit.byte (default) or RangeUnit.bit (Redis 7.0+)
-    pub fn bitcount(
-        self: *Storage,
-        key: []const u8,
-        start: ?i64,
-        end: ?i64,
-        unit: RangeUnit,
-    ) error{WrongType}!i64 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        if (self.data.get(key)) |value| {
-            switch (value) {
-                .string => |sv| {
-                    if (sv.data.len == 0) return 0;
-
-                    const bit_len: i64 = @intCast(sv.data.len * 8);
-                    const byte_len: i64 = @intCast(sv.data.len);
-
-                    // Compute start/end as bit indices
-                    const start_bit: i64 = if (unit == .bit) blk: {
-                        if (start) |s| {
-                            const s_norm = if (s < 0) bit_len + s else s;
-                            break :blk @max(0, s_norm);
-                        }
-                        break :blk 0;
-                    } else blk: {
-                        // BYTE mode: start is a byte index
-                        if (start) |s| {
-                            const s_norm = if (s < 0) byte_len + s else s;
-                            break :blk @max(0, s_norm) *| 8;
-                        }
-                        break :blk 0;
-                    };
-
-                    const end_bit: i64 = if (unit == .bit) blk: {
-                        if (end) |e| {
-                            const e_norm = if (e < 0) bit_len + e else e;
-                            break :blk @max(0, @min(e_norm, bit_len - 1));
-                        }
-                        break :blk bit_len - 1;
-                    } else blk: {
-                        // BYTE mode: end is a byte index (inclusive)
-                        if (end) |e| {
-                            const e_norm = if (e < 0) byte_len + e else e;
-                            break :blk (@max(0, @min(e_norm, byte_len - 1)) + 1) * 8 - 1;
-                        }
-                        break :blk bit_len - 1;
-                    };
-
-                    if (start_bit > end_bit) return 0;
-
-                    var count: i64 = 0;
-
-                    if (unit == .byte) {
-                        // BYTE mode: start/end are byte-aligned — use fast @popCount path
-                        const start_byte: usize = @intCast(@divTrunc(start_bit, 8));
-                        const end_byte: usize = @intCast(@divTrunc(end_bit, 8));
-                        for (sv.data[start_byte .. end_byte + 1]) |b| {
-                            count += @popCount(b);
-                        }
-                    } else {
-                        // BIT mode: count set bits one at a time (MSB-first ordering)
-                        const start_u: usize = @intCast(start_bit);
-                        const end_u: usize = @intCast(end_bit);
-                        var bit_pos: usize = start_u;
-                        while (bit_pos <= end_u) : (bit_pos += 1) {
-                            const byte_idx = bit_pos / 8;
-                            const bit_offset: u3 = @intCast(bit_pos % 8);
-                            const current_bit: u1 = @intCast((sv.data[byte_idx] >> (7 - bit_offset)) & 1);
-                            count += current_bit;
-                        }
-                    }
-                    return count;
-                },
-                else => return error.WrongType,
-            }
-        }
-
-        return 0; // Key doesn't exist
-    }
-
-    pub const BitOp = enum {
-        AND,
-        OR,
-        XOR,
-        NOT,
-        DIFF, // Redis 8.2: Set difference (first & ~(OR of rest))
-        DIFF1, // Redis 8.2: Optimized single-source difference
-        ANDOR, // Redis 8.2: Pairwise (k1&k2)|(k3&k4)|...
-        ONE, // Redis 8.2: Population count per byte position
-    };
-
-    /// Perform bitwise operation between strings
-    /// Returns the length of the result string
-    pub fn bitop(
-        self: *Storage,
-        operation: BitOp,
-        destkey: []const u8,
-        srckeys: []const []const u8,
-    ) error{ WrongType, OutOfMemory }!usize {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        // Collect source string data
-        var max_len: usize = 0;
-        var src_data = try self.allocator.alloc(?[]const u8, srckeys.len);
-        defer self.allocator.free(src_data);
-
-        for (srckeys, 0..) |srckey, i| {
-            if (self.data.get(srckey)) |value| {
-                switch (value) {
-                    .string => |sv| {
-                        src_data[i] = sv.data;
-                        max_len = @max(max_len, sv.data.len);
-                    },
-                    else => return error.WrongType,
-                }
-            } else {
-                src_data[i] = null;
-            }
-        }
-
-        // Allocate result buffer
-        const result_len = if (operation == .NOT) blk: {
-            if (srckeys.len != 1) return error.WrongType;
-            break :blk if (src_data[0]) |data| data.len else 0;
-        } else max_len;
-
-        const result = try self.allocator.alloc(u8, result_len);
-        errdefer self.allocator.free(result);
-        @memset(result, 0);
-
-        // Perform operation
-        switch (operation) {
-            .AND => {
-                if (srckeys.len == 0) {
-                    // No sources: result is empty
-                } else {
-                    @memset(result, 0xFF); // Start with all 1s
-                    for (src_data) |src_opt| {
-                        if (src_opt) |src| {
-                            for (result, 0..) |*dest_byte, i| {
-                                if (i < src.len) {
-                                    dest_byte.* &= src[i];
-                                } else {
-                                    dest_byte.* = 0;
-                                }
-                            }
-                        } else {
-                            @memset(result, 0); // Missing key = all zeros
-                            break;
-                        }
-                    }
-                }
-            },
-            .OR => {
-                for (src_data) |src_opt| {
-                    if (src_opt) |src| {
-                        for (result, 0..) |*dest_byte, i| {
-                            if (i < src.len) {
-                                dest_byte.* |= src[i];
-                            }
-                        }
-                    }
-                }
-            },
-            .XOR => {
-                for (src_data) |src_opt| {
-                    if (src_opt) |src| {
-                        for (result, 0..) |*dest_byte, i| {
-                            if (i < src.len) {
-                                dest_byte.* ^= src[i];
-                            }
-                        }
-                    }
-                }
-            },
-            .NOT => {
-                if (src_data[0]) |src| {
-                    for (result, 0..) |*dest_byte, i| {
-                        dest_byte.* = ~src[i];
-                    }
-                }
-            },
-            .DIFF => {
-                // Set difference: first & ~(OR of rest)
-                if (srckeys.len < 2) {
-                    // DIFF requires at least 2 keys
-                    return error.WrongType;
-                }
-                // Start with first key
-                if (src_data[0]) |src| {
-                    for (result, 0..) |*dest_byte, i| {
-                        if (i < src.len) {
-                            dest_byte.* = src[i];
-                        }
-                    }
-                }
-                // OR all remaining keys and NOT the result
-                const or_result = try self.allocator.alloc(u8, result_len);
-                defer self.allocator.free(or_result);
-                @memset(or_result, 0);
-                for (src_data[1..]) |src_opt| {
-                    if (src_opt) |src| {
-                        for (or_result, 0..) |*or_byte, i| {
-                            if (i < src.len) {
-                                or_byte.* |= src[i];
-                            }
-                        }
-                    }
-                }
-                // AND with NOT of OR result
-                for (result, 0..) |*dest_byte, i| {
-                    dest_byte.* &= ~or_result[i];
-                }
-            },
-            .DIFF1 => {
-                // Optimized for single source difference: key1 & ~key2
-                if (srckeys.len != 2) {
-                    return error.WrongType;
-                }
-                if (src_data[0]) |src1| {
-                    if (src_data[1]) |src2| {
-                        for (result, 0..) |*dest_byte, i| {
-                            const byte1 = if (i < src1.len) src1[i] else 0;
-                            const byte2 = if (i < src2.len) src2[i] else 0;
-                            dest_byte.* = byte1 & ~byte2;
-                        }
-                    } else {
-                        // src2 doesn't exist, result is src1
-                        for (result, 0..) |*dest_byte, i| {
-                            if (i < src1.len) {
-                                dest_byte.* = src1[i];
-                            }
-                        }
-                    }
-                }
-            },
-            .ANDOR => {
-                // Pairwise AND-OR: (k1&k2)|(k3&k4)|...
-                if (srckeys.len % 2 != 0) {
-                    return error.WrongType; // Must have even number of keys
-                }
-                var i: usize = 0;
-                while (i < srckeys.len) : (i += 2) {
-                    const src1_opt = src_data[i];
-                    const src2_opt = src_data[i + 1];
-                    if (src1_opt != null and src2_opt != null) {
-                        const src1 = src1_opt.?;
-                        const src2 = src2_opt.?;
-                        for (result, 0..) |*dest_byte, j| {
-                            const byte1 = if (j < src1.len) src1[j] else 0;
-                            const byte2 = if (j < src2.len) src2[j] else 0;
-                            dest_byte.* |= (byte1 & byte2);
-                        }
-                    }
-                }
-            },
-            .ONE => {
-                // Population count: count of 1-bits at each byte position across all sources
-                for (result, 0..) |*dest_byte, i| {
-                    var count: u8 = 0;
-                    for (src_data) |src_opt| {
-                        if (src_opt) |src| {
-                            if (i < src.len) {
-                                // Count 1-bits in this byte
-                                count +%= @popCount(src[i]);
-                            }
-                        }
-                    }
-                    dest_byte.* = count;
-                }
-            },
-        }
-
-        // Store result
-        if (self.data.getEntry(destkey)) |entry| {
-            var old_value = entry.value_ptr.*;
-            old_value.deinit(self.allocator);
-            entry.value_ptr.* = Value{
-                .string = .{ .data = result, .expires_at = null },
-            };
-            return result_len;
-        }
-
-        // Create new entry
-        const owned_key = try self.allocator.dupe(u8, destkey);
-        errdefer self.allocator.free(owned_key);
-        try self.data.put(owned_key, Value{
-            .string = .{ .data = result, .expires_at = null },
-        });
-
-        return result_len;
-    }
-
-    /// Find first bit set to 0 or 1 in a string
-    /// bit: 0 or 1 to search for
-    /// Find first bit set to 0 or 1 in a string
-    /// key: The key holding the string value
-    /// bit: 0 or 1 - the bit value to search for
-    /// start: Start position (byte or bit index depending on unit)
-    /// end: End position (byte or bit index depending on unit)
-    /// unit: RangeUnit.byte (default) or RangeUnit.bit (Redis 7.0+)
-    /// Returns bit position (0-based, absolute) or -1 if not found
-    pub fn bitpos(
-        self: *Storage,
-        key: []const u8,
-        bit: u1,
-        start: ?i64,
-        end: ?i64,
-        unit: RangeUnit,
-    ) error{WrongType}!i64 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        if (self.data.get(key)) |value| {
-            switch (value) {
-                .string => |sv| {
-                    if (sv.data.len == 0) {
-                        return if (bit == 0) 0 else -1;
-                    }
-
-                    // Convert to byte-level indices regardless of unit
-                    const bit_len: i64 = @intCast(sv.data.len * 8);
-                    const byte_len: i64 = @intCast(sv.data.len);
-
-                    var start_bit: i64 = 0;
-                    var end_bit: i64 = bit_len - 1;
-                    var has_explicit_end: bool = false;
-
-                    if (unit == .bit) {
-                        // BIT mode: start/end are bit indices
-                        if (start) |s| {
-                            const s_norm = if (s < 0) bit_len + s else s;
-                            start_bit = @max(0, s_norm);
-                        }
-                        if (end) |e| {
-                            const e_norm = if (e < 0) bit_len + e else e;
-                            end_bit = @max(0, @min(e_norm, bit_len - 1));
-                            has_explicit_end = true;
-                        } else if (start != null) {
-                            // Only start specified, end is end of string
-                            end_bit = bit_len - 1;
-                        }
-                    } else {
-                        // BYTE mode: start/end are byte indices
-                        if (start) |s| {
-                            const s_norm = if (s < 0) byte_len + s else s;
-                            start_bit = @max(0, s_norm) *| 8;
-                        }
-                        if (end) |e| {
-                            const e_norm = if (e < 0) byte_len + e else e;
-                            end_bit = (@max(0, @min(e_norm, byte_len - 1)) + 1) * 8 - 1;
-                            has_explicit_end = true;
-                        } else if (start != null) {
-                            // Only start specified, end is end of string
-                            end_bit = bit_len - 1;
-                        }
-                    }
-
-                    // After normalization, convert to unsigned for the search loop
-                    const start_bit_u: usize = @intCast(@max(0, start_bit));
-                    const end_bit_u: usize = @intCast(@max(0, @min(end_bit, bit_len - 1)));
-
-                    if (start_bit_u > end_bit_u) {
-                        return -1;
-                    }
-
-                    // Search bit by bit within range (unsigned arithmetic - no overflow risk)
-                    var bit_pos: usize = start_bit_u;
-                    while (bit_pos <= end_bit_u) : (bit_pos += 1) {
-                        const byte_idx = bit_pos / 8; // No cast needed
-                        const bit_offset: u3 = @intCast(bit_pos % 8); // Safe: 0-7
-                        // Redis uses MSB-first bit ordering: bit 0 is MSB of byte 0
-                        const current_bit: u1 = @intCast((sv.data[byte_idx] >> (7 - bit_offset)) & 1);
-
-                        if (current_bit == bit) {
-                            return @intCast(bit_pos); // Convert back to i64 for return
-                        }
-                    }
-
-                    // Not found in range
-                    // Special case: if searching for 0 and end is not specified,
-                    // return position after last byte (padding behavior)
-                    if (bit == 0 and !has_explicit_end) {
-                        return bit_len;
-                    }
-
-                    return -1;
-                },
-                else => return error.WrongType,
-            }
-        }
-
-        // Key doesn't exist
-        // If searching for 0, first bit (position 0) is 0
-        // If searching for 1, not found
-        return if (bit == 0) 0 else -1;
-    }
 
     // ── Stream operations ─────────────────────────────────────────────────────
 
@@ -6815,83 +5971,6 @@ test "storage - evictExpired removes expired keys" {
     try std.testing.expect(storage.get("key4") != null);
 }
 
-test "storage - incrby creates key at delta when missing" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const result = try storage.incrby("counter", 5);
-    try std.testing.expectEqual(@as(i64, 5), result);
-    try std.testing.expectEqualStrings("5", storage.get("counter").?);
-}
-
-test "storage - incrby on existing integer accumulates" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.set("counter", "10", null);
-    const result = try storage.incrby("counter", -3);
-    try std.testing.expectEqual(@as(i64, 7), result);
-}
-
-test "storage - incrby on non-integer value returns NotInteger" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.set("counter", "not-a-number", null);
-    try std.testing.expectError(error.NotInteger, storage.incrby("counter", 1));
-}
-
-test "storage - incrby on non-string value returns WrongType" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    _ = try storage.lpush("mylist", &.{"a"}, null);
-    try std.testing.expectError(error.WrongType, storage.incrby("mylist", 1));
-}
-
-test "storage - incrby at i64 boundary returns Overflow" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.set("counter", "9223372036854775807", null); // i64 max
-    try std.testing.expectError(error.Overflow, storage.incrby("counter", 1));
-}
-
-test "storage - incrbyfloat creates key at delta when missing" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const result = try storage.incrbyfloat("counter", 2.5);
-    try std.testing.expectEqual(@as(f64, 2.5), result);
-    try std.testing.expectEqualStrings("2.5", storage.get("counter").?);
-}
-
-test "storage - incrbyfloat rejects NaN and infinite deltas" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const nan_val = std.math.nan(f64);
-    const inf_val = std.math.inf(f64);
-    try std.testing.expectError(error.NanOrInfinity, storage.incrbyfloat("counter", nan_val));
-    try std.testing.expectError(error.NanOrInfinity, storage.incrbyfloat("counter", inf_val));
-}
-
-test "storage - incrbyfloat on non-float value returns NotFloat" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.set("counter", "not-a-float", null);
-    try std.testing.expectError(error.NotFloat, storage.incrbyfloat("counter", 1.0));
-}
-
 test "storage - setExpiry NX only sets when no current expiry" {
     const allocator = std.testing.allocator;
     const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
@@ -7919,65 +6998,6 @@ test "storage - touch does not leak a dangling key pointer after DEL" {
     try std.testing.expectEqual(@as(?u32, null), storage.getObjectIdleTime(key));
 }
 
-test "BITOP DIFF operation" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.set("k1", &[_]u8{0xF0}, null);
-    try storage.set("k2", &[_]u8{0xAA}, null);
-
-    const len = try storage.bitop(.DIFF, "result", &[_][]const u8{ "k1", "k2" });
-    try std.testing.expectEqual(@as(usize, 1), len);
-    const val = storage.get("result").?;
-    try std.testing.expectEqual(@as(u8, 0x50), val.string.data[0]);
-}
-
-test "BITOP DIFF1 operation" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.set("k1", &[_]u8{0xF0}, null);
-    try storage.set("k2", &[_]u8{0xAA}, null);
-
-    const len = try storage.bitop(.DIFF1, "result", &[_][]const u8{ "k1", "k2" });
-    try std.testing.expectEqual(@as(usize, 1), len);
-    const val = storage.get("result").?;
-    try std.testing.expectEqual(@as(u8, 0x50), val.string.data[0]);
-}
-
-test "BITOP ANDOR operation" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.set("k1", &[_]u8{0xF0}, null);
-    try storage.set("k2", &[_]u8{0x0F}, null);
-    try storage.set("k3", &[_]u8{0xFF}, null);
-    try storage.set("k4", &[_]u8{0xAA}, null);
-
-    const len = try storage.bitop(.ANDOR, "result", &[_][]const u8{ "k1", "k2", "k3", "k4" });
-    try std.testing.expectEqual(@as(usize, 1), len);
-    const val = storage.get("result").?;
-    try std.testing.expectEqual(@as(u8, 0xAA), val.string.data[0]);
-}
-
-test "BITOP ONE operation" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.set("k1", &[_]u8{0xF0}, null);
-    try storage.set("k2", &[_]u8{0x0F}, null);
-    try storage.set("k3", &[_]u8{0xAA}, null);
-
-    const len = try storage.bitop(.ONE, "result", &[_][]const u8{ "k1", "k2", "k3" });
-    try std.testing.expectEqual(@as(usize, 1), len);
-    const val = storage.get("result").?;
-    try std.testing.expectEqual(@as(u8, 12), val.string.data[0]);
-}
-
 // Keyspace notification tests for expired and evicted events
 
 test "keyspace notifications - lazy expiration (get)" {
@@ -8621,120 +7641,6 @@ test "storage - xtrimByMaxlen with LIMIT respects deletion limit" {
 // bitcount BIT mode tests (Iteration 281 — Redis 7.0)
 // ─────────────────────────────────────────────────────────────────────────────
 
-test "storage - bitcount BYTE mode full string" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.set("k", "\xFF\x00", null);
-    // All bits in 0xFF = 8, all bits in 0x00 = 0 → total 8
-    const total = try storage.bitcount("k", null, null, .byte);
-    try std.testing.expectEqual(@as(i64, 8), total);
-}
-
-test "storage - bitcount BYTE mode range" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.set("k", "\xFF\x00", null);
-    // Only byte 0 → 8 bits
-    const byte0 = try storage.bitcount("k", 0, 0, .byte);
-    try std.testing.expectEqual(@as(i64, 8), byte0);
-
-    // Only byte 1 → 0 bits
-    const byte1 = try storage.bitcount("k", 1, 1, .byte);
-    try std.testing.expectEqual(@as(i64, 0), byte1);
-}
-
-test "storage - bitcount BIT mode full byte" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.set("k", "\xFF", null);
-    // BIT mode bits 0-7 = all 8 bits of 0xFF
-    const all = try storage.bitcount("k", 0, 7, .bit);
-    try std.testing.expectEqual(@as(i64, 8), all);
-}
-
-test "storage - bitcount BIT mode single bit" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // 0x80 = 10000000: MSB set, rest clear
-    try storage.set("k", "\x80", null);
-
-    // Bit 0 (MSB) → 1
-    const msb = try storage.bitcount("k", 0, 0, .bit);
-    try std.testing.expectEqual(@as(i64, 1), msb);
-
-    // Bits 1-7 → 0
-    const rest = try storage.bitcount("k", 1, 7, .bit);
-    try std.testing.expectEqual(@as(i64, 0), rest);
-}
-
-test "storage - bitcount BIT mode cross-byte" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // "\xFF\xFF": all 16 bits set
-    try storage.set("k", "\xFF\xFF", null);
-
-    // Bits 4-11 (8 bits spanning both bytes, all set) → 8
-    const cross = try storage.bitcount("k", 4, 11, .bit);
-    try std.testing.expectEqual(@as(i64, 8), cross);
-}
-
-test "storage - bitcount BIT mode negative indices" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // 0xF0 = 11110000: bits 0-3 set, bits 4-7 clear
-    try storage.set("k", "\xF0", null);
-
-    // Bits -4 to -1 (bits 4-7, the clear bits) → 0
-    const clear_bits = try storage.bitcount("k", -4, -1, .bit);
-    try std.testing.expectEqual(@as(i64, 0), clear_bits);
-
-    // Bits -8 to -5 (bits 0-3, the set bits) → 4
-    const set_bits = try storage.bitcount("k", -8, -5, .bit);
-    try std.testing.expectEqual(@as(i64, 4), set_bits);
-}
-
-test "storage - bitcount BIT mode empty range returns 0" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.set("k", "\xFF", null);
-    // start > end after normalization → 0
-    const empty = try storage.bitcount("k", 5, 3, .bit);
-    try std.testing.expectEqual(@as(i64, 0), empty);
-}
-
-test "storage - bitcount non-existent key returns 0" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const result = try storage.bitcount("nosuchkey", null, null, .byte);
-    try std.testing.expectEqual(@as(i64, 0), result);
-}
-
-test "storage - bitcount WRONGTYPE error" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.lpush("mylist", &[_][]const u8{"value"});
-    const result = storage.bitcount("mylist", null, null, .byte);
-    try std.testing.expectError(error.WrongType, result);
-}
-
 // ── Keyspace hits/misses tracking tests ──────────────────────────────────────
 
 test "keyspace hits - GET on existing string key increments hit counter" {
@@ -8904,62 +7810,6 @@ test "errorstats - resetCommandStats zeroes error counts" {
     for (snap) |item| {
         try std.testing.expectEqual(@as(u64, 0), item.count);
     }
-}
-
-test "getStringWithExpiry - returns null for missing key" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const result = try storage.getStringWithExpiry("nokey");
-    try std.testing.expect(result == null);
-}
-
-test "getStringWithExpiry - returns value and null expiry for string without TTL" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.set("mykey", "hello", null);
-    const result = try storage.getStringWithExpiry("mykey");
-    try std.testing.expect(result != null);
-    try std.testing.expectEqualStrings("hello", result.?.value);
-    try std.testing.expect(result.?.expires_at == null);
-}
-
-test "getStringWithExpiry - returns value and expiry for string with TTL" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const future = Storage.getCurrentTimestamp(std.testing.io) + 5000;
-    try storage.set("mykey", "world", future);
-    const result = try storage.getStringWithExpiry("mykey");
-    try std.testing.expect(result != null);
-    try std.testing.expectEqualStrings("world", result.?.value);
-    try std.testing.expect(result.?.expires_at != null);
-    try std.testing.expectEqual(future, result.?.expires_at.?);
-}
-
-test "getStringWithExpiry - returns WrongType for non-string key" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    _ = try storage.lpush("listkey", &[_][]const u8{"a"}, true);
-    const result = storage.getStringWithExpiry("listkey");
-    try std.testing.expectError(error.WrongType, result);
-}
-
-test "getStringWithExpiry - returns null for expired key" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const past = Storage.getCurrentTimestamp(std.testing.io) - 1000;
-    try storage.set("mykey", "expired", past);
-    const result = try storage.getStringWithExpiry("mykey");
-    try std.testing.expect(result == null);
 }
 
 test "storage - expired_keys counter increments on lazy expiration" {
@@ -9309,77 +8159,6 @@ test "storage - updateLazyfreeFlags sets each flag independently and ignores unk
     try std.testing.expect(!storage.server.lazy_expire.load(.acquire));
     try std.testing.expect(storage.server.lazy_eviction.load(.acquire));
     try std.testing.expect(storage.server.lazy_server_del.load(.acquire));
-}
-
-test "storage - msetex sets multiple keys atomically with a shared expiration" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const future = Storage.getCurrentTimestamp(std.testing.io) + 60_000;
-    const ok = try storage.msetex(
-        &[_][]const u8{ "a", "b" },
-        &[_][]const u8{ "1", "2" },
-        future,
-        false,
-        false,
-        false,
-    );
-    try std.testing.expect(ok);
-    try std.testing.expectEqualStrings("1", storage.get("a").?);
-    try std.testing.expectEqualStrings("2", storage.get("b").?);
-}
-
-test "storage - msetex NX fails and changes nothing when any key already exists" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.set("a", "original", null);
-    const ok = try storage.msetex(
-        &[_][]const u8{ "a", "b" },
-        &[_][]const u8{ "new", "2" },
-        null,
-        true, // nx_flag
-        false,
-        false,
-    );
-    try std.testing.expect(!ok);
-    try std.testing.expectEqualStrings("original", storage.get("a").?);
-    try std.testing.expect(!storage.exists("b"));
-}
-
-test "storage - msetex XX fails and creates nothing when any key is missing" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.set("a", "original", null);
-    const ok = try storage.msetex(
-        &[_][]const u8{ "a", "missing" },
-        &[_][]const u8{ "new", "v" },
-        null,
-        false,
-        true, // xx_flag
-        false,
-    );
-    try std.testing.expect(!ok);
-    try std.testing.expectEqualStrings("original", storage.get("a").?);
-    try std.testing.expect(!storage.exists("missing"));
-}
-
-test "storage - msetex rejects mismatched lengths and treats an empty key list as a no-op" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try std.testing.expectError(
-        error.InvalidArgument,
-        storage.msetex(&[_][]const u8{"a"}, &[_][]const u8{}, null, false, false, false),
-    );
-
-    const ok = try storage.msetex(&[_][]const u8{}, &[_][]const u8{}, null, false, false, false);
-    try std.testing.expect(!ok);
 }
 
 // ── XINFO STREAM FULL format tests (Iteration 319) ───────────────────────────

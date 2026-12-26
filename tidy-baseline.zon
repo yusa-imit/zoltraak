@@ -375,10 +375,10 @@
     },
     .{
         .file = "storage/memory.zig",
-        .long_lines = 123,
+        .long_lines = 117,
         .debug_print = 0,
         .time_calls = 0,
-        .catch_unreachable = 1,
+        .catch_unreachable = 0,
         .else_unreachable = 0,
         .io_constructed = 0,
         .usize_wire = 0,
@@ -550,17 +550,6 @@
         .header_missing = true,
     },
     .{
-        .file = "commands/bitfield.zig",
-        .long_lines = 11,
-        .debug_print = 0,
-        .time_calls = 0,
-        .catch_unreachable = 0,
-        .else_unreachable = 0,
-        .io_constructed = 0,
-        .usize_wire = 0,
-        .header_missing = true,
-    },
-    .{
         .file = "commands/introspection.zig",
         .long_lines = 21,
         .debug_print = 0,
@@ -651,17 +640,6 @@
     .{
         .file = "commands/functions.zig",
         .long_lines = 27,
-        .debug_print = 0,
-        .time_calls = 0,
-        .catch_unreachable = 0,
-        .else_unreachable = 0,
-        .io_constructed = 0,
-        .usize_wire = 0,
-        .header_missing = true,
-    },
-    .{
-        .file = "commands/bits.zig",
-        .long_lines = 24,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -881,7 +859,7 @@
     },
     .{
         .file = "commands/strings.zig",
-        .long_lines = 194,
+        .long_lines = 142,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -1341,30 +1319,5 @@
         .file = "commands/strings.zig",
         .name = "getCommandKeyPositions",
         .lines = 136,
-    },
-    .{
-        .file = "commands/strings.zig",
-        .name = "cmdSet",
-        .lines = 146,
-    },
-    .{
-        .file = "commands/strings.zig",
-        .name = "cmdMsetex",
-        .lines = 126,
-    },
-    .{
-        .file = "commands/strings.zig",
-        .name = "cmdLcs",
-        .lines = 152,
-    },
-    .{
-        .file = "commands/strings.zig",
-        .name = "findLcsMatches",
-        .lines = 110,
-    },
-    .{
-        .file = "commands/strings.zig",
-        .name = "cmdDelex",
-        .lines = 125,
     },
 } }

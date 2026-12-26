@@ -298,7 +298,9 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("network/reply_line.zig");
     _ = @import("utils/clock.zig");
     _ = @import("utils/list_writer.zig");
+    _ = @import("utils/bits.zig");
     _ = @import("utils/geohash.zig");
+    _ = @import("utils/longest_common.zig");
     _ = @import("utils/numbers.zig");
     _ = @import("network/stream_io.zig");
     _ = @import("network/outbox.zig");

@@ -300,18 +300,6 @@ pub fn build(b: *std.Build) void {
     const run_hyperloglog_notification_tests = b.addRunArtifact(hyperloglog_notification_tests);
     integration_test_step.dependOn(&run_hyperloglog_notification_tests.step);
 
-    // Bitmap/Bitfield keyspace notifications integration tests (Iteration 255)
-    const bitmap_notification_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_bitmap_notifications.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-
-    const run_bitmap_notification_tests = b.addRunArtifact(bitmap_notification_tests);
-    integration_test_step.dependOn(&run_bitmap_notification_tests.step);
-
     // JSON keyspace notifications integration tests (Iteration 256)
     const json_notification_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -726,21 +714,6 @@ pub fn build(b: *std.Build) void {
 
     const run_iter359_tests = b.addRunArtifact(iter359_tests);
     test_step.dependOn(&run_iter359_tests.step);
-
-    const iter361_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter361.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter361_tests, target);
-
-    const run_iter361_tests = b.addRunArtifact(iter361_tests);
-    test_step.dependOn(&run_iter361_tests.step);
 
     const iter362_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -1893,6 +1866,38 @@ pub fn build(b: *std.Build) void {
 
     const run_lists_and_sets_tests = b.addRunArtifact(lists_and_sets_tests);
     test_step.dependOn(&run_lists_and_sets_tests.step);
+
+    // The commands of strings, over TCP
+    const string_command_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_strings.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(string_command_tests, target);
+
+    const run_string_command_tests = b.addRunArtifact(string_command_tests);
+    test_step.dependOn(&run_string_command_tests.step);
+
+    // The commands for bits in strings, over TCP
+    const bit_command_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_bits.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(bit_command_tests, target);
+
+    const run_bit_command_tests = b.addRunArtifact(bit_command_tests);
+    test_step.dependOn(&run_bit_command_tests.step);
 
     // The commands of sorted sets, over TCP
     const sorted_sets_tests = b.addTest(.{

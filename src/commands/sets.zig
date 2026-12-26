@@ -93,19 +93,19 @@ fn smove(call: *Call) !void {
 
 /// SCARD key
 fn scard(call: *Call) !void {
-    const set = try call.storage.find(call.key(), .set) orelse return call.reply.integer(0);
+    const set = try call.storage.read(call.key(), .set) orelse return call.reply.integer(0);
     try call.reply.integer(set.data.count());
 }
 
 /// SISMEMBER key member
 fn sismember(call: *Call) !void {
-    const set = try call.storage.find(call.key(), .set) orelse return call.reply.integer(0);
+    const set = try call.storage.read(call.key(), .set) orelse return call.reply.integer(0);
     try call.reply.yes(set.data.contains(call.words[2]));
 }
 
 /// SMISMEMBER key member [member ...]
 fn smismember(call: *Call) !void {
-    const set = try call.storage.find(call.key(), .set);
+    const set = try call.storage.read(call.key(), .set);
     const members = call.words[2..];
     try call.reply.array(members.len);
     for (members) |member| {
@@ -115,7 +115,7 @@ fn smismember(call: *Call) !void {
 
 /// SMEMBERS key
 fn smembers(call: *Call) !void {
-    const set = try call.storage.find(call.key(), .set) orelse return call.reply.set(0);
+    const set = try call.storage.read(call.key(), .set) orelse return call.reply.set(0);
     try replyMembers(call, &set.data);
 }
 
@@ -160,14 +160,14 @@ fn take(call: *Call, set: *Value.SetValue, members: []const []const u8) void {
 fn srandmember(call: *Call) !void {
     if (call.words.len > 3) return call.failSyntax();
     if (call.words.len == 2) {
-        const set = try call.storage.find(call.key(), .set) orelse return call.reply.nothing();
+        const set = try call.storage.read(call.key(), .set) orelse return call.reply.nothing();
         const places = try call.randomPlaces(set.data.count(), 1);
         var digits: SetMembers.Digits = undefined;
         return call.reply.text(set.data.at(places[0], &digits));
     }
     const count = try call.integer(2);
     if (count < -repeats_max) return call.fail("ERR value is out of range", .{});
-    const set = try call.storage.find(call.key(), .set) orelse return call.reply.array(0);
+    const set = try call.storage.read(call.key(), .set) orelse return call.reply.array(0);
     // This is an array in RESP3 too, because a member can be there more than once
     if (count < 0) return replyWithRepeats(call, &set.data, @intCast(-count));
     const count_max: usize = @min(@as(usize, @intCast(count)), set.data.count());
@@ -230,7 +230,7 @@ fn store(call: *Call, operation: Operation, event: []const u8) !void {
         errdefer members.deinit(gpa);
         try call.storage.put(call.key(), .{ .set = .{ .data = members, .expires_at = null } });
         call.noteChange(.set, event, call.key());
-    } else if (call.storage.exists(call.key())) {
+    } else if (call.storage.data.contains(call.key())) {
         call.removeKey(call.key());
     }
     try call.reply.integer(result.count());
@@ -258,7 +258,7 @@ fn sintercard(call: *Call) !void {
 fn combine(call: *Call, operation: Operation, keys: []const []const u8) !SetMembers {
     const sets = try call.arena.alloc(?*const SetMembers, keys.len);
     for (sets, keys) |*set, key| {
-        const value = try call.storage.find(key, .set);
+        const value = try call.storage.read(key, .set);
         set.* = if (value) |present| &present.data else null;
     }
     // Looking for a key can have removed one that had expired, and moved nothing

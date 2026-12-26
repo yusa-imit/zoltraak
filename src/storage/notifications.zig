@@ -37,8 +37,8 @@ pub const NotificationFlag = enum(u16) {
     missed = 1 << 12,
     /// n - New key events
     new = 1 << 13,
-    /// A - Alias for all flags (g$lshztdxemn)
-    all = 0x3FFC, // All flags except keyspace/keyevent
+    /// A - Alias for g$lshztdxe
+    all = 0x0FFC, // Whoever wants to know of misses and new keys has to say so
 };
 
 /// Parse notify-keyspace-events config string to bit flags

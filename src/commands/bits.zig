@@ -1,559 +1,323 @@
+//! The commands for the bits of a string, and for the numbers in it that are only some bits long.
+//! A string is as long as someone has written to it, and behind that all bits are 0.
+
 const std = @import("std");
-const numbers = @import("../utils/numbers.zig");
+const bits = @import("../utils/bits.zig");
 const memory = @import("../storage/memory.zig");
-const ListWriter = @import("../utils/list_writer.zig").ListWriter;
-const Storage = memory.Storage;
-const RespWriter = @import("../protocol/writer.zig").RespWriter;
-const notifications_mod = @import("../storage/notifications.zig");
-const pubsub_mod = @import("../storage/pubsub.zig");
+const numbers = @import("../utils/numbers.zig");
+const Call = @import("call.zig").Call;
+const Command = @import("call.zig").Command;
 
-const PubSub = pubsub_mod.PubSub;
-
-/// Helper to publish bitmap/bitfield notifications
-fn notifyBitmapEvent(
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-    pubsub_state: *PubSub,
-    db_index: u32,
-    key: []const u8,
-    event_flag: notifications_mod.NotificationFlag,
-    event_name: []const u8,
-) void {
-    const config = storage.config;
-    const event = event_name;
-    notifications_mod.notify(allocator, config, pubsub_state, db_index, event_flag, key, event);
-}
+pub const commands = [_]struct { []const u8, Command }{
+    .{ "SETBIT", setbit },
+    .{ "GETBIT", getbit },
+    .{ "BITCOUNT", bitcount },
+    .{ "BITPOS", bitpos },
+    .{ "BITOP", bitop },
+    .{ "BITFIELD", bitfield },
+    .{ "BITFIELD_RO", bitfieldRo },
+};
 
 /// SETBIT key offset value
-/// Set or clear the bit at offset in the string value stored at key
-pub fn cmdSetbit(
-    storage: *Storage,
-    args: []const []const u8,
-    writer: anytype,
-    allocator: std.mem.Allocator,
-    ps: *PubSub,
-    db_index: u32,
-) !void {
-    if (args.len != 4) {
-        try RespWriter.writeError(writer, "ERR wrong number of arguments for 'setbit' command");
-        return;
-    }
+fn setbit(call: *Call) !void {
+    const offset = try parseOffset(call, call.words[2], 1);
+    const is_bit = call.is(3, "0") or call.is(3, "1");
+    if (!is_bit) return call.fail("ERR bit is not an integer or out of range", .{});
+    const bit: u1 = @intFromBool(call.is(3, "1"));
 
-    const key = args[1];
-    const offset = numbers.parseCount(args[2]) catch {
-        try RespWriter.writeError(writer, "ERR bit offset is not an integer or out of range");
-        return;
-    };
+    const longer = try makeLongEnough(call, offset + 1);
+    const before = bits.at(longer.data, offset);
+    bits.put(longer.data, offset, bit);
+    if (longer.has_grown or before != bit) call.noteChange(.string, "setbit", call.key());
+    try call.reply.integer(before);
+}
 
-    const value_int = numbers.parseInt(u8, args[3]) catch {
-        try RespWriter.writeError(writer, "ERR bit is not an integer or out of range");
-        return;
-    };
+/// The place of a bit in a string, which can be so long that it has this place.
+fn parseOffset(call: *Call, word: []const u8, unit: usize) !usize {
+    const message = "ERR bit offset is not an integer or out of range";
+    const number = numbers.parseInt(i64, word) catch return call.fail(message, .{});
+    const count = std.math.cast(usize, number) orelse return call.fail(message, .{});
+    const offset = std.math.mul(usize, count, unit) catch return call.fail(message, .{});
+    if (offset / 8 >= call.storage.stringLengthMax()) return call.fail(message, .{});
+    return offset;
+}
 
-    if (value_int > 1) {
-        try RespWriter.writeError(writer, "ERR bit is not an integer or out of range");
-        return;
-    }
-
-    const value: u1 = @intCast(value_int);
-
-    const original_bit = storage.setbit(key, offset, value) catch |err| switch (err) {
-        error.WrongType => {
-            try RespWriter.writeError(writer, "WRONGTYPE Operation against a key holding the wrong kind of value");
-            return;
-        },
-        error.OutOfMemory => {
-            try RespWriter.writeError(writer, "ERR out of memory");
-            return;
-        },
-    };
-
-    // Fire notification only if bit changed
-    if (original_bit != value) {
-        notifyBitmapEvent(allocator, storage, ps, db_index, key, .string, "setbit");
-    }
-
-    try RespWriter.writeInteger(writer, original_bit);
+/// The string of the key, with bytes for so many bits. If there is none, make one.
+fn makeLongEnough(call: *Call, bits_count: usize) !struct { data: []u8, has_grown: bool } {
+    const length = std.math.divCeil(usize, bits_count, 8) catch unreachable; // 8 is not 0
+    const string = try call.storage.findOrMakeString(call.key());
+    const has_grown = length > string.data.len;
+    if (has_grown) try string.resize(call.storage.allocator, length);
+    return .{ .data = string.data, .has_grown = has_grown };
 }
 
 /// GETBIT key offset
-/// Returns the bit value at offset in the string value stored at key
-pub fn cmdGetbit(
-    storage: *Storage,
-    args: []const []const u8,
-    writer: anytype,
-    _: std.mem.Allocator,
-) !void {
-    if (args.len != 3) {
-        try RespWriter.writeError(writer, "ERR wrong number of arguments for 'getbit' command");
-        return;
-    }
-
-    const key = args[1];
-    const offset = numbers.parseCount(args[2]) catch {
-        try RespWriter.writeError(writer, "ERR bit offset is not an integer or out of range");
-        return;
-    };
-
-    const bit = storage.getbit(key, offset) catch |err| switch (err) {
-        error.WrongType => {
-            try RespWriter.writeError(writer, "WRONGTYPE Operation against a key holding the wrong kind of value");
-            return;
-        },
-    };
-
-    try RespWriter.writeInteger(writer, bit);
+fn getbit(call: *Call) !void {
+    const offset = try parseOffset(call, call.words[2], 1);
+    const string = try call.storage.read(call.key(), .string);
+    const data: []const u8 = if (string) |found| found.data else "";
+    try call.reply.integer(bits.read(data, offset, 1));
 }
 
 /// BITCOUNT key [start end [BYTE | BIT]]
-/// Count the number of set bits (population counting) in a string
-pub fn cmdBitcount(
-    storage: *Storage,
-    args: []const []const u8,
-    writer: anytype,
-    _: std.mem.Allocator,
-) !void {
-    if (args.len != 2 and args.len != 4 and args.len != 5) {
-        try RespWriter.writeError(writer, "ERR wrong number of arguments for 'bitcount' command");
-        return;
-    }
-
-    const key = args[1];
-
-    const start: ?i64 = if (args.len >= 4) blk: {
-        break :blk numbers.parseInt(i64, args[2]) catch {
-            try RespWriter.writeError(writer, "ERR value is not an integer or out of range");
-            return;
-        };
-    } else null;
-
-    const end: ?i64 = if (args.len >= 4) blk: {
-        break :blk numbers.parseInt(i64, args[3]) catch {
-            try RespWriter.writeError(writer, "ERR value is not an integer or out of range");
-            return;
-        };
-    } else null;
-
-    const unit: memory.RangeUnit = if (args.len == 5) blk: {
-        if (std.ascii.eqlIgnoreCase(args[4], "BYTE")) break :blk .byte;
-        if (std.ascii.eqlIgnoreCase(args[4], "BIT")) break :blk .bit;
-        try RespWriter.writeError(writer, "ERR syntax error");
-        return;
-    } else .byte;
-
-    const count = storage.bitcount(key, start, end, unit) catch |err| switch (err) {
-        error.WrongType => {
-            try RespWriter.writeError(writer, "WRONGTYPE Operation against a key holding the wrong kind of value");
-            return;
-        },
-    };
-
-    try RespWriter.writeInteger(writer, count);
+fn bitcount(call: *Call) !void {
+    const string = try call.storage.read(call.key(), .string) orelse return call.reply.integer(0);
+    if (call.words.len == 3) return call.failSyntax();
+    const range = try parseRange(call, 2, string.data.len);
+    if (range.is_backward) return call.reply.integer(0);
+    try call.reply.integer(bits.count(string.data, range.start, range.end));
 }
 
-/// BITOP operation destkey key [key ...]
-/// Perform bitwise operations between strings
-pub fn cmdBitop(
-    storage: *Storage,
-    args: []const []const u8,
-    writer: anytype,
-    allocator: std.mem.Allocator,
-    ps: *PubSub,
-    db_index: u32,
-) !void {
-    if (args.len < 4) {
-        try RespWriter.writeError(writer, "ERR wrong number of arguments for 'bitop' command");
-        return;
-    }
+const Range = struct {
+    start: usize,
+    end: usize,
+    /// Whether it goes from one bit back to another, both counted from the end. In that, BITCOUNT
+    /// finds nothing, but BITPOS looks at the first byte or bit if both are before it.
+    is_backward: bool,
+};
 
-    // Parse operation
-    const op_str = args[1];
-    const operation: Storage.BitOp = if (std.ascii.eqlIgnoreCase(op_str, "AND"))
-        .AND
-    else if (std.ascii.eqlIgnoreCase(op_str, "OR"))
-        .OR
-    else if (std.ascii.eqlIgnoreCase(op_str, "XOR"))
-        .XOR
-    else if (std.ascii.eqlIgnoreCase(op_str, "NOT"))
-        .NOT
-    else if (std.ascii.eqlIgnoreCase(op_str, "DIFF"))
-        .DIFF
-    else if (std.ascii.eqlIgnoreCase(op_str, "DIFF1"))
-        .DIFF1
-    else if (std.ascii.eqlIgnoreCase(op_str, "ANDOR"))
-        .ANDOR
-    else if (std.ascii.eqlIgnoreCase(op_str, "ONE"))
-        .ONE
-    else {
-        try RespWriter.writeError(writer, "ERR syntax error");
-        return;
+/// Options from the word `index` on: [start [end [BYTE | BIT]]]. The result is in bits.
+fn parseRange(call: *Call, index: usize, length: usize) !Range {
+    const words_count = call.words.len - index;
+    const first = if (words_count > 0) try call.integer(index) else 0;
+    if (words_count > 3) return call.failSyntax();
+    const is_bit = call.is(index + 2, "BIT");
+    if (words_count == 3 and !is_bit and !call.is(index + 2, "BYTE")) return call.failSyntax();
+    const last = if (words_count > 1) try call.integer(index + 1) else -1;
+    const unit: usize = if (is_bit) 1 else 8;
+    const range = numbers.stringRange(first, last, length * 8 / unit);
+    return .{
+        .start = range.start * unit,
+        .end = range.end * unit,
+        .is_backward = first < 0 and last < first,
     };
+}
 
-    const destkey = args[2];
-    const srckeys = args[3..];
+/// BITPOS key bit [start [end [BYTE | BIT]]]
+fn bitpos(call: *Call) !void {
+    const wanted = try call.integer(2);
+    if (wanted != 0 and wanted != 1) {
+        return call.fail("ERR The bit argument must be 1 or 0.", .{});
+    }
+    const bit: u1 = @intCast(wanted);
+    // Without a string all bits are 0
+    const string = try call.storage.read(call.key(), .string) orelse
+        return call.reply.integer(-@as(i64, bit));
+    const range = try parseRange(call, 3, string.data.len);
+    if (range.start == range.end) return call.reply.integer(-1);
+    if (bits.find(string.data, range.start, range.end, bit)) |found| {
+        return call.reply.integer(found);
+    }
+    // All zeros behind the end count too if the command does not say where to stop
+    const has_end = call.words.len > 4;
+    if (bit == 1 or has_end) return call.reply.integer(-1);
+    try call.reply.integer(8 * string.data.len);
+}
 
-    // Validate operation-specific requirements
-    if (operation == .NOT and srckeys.len != 1) {
-        try RespWriter.writeError(writer, "ERR BITOP NOT must be called with a single source key");
-        return;
-    }
-    if (operation == .DIFF and srckeys.len < 2) {
-        try RespWriter.writeError(writer, "ERR BITOP DIFF requires at least 2 source keys");
-        return;
-    }
-    if (operation == .DIFF1 and srckeys.len != 2) {
-        try RespWriter.writeError(writer, "ERR BITOP DIFF1 must be called with exactly 2 source keys");
-        return;
-    }
-    if (operation == .ANDOR and srckeys.len % 2 != 0) {
-        try RespWriter.writeError(writer, "ERR BITOP ANDOR requires an even number of source keys");
-        return;
-    }
+const Operation = enum { @"and", @"or", xor, not };
 
-    const result_len = storage.bitop(operation, destkey, srckeys) catch |err| switch (err) {
-        error.WrongType => {
-            try RespWriter.writeError(writer, "WRONGTYPE Operation against a key holding the wrong kind of value");
-            return;
-        },
-        error.OutOfMemory => {
-            try RespWriter.writeError(writer, "ERR out of memory");
-            return;
-        },
-    };
+/// BITOP AND|OR|XOR|NOT destination key [key ...]
+fn bitop(call: *Call) !void {
+    const operation = for (std.enums.values(Operation)) |operation| {
+        if (call.is(1, @tagName(operation))) break operation;
+    } else return call.failSyntax();
+    const destination = call.words[2];
+    const keys = call.words[3..];
+    if (operation == .not and keys.len != 1) {
+        return call.fail("ERR BITOP NOT must be called with a single source key.", .{});
+    }
+    const sources = try call.arena.alloc([]const u8, keys.len);
+    var length: usize = 0;
+    for (sources, keys) |*source, key| {
+        source.* = if (try call.storage.read(key, .string)) |string| string.data else "";
+        length = @max(length, source.len);
+    }
+    if (length == 0) {
+        if (call.storage.data.contains(destination)) call.removeKey(destination);
+        return call.reply.integer(0);
+    }
+    const gpa = call.storage.allocator;
+    const result = try gpa.alloc(u8, length);
+    errdefer gpa.free(result);
+    combine(operation, result, sources);
+    try call.storage.put(destination, .{ .string = .{ .data = result, .expires_at = null } });
+    call.noteChange(.string, "set", destination);
+    try call.reply.integer(length);
+}
 
-    // Fire appropriate notification based on result
-    if (result_len > 0) {
-        // Result has content, fire "set" event
-        notifyBitmapEvent(allocator, storage, ps, db_index, destkey, .string, "set");
-    } else {
-        // Result is empty, check if destkey existed and fire "del" if needed
-        const destkey_existed = storage.get(destkey) != null;
-        if (destkey_existed) {
-            notifyBitmapEvent(allocator, storage, ps, db_index, destkey, .generic, "del");
+/// `result` is as long as the longest of the sources. The others go on with zeros.
+fn combine(operation: Operation, result: []u8, sources: []const []const u8) void {
+    @memset(result, 0);
+    @memcpy(result[0..sources[0].len], sources[0]);
+    if (operation == .not) {
+        for (result) |*byte| byte.* = ~byte.*;
+    }
+    for (sources[1..]) |source| {
+        const both = result[0..source.len];
+        switch (operation) {
+            .@"and" => {
+                for (both, source) |*byte, other| byte.* &= other;
+                @memset(result[source.len..], 0);
+            },
+            .@"or" => for (both, source) |*byte, other| {
+                byte.* |= other;
+            },
+            .xor => for (both, source) |*byte, other| {
+                byte.* ^= other;
+            },
+            .not => unreachable, // It has one source
         }
     }
-
-    try RespWriter.writeInteger(writer, @intCast(result_len));
 }
 
-/// BITPOS key bit [start [end [BYTE|BIT]]]
-/// Find first bit set to 0 or 1 in a string
-pub fn cmdBitpos(
-    storage: *Storage,
-    args: []const []const u8,
-    writer: anytype,
-    _: std.mem.Allocator,
-) !void {
-    if (args.len < 3 or args.len > 6) {
-        try RespWriter.writeError(writer, "ERR wrong number of arguments for 'bitpos' command");
-        return;
-    }
+/// A number in a string: `width` bits from `offset` on.
+const Field = struct {
+    is_signed: bool,
+    width: u7,
+    offset: usize,
 
-    const key = args[1];
-
-    const bit_int = numbers.parseInt(u8, args[2]) catch {
-        try RespWriter.writeError(writer, "ERR bit must be 0 or 1");
-        return;
-    };
-
-    if (bit_int > 1) {
-        try RespWriter.writeError(writer, "ERR bit must be 0 or 1");
-        return;
-    }
-
-    const bit: u1 = @intCast(bit_int);
-
-    const start: ?i64 = if (args.len >= 4) blk: {
-        break :blk numbers.parseInt(i64, args[3]) catch {
-            try RespWriter.writeError(writer, "ERR value is not an integer or out of range");
-            return;
-        };
-    } else null;
-
-    const end: ?i64 = if (args.len >= 5) blk: {
-        break :blk numbers.parseInt(i64, args[4]) catch {
-            try RespWriter.writeError(writer, "ERR value is not an integer or out of range");
-            return;
-        };
-    } else null;
-
-    const unit: memory.RangeUnit = if (args.len == 6) blk: {
-        if (std.ascii.eqlIgnoreCase(args[5], "BYTE")) {
-            break :blk .byte;
-        } else if (std.ascii.eqlIgnoreCase(args[5], "BIT")) {
-            break :blk .bit;
-        } else {
-            try RespWriter.writeError(writer, "ERR syntax error");
-            return;
+    fn parse(call: *Call, index: usize) !Field {
+        const kind = call.words[index];
+        const is_signed = std.mem.startsWith(u8, kind, "i");
+        const width_max: i64 = if (is_signed) 64 else 63;
+        const width = if (is_signed or std.mem.startsWith(u8, kind, "u"))
+            numbers.parseInt(i64, kind[1..]) catch 0
+        else
+            0;
+        if (width < 1 or width > width_max) {
+            return call.fail("ERR Invalid bitfield type. Use something like i16 u8. Note that " ++
+                "u64 is not supported but i64 is.", .{});
         }
-    } else .byte;
-
-    const position = storage.bitpos(key, bit, start, end, unit) catch |err| switch (err) {
-        error.WrongType => {
-            try RespWriter.writeError(writer, "WRONGTYPE Operation against a key holding the wrong kind of value");
-            return;
-        },
-    };
-
-    try RespWriter.writeInteger(writer, position);
-}
-
-test "SETBIT command" {
-    const testing = std.testing;
-    var storage = Storage.init(testing.allocator, std.testing.io);
-    defer storage.deinit();
-
-    var buf = std.ArrayList(u8).empty;
-    defer buf.deinit(testing.allocator);
-    const writer = ListWriter.init(&buf, testing.allocator);
-
-    // SETBIT mykey 7 1
-    try cmdSetbit(&storage, &[_][]const u8{ "SETBIT", "mykey", "7", "1" }, writer, testing.allocator);
-    try testing.expectEqualStrings(":0\r\n", buf.items);
-    buf.clearRetainingCapacity();
-
-    // SETBIT mykey 7 0 (should return 1)
-    try cmdSetbit(&storage, &[_][]const u8{ "SETBIT", "mykey", "7", "0" }, writer, testing.allocator);
-    try testing.expectEqualStrings(":1\r\n", buf.items);
-}
-
-test "GETBIT command" {
-    const testing = std.testing;
-    var storage = Storage.init(testing.allocator, std.testing.io);
-    defer storage.deinit();
-
-    var buf = std.ArrayList(u8).empty;
-    defer buf.deinit(testing.allocator);
-    const writer = ListWriter.init(&buf, testing.allocator);
-
-    // Set a bit first
-    _ = try storage.setbit("mykey", 7, 1);
-
-    // GETBIT mykey 7
-    try cmdGetbit(&storage, &[_][]const u8{ "GETBIT", "mykey", "7" }, writer, testing.allocator);
-    try testing.expectEqualStrings(":1\r\n", buf.items);
-    buf.clearRetainingCapacity();
-
-    // GETBIT mykey 0
-    try cmdGetbit(&storage, &[_][]const u8{ "GETBIT", "mykey", "0" }, writer, testing.allocator);
-    try testing.expectEqualStrings(":0\r\n", buf.items);
-}
-
-test "BITCOUNT command" {
-    const testing = std.testing;
-    var storage = Storage.init(testing.allocator, std.testing.io);
-    defer storage.deinit();
-
-    var buf = std.ArrayList(u8).empty;
-    defer buf.deinit(testing.allocator);
-    const writer = ListWriter.init(&buf, testing.allocator);
-
-    // Set some bits
-    _ = try storage.setbit("mykey", 0, 1);
-    _ = try storage.setbit("mykey", 1, 1);
-    _ = try storage.setbit("mykey", 8, 1);
-
-    // BITCOUNT mykey
-    try cmdBitcount(&storage, &[_][]const u8{ "BITCOUNT", "mykey" }, writer, testing.allocator);
-    try testing.expectEqualStrings(":3\r\n", buf.items);
-}
-
-test "BITOP command" {
-    const testing = std.testing;
-    var storage = Storage.init(testing.allocator, std.testing.io);
-    defer storage.deinit();
-
-    var buf = std.ArrayList(u8).empty;
-    defer buf.deinit(testing.allocator);
-    const writer = ListWriter.init(&buf, testing.allocator);
-
-    // Set up test data
-    try storage.set("key1", "foo", null);
-    try storage.set("key2", "bar", null);
-
-    // BITOP AND dest key1 key2
-    try cmdBitop(&storage, &[_][]const u8{ "BITOP", "AND", "dest", "key1", "key2" }, writer, testing.allocator);
-    try testing.expectEqualStrings(":3\r\n", buf.items);
-}
-
-test "BITPOS command - find first 1" {
-    const testing = std.testing;
-    var storage = Storage.init(testing.allocator, std.testing.io);
-    defer storage.deinit();
-
-    var buf = std.ArrayList(u8).empty;
-    defer buf.deinit(testing.allocator);
-    const writer = ListWriter.init(&buf, testing.allocator);
-
-    // Set bits: byte 0 = 0b00000000, byte 1 = 0b10000000 (bit 8 is set)
-    _ = try storage.setbit("mykey", 8, 1);
-
-    // BITPOS mykey 1 - should find bit 8
-    try cmdBitpos(&storage, &[_][]const u8{ "BITPOS", "mykey", "1" }, writer, testing.allocator);
-    try testing.expectEqualStrings(":8\r\n", buf.items);
-}
-
-test "BITPOS command - find first 0" {
-    const testing = std.testing;
-    var storage = Storage.init(testing.allocator, std.testing.io);
-    defer storage.deinit();
-
-    var buf = std.ArrayList(u8).empty;
-    defer buf.deinit(testing.allocator);
-    const writer = ListWriter.init(&buf, testing.allocator);
-
-    // Set all bits in byte 0
-    for (0..8) |i| {
-        _ = try storage.setbit("mykey", i, 1);
+        // With a # it counts fields in place of bits
+        const word = call.words[index + 1];
+        const is_counted = std.mem.startsWith(u8, word, "#");
+        const offset = if (is_counted)
+            try parseOffset(call, word[1..], @intCast(width))
+        else
+            try parseOffset(call, word, 1);
+        return .{ .is_signed = is_signed, .width = @intCast(width), .offset = offset };
     }
 
-    // BITPOS mykey 0 - should find bit 8 (first bit of byte 1, which is 0)
-    try cmdBitpos(&storage, &[_][]const u8{ "BITPOS", "mykey", "0" }, writer, testing.allocator);
-    try testing.expectEqualStrings(":8\r\n", buf.items);
-}
-
-test "BITPOS command - with range" {
-    const testing = std.testing;
-    var storage = Storage.init(testing.allocator, std.testing.io);
-    defer storage.deinit();
-
-    var buf = std.ArrayList(u8).empty;
-    defer buf.deinit(testing.allocator);
-    const writer = ListWriter.init(&buf, testing.allocator);
-
-    // Set bit 16 (byte 2, bit 0)
-    _ = try storage.setbit("mykey", 16, 1);
-
-    // BITPOS mykey 1 0 1 - search in bytes 0-1, should not find (returns -1)
-    try cmdBitpos(&storage, &[_][]const u8{ "BITPOS", "mykey", "1", "0", "1" }, writer, testing.allocator);
-    try testing.expectEqualStrings(":-1\r\n", buf.items);
-    buf.clearRetainingCapacity();
-
-    // BITPOS mykey 1 2 2 - search in byte 2, should find bit 16
-    try cmdBitpos(&storage, &[_][]const u8{ "BITPOS", "mykey", "1", "2", "2" }, writer, testing.allocator);
-    try testing.expectEqualStrings(":16\r\n", buf.items);
-}
-
-test "BITPOS command - non-existent key" {
-    const testing = std.testing;
-    var storage = Storage.init(testing.allocator, std.testing.io);
-    defer storage.deinit();
-
-    var buf = std.ArrayList(u8).empty;
-    defer buf.deinit(testing.allocator);
-    const writer = ListWriter.init(&buf, testing.allocator);
-
-    // BITPOS nonexistent 1 - should return -1
-    try cmdBitpos(&storage, &[_][]const u8{ "BITPOS", "nonexistent", "1" }, writer, testing.allocator);
-    try testing.expectEqualStrings(":-1\r\n", buf.items);
-    buf.clearRetainingCapacity();
-
-    // BITPOS nonexistent 0 - should return 0 (first bit is conceptually 0)
-    try cmdBitpos(&storage, &[_][]const u8{ "BITPOS", "nonexistent", "0" }, writer, testing.allocator);
-    try testing.expectEqualStrings(":0\r\n", buf.items);
-}
-
-test "BITPOS command - BIT mode with positive indices" {
-    const testing = std.testing;
-    var storage = Storage.init(testing.allocator, std.testing.io);
-    defer storage.deinit();
-
-    var buf = std.ArrayList(u8).empty;
-    defer buf.deinit(testing.allocator);
-    const writer = ListWriter.init(&buf, testing.allocator);
-
-    // Set bit 10: byte 1, bit 2 (within 0b00100000)
-    _ = try storage.setbit("mykey", 10, 1);
-
-    // BITPOS mykey 1 0 15 BIT - search bits 0-15, should find bit 10
-    try cmdBitpos(&storage, &[_][]const u8{ "BITPOS", "mykey", "1", "0", "15", "BIT" }, writer, testing.allocator);
-    try testing.expectEqualStrings(":10\r\n", buf.items);
-    buf.clearRetainingCapacity();
-
-    // BITPOS mykey 1 0 9 BIT - search bits 0-9, should not find (returns -1)
-    try cmdBitpos(&storage, &[_][]const u8{ "BITPOS", "mykey", "1", "0", "9", "BIT" }, writer, testing.allocator);
-    try testing.expectEqualStrings(":-1\r\n", buf.items);
-    buf.clearRetainingCapacity();
-
-    // BITPOS mykey 1 10 10 BIT - exact bit match
-    try cmdBitpos(&storage, &[_][]const u8{ "BITPOS", "mykey", "1", "10", "10", "BIT" }, writer, testing.allocator);
-    try testing.expectEqualStrings(":10\r\n", buf.items);
-}
-
-test "BITPOS command - BIT mode with negative indices" {
-    const testing = std.testing;
-    var storage = Storage.init(testing.allocator, std.testing.io);
-    defer storage.deinit();
-
-    var buf = std.ArrayList(u8).empty;
-    defer buf.deinit(testing.allocator);
-    const writer = ListWriter.init(&buf, testing.allocator);
-
-    // Set bits to create pattern: 3 bytes = 24 bits
-    // Byte 0: 0xFF (all 1s), Byte 1: 0x00, Byte 2: 0x80 (bit 16 set)
-    for (0..8) |i| {
-        _ = try storage.setbit("mykey", i, 1);
+    fn read(self: Field, data: []const u8) i64 {
+        return self.fromBits(bits.read(data, self.offset, self.width));
     }
-    _ = try storage.setbit("mykey", 16, 1);
 
-    // BITPOS mykey 0 -16 -1 BIT - last 16 bits (8-23), first 0 should be bit 8
-    try cmdBitpos(&storage, &[_][]const u8{ "BITPOS", "mykey", "0", "-16", "-1", "BIT" }, writer, testing.allocator);
-    try testing.expectEqualStrings(":8\r\n", buf.items);
-    buf.clearRetainingCapacity();
+    fn write(self: Field, data: []u8, value: i64) void {
+        bits.write(data, self.offset, self.width, @bitCast(value));
+    }
 
-    // BITPOS mykey 1 -8 -1 BIT - last byte (16-23), should find bit 16
-    try cmdBitpos(&storage, &[_][]const u8{ "BITPOS", "mykey", "1", "-8", "-1", "BIT" }, writer, testing.allocator);
-    try testing.expectEqualStrings(":16\r\n", buf.items);
+    /// The number that the lowest `width` bits are.
+    fn fromBits(self: Field, value: u64) i64 {
+        const unused: u6 = @intCast(64 - self.width);
+        const highest = value << unused;
+        if (self.is_signed) return @as(i64, @bitCast(highest)) >> unused;
+        return @bitCast(highest >> unused);
+    }
+
+    /// The value to write for one that may be too large or small, or null if that is an error.
+    fn limit(self: Field, value: i128, overflow: Overflow) ?i64 {
+        const values: i128 = @as(i128, 1) << self.width;
+        const lowest = if (self.is_signed) -@divExact(values, 2) else 0;
+        const highest = lowest + values - 1;
+        if (value >= lowest and value <= highest) return @intCast(value);
+        return switch (overflow) {
+            .wrap => self.fromBits(@truncate(@as(u128, @bitCast(value)))),
+            .sat => @intCast(std.math.clamp(value, lowest, highest)),
+            .fail => null,
+        };
+    }
+};
+
+const Overflow = enum { wrap, sat, fail };
+
+const Step = struct {
+    kind: enum { get, set, incrby },
+    field: Field,
+    /// What to write or to add.
+    operand: i64,
+    overflow: Overflow,
+};
+
+/// BITFIELD key [GET type offset | [OVERFLOW WRAP|SAT|FAIL] SET type offset value |
+/// INCRBY type offset increment ...]
+fn bitfield(call: *Call) !void {
+    const steps = try parseSteps(call);
+    var bits_count: usize = 0;
+    for (steps) |step| {
+        if (step.kind == .get) continue;
+        bits_count = @max(bits_count, step.field.offset + step.field.width);
+    }
+    if (bits_count == 0) return readFields(call, steps);
+
+    const longer = try makeLongEnough(call, bits_count);
+    var has_changed = longer.has_grown;
+    try call.reply.array(steps.len);
+    for (steps) |step| {
+        const before = step.field.read(longer.data);
+        const wanted: i128 = switch (step.kind) {
+            .get => {
+                try call.reply.integer(before);
+                continue;
+            },
+            // A negative number is a very large one for a field without a sign
+            .set => if (step.field.is_signed) step.operand else @as(u64, @bitCast(step.operand)),
+            .incrby => @as(i128, before) + step.operand,
+        };
+        const after = step.field.limit(wanted, step.overflow) orelse {
+            try call.reply.nothing();
+            continue;
+        };
+        step.field.write(longer.data, after);
+        if (after != before) has_changed = true;
+        try call.reply.integer(if (step.kind == .set) before else after);
+    }
+    if (has_changed) call.noteChange(.string, "setbit", call.key());
 }
 
-test "BITPOS command - BIT vs BYTE mode comparison" {
-    const testing = std.testing;
-    var storage = Storage.init(testing.allocator, std.testing.io);
-    defer storage.deinit();
-
-    var buf = std.ArrayList(u8).empty;
-    defer buf.deinit(testing.allocator);
-    const writer = ListWriter.init(&buf, testing.allocator);
-
-    // Set bit 20: byte 2, bit 4
-    _ = try storage.setbit("mykey", 20, 1);
-
-    // BYTE mode: search bytes 2-2 (16 bits to 23 bits)
-    try cmdBitpos(&storage, &[_][]const u8{ "BITPOS", "mykey", "1", "2", "2" }, writer, testing.allocator);
-    try testing.expectEqualStrings(":20\r\n", buf.items);
-    buf.clearRetainingCapacity();
-
-    // BIT mode: search bits 16-23 (same range as byte 2)
-    try cmdBitpos(&storage, &[_][]const u8{ "BITPOS", "mykey", "1", "16", "23", "BIT" }, writer, testing.allocator);
-    try testing.expectEqualStrings(":20\r\n", buf.items);
-    buf.clearRetainingCapacity();
-
-    // BIT mode: narrow search bits 20-22 (mid-byte range)
-    try cmdBitpos(&storage, &[_][]const u8{ "BITPOS", "mykey", "1", "20", "22", "BIT" }, writer, testing.allocator);
-    try testing.expectEqualStrings(":20\r\n", buf.items);
-    buf.clearRetainingCapacity();
-
-    // BIT mode: search bits 21-22 (after target bit)
-    try cmdBitpos(&storage, &[_][]const u8{ "BITPOS", "mykey", "1", "21", "22", "BIT" }, writer, testing.allocator);
-    try testing.expectEqualStrings(":-1\r\n", buf.items);
+/// BITFIELD_RO key [GET type offset ...]
+fn bitfieldRo(call: *Call) !void {
+    const steps = try parseSteps(call);
+    for (steps) |step| {
+        if (step.kind == .get) continue;
+        return call.fail("ERR BITFIELD_RO only supports the GET subcommand", .{});
+    }
+    try readFields(call, steps);
 }
 
-test "BITPOS command - invalid BYTE|BIT modifier" {
-    const testing = std.testing;
-    var storage = Storage.init(testing.allocator, std.testing.io);
-    defer storage.deinit();
+fn readFields(call: *Call, steps: []const Step) !void {
+    const string = try call.storage.read(call.key(), .string);
+    const data: []const u8 = if (string) |found| found.data else "";
+    try call.reply.array(steps.len);
+    for (steps) |step| try call.reply.integer(step.field.read(data));
+}
 
-    var buf = std.ArrayList(u8).empty;
-    defer buf.deinit(testing.allocator);
-    const writer = ListWriter.init(&buf, testing.allocator);
-
-    // Invalid modifier should return error
-    try cmdBitpos(&storage, &[_][]const u8{ "BITPOS", "mykey", "1", "0", "10", "INVALID" }, writer, testing.allocator);
-    try testing.expect(std.mem.startsWith(u8, buf.items, "-ERR"));
-    buf.clearRetainingCapacity();
-
-    // BYTE modifier should be accepted (case insensitive)
-    _ = try storage.setbit("mykey", 10, 1);
-    try cmdBitpos(&storage, &[_][]const u8{ "BITPOS", "mykey", "1", "1", "1", "BYTE" }, writer, testing.allocator);
-    try testing.expectEqualStrings(":10\r\n", buf.items);
+fn parseSteps(call: *Call) ![]const Step {
+    var steps: std.ArrayList(Step) = .empty;
+    var overflow: Overflow = .wrap;
+    var index: usize = 2;
+    while (index < call.words.len) {
+        const words_left = call.words.len - index;
+        if (call.is(index, "OVERFLOW") and words_left >= 2) {
+            overflow = for (std.enums.values(Overflow)) |value| {
+                if (call.is(index + 1, @tagName(value))) break value;
+            } else return call.fail("ERR Invalid OVERFLOW type specified", .{});
+            index += 2;
+            continue;
+        }
+        const kind: @FieldType(Step, "kind"), const words_count: usize = for ([_]struct {
+            @FieldType(Step, "kind"),
+            usize,
+        }{ .{ .get, 3 }, .{ .set, 4 }, .{ .incrby, 4 } }) |step| {
+            if (call.is(index, @tagName(step[0])) and words_left >= step[1]) break step;
+        } else return call.failSyntax();
+        const field = try Field.parse(call, index + 1);
+        try steps.append(call.arena, .{
+            .kind = kind,
+            .field = field,
+            .operand = if (kind == .get) 0 else try call.integer(index + 3),
+            .overflow = overflow,
+        });
+        index += words_count;
+    }
+    return steps.items;
 }

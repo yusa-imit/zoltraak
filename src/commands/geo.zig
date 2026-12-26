@@ -70,7 +70,7 @@ fn parseDegrees(call: *Call, index: usize) !f64 {
 }
 
 fn findPlaces(call: *Call, key: []const u8) !?*const SortedMembers {
-    const value = try call.storage.find(key, .sorted_set) orelse return null;
+    const value = try call.storage.read(key, .sorted_set) orelse return null;
     return &value.data;
 }
 

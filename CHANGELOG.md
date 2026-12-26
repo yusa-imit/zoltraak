@@ -155,6 +155,19 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   look only at places near it. Their errors, events and options are those of Redis.
 - All commands of sorted sets but `ZSCAN` answer what Redis does, errors and keyspace events
   included. In RESP3 a member and its score are an array of two, and not an entry of a map.
+- `BITFIELD` with `u63` or `i64` no longer ends the server. On a key of another type it put a string
+  in its place, and it took the expiry away. `#` before an offset counts fields, as in Redis.
+- `BITOP` removes the destination if there is nothing to store. It left an empty string.
+- `LCS ... IDX` said that two values follow and sent four, so the client took the rest for the
+  replies to its next commands.
+- `GET` and `LCS` with a key of another type are errors. `SUBSTR`, `BITPOS` and the others for
+  strings answer what Redis does too.
+- `MSET`, `MSETNX`, `INCRBYFLOAT` and `SETBIT` lead to keyspace events, and the events of `GETEX`,
+  `INCR`, `SETEX` and `SET` with an expiry have the names of Redis. `A` in `notify-keyspace-events`
+  leaves out `new`, as in Redis, and with `n` every command that makes a key leads to it.
+- A command that finds nothing to change leaves transactions alone that watch the key, such as
+  `GETEX` without options, and does not go to the append-only file.
+- `keyspace_hits` and `keyspace_misses` of `INFO` count the keys that commands read.
 - `PING` from a client that has subscribed gets an array of two, as it says. It said three, and the
   client waited for the third.
 - All commands of lists and sets but `SSCAN` answer what Redis does, errors and keyspace events

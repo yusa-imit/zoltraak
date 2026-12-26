@@ -30,6 +30,8 @@ pub const Call = struct {
     reply: Reply,
     /// What is wrong if the command ends with `error.Refused`.
     refusal: []const u8 = "",
+    /// Whether the command has changed a key.
+    has_changed: bool = false,
 
     pub const Error = error{ Refused, OutOfMemory };
 
@@ -73,6 +75,27 @@ pub const Call = struct {
         return @intCast(value);
     }
 
+    pub const TimeUnit = enum { ex, px, exat, pxat };
+
+    /// When a key expires, in milliseconds since 1970: after so many seconds (`ex`) or milliseconds
+    /// (`px`), or at such a time.
+    pub fn expiry(self: *Call, index: usize, unit: TimeUnit) Error!i64 {
+        const value = try self.integer(index);
+        const base_ms = switch (unit) {
+            .ex, .px => self.storage.nowMs(),
+            .exat, .pxat => 0,
+        };
+        const unit_ms: i64 = switch (unit) {
+            .ex, .exat => 1000,
+            .px, .pxat => 1,
+        };
+        if (value > 0) {
+            if (numbers.expiryMs(base_ms, value, unit_ms)) |time_ms| return time_ms else |_| {}
+        }
+        const name = try std.ascii.allocLowerString(self.arena, self.words[0]);
+        return self.fail("ERR invalid expire time in '{s}' command", .{name});
+    }
+
     /// Say that a command has changed a key. `event` is for whoever listens to such changes.
     pub fn noteChange(
         self: *Call,
@@ -80,12 +103,14 @@ pub const Call = struct {
         event: []const u8,
         changed_key: []const u8,
     ) void {
+        self.has_changed = true;
         self.storage.noteChange(changed_key);
         self.storage.notify(class, event, changed_key);
     }
 
     /// Remove a key that has nothing in it any more, or that something else takes the place of.
     pub fn removeKey(self: *Call, removed_key: []const u8) void {
+        self.has_changed = true;
         self.storage.destroyKey(removed_key);
         self.storage.noteChange(removed_key);
         self.storage.notify(.generic, "del", removed_key);
@@ -151,14 +176,16 @@ pub const Call = struct {
 /// Where to pop from, and how much.
 pub const PopOptions = struct { keys: []const []const u8, is_last: bool, count: usize };
 
-/// Run a command and return its reply, which is allocated with `gpa`.
+/// `reply` is allocated with the `gpa` that `run` got.
+pub const Outcome = struct { reply: []const u8, has_changed: bool };
+
 pub fn run(
     gpa: Allocator,
     command: Command,
     storage: *Storage,
     words: []const []const u8,
     is_resp3: bool,
-) ![]const u8 {
+) !Outcome {
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     var call: Call = .{
@@ -174,5 +201,5 @@ pub fn run(
         else => return err,
     };
     std.debug.assert(call.reply.bytes.items.len > 0);
-    return call.reply.take();
+    return .{ .reply = try call.reply.take(), .has_changed = call.has_changed };
 }

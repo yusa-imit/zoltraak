@@ -50,9 +50,8 @@ const write_commands = nameSet(names);
 
 /// The commands that count what they have changed, so that zero says that they have done nothing.
 const zero_says_unchanged = nameSet(
-    \\COPY DEL EXPIRE EXPIREAT HDEL HSETNX LINSERT LPUSHX LREM MOVE MSETNX PERSIST PEXPIRE
-    \\PEXPIREAT RENAMENX RPUSHX SADD SETNX SMOVE SREM UNLINK XACK XDEL XTRIM ZREM ZREMRANGEBYLEX
-    \\ZREMRANGEBYRANK ZREMRANGEBYSCORE
+    \\COPY DEL EXPIRE EXPIREAT HDEL HSETNX MOVE PERSIST PEXPIRE PEXPIREAT RENAMENX UNLINK XACK
+    \\XDEL XTRIM
 );
 
 /// The commands that pop from the first of their keys that has something, and reply with its name.
@@ -81,8 +80,16 @@ pub fn isWrite(name: []const u8, command: []const RespValue) bool {
     return true;
 }
 
-/// The command to record for a write command that has just run on `storage`, or null if it
-/// changed nothing. The words point into `command` or are allocated with `arena`.
+/// Whether the reply to a write command says that it has changed something.
+pub fn repliesWithChange(name: []const u8, reply: []const u8) bool {
+    // Even if it failed, it may have moved some of the keys
+    if (std.mem.eql(u8, name, "MIGRATE")) return true;
+    if (std.mem.startsWith(u8, reply, "-") or isNull(reply)) return false;
+    return !std.mem.eql(u8, reply, ":0\r\n") or !zero_says_unchanged.has(name);
+}
+
+/// The command to record for a write command that has just run on `storage` and changed something,
+/// or null if that is over. The words point into `command` or are allocated with `arena`.
 pub fn record(
     arena: Allocator,
     storage: *Storage,
@@ -96,14 +103,7 @@ pub fn record(
         .integer => |number| try std.fmt.allocPrint(arena, "{d}", .{number}),
         else => return error.InvalidCommand,
     };
-    // Even if it failed, it may have moved some of the keys
     if (std.mem.eql(u8, name, "MIGRATE")) return recordMigrate(arena, storage, words);
-    if (std.mem.startsWith(u8, reply, "-")) return null;
-    if (isNull(reply) and !repliesWithOldValue(name, command)) return null;
-    if (std.mem.eql(u8, reply, ":0\r\n") and zero_says_unchanged.has(name)) return null;
-    // LINSERT has not found the element
-    if (std.mem.eql(u8, reply, ":-1\r\n") and std.mem.eql(u8, name, "LINSERT")) return null;
-
     if (std.mem.eql(u8, name, "SPOP")) return recordSpop(arena, words[1], reply);
     if (std.mem.eql(u8, name, "SORT")) {
         return try recordResult(arena, storage, sortDestination(command).?);
@@ -126,13 +126,6 @@ pub fn poppedKey(name: []const u8, reply: []const u8) ?[]const u8 {
     const length_end = std.mem.indexOf(u8, length, "\r\n") orelse return null;
     const count = std.fmt.parseInt(usize, length[0..length_end], 10) catch return null;
     return length[length_end + 2 ..][0..count];
-}
-
-/// Null says that there was nothing to do, such as for LPOP with an empty list and for SET NX with
-/// a key that exists. From these commands it only says that there was no value before.
-fn repliesWithOldValue(name: []const u8, command: []const RespValue) bool {
-    if (std.mem.eql(u8, name, "GETSET")) return true;
-    return std.mem.eql(u8, name, "SET") and findOption(command, 3, "GET") != null;
 }
 
 fn isNull(reply: []const u8) bool {
