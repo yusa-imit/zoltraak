@@ -298,7 +298,7 @@
     },
     .{
         .file = "storage/memory.zig",
-        .long_lines = 32,
+        .long_lines = 31,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -496,7 +496,7 @@
     },
     .{
         .file = "commands/info.zig",
-        .long_lines = 61,
+        .long_lines = 59,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
