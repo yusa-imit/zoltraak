@@ -77,8 +77,11 @@ end
 local string_shown = protect(string)
 local string_metatable_shown = protect({ __index = string_shown })
 
--- Whether the script that runs has to end.
-local is_ending = false
+-- Whether the script that runs has to end, and the error that it ends with.
+local is_ending, end_message = false, nil
+
+-- The global variables of what runs.
+local environment
 
 local basics = {
     getmetatable = function(value)
@@ -106,8 +109,10 @@ local basics = {
         return function(_, key) return next(original, key) end, value, nil
     end,
     -- Bytecode is refused, because LuaJIT does not check whether it is sound
-    load = function(chunk, name) return load(chunk, name, 't') end,
-    loadstring = function(chunk, name) return load(tostring(chunk), name or chunk, 't') end,
+    load = function(chunk, name) return load(chunk, name, 't', environment) end,
+    loadstring = function(chunk, name)
+        return load(tostring(chunk), name or chunk, 't', environment)
+    end,
     -- If the error is a table of the server, a script gets only the message
     pcall = (function()
         local function answer(is_good, ...)
@@ -382,10 +387,109 @@ globals.require = function(name)
     return libraries[name] or fail_here(("there is no library '%s' for scripts"):format(name))
 end
 
-setmetatable(globals, { __index = function(_, name)
+local strict = { __index = function(_, name)
     local message = "Script attempted to access nonexistent global variable '%s'"
     error(message:format(tostring(name)), 2)
-end })
+end }
+setmetatable(globals, strict)
+
+-- What the code of a library sees while it is loaded, and what its functions see later. It is one
+-- table for both, because functions keep the global variables that they were made with.
+
+local function copy(original)
+    local new = {}
+    for name, value in next, original do new[name] = value end
+    return new
+end
+
+local function_redis = copy(redis)
+function_redis.replicate_commands = nil
+function_redis.breakpoint = nil
+function_redis.debug = nil
+
+local function_globals = copy(globals)
+function_globals.redis = protect(function_redis)
+setmetatable(function_globals, strict)
+local library_environment = protect(function_globals)
+function_globals._G = library_environment
+
+-- A function with names for its arguments: the name, the description, the callback and the flags
+local function read_named(given)
+    local name, description, callback, flags
+    for key, value in next, given do
+        if type(key) ~= 'string' and type(key) ~= 'number' then
+            fail('named argument key given to redis.register_function is not a string')
+        end
+        local is_text = type(value) == 'string' or type(value) == 'number'
+        if key == 'function_name' then
+            if not is_text then
+                fail('function_name argument given to redis.register_function must be a string')
+            end
+            name = value
+        elseif key == 'description' then
+            if not is_text then
+                fail('description argument given to redis.register_function must be a string')
+            end
+            description = value
+        elseif key == 'callback' then
+            if type(value) ~= 'function' then
+                fail('callback argument given to redis.register_function must be a function')
+            end
+            callback = value
+        elseif key == 'flags' then
+            if type(value) ~= 'table' then
+                fail('flags argument to redis.register_function must be a table ' ..
+                    'representing function flags')
+            end
+            flags = value
+        else
+            fail('unknown argument given to redis.register_function')
+        end
+    end
+    if not name then fail('redis.register_function must get a function name argument') end
+    if not callback then fail('redis.register_function must get a callback argument') end
+    return name, description, callback, flags or {}
+end
+
+local function register_function(...)
+    local count, name, callback = select('#', ...), ...
+    if count < 1 or count > 2 then
+        fail('wrong number of arguments to redis.register_function')
+    end
+    local description, flags = nil, {}
+    if count == 1 then
+        if type(name) ~= 'table' then
+            fail('calling redis.register_function with a single argument is only applicable ' ..
+                'to Lua table (representing named arguments).')
+        end
+        name, description, callback, flags = read_named(name)
+    elseif type(name) ~= 'string' and type(name) ~= 'number' then
+        fail('first argument to redis.register_function must be a string')
+    elseif type(callback) ~= 'function' then
+        fail('second argument to redis.register_function must be a function')
+    end
+    for _, flag in ipairs(flags) do
+        if type(flag) ~= 'string' and type(flag) ~= 'number' then fail('unknown flag given') end
+    end
+    answer_or_fail(native.engine_register(name, description, callback, unpack(flags)))
+end
+
+local loading_globals = setmetatable({
+    redis = protect(setmetatable({
+        register_function = register_function,
+        log = redis.log,
+        LOG_DEBUG = redis.LOG_DEBUG,
+        LOG_VERBOSE = redis.LOG_VERBOSE,
+        LOG_NOTICE = redis.LOG_NOTICE,
+        LOG_WARNING = redis.LOG_WARNING,
+    }, strict)),
+}, strict)
+
+-- Decide which global variables libraries see.
+local function show_to_libraries(original)
+    getmetatable(library_environment).__index = original
+    originals[library_environment] = original
+end
 
 -- Running a script -------------------------------------------------------------------------------
 
@@ -393,7 +497,7 @@ end })
 -- is ours goes on, because it still has to clear up.
 local function stop()
     if getinfo(2, 'S').source ~= own_source then
-        error({ err = 'ERR Script killed by user with SCRIPT KILL...' })
+        error({ err = end_message })
     end
 end
 
@@ -405,12 +509,11 @@ local function pause()
     end
 end
 
--- Returns whether the script has come to its end, and its result or what went wrong.
-local function run(script, keys, arguments)
-    is_ending = false
-    globals.KEYS, globals.ARGV = keys, arguments
+-- Call a function that can be stopped, and make all as it was before it.
+local function guard(message, f, ...)
+    is_ending, end_message = false, message
     sethook(pause, '', instructions_per_pause)
-    local is_good, result = xpcall(script, explain)
+    local is_good, result = xpcall(f, explain, ...)
     sethook()
     globals.KEYS, globals.ARGV = nil, nil
     reset_cjson()
@@ -425,4 +528,27 @@ local function run(script, keys, arguments)
     return is_good, result
 end
 
-return globals._G, run
+-- Returns whether the script has come to its end, and its result or what went wrong.
+local function run(script, keys, arguments, is_function)
+    -- Redis says this after FUNCTION KILL too
+    local message = 'ERR Script killed by user with SCRIPT KILL...'
+    if is_function then
+        environment = library_environment
+        return guard(message, script, keys, arguments)
+    end
+    environment = globals._G
+    globals.KEYS, globals.ARGV = keys, arguments
+    return guard(message, script)
+end
+
+-- Run the code of a library. Returns what went wrong, or nil.
+local function load_library(code)
+    setfenv(code, library_environment)
+    environment = library_environment
+    show_to_libraries(loading_globals)
+    local is_good, result = guard('ERR FUNCTION LOAD timeout', code)
+    show_to_libraries(function_globals)
+    if not is_good then return result.err or 'ERR unknown error' end
+end
+
+return globals._G, run, load_library

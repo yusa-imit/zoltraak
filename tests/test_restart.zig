@@ -75,6 +75,18 @@ test "data is the same after each way to stop, also next to SAVE and BGREWRITEAO
         .{ .stop = .kill, .lines = &.{ "SET k v", "MULTI", "INCR n", "BGREWRITEAOF", "EXEC" } },
         .{ .stop = .kill, .lines = &.{ "SELECT 1", "SET k v", "FLUSHDB", "SET other v" } },
         .{ .stop = .kill, .lines = &.{ "SET a v", "SELECT 1", "SET b v", "SWAPDB 0 1", "INCR n" } },
+        .{ .stop = .kill, .lines = &.{
+            "FUNCTION LOAD #!lua^name=a|redis.register_function('f',function()end)",
+            "FUNCTION LOAD #!lua^name=b|redis.register_function('g',function()end)",
+            "BGREWRITEAOF",
+            "FUNCTION LOAD REPLACE #!lua^name=a|redis.register_function('h',function()end)",
+            "FUNCTION DELETE b",
+        } },
+        .{ .stop = .shutdown_save, .lines = &.{
+            "FUNCTION LOAD #!lua^name=a|redis.register_function('f',function()end)",
+            "FUNCTION FLUSH",
+            "FUNCTION LOAD #!lua^name=b|redis.register_function('f',function()end)",
+        } },
         .{ .stop = .term, .lines = &.{ "INCR n", "RPUSH l a b c", "SETEX a 100 v" } },
         .{ .stop = .shutdown_nosave, .lines = &.{ "INCR n", "RPUSH l a b c" } },
         .{ .stop = .shutdown_save, .lines = &.{ "INCR n", "RPUSH l a b c", "SETEX a 100 v" } },

@@ -10,7 +10,6 @@ const heavykeeper_mod = @import("heavykeeper.zig");
 const acl_mod = @import("acl.zig");
 const cluster_mod = @import("cluster.zig");
 const sentinel_mod = @import("sentinel.zig");
-const functions_mod = @import("functions.zig");
 const json_value_mod = @import("json_value.zig");
 const search_mod = @import("search.zig");
 const timeseries_mod = @import("timeseries.zig");
@@ -52,7 +51,6 @@ pub const LatencyMonitor = latency_mod.LatencyMonitor;
 pub const MemoryTracker = memory_tracker_mod.MemoryTracker;
 pub const ClusterState = cluster_mod.ClusterState;
 pub const SentinelState = sentinel_mod.SentinelState;
-pub const FunctionStore = functions_mod.FunctionStore;
 pub const SearchStore = search_mod.SearchStore;
 pub const TimeSeriesValue = timeseries_mod.TimeSeriesValue;
 pub const BloomFilterValue = bloom_mod.BloomFilterValue;
@@ -440,13 +438,12 @@ pub const Storage = struct {
     data: KeyMap,
     /// Which of the databases of the server this is.
     index: u16,
-    /// What all databases of a server share. The fields up to `functions` point into it.
+    /// What all databases of a server share. The fields up to `sentinel` point into it.
     server: *ServerState,
     config: *Config,
     acl: ?*ACLStore,
     cluster: *ClusterState,
     sentinel: *SentinelState,
-    functions: *FunctionStore,
     search: SearchStore, // Search index storage
     cuckoo_load_contexts: std.StringHashMap(*cuckoo_mod.CuckooFilterValue.LoadContext), // Load contexts for CF.LOADCHUNK
     bloom_load_contexts: std.StringHashMap(*bloom_mod.BloomFilterValue.LoadContext), // Load contexts for BF.LOADCHUNK
@@ -486,7 +483,6 @@ pub const Storage = struct {
             .acl = server.acl,
             .cluster = &server.cluster,
             .sentinel = &server.sentinel,
-            .functions = &server.functions,
             .search = try SearchStore.init(allocator, io),
             .cuckoo_load_contexts = .init(allocator),
             .bloom_load_contexts = .init(allocator),

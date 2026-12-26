@@ -16,7 +16,9 @@ const Command = @import("call.zig").Command;
 const Storage = @import("../storage/memory.zig").Storage;
 const TxState = @import("transactions.zig").TxState;
 
-const Flag = scripts_mod.Flag;
+const Engine = engine_mod.Engine;
+const Flag = engine_mod.Flag;
+const Flags = engine_mod.Flags;
 const Host = engine_mod.Host;
 const Script = scripts_mod.Script;
 
@@ -67,18 +69,25 @@ fn evaluate(call: *Call, is_by_digest: bool, is_read_only: bool) !void {
 
     const no_writes = if (chosen.flags) |flags| flags.contains(.@"no-writes") else false;
     const count: usize = @intCast(keys_count);
-    try run(call, chosen, arguments[0..count], arguments[count..], is_read_only or no_writes);
+    try run(call, .{
+        .function = chosen.function,
+        .name = &chosen.digest,
+        .is_function = false,
+        .is_line = chosen.is_line,
+        .keys = arguments[0..count],
+        .arguments = arguments[count..],
+    }, is_read_only or no_writes);
 }
 
 /// A script that says what it does is refused before it starts, if it could not go on.
-fn checkServer(call: *Call, flags: std.EnumSet(Flag), is_read_only: bool) !void {
+pub fn checkServer(call: *Call, flags: Flags, is_read_only: bool) !void {
     const session = call.client.session;
     if (flags.contains(.@"no-cluster") and call.storage.cluster.enabled) {
         return call.fail("ERR Can not run script on cluster, 'no-cluster' flag is set.", .{});
     }
     if (flags.contains(.@"no-writes")) return;
     if (session.repl) |repl| if (repl.role == .replica) {
-        return call.fail("READONLY Can not run script with write flag on readonly replica.", .{});
+        return call.fail("READONLY You can't write against a read only replica.", .{});
     };
     if (session.aof) |aof| if (aof.failing) {
         return call.fail("{s}", .{strings.aof_failing_message});
@@ -114,14 +123,14 @@ fn load(call: *Call, text: []const u8) !Script {
 }
 
 /// The first line of a script: "#!lua flags=no-writes,allow-stale".
-fn parseFlags(call: *Call, text: []const u8, line_len: usize) !std.EnumSet(Flag) {
+fn parseFlags(call: *Call, text: []const u8, line_len: usize) !Flags {
     if (line_len == text.len) return call.fail("ERR Invalid script shebang", .{});
     var parts = std.mem.tokenizeAny(u8, text[0..line_len], " \t\r\x0b\x0c");
     const engine_name = parts.next().?; // "#!" at least
     if (!std.mem.eql(u8, engine_name, "#!lua")) {
         return call.fail("ERR Unexpected engine in script shebang: {s}", .{engine_name});
     }
-    var flags: std.EnumSet(Flag) = .empty;
+    var flags: Flags = .empty;
     while (parts.next()) |part| {
         if (!std.mem.startsWith(u8, part, "flags=")) {
             return call.fail("ERR Unknown lua shebang option: {s}", .{part});
@@ -137,13 +146,8 @@ fn parseFlags(call: *Call, text: []const u8, line_len: usize) !std.EnumSet(Flag)
     return flags;
 }
 
-fn run(
-    call: *Call,
-    chosen: Script,
-    keys: []const []const u8,
-    arguments: []const []const u8,
-    is_read_only: bool,
-) !void {
+/// Run a script or a function as the client that has sent `call`.
+pub fn run(call: *Call, script_run: Engine.Script, is_read_only: bool) !void {
     const session = call.client.session;
     const registry = session.client_registry;
     // The next command of the client goes on where it was
@@ -160,7 +164,12 @@ fn run(
         .start_ms = clock.awake_ms(io),
         .tx = .init(call.arena),
         .scratch = .init(call.reply.gpa),
-        .digest = chosen.digest,
+        .name = script_run.name,
+        .running = .{ .called = if (!script_run.is_function) null else .{
+            .name = script_run.name,
+            .words = call.words,
+            .start_ms = clock.awake_ms(io),
+        } },
     };
     runner.tx.is_in_exec = true;
     runner.tx.is_in_script = true;
@@ -174,13 +183,7 @@ fn run(
     if (call.storage.turn) |turn| turn.may_wait = false;
     defer if (call.storage.turn) |turn| turn.stopLending();
     const engine = try store.getEngine();
-    try engine.run(.{
-        .function = chosen.function,
-        .digest = &chosen.digest,
-        .is_line = chosen.is_line,
-        .keys = keys,
-        .arguments = arguments,
-    }, runner.host(), &call.reply);
+    try engine.run(script_run, runner.host(), &call.reply);
 }
 
 /// Runs the commands of a script.
@@ -193,8 +196,9 @@ const Runner = struct {
     tx: TxState,
     /// For one command at a time.
     scratch: std.heap.ArenaAllocator,
-    digest: scripts_mod.Digest,
-    running: scripts_mod.Running = .{},
+    /// The digest of the script or the name of the function.
+    name: []const u8,
+    running: scripts_mod.Running,
 
     fn host(self: *Runner) Host {
         return .{ .context = self, .call = callCommand, .mayCall = mayCall, .pause = pause };
@@ -265,8 +269,12 @@ const Runner = struct {
             const limit_ms = timeLimitMs(storage);
             if (limit_ms <= 0 or elapsed_ms < limit_ms) return false;
             std.log.warn("Slow script detected: still in execution after {d} milliseconds. " ++
-                "You can try killing the script using the SCRIPT KILL command. " ++
-                "Script name is: {s}.", .{ elapsed_ms, self.digest });
+                "You can try killing the script using the {s} KILL command. " ++
+                "Script name is: {s}.", .{
+                elapsed_ms,
+                if (self.running.called != null) "FUNCTION" else "SCRIPT",
+                self.name,
+            });
             turn.startLending();
         }
         turn.lend();
@@ -321,25 +329,36 @@ fn mayChange(info: *const command_table.Command) bool {
 
 /// SCRIPT EXISTS | FLUSH | KILL | LOAD | DEBUG | HELP
 fn script(call: *Call) !void {
-    const Subcommand = struct { []const u8, usize, usize, Command };
-    const subcommands = [_]Subcommand{
+    return runSubcommand(call, "script", "SCRIPT", &.{
         .{ "DEBUG", 3, 3, scriptDebug },
         .{ "EXISTS", 3, std.math.maxInt(usize), scriptExists },
         .{ "FLUSH", 2, std.math.maxInt(usize), scriptFlush },
         .{ "HELP", 2, 2, scriptHelp },
         .{ "KILL", 2, 2, scriptKill },
         .{ "LOAD", 3, 3, scriptLoad },
-    };
-    for (subcommands) |subcommand| {
-        const name, const least, const most, const command = subcommand;
-        if (!call.is(1, name)) continue;
+    });
+}
+
+/// Its name, how many words it has at least and at most, and what runs it.
+pub const Subcommand = struct { []const u8, usize, usize, Command };
+
+/// Run the subcommand that the second word names. `name` is that of the command.
+pub fn runSubcommand(
+    call: *Call,
+    comptime name: []const u8,
+    comptime name_upper: []const u8,
+    subcommands: []const Subcommand,
+) !void {
+    for (subcommands) |entry| {
+        const subcommand, const least, const most, const command = entry;
+        if (!call.is(1, subcommand)) continue;
         if (call.words.len >= least and call.words.len <= most) return command(call);
         var lower: [8]u8 = undefined;
-        return call.fail("ERR wrong number of arguments for 'script|{s}' command", .{
-            std.ascii.lowerString(&lower, name),
+        return call.fail("ERR wrong number of arguments for '" ++ name ++ "|{s}' command", .{
+            std.ascii.lowerString(&lower, subcommand),
         });
     }
-    return call.fail("ERR unknown subcommand '{s}'. Try SCRIPT HELP.", .{
+    return call.fail("ERR unknown subcommand '{s}'. Try " ++ name_upper ++ " HELP.", .{
         call.words[1][0..@min(call.words[1].len, 128)],
     });
 }
@@ -365,10 +384,28 @@ fn scriptFlush(call: *Call) !void {
     try call.reply.ok();
 }
 
-/// This can only come while a script lends the turn, or there is none.
 fn scriptKill(call: *Call) !void {
+    try kill(call, false);
+}
+
+/// What others are told while a script or a function runs for too long.
+pub fn busyMessage(is_function: bool) []const u8 {
+    return if (is_function)
+        "BUSY Redis is busy running a script. " ++
+            "You can only call FUNCTION KILL or SHUTDOWN NOSAVE."
+    else
+        "BUSY Redis is busy running a script. " ++
+            "You can only call SCRIPT KILL or SHUTDOWN NOSAVE.";
+}
+
+/// End the function or the script that runs. This can only come while it lends the turn, or there
+/// is none.
+pub fn kill(call: *Call, is_function: bool) !void {
     const running = call.client.session.script_store.running orelse
         return call.fail("NOTBUSY No scripts in execution right now.", .{});
+    if (is_function != (running.called != null)) {
+        return call.fail("{s}", .{busyMessage(running.called != null)});
+    }
     if (running.has_written) {
         return call.fail("UNKILLABLE Sorry the script already executed write commands against " ++
             "the dataset. You can either wait the script termination or kill the server in a " ++

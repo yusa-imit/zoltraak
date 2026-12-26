@@ -115,6 +115,7 @@ pub extern "c" fn luaL_loadbufferx(
 
 /// Keep the value on top of the stack in the table at `index`, and get its number there.
 pub extern "c" fn luaL_ref(L: *lua_State, index: c_int) c_int;
+pub extern "c" fn luaL_unref(L: *lua_State, index: c_int, ref: c_int) void;
 
 // The libraries, one by one
 pub extern "c" fn luaopen_base(L: *lua_State) c_int;

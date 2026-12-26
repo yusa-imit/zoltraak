@@ -321,8 +321,8 @@ fn buildMemorySection(
     const frag_bytes: i64 = @as(i64, @intCast(used_memory_rss)) - @as(i64, @intCast(total_memory));
 
     // Script and function counts from storage
-    const num_libraries: usize = storage.functions.libraries.count();
-    const num_functions: usize = storage.functions.function_index.count();
+    const num_libraries: usize = storage.server.scripts.libraries.libraries.count();
+    const num_functions: usize = storage.server.scripts.libraries.functions.count();
 
     // Lazyfree stats
     const lazyfree_pending: usize = storage.server.lazyfree_task.getPendingCount();

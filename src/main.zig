@@ -289,7 +289,6 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("storage/defrag.zig");
     _ = @import("storage/jsonpath.zig");
     _ = @import("storage/bloom.zig");
-    _ = @import("storage/functions.zig");
     _ = @import("storage/cuckoo.zig");
     _ = @import("storage/tdigest.zig");
     _ = @import("storage/sentinel.zig");
@@ -307,7 +306,7 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("network/request.zig");
     _ = @import("network/resp3_nulls.zig");
     _ = @import("network/tls.zig");
-    _ = @import("scripting/lua_array.zig");
+    _ = @import("scripting/library_dump.zig");
     _ = @import("scripting/lua_cjson.zig");
     _ = @import("storage/hash_fields.zig");
     _ = @import("storage/id_map.zig");

@@ -316,7 +316,7 @@ test "SELECT command - invalid argument" {
     const response = buf[0..n];
 
     // Should return error
-    try testing.expect(std.mem.startsWith(u8, response, "-ERR invalid DB index"));
+    try testing.expect(std.mem.startsWith(u8, response, "-ERR value is not an integer or out of range"));
 }
 
 test "SELECT command - wrong number of arguments" {

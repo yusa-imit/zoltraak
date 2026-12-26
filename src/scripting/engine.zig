@@ -16,6 +16,7 @@ const lua = @import("lua_ffi.zig");
 const lua_cjson = @import("lua_cjson.zig");
 const lua_cmsgpack = @import("lua_cmsgpack.zig");
 const lua_struct = @import("lua_struct.zig");
+const libraries = @import("libraries.zig");
 const native = @import("native.zig");
 const numbers = @import("../utils/numbers.zig");
 const Reply = @import("../protocol/reply.zig").Reply;
@@ -28,6 +29,34 @@ const Native = native.Native;
 const redis_version = "7.0.15";
 const redis_version_number = 0x07000f;
 
+/// What a script says of itself, spelled as there.
+pub const Flag = enum {
+    /// It changes nothing, so it may also run where nothing may be changed.
+    @"no-writes",
+    @"no-cluster",
+    // The others say what a server should do that has too much data, has lost its primary, or knows
+    // only some of the keys. This one runs such a script anyway.
+    @"allow-oom",
+    @"allow-stale",
+    @"allow-cross-slot-keys",
+};
+
+pub const Flags = std.EnumSet(Flag);
+
+/// Called from time to time while Lua runs.
+pub const Pauser = struct {
+    context: *anyopaque,
+    /// Look after others. Returns whether the script has to end.
+    mustEnd: *const fn (*anyopaque) bool,
+};
+
+/// What the code of a library has registered, or what is wrong with it.
+pub const Registry = struct {
+    arena: Allocator,
+    functions: std.ArrayList(libraries.Function) = .empty,
+    problem: []const u8 = "",
+};
+
 /// What a script needs of the server.
 pub const Host = struct {
     context: *anyopaque,
@@ -36,7 +65,7 @@ pub const Host = struct {
     call: *const fn (*anyopaque, words: []const []const u8, is_resp3: bool) []const u8,
     /// Whether the user of the script may run the command. Null if there is no such command.
     mayCall: *const fn (*anyopaque, words: []const []const u8) ?bool,
-    /// Look after others while the script runs. Returns whether the script has to end.
+    /// See `Pauser`.
     pause: *const fn (*anyopaque) bool,
 };
 
@@ -44,10 +73,14 @@ pub const Engine = struct {
     gpa: Allocator,
     state: *lua.lua_State,
     scratch: ArenaAllocator,
-    /// The function of the prelude that runs a script.
+    /// The functions of the prelude that run a script and the code of a library.
     run_ref: c_int,
+    load_ref: c_int,
     /// Of the script that runs.
     host: ?Host = null,
+    pauser: ?Pauser = null,
+    /// Of the library that is loaded.
+    registry: ?*Registry = null,
     /// Whether the script that runs gets replies in RESP3.
     is_resp3: bool = false,
     random: Random = .{},
@@ -57,7 +90,13 @@ pub const Engine = struct {
         errdefer lua.lua_close(state);
         const self = try gpa.create(Engine);
         errdefer gpa.destroy(self);
-        self.* = .{ .gpa = gpa, .state = state, .scratch = .init(gpa), .run_ref = undefined };
+        self.* = .{
+            .gpa = gpa,
+            .state = state,
+            .scratch = .init(gpa),
+            .run_ref = undefined,
+            .load_ref = undefined,
+        };
         try self.prepare();
         return self;
     }
@@ -83,7 +122,8 @@ pub const Engine = struct {
         const status = lua.luaL_loadbufferx(state, prelude, prelude.len, "=prelude", "t");
         if (status != lua.LUA_OK) return self.failPrelude();
         self.pushNatives();
-        if (lua.lua_pcall(state, 1, 2, 0) != lua.LUA_OK) return self.failPrelude();
+        if (lua.lua_pcall(state, 1, 3, 0) != lua.LUA_OK) return self.failPrelude();
+        self.load_ref = lua.luaL_ref(state, lua.LUA_REGISTRYINDEX);
         self.run_ref = lua.luaL_ref(state, lua.LUA_REGISTRYINDEX);
         // Functions that are compiled from now on see only this
         lua.lua_replace(state, lua.LUA_GLOBALSINDEX);
@@ -115,10 +155,16 @@ pub const Engine = struct {
         native.register(state, &self.scratch, "redis_log", redisLog);
         native.register(state, &self.scratch, "redis_setresp", redisSetResp);
         native.register(state, &self.scratch, "engine_pause", pause);
+        native.register(state, &self.scratch, "engine_register", registerFunction);
     }
 
-    /// A script that has been compiled, as a number in the registry of Lua.
+    /// A script that has been compiled or a function of a library, as a number in the registry of
+    /// Lua.
     pub const Function = enum(c_int) { _ };
+
+    pub fn release(self: *Engine, function: Function) void {
+        lua.luaL_unref(self.state, lua.LUA_REGISTRYINDEX, @backingInt(function));
+    }
 
     /// Compile a script. If it is wrong, `problem` says what is, until Lua runs again.
     pub fn compile(
@@ -135,10 +181,43 @@ pub const Engine = struct {
         return @fromBackingInt(@intCast(lua.luaL_ref(self.state, lua.LUA_REGISTRYINDEX)));
     }
 
+    /// Run the code of a library, which may do little else than register functions. If it fails,
+    /// `registry` says why, and what it has registered until then still has to be released.
+    pub fn loadLibrary(
+        self: *Engine,
+        code: []const u8,
+        registry: *Registry,
+        pauser: ?Pauser,
+    ) error{ InvalidLibrary, OutOfMemory }!void {
+        const state = self.state;
+        std.debug.assert(self.host == null);
+        std.debug.assert(lua.lua_gettop(state) == 0);
+        self.registry = registry;
+        self.pauser = pauser;
+        defer self.registry = null;
+        defer self.pauser = null;
+        defer lua.lua_settop(state, 0);
+
+        lua.lua_rawgeti(state, lua.LUA_REGISTRYINDEX, self.load_ref);
+        var kind: []const u8 = "compiling function";
+        if (lua.luaL_loadbufferx(state, code.ptr, code.len, "@user_function", "t") == lua.LUA_OK) {
+            kind = "registering functions";
+            if (lua.lua_pcall(state, 1, 1, 0) != lua.LUA_OK) {
+                _ = lua.lua_sethook(state, null, 0, 0);
+            } else if (lua.lua_isnil(state, -1)) return;
+        }
+        const problem = native.stringAt(state, -1) orelse "no message";
+        const message = "Error {s}: {s}";
+        registry.problem = try std.fmt.allocPrint(registry.arena, message, .{ kind, problem });
+        return error.InvalidLibrary;
+    }
+
     pub const Script = struct {
         function: Function,
-        /// In hex, for messages.
-        digest: []const u8,
+        /// For messages: the digest of a script or the name of a function.
+        name: []const u8,
+        /// Whether it belongs to a library. Then it gets the keys and arguments when it is called.
+        is_function: bool,
         /// Whether it is no more than one line.
         is_line: bool,
         keys: []const []const u8,
@@ -151,8 +230,10 @@ pub const Engine = struct {
         std.debug.assert(self.host == null); // no script runs another
         std.debug.assert(lua.lua_gettop(state) == 0);
         self.host = host;
+        self.pauser = .{ .context = host.context, .mustEnd = host.pause };
         self.is_resp3 = false;
         defer self.host = null;
+        defer self.pauser = null;
         defer {
             lua.lua_settop(state, 0);
             // A script may have stopped it
@@ -163,9 +244,10 @@ pub const Engine = struct {
         lua.lua_rawgeti(state, lua.LUA_REGISTRYINDEX, @backingInt(script.function));
         pushTexts(state, script.keys);
         pushTexts(state, script.arguments);
+        lua.lua_pushboolean(state, @intFromBool(script.is_function));
         // The prelude catches the errors of the script, so there are only those of Lua here, like a
         // lack of memory. Then the prelude has not cleared up.
-        if (lua.lua_pcall(state, 3, 2, 0) != lua.LUA_OK) {
+        if (lua.lua_pcall(state, 4, 2, 0) != lua.LUA_OK) {
             _ = lua.lua_sethook(state, null, 0, 0);
             return self.writeError(reply, script);
         }
@@ -198,15 +280,15 @@ pub const Engine = struct {
         lua.lua_getfield(state, index, "source");
         lua.lua_getfield(state, index, "line");
         const text = native.stringAt(state, index + 1) orelse "ERR unknown error";
-        try message.print(self.gpa, "{s} script: {s}", .{ text, script.digest });
+        try message.print(self.gpa, "{s} script: {s}", .{ text, script.name });
         if (native.stringAt(state, index + 2)) |source| {
             const line = lua.lua_tonumber(state, index + 3);
             try message.print(self.gpa, ", on {s}:{d}.", .{ source, line });
-        } else if (script.is_line) {
-            // LuaJIT forgets who has made the last call of a function
-            try message.appendSlice(self.gpa, ", on @user_script:1.");
         } else {
-            try message.appendSlice(self.gpa, ", on @user_script.");
+            // LuaJIT forgets who has made the last call of a function
+            const source = if (script.is_function) "@user_function" else "@user_script";
+            const line = if (script.is_line) ":1" else "";
+            try message.print(self.gpa, ", on {s}{s}.", .{ source, line });
         }
         try writeLine(reply, '-', message.items);
     }
@@ -584,8 +666,36 @@ fn redisSetResp(self: *Native) native.Error!c_int {
     return 0;
 }
 
+/// engine_register(name, description or nil, function, flag, ...)
+fn registerFunction(self: *Native) native.Error!c_int {
+    const registry = engineOf(self).registry.?;
+    const name = try self.text(1);
+    if (libraries.functionNameProblem(registry.functions.items, name)) |problem| {
+        return self.fail("{s}", .{problem});
+    }
+    var flags: Flags = .empty;
+    var index: c_int = 4;
+    while (index <= self.count) : (index += 1) {
+        flags.insert(std.meta.stringToEnum(Flag, try self.text(index)) orelse
+            return self.fail("unknown flag given", .{}));
+    }
+    const has_description = !lua.lua_isnil(self.state, 2);
+    const arena = registry.arena;
+    const new = try registry.functions.addOne(arena);
+    errdefer _ = registry.functions.pop();
+    new.* = .{
+        .name = try arena.dupe(u8, name),
+        .description = if (has_description) try arena.dupe(u8, try self.text(2)) else null,
+        .flags = flags,
+        .reference = undefined,
+    };
+    lua.lua_pushvalue(self.state, 3);
+    new.reference = @fromBackingInt(@intCast(lua.luaL_ref(self.state, lua.LUA_REGISTRYINDEX)));
+    return 0;
+}
+
 fn pause(self: *Native) native.Error!c_int {
-    const has_to_end = if (engineOf(self).host) |host| host.pause(host.context) else false;
+    const has_to_end = if (engineOf(self).pauser) |found| found.mustEnd(found.context) else false;
     lua.lua_pushboolean(self.state, @intFromBool(has_to_end));
     return 1;
 }

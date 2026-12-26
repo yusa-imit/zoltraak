@@ -1,4 +1,4 @@
-//! What a server has once, however many databases it has: its settings, users, functions, logs,
+//! What a server has once, however many databases it has: its settings, users, scripts, logs,
 //! counters and background threads.
 //!
 //! A database (`Storage`) only points to it, so that a setting holds for all of them, and so that
@@ -12,6 +12,7 @@ const assert = std.debug.assert;
 const clock = @import("../utils/clock.zig");
 const cluster_mod = @import("cluster.zig");
 const memory = @import("memory.zig");
+const ScriptStore = @import("../scripting/scripts.zig").ScriptStore;
 
 const Allocator = std.mem.Allocator;
 const Atomic = std.atomic.Value;
@@ -29,8 +30,8 @@ pub const ServerState = struct {
     cluster_config_path: []const u8 = "nodes.conf",
     sentinel: memory.SentinelState,
     sentinel_config_path: []const u8 = "sentinel.conf",
-    /// The libraries of FUNCTION LOAD.
-    functions: memory.FunctionStore,
+    /// The scripts of EVAL and the libraries of FUNCTION LOAD.
+    scripts: ScriptStore,
     modules: memory.ModuleStore,
     slowlog: memory.SlowLog,
     latency_monitor: memory.LatencyMonitor,
@@ -96,7 +97,7 @@ pub const ServerState = struct {
             .acl = acl,
             .cluster = undefined, // It is too large for the stack
             .sentinel = .init(gpa, io),
-            .functions = .init(gpa, io),
+            .scripts = .init(gpa),
             .modules = try .init(gpa, io),
             // 128 entries, for commands that take 10 ms
             .slowlog = .init(gpa, io, 128, 10_000),
@@ -130,7 +131,7 @@ pub const ServerState = struct {
         gpa.destroy(self.acl);
         self.cluster.deinit();
         self.sentinel.deinit();
-        self.functions.deinit();
+        self.scripts.deinit();
         self.modules.deinit();
         self.slowlog.deinit();
         self.latency_monitor.deinit();

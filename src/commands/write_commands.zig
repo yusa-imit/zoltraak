@@ -44,6 +44,8 @@ const names =
     \\TS.ADD TS.ALTER TS.CREATE TS.CREATERULE TS.DECRBY TS.DEL TS.DELETERULE TS.INCRBY TS.MADD
     \\
     \\VADD VREM VSETATTR
+    \\
+    \\FUNCTION
 ;
 
 const write_commands = nameSet(names);
@@ -73,6 +75,13 @@ pub fn isWrite(name: []const u8, command: []const RespValue) bool {
         // The key and the area come first
         return findOption(command, 5, "STORE") != null or
             findOption(command, 5, "STOREDIST") != null;
+    }
+    if (std.mem.eql(u8, name, "FUNCTION")) {
+        if (command.len < 2 or command[1] != .bulk_string) return false;
+        for ([_][]const u8{ "DELETE", "FLUSH", "LOAD", "RESTORE" }) |subcommand| {
+            if (std.ascii.eqlIgnoreCase(command[1].bulk_string, subcommand)) return true;
+        }
+        return false;
     }
     return true;
 }

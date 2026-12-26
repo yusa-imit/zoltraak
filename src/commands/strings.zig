@@ -96,7 +96,7 @@ const calls: std.StaticStringMap(call_mod.Command) = .initComptime(
         sorted_sets.commands ++ geo_cmds.commands ++ hashes.commands ++ hyperloglogs.commands ++
         keys_cmds.commands ++ object_cmds.commands ++ scans.commands ++ sort_cmds.commands ++
         streams.commands ++ stream_groups.commands ++ stream_info.commands ++
-        pubsub_cmds.commands ++ scripting_cmds.commands,
+        pubsub_cmds.commands ++ scripting_cmds.commands ++ function_cmds.commands,
 );
 
 /// Get the RESP protocol version for a client (defaults to RESP2 if not found)
@@ -218,14 +218,6 @@ fn getCommandAccessMode(cmd_upper: []const u8) ?AccessMode {
 
     // Commands that don't operate on keys
     return null;
-}
-
-/// Public wrapper for getCommandAccessMode (for use by scripting layer)
-/// Returns AccessMode enum (.read or .write) or null for non-key commands
-pub fn classifyCommand(cmd_name: []const u8) ?AccessMode {
-    const cmd_upper = std.ascii.allocUpperString(std.heap.page_allocator, cmd_name) catch return null;
-    defer std.heap.page_allocator.free(cmd_upper);
-    return getCommandAccessMode(cmd_upper);
 }
 
 /// Get the argument positions containing keys for a command.
@@ -501,7 +493,7 @@ pub fn executeCommand(
     tx: *TxState,
     repl: ?*ReplicationState,
     my_port: u16,
-    replica_stream: ?std.Io.net.Stream,
+    _: ?std.Io.net.Stream, // Nobody needs the connection any more
     replica_idx: ?usize,
     client_registry: *ClientRegistry,
     client_id: u64,
@@ -634,7 +626,8 @@ pub fn executeCommand(
 
     const is_lent = if (storage.turn) |turn| turn.isLent() else false;
     if (is_lent and !tx.is_in_script and !mayRunBesideScript(words)) {
-        return refuseBesideScript(allocator, tx, cmd_upper);
+        const is_function = script_store.running.?.called != null;
+        return refuseBesideScript(allocator, tx, cmd_upper, is_function);
     }
 
     // ── MONITOR: Broadcast command to monitoring clients ──────────────────────
@@ -1166,130 +1159,6 @@ pub fn executeCommand(
             break :blk try introspection_cmds.cmdLatency(allocator, storage, args, protocol_version);
         } else if (std.mem.eql(u8, cmd_upper, "HOTKEYS")) {
             break :blk try hotkeys_cmds.cmdHotkeys(allocator, storage, array[1..]);
-        }
-        // Redis Functions commands
-        else if (std.mem.eql(u8, cmd_upper, "FUNCTION")) {
-            if (array.len < 2) {
-                var w = Writer.init(allocator);
-                defer w.deinit();
-                break :blk try w.writeError("ERR wrong number of arguments for 'function' command");
-            }
-            const subcmd = switch (array[1]) {
-                .bulk_string => |s| s,
-                else => {
-                    var w = Writer.init(allocator);
-                    defer w.deinit();
-                    break :blk try w.writeError("ERR invalid subcommand format");
-                },
-            };
-            const subcmd_upper = try std.ascii.allocUpperString(allocator, subcmd);
-            defer allocator.free(subcmd_upper);
-
-            // Convert RespValue array to string args
-            var args_func = try allocator.alloc([]const u8, array.len);
-            defer allocator.free(args_func);
-            for (array, 0..) |val, i| {
-                args_func[i] = switch (val) {
-                    .bulk_string => |s| s,
-                    else => "",
-                };
-            }
-
-            if (std.mem.eql(u8, subcmd_upper, "LOAD")) {
-                const result = try function_cmds.cmdFunctionLoad(allocator, storage, args_func);
-                defer switch (result) {
-                    .bulk_string => |s| allocator.free(s),
-                    .error_string => |s| allocator.free(s),
-                    else => {},
-                };
-                var w = Writer.init(allocator);
-                defer w.deinit();
-                break :blk try w.writeRespValue(result);
-            } else if (std.mem.eql(u8, subcmd_upper, "FLUSH")) {
-                const result = try function_cmds.cmdFunctionFlush(allocator, storage, args_func);
-                var w = Writer.init(allocator);
-                defer w.deinit();
-                break :blk try w.writeRespValue(result);
-            } else if (std.mem.eql(u8, subcmd_upper, "LIST")) {
-                const protocol_version = getClientProtocol(client_registry, client_id);
-                break :blk try function_cmds.cmdFunctionList(allocator, storage, args_func, protocol_version);
-            } else if (std.mem.eql(u8, subcmd_upper, "DELETE")) {
-                const result = try function_cmds.cmdFunctionDelete(allocator, storage, args_func);
-                var w = Writer.init(allocator);
-                defer w.deinit();
-                break :blk try w.writeRespValue(result);
-            } else if (std.mem.eql(u8, subcmd_upper, "DUMP")) {
-                const result = try function_cmds.cmdFunctionDump(allocator, storage, args_func);
-                var w = Writer.init(allocator);
-                defer w.deinit();
-                break :blk try w.writeRespValue(result);
-            } else if (std.mem.eql(u8, subcmd_upper, "RESTORE")) {
-                const result = try function_cmds.cmdFunctionRestore(allocator, storage, args_func);
-                var w = Writer.init(allocator);
-                defer w.deinit();
-                break :blk try w.writeRespValue(result);
-            } else if (std.mem.eql(u8, subcmd_upper, "STATS")) {
-                const protocol_version = getClientProtocol(client_registry, client_id);
-                break :blk try function_cmds.cmdFunctionStats(allocator, storage, args_func, protocol_version);
-            } else if (std.mem.eql(u8, subcmd_upper, "KILL")) {
-                const result = try function_cmds.cmdFunctionKill(allocator, storage, args_func);
-                var w = Writer.init(allocator);
-                defer w.deinit();
-                break :blk try w.writeRespValue(result);
-            } else if (std.mem.eql(u8, subcmd_upper, "HELP")) {
-                const result = try function_cmds.cmdFunctionHelp(allocator, args_func);
-                var w = Writer.init(allocator);
-                defer w.deinit();
-                break :blk try w.writeRespValue(result);
-            } else {
-                var w = Writer.init(allocator);
-                defer w.deinit();
-                break :blk try w.writeError("ERR unknown FUNCTION subcommand");
-            }
-        } else if (std.mem.eql(u8, cmd_upper, "FCALL")) {
-            const args_fcall = try extractBulkStrings(allocator, array[1..]);
-            defer allocator.free(args_fcall);
-            break :blk try function_cmds.cmdFcall(
-                allocator,
-                storage,
-                script_store,
-                args_fcall,
-                aof,
-                ps,
-                subscriber_id,
-                tx,
-                repl,
-                my_port,
-                replica_stream,
-                replica_idx,
-                client_registry,
-                client_id,
-                shutdown_state,
-                databases,
-                num_databases,
-            );
-        } else if (std.mem.eql(u8, cmd_upper, "FCALL_RO")) {
-            const args_fcall_ro = try extractBulkStrings(allocator, array[1..]);
-            defer allocator.free(args_fcall_ro);
-            break :blk try function_cmds.cmdFcallRo(
-                allocator,
-                storage,
-                script_store,
-                args_fcall_ro,
-                aof,
-                ps,
-                subscriber_id,
-                tx,
-                repl,
-                my_port,
-                replica_stream,
-                replica_idx,
-                client_registry,
-                client_id,
-                shutdown_state,
-                databases,
-                num_databases,
-            );
         }
         // CLUSTER commands
         else if (std.mem.eql(u8, cmd_upper, "CLUSTER")) {
@@ -2691,15 +2560,24 @@ fn mayRunBesideScript(words: []const []const u8) bool {
     if (std.mem.eql(u8, info.name, "script")) {
         return words.len >= 2 and std.ascii.eqlIgnoreCase(words[1], "KILL");
     }
+    if (std.mem.eql(u8, info.name, "function")) {
+        return words.len >= 2 and (std.ascii.eqlIgnoreCase(words[1], "KILL") or
+            std.ascii.eqlIgnoreCase(words[1], "STATS"));
+    }
     return info.hasFlag("allow_busy");
 }
 
-fn refuseBesideScript(gpa: std.mem.Allocator, tx: *TxState, name: []const u8) ![]const u8 {
-    const message = "BUSY Redis is busy running a script. " ++
-        "You can only call SCRIPT KILL or SHUTDOWN NOSAVE.\r\n";
-    if (!std.mem.eql(u8, name, "EXEC")) return gpa.dupe(u8, "-" ++ message);
-    tx.reset();
-    return gpa.dupe(u8, "-EXECABORT Transaction discarded because of: " ++ message);
+fn refuseBesideScript(
+    gpa: std.mem.Allocator,
+    tx: *TxState,
+    name: []const u8,
+    is_function: bool,
+) ![]const u8 {
+    const is_exec = std.mem.eql(u8, name, "EXEC");
+    if (is_exec) tx.reset();
+    const start = if (is_exec) "EXECABORT Transaction discarded because of: " else "";
+    const message = scripting_cmds.busyMessage(is_function);
+    return std.fmt.allocPrint(gpa, "-{s}{s}\r\n", .{ start, message });
 }
 
 fn replyUnknownCommand(gpa: std.mem.Allocator, words: []const []const u8) ![]const u8 {

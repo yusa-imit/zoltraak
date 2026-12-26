@@ -237,6 +237,15 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - Commands that make no sense in a script are refused there: `MULTI`, `SUBSCRIBE`, `BLPOP`, `EVAL`,
   `CONFIG` and others. After `MULTI` in a script the client was in a transaction. `EVAL_RO`,
   `EVALSHA_RO` and the flags in `#!lua flags=no-writes` hold.
+- Libraries of functions are data like the keys. They are in `dump.rdb`, in the log and at the
+  replicas, and are there after a restart. They were gone.
+- Functions run like scripts: they see the same values, can use `cjson`, `cmsgpack`, `struct` and
+  `bit`, and `FUNCTION KILL` ends one that runs for longer than `lua-time-limit`. `FCALL_RO` and the
+  flag `no-writes` hold, and local variables of a library stay between calls.
+- `FUNCTION LOAD` refuses what Redis refuses, with the same messages. If a library cannot be loaded,
+  the one that `REPLACE` names stays.
+- `FUNCTION DUMP` and `FUNCTION RESTORE` use the format of Redis and work in both directions. What an
+  older version of Zoltraak has dumped can still be restored.
 - `MONITOR` writes the time as Redis does. There was a `+` in front of the microseconds.
 - `EXEC` runs nothing if a command before it was refused, because of its name or the number of its
   words. It ran the others.
