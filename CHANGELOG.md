@@ -15,6 +15,10 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   or unknown, and says which. `CONFIG REWRITE` brings the file up to date, and leaves its comments.
   It is read with [sigil](https://github.com/yusa-imit/sigil).
 - Every setting is an option of the command line too, such as `--requirepass`, `--maxmemory` and `--dir`.
+- The log on disk starts again with a new snapshot when it has grown long, as
+  `auto-aof-rewrite-percentage` and `auto-aof-rewrite-min-size` say. It grew until someone sent
+  `BGREWRITEAOF`. That one lets the other clients go on now while it writes, and `INFO persistence`
+  tells how far it is.
 - `src/protocol/parser.zig` (plan 001 item 10, assertion baseline, scoped this cycle to this
   module): Tiger Style pre/post-condition assertions on every public and private function (35
   asserts, up from 0), plus a new `ParseError.LengthTooLarge` variant enforcing `bulk_len_max`

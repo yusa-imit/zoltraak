@@ -33,6 +33,8 @@ const Storage = memory.Storage;
 pub const default_path = "dump.rdb";
 
 const magic = "ZOLTRAAK";
+/// Of what comes before it, at the end.
+const checksum_len = 4;
 
 const library_marker: u8 = 0xF5;
 const database_selector: u8 = 0xFE;
@@ -98,6 +100,13 @@ pub const Persistence = struct {
 
     /// Build a snapshot of `databases`. The caller owns the bytes.
     pub fn saveToBytes(databases: []Storage, allocator: Allocator) ![]u8 {
+        const bytes = try collect(databases, allocator);
+        seal(bytes);
+        return bytes;
+    }
+
+    /// `saveToBytes` without the checksum, for whoever has the turn. The rest needs no turn.
+    pub fn collect(databases: []Storage, allocator: Allocator) ![]u8 {
         var buf = std.ArrayList(u8).empty;
         errdefer buf.deinit(allocator);
         const w = ListWriter.init(&buf, allocator);
@@ -113,16 +122,23 @@ pub const Persistence = struct {
             try writeDatabase(w, storage, @intCast(index), now, allocator);
         }
         try w.writeByte(end_marker);
-        try w.writeInt(u32, std.hash.Crc32.hash(buf.items), .little);
+        try w.writeByteNTimes(0, checksum_len);
         return buf.toOwnedSlice(allocator);
+    }
+
+    /// Put the checksum into what `collect` has returned.
+    pub fn seal(bytes: []u8) void {
+        const payload = bytes[0 .. bytes.len - checksum_len];
+        const checksum = std.hash.Crc32.hash(payload);
+        std.mem.writeInt(u32, bytes[payload.len..][0..checksum_len], checksum, .little);
     }
 
     /// Whether `data` is a snapshot that has not changed since it was made, in a version that this
     /// server can read.
     pub fn check(data: []const u8) !void {
-        if (data.len < magic.len + 1 + 4) return error.InvalidRdbFile;
-        const payload = data[0 .. data.len - 4];
-        const checksum = std.mem.readInt(u32, data[payload.len..][0..4], .little);
+        if (data.len < magic.len + 1 + checksum_len) return error.InvalidRdbFile;
+        const payload = data[0 .. data.len - checksum_len];
+        const checksum = std.mem.readInt(u32, data[payload.len..][0..checksum_len], .little);
         if (checksum != std.hash.Crc32.hash(payload)) return error.RdbChecksumMismatch;
         if (!std.mem.startsWith(u8, payload, magic)) return error.InvalidRdbFile;
         const version = payload[magic.len];

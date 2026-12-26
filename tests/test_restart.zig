@@ -40,6 +40,7 @@ test "every write command survives a crash, in every database" {
     try server.expectSameAfter(.kill);
     // Reading a snapshot that has all of this is another way than running the commands
     try server.run("BGREWRITEAOF");
+    try server.waitForLog("the log starts again with a snapshot");
     try server.expectSameAfter(.kill);
     // The log goes on where the restart found its end
     try server.run("SELECT 3");
@@ -303,6 +304,21 @@ test "a server that ended before its new directory was done begins again" {
     }
     try server.start();
     try server.expectState("0 k -1 string v\n");
+}
+
+test "a log that has grown long starts again with a snapshot" {
+    var server: Process = undefined;
+    try server.init();
+    defer server.deinit();
+    const line = "SET k " ++ @as([1000]u8, @splat('v'));
+    for (0..50) |_| try server.run(line);
+    try server.run("RPUSH l a b");
+    try server.run("CONFIG SET auto-aof-rewrite-min-size 20kb");
+    try server.waitForLog("the log starts again with a snapshot");
+    // What came before is gone
+    try testing.expectError(error.FileNotFound, server.read(log_path));
+    try server.run("RPUSH l c");
+    try server.expectSameAfter(.kill);
 }
 
 test "users come from their file, and none is let in when it is wrong" {
@@ -602,13 +618,18 @@ const Process = struct {
 
     /// Wait until the data of the primary has replaced that of this server.
     fn waitForData(self: *Process) !void {
+        return self.waitForLog("bytes of data from the primary");
+    }
+
+    /// Wait until the server has written `message` to its log since it started.
+    fn waitForLog(self: *Process, message: []const u8) !void {
         for (0..poll_count_max) |_| {
             const log = try self.read("log");
             defer testing.allocator.free(log);
-            if (std.mem.find(u8, log, "bytes of data from the primary") != null) return;
+            if (std.mem.find(u8, log, message) != null) return;
             try testing.io.sleep(.fromMilliseconds(10), .awake);
         }
-        return error.NoDataOfPrimary;
+        return error.NotInLog;
     }
 
     fn spawn(self: *Process) !void {

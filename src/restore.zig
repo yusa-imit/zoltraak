@@ -108,13 +108,14 @@ pub fn restoreLog(
         try tellDamage(place, problem);
         return err;
     };
-    const start = overview.start orelse return false;
+    var start = overview.start orelse return false;
     const snapshot = directory.readSnapshot(io, gpa, start.lsn) catch |err| {
         if (!overview.was_ready) return false;
         try problem.writeAll(" has a snapshot that cannot be read");
         return err;
     };
     defer gpa.free(snapshot);
+    start.snapshot_len = snapshot.len;
     if (!overview.was_ready) Persistence.check(snapshot) catch return false;
 
     // Keys that have expired since are still needed: a command may have used one before
