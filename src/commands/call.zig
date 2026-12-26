@@ -78,7 +78,11 @@ pub const Call = struct {
 
     /// The database whose number a word is.
     pub fn database(self: *Call, index: usize) Error!*Storage {
-        const place = std.math.cast(usize, try self.integer(index)) orelse self.databases.len;
+        const number = std.math.cast(i32, try self.integer(index)) orelse
+            return self.fail("ERR value is out of range, value must between {d} and {d}", .{
+                std.math.minInt(i32), std.math.maxInt(i32),
+            });
+        const place = std.math.cast(usize, number) orelse self.databases.len;
         if (place < self.databases.len) return &self.databases[place];
         return self.fail("ERR DB index is out of range", .{});
     }
@@ -201,9 +205,20 @@ pub const Call = struct {
     /// The count of a command that takes elements by chance.
     pub fn choiceCount(self: *Call, index: usize) Error!i64 {
         const value = try self.integer(index);
+        const max = std.math.maxInt(i64);
+        if (value < -max) {
+            const message = "ERR value is out of range, value must between {d} and {d}";
+            return self.fail(message, .{ -max, max });
+        }
         // To ask for more than that, each as often as it comes, would only use up the memory
         if (value < -(1 << 24)) return self.fail("ERR value is out of range", .{});
         return value;
+    }
+
+    /// Refuse a count of pairs that Redis could not count one by one.
+    pub fn refuseManyPairs(self: *Call, pairs_count: i64) Error!void {
+        const max = std.math.maxInt(i64) / 2;
+        if (pairs_count > max) return self.fail("ERR value is out of range", .{});
     }
 
     /// The numbers below `end` that such a command takes: so many different ones, if there are, or

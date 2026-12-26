@@ -24,6 +24,12 @@ test "one step is enough for a small collection" {
         .{ "HSCAN none 0", "[0 []]" },
         .{ "HSCAN none 0 COUNT x OVER", "[0 []]" },
         .{ "HSCAN none x", "ERR invalid cursor" },
+        .{ "HSCAN none -", "ERR invalid cursor" },
+        .{ "HSCAN none 18446744073709551616", "ERR invalid cursor" },
+        // Any number that has a place in 64 bits is one, however it is written
+        .{ "HSCAN none 18446744073709551615", "[0 []]" },
+        .{ "HSCAN none -0", "[0 []]" },
+        .{ "HSCAN none +01", "[0 []]" },
         .{ "HSET h a 1 b 2", "2" },
         .{ "HSCAN h 0", "[0 [a 1 b 2]]" },
         .{ "HSCAN h 0 COUNT 1", "[0 [a 1 b 2]]" },

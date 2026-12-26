@@ -35,6 +35,23 @@ jobs:
       - name: Run tests
         run: zig build test --summary all -j1
 
+  compare-with-redis:
+    name: Compare with Redis
+    # Its redis-server is 7.0.15, which the answers are compared with
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Zig
+        uses: mlugg/setup-zig@v2
+
+      - name: Install LuaJIT and Redis
+        run: sudo apt-get update && sudo apt-get install -y libluajit-5.1-dev redis-server
+
+      - name: Send random commands to both
+        run: zig build compare -- --commands 40000 --seed 1
+
   shell-integration-tests:
     name: Shell Integration Tests
     runs-on: ubuntu-latest

@@ -34,8 +34,18 @@ const Options = struct {
     }
 };
 
+/// As `strtoul` reads it, which Redis uses: a sign may stand in front, and no word is zero.
 fn parseCursor(call: *Call, index: usize) !u64 {
-    return numbers.parseInt(u64, call.words[index]) catch call.fail("ERR invalid cursor", .{});
+    const word = call.words[index];
+    if (word.len == 0) return 0;
+    const digits = if (word[0] == '-' or word[0] == '+') word[1..] else word;
+    for (digits) |digit| if (!std.ascii.isDigit(digit)) return failCursor(call);
+    const cursor = std.fmt.parseInt(u64, digits, 10) catch return failCursor(call);
+    return if (word[0] == '-') 0 -% cursor else cursor;
+}
+
+fn failCursor(call: *Call) Call.Error {
+    return call.fail("ERR invalid cursor", .{});
 }
 
 /// The options from the word `start` on. `kind` is the type of the collection, or null for the keys

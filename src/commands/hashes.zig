@@ -174,6 +174,7 @@ fn hrandfield(call: *Call) !void {
     const count = if (has_count) try call.choiceCount(2) else 1;
     const with_values = call.is(3, "WITHVALUES");
     if (call.words.len > 4 or (call.words.len == 4 and !with_values)) return call.failSyntax();
+    if (with_values) try call.refuseManyPairs(count);
     const hash = try read(call) orelse
         return if (has_count) call.reply.array(0) else call.reply.nothing();
     // Only a replica can find some that have expired, and has to leave them out

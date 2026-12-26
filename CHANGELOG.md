@@ -47,6 +47,8 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   in-wire-format ban list, and `//!` module headers — checked against a shrink-only baseline in
   `tidy-baseline.zon`. Regenerate the baseline with `zig build tidy-record` after fixing
   violations. See `tools/tidy.zig`.
+- `zig build compare` sends the same random commands to redis-server and to zoltraak, and tells where
+  a reply or what is stored differs. CI does so with 40,000 commands.
 
 ### Fixed
 
@@ -295,6 +297,8 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - The server does not get slower with every key that comes and goes. After 800,000 of them it took
   seven times as long to see that a key is not there, and three times as long to write one.
 - A server from which most keys have gone gives back the memory of their places.
+- `SCAN` and its kin take each cursor that Redis takes, such as `-1`. `BITCOUNT`, `HRANDFIELD`,
+  `ZRANDMEMBER`, `SRANDMEMBER`, `COPY`, `MOVE` and `SELECT` tell the mistake that Redis tells first.
 - `DBSIZE` and `INFO` look at no key to count them. `DBSIZE` went through all of them.
 - `maxmemory` holds. Before a command runs, keys go as `maxmemory-policy` says, from the log and
   the replicas too, and what may need more memory is refused if none may go. The server accepted the

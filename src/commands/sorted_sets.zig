@@ -619,6 +619,7 @@ fn zrandmember(call: *Call) !void {
     const count = try call.choiceCount(2);
     const with_scores = call.is(3, "WITHSCORES");
     if (call.words.len > 4 or (call.words.len == 4 and !with_scores)) return call.failSyntax();
+    if (with_scores) try call.refuseManyPairs(count);
     const set = try readSet(call, call.key()) orelse return call.reply.array(0);
     const entries = set.entries.items;
     const places = try call.choosePlaces(entries.len, count);

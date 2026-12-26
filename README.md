@@ -46,6 +46,9 @@ zig build test
 # Run only integration tests
 zig build test-integration
 
+# Send random commands to redis-server 7.0 and to zoltraak, and tell where they differ
+zig build compare -- --commands 20000 --seed 1
+
 # Build in release mode
 zig build -Doptimize=fast
 ```

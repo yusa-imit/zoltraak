@@ -93,6 +93,9 @@ test "HRANDFIELD chooses among the fields" {
     try expectAnswers(&.{
         .{ "HRANDFIELD none", "nil" },
         .{ "HRANDFIELD none 3", "[]" },
+        .{ "HRANDFIELD none 9223372036854775807", "[]" },
+        .{ "HRANDFIELD none 9223372036854775807 WITHVALUES", "ERR value is out of range" },
+        .{ "HRANDFIELD none -9223372036854775808", "ERR value is out of range, value must be" },
         .{ "HSET h a 1", "1" },
         .{ "HRANDFIELD h", "a" },
         .{ "HRANDFIELD h 5", "[a]" },
