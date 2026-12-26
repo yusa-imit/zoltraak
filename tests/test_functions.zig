@@ -302,6 +302,35 @@ fn readAnswer(arena: Allocator, reply: RespValue) ![]const u8 {
     return answer[0 .. end orelse answer.len];
 }
 
+test "in RESP3 the lists of functions are maps" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    const code = "#!lua name=a\nredis.register_function{function_name='f'," ++
+        "callback=function()end,flags={'no-writes'}}";
+    try answers.expect(client, &.{.{ "FUNCTION LOAD " ++ comptime encoded(code), "a" }});
+    try running_server.speak_resp3(client);
+    try exchange(client, "FUNCTION LIST WITHCODE\r\n", "*1\r\n%4\r\n" ++
+        "$12\r\nlibrary_name\r\n$1\r\na\r\n$6\r\nengine\r\n$3\r\nLUA\r\n" ++
+        "$9\r\nfunctions\r\n*1\r\n%3\r\n$4\r\nname\r\n$1\r\nf\r\n" ++
+        "$11\r\ndescription\r\n_\r\n$5\r\nflags\r\n~1\r\n+no-writes\r\n" ++
+        "$12\r\nlibrary_code\r\n$98\r\n" ++ code ++ "\r\n");
+    try exchange(client, "FUNCTION STATS\r\n", "%2\r\n$14\r\nrunning_script\r\n_\r\n" ++
+        "$7\r\nengines\r\n%1\r\n$3\r\nLUA\r\n%2\r\n" ++
+        "$15\r\nlibraries_count\r\n:1\r\n$15\r\nfunctions_count\r\n:1\r\n");
+}
+
+/// One word for `write_script.encode`.
+fn encoded(comptime text: []const u8) []const u8 {
+    var word: [text.len]u8 = text[0..text.len].*;
+    std.mem.replaceScalar(u8, &word, ' ', '^');
+    std.mem.replaceScalar(u8, &word, '\n', '|');
+    const done = word;
+    return &done;
+}
+
 test "FUNCTION RESTORE takes all libraries of a payload or none" {
     var running: Running = undefined;
     try running.start();
