@@ -33,6 +33,8 @@ pub const Config = struct {
     /// If non-null, this server starts as a replica of the given primary.
     replicaof_host: ?[]const u8 = null,
     replicaof_port: u16 = 0,
+    /// The file with the users, which has to be there if this is not null.
+    acl_path: ?[]const u8 = null,
 };
 
 /// Server statistics tracking
@@ -646,6 +648,7 @@ pub const Server = struct {
         try self.connections.ensureUnusedCapacity(self.allocator, 1);
         const handle = stream.socket.handle;
         connection.id = try self.client_registry.registerClient(addr_str, handle, laddr_str);
+        self.client_registry.logOut(connection.id, !self.state.users.default.isOpen());
         self.connections.putAssumeCapacity(connection.id, connection);
         return true;
     }

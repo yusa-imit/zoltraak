@@ -1,4 +1,5 @@
 const std = @import("std");
+const acl = @import("../storage/acl.zig");
 const numbers = @import("../utils/numbers.zig");
 const protocol = @import("../protocol/parser.zig");
 const writer_mod = @import("../protocol/writer.zig");
@@ -74,8 +75,10 @@ pub const ClientInfo = struct {
     monitor_mode: bool,
     /// Replication offset of the last write command executed by this client (for WAIT command)
     client_repl_offset: i64,
-    /// Currently authenticated ACL user (null = unauthenticated, defaults to "default" user)
-    authenticated_user: ?[]const u8,
+    /// Who the commands come from. Null is the default user.
+    user: ?*acl.User = null,
+    /// Whether the client may go on when the default user needs a password.
+    is_logged_in: bool = true,
     /// Currently selected database (0-15, default 0)
     selected_db: u16,
     /// Pending RESP3 push invalidation messages (queued for delivery on next command)
@@ -93,6 +96,10 @@ pub const ClientInfo = struct {
     /// Local server address this client connected to (e.g., "127.0.0.1:6379")
     laddr: []const u8,
 
+    pub fn username(self: *const ClientInfo) []const u8 {
+        return if (self.user) |user| user.name else acl.default_name;
+    }
+
     /// Whether the client gets messages that others publish.
     pub fn listens(self: *const ClientInfo) bool {
         return self.sub_count + self.psub_count + self.ssub_count > 0;
@@ -100,9 +107,6 @@ pub const ClientInfo = struct {
 
     /// Deinitialize and free resources
     pub fn deinit(self: *ClientInfo, allocator: std.mem.Allocator) void {
-        if (self.authenticated_user) |user| {
-            allocator.free(user);
-        }
         if (self.name) |n| {
             allocator.free(n);
         }
@@ -267,7 +271,6 @@ pub const ClientRegistry = struct {
             .tracking_prefixes = std.ArrayList([]const u8).empty,
             .monitor_mode = false, // Monitor mode off by default
             .client_repl_offset = 0, // Start at offset 0
-            .authenticated_user = null, // Unauthenticated by default (will use "default" user)
             .selected_db = 0, // Start at database 0
             .pending_invalidations = std.ArrayList([]u8).empty,
             .sub_count = 0,
@@ -349,41 +352,68 @@ pub const ClientRegistry = struct {
         return null;
     }
 
-    /// Set the authenticated ACL user for a client connection
-    pub fn setAuthenticatedUser(self: *ClientRegistry, client_id: u64, username: []const u8) !void {
+    pub const Account = struct { user: ?*acl.User, is_logged_in: bool, is_primary: bool };
+
+    pub fn accountOf(self: *ClientRegistry, client_id: u64) Account {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        if (self.clients.getPtr(client_id)) |info| {
-            if (info.authenticated_user) |old_user| {
-                self.allocator.free(old_user);
-            }
-            info.authenticated_user = try self.allocator.dupe(u8, username);
-        }
+        const info = self.clients.getPtr(client_id) orelse
+            return .{ .user = null, .is_logged_in = true, .is_primary = false };
+        const is_primary = std.mem.eql(u8, info.flags, "M");
+        return .{ .user = info.user, .is_logged_in = info.is_logged_in, .is_primary = is_primary };
     }
 
-    /// Clear the authenticated ACL user for a client connection (used by RESET)
-    pub fn deauthenticate(self: *ClientRegistry, client_id: u64) void {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        if (self.clients.getPtr(client_id)) |info| {
-            if (info.authenticated_user) |old_user| {
-                self.allocator.free(old_user);
-            }
-            info.authenticated_user = null;
-        }
+    /// The commands of a client come from another user now. Null is the default one.
+    pub fn logIn(self: *ClientRegistry, client_id: u64, user: ?*acl.User) void {
+        self.setAccount(client_id, user, true);
     }
 
-    /// Check if a client has explicitly authenticated (authenticated_user != null)
-    pub fn isAuthenticated(self: *ClientRegistry, client_id: u64) bool {
+    /// Start again as the default user, who may need a password.
+    pub fn logOut(self: *ClientRegistry, client_id: u64, needs_password: bool) void {
+        self.setAccount(client_id, null, !needs_password);
+    }
+
+    fn setAccount(
+        self: *ClientRegistry,
+        client_id: u64,
+        user: ?*acl.User,
+        is_logged_in: bool,
+    ) void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        if (self.clients.get(client_id)) |info| {
-            return info.authenticated_user != null;
+        const info = self.clients.getPtr(client_id) orelse return;
+        info.user = user;
+        info.is_logged_in = is_logged_in;
+    }
+
+    /// The clients of a user. Null is the default one.
+    pub fn clientsOf(self: *ClientRegistry, arena: std.mem.Allocator, user: ?*acl.User) ![]const u64 {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+
+        var ids: std.ArrayList(u64) = .empty;
+        var clients = self.clients.valueIterator();
+        while (clients.next()) |info| {
+            if (info.user == user) try ids.append(arena, info.id);
         }
-        return false;
+        return ids.items;
+    }
+
+    /// End the connections of a user, whom nobody has afterwards.
+    pub fn endUser(self: *ClientRegistry, user: *acl.User) !void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+
+        try self.killed_clients.ensureUnusedCapacity(self.clients.count());
+        var clients = self.clients.valueIterator();
+        while (clients.next()) |info| {
+            if (info.user != user) continue;
+            info.user = null;
+            info.is_logged_in = false;
+            self.killed_clients.putAssumeCapacity(info.id, {});
+        }
     }
 
     /// Get client address string (e.g. "127.0.0.1:12345"). Returns "unknown" if not found.
@@ -397,18 +427,56 @@ pub const ClientRegistry = struct {
         return try allocator.dupe(u8, "unknown");
     }
 
-    /// Get the authenticated ACL user for a client connection (returns "default" if null)
-    pub fn getAuthenticatedUser(self: *ClientRegistry, client_id: u64, allocator: std.mem.Allocator) ![]const u8 {
+    /// A line about a client, as CLIENT INFO shows it.
+    pub fn describe(self: *ClientRegistry, allocator: std.mem.Allocator, client_id: u64) !?[]const u8 {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        if (self.clients.get(client_id)) |info| {
-            if (info.authenticated_user) |user| {
-                return try allocator.dupe(u8, user);
-            }
-        }
-        // Return "default" user if no authentication has occurred
-        return try allocator.dupe(u8, "default");
+        const info = self.clients.getPtr(client_id) orelse return null;
+        const now = clock.unix_ms(self.io);
+        const age_sec = @divFloor(now - info.connected_at, 1000);
+        const idle_sec = @divFloor(now - info.last_cmd_at, 1000);
+        const name_str = info.name orelse "";
+        const lib_name_str = info.lib_name orelse "";
+        const lib_ver_str = info.lib_ver orelse "";
+        const user_str = info.username();
+        const redir: i64 = if (info.tracking_enabled and info.tracking_redirect > 0)
+            info.tracking_redirect
+        else
+            -1;
+
+        var buf = std.ArrayList(u8).empty;
+        defer buf.deinit(allocator);
+
+        const is_pubsub = info.listens();
+        const client_type = if (is_pubsub) "pubsub" else "normal";
+
+        // Redis 7.x full CLIENT INFO format (same as CLIENT LIST line for this client)
+        try buf.print(allocator, "id={d} addr={s} laddr={s} fd={d} name={s} age={d} idle={d} flags={s} db={d} sub={d} psub={d} ssub={d} multi={d} watch={d} qbuf=0 qbuf-free=32768 argv-mem=10 multi-mem=0 tot-mem=20512 rbs=16384 rbp=0 obl=0 oll=0 omem=0 events=r cmd={s} user={s} library-name={s} library-ver={s} redir={d} resp={d} type={s}", .{
+            info.id,
+            info.addr,
+            info.laddr,
+            info.fd,
+            name_str,
+            age_sec,
+            idle_sec,
+            if (is_pubsub) "P" else info.flags,
+            info.selected_db,
+            info.sub_count,
+            info.psub_count,
+            info.ssub_count,
+            info.multi_count,
+            info.watch_count,
+            info.last_cmd,
+            user_str,
+            lib_name_str,
+            lib_ver_str,
+            redir,
+            @backingInt(info.protocol),
+            client_type,
+        });
+
+        return try buf.toOwnedSlice(allocator);
     }
 
     /// Update the last command timestamp and name for a client
@@ -641,7 +709,7 @@ pub const ClientRegistry = struct {
             const name_str = info.name orelse "";
             const lib_name_str = info.lib_name orelse "";
             const lib_ver_str = info.lib_ver orelse "";
-            const user_str = if (info.authenticated_user) |u| u else "default";
+            const user_str = info.username();
             const redir: i64 = if (info.tracking_enabled and info.tracking_redirect > 0)
                 info.tracking_redirect
             else
@@ -705,7 +773,7 @@ pub const ClientRegistry = struct {
             const name_str = info.name orelse "";
             const lib_name_str = info.lib_name orelse "";
             const lib_ver_str = info.lib_ver orelse "";
-            const user_str = if (info.authenticated_user) |u| u else "default";
+            const user_str = info.username();
             const redir: i64 = if (info.tracking_enabled and info.tracking_redirect > 0)
                 info.tracking_redirect
             else
@@ -1544,61 +1612,11 @@ fn cmdClientInfo(
         return w.writeError("ERR wrong number of arguments for 'client|info' command");
     }
 
-    registry.mutex.lockUncancelable(registry.io);
-    defer registry.mutex.unlock(registry.io);
-
-    const maybe_client = registry.clients.get(client_id);
-    if (maybe_client == null) {
+    const result = try registry.describe(allocator, client_id) orelse {
         var w = Writer.init(allocator);
         defer w.deinit();
         return w.writeError("ERR no such client");
-    }
-
-    const info = maybe_client.?;
-    const now = clock.unix_ms(registry.io);
-    const age_sec = @divFloor(now - info.connected_at, 1000);
-    const idle_sec = @divFloor(now - info.last_cmd_at, 1000);
-    const name_str = info.name orelse "";
-    const lib_name_str = info.lib_name orelse "";
-    const lib_ver_str = info.lib_ver orelse "";
-    const user_str = if (info.authenticated_user) |u| u else "default";
-    const redir: i64 = if (info.tracking_enabled and info.tracking_redirect > 0)
-        info.tracking_redirect
-    else
-        -1;
-
-    var buf = std.ArrayList(u8).empty;
-    defer buf.deinit(allocator);
-
-    const is_pubsub = info.listens();
-    const client_type = if (is_pubsub) "pubsub" else "normal";
-
-    // Redis 7.x full CLIENT INFO format (same as CLIENT LIST line for this client)
-    try buf.print(allocator, "id={d} addr={s} laddr={s} fd={d} name={s} age={d} idle={d} flags={s} db={d} sub={d} psub={d} ssub={d} multi={d} watch={d} qbuf=0 qbuf-free=32768 argv-mem=10 multi-mem=0 tot-mem=20512 rbs=16384 rbp=0 obl=0 oll=0 omem=0 events=r cmd={s} user={s} library-name={s} library-ver={s} redir={d} resp={d} type={s}", .{
-        info.id,
-        info.addr,
-        info.laddr,
-        info.fd,
-        name_str,
-        age_sec,
-        idle_sec,
-        if (is_pubsub) "P" else info.flags,
-        info.selected_db,
-        info.sub_count,
-        info.psub_count,
-        info.ssub_count,
-        info.multi_count,
-        info.watch_count,
-        info.last_cmd,
-        user_str,
-        lib_name_str,
-        lib_ver_str,
-        redir,
-        @backingInt(info.protocol),
-        client_type,
-    });
-
-    const result = try buf.toOwnedSlice(allocator);
+    };
     defer allocator.free(result);
 
     var w = Writer.init(allocator);
@@ -1854,7 +1872,7 @@ fn cmdClientKill(
         }
 
         if (filter.user) |user| {
-            if (!std.mem.eql(u8, user, info.authenticated_user orelse "default")) continue;
+            if (!std.mem.eql(u8, user, info.username())) continue;
         }
 
         if (filter.type) |t| {

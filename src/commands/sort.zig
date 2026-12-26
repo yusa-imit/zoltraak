@@ -2,6 +2,7 @@
 //! keys say about them.
 
 const std = @import("std");
+const access = @import("access.zig");
 const memory = @import("../storage/memory.zig");
 const numbers = @import("../utils/numbers.zig");
 const Call = @import("call.zig").Call;
@@ -61,14 +62,23 @@ fn parseOptions(call: *Call, may_store: bool) !Options {
             index += 1;
             options.weights = call.words[index];
             // All weights would be the same
-            if (std.mem.findScalar(u8, call.words[index], '*') == null) options.is_sorted = false;
+            if (std.mem.findScalar(u8, call.words[index], '*') == null) {
+                options.is_sorted = false;
+            } else if (!access.mayReadAllKeys(call)) return failOption(call, "BY");
         } else if (call.is(index, "GET") and words_left >= 1) {
             index += 1;
+            if (!access.mayReadAllKeys(call)) return failOption(call, "GET");
             try patterns.append(call.arena, call.words[index]);
         } else return call.failSyntax();
     }
     options.patterns = patterns.items;
     return options;
+}
+
+/// These look at keys that are only known while the command runs.
+fn failOption(call: *Call, comptime name: []const u8) Call.Error {
+    const message = " option of SORT denied due to insufficient ACL permissions.";
+    return call.fail("ERR " ++ name ++ message, .{});
 }
 
 fn sort(call: *Call, may_store: bool) !void {

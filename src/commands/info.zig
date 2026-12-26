@@ -504,10 +504,11 @@ fn buildStatsSection(
     try bw.writeAll("eventloop_duration_cmd_sum:0\r\n");
     try bw.writeAll("instantaneous_eventloop_cycles_per_sec:0\r\n");
     try bw.writeAll("instantaneous_eventloop_duration_usec:0\r\n");
-    try bw.writeAll("acl_access_denied_auth:0\r\n");
-    try bw.writeAll("acl_access_denied_cmd:0\r\n");
-    try bw.writeAll("acl_access_denied_key:0\r\n");
-    try bw.writeAll("acl_access_denied_channel:0\r\n");
+    const denied = &storage.server.acl_log.denied_counts;
+    try bw.print("acl_access_denied_auth:{d}\r\n", .{denied.get(.auth)});
+    try bw.print("acl_access_denied_cmd:{d}\r\n", .{denied.get(.command)});
+    try bw.print("acl_access_denied_key:{d}\r\n", .{denied.get(.key)});
+    try bw.print("acl_access_denied_channel:{d}\r\n", .{denied.get(.channel)});
     const lazyfree = &storage.server.lazyfree_task;
     try bw.print("lazyfree_pending_objects:{d}\r\n", .{lazyfree.getPendingCount()});
     try bw.print("lazyfreed_objects:{d}\r\n", .{storage.server.lazyfree_task.getFreedCount()});

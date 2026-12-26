@@ -5,6 +5,8 @@
 //! and the step between two, and then the flags and the categories. A negative place is counted
 //! from the end. Where the places are more than that, all three are 0 or only say the first key,
 //! and `command_keys.zig` knows them.
+//!
+//! A command like CONFIG only stands for its subcommands, which have lines of their own.
 
 const std = @import("std");
 
@@ -18,6 +20,8 @@ pub const Command = struct {
     flags: []const []const u8,
     /// Each with the `@` in front.
     categories: []const []const u8,
+    /// Their names have the one of this command and a `|` in front, like `config|get`.
+    subcommands: []const Command = &.{},
 
     pub fn hasFlag(self: *const Command, name: []const u8) bool {
         for (self.flags) |flag| {
@@ -509,23 +513,177 @@ const lines =
     \\ts.deleterule 3 1 2 1 write @write @timeseries
 ;
 
+const subcommand_lines =
+    \\acl|cat -2 0 0 0 noscript loading stale
+    \\acl|deluser -3 0 0 0 admin noscript loading stale @admin @dangerous
+    \\acl|dryrun -4 0 0 0 admin noscript loading stale @admin @dangerous
+    \\acl|genpass -2 0 0 0 noscript loading stale
+    \\acl|getuser 3 0 0 0 admin noscript loading stale @admin @dangerous
+    \\acl|help 2 0 0 0 loading stale
+    \\acl|list 2 0 0 0 admin noscript loading stale @admin @dangerous
+    \\acl|load 2 0 0 0 admin noscript loading stale @admin @dangerous
+    \\acl|log -2 0 0 0 admin noscript loading stale @admin @dangerous
+    \\acl|save 2 0 0 0 admin noscript loading stale @admin @dangerous
+    \\acl|setuser -3 0 0 0 admin noscript loading stale @admin @dangerous
+    \\acl|users 2 0 0 0 admin noscript loading stale @admin @dangerous
+    \\acl|whoami 2 0 0 0 noscript loading stale
+    \\client|caching 3 0 0 0 noscript loading stale @connection
+    \\client|getname 2 0 0 0 noscript loading stale @connection
+    \\client|getredir 2 0 0 0 noscript loading stale @connection
+    \\client|help 2 0 0 0 loading stale @connection
+    \\client|id 2 0 0 0 noscript loading stale @connection
+    \\client|info 2 0 0 0 noscript loading stale @connection
+    \\client|kill -3 0 0 0 admin noscript loading stale @admin @dangerous @connection
+    \\client|list -2 0 0 0 admin noscript loading stale @admin @dangerous @connection
+    \\client|no-evict 3 0 0 0 admin noscript loading stale @admin @dangerous @connection
+    \\client|no-touch 3 0 0 0 noscript loading stale @connection
+    \\client|pause -3 0 0 0 admin noscript loading stale @admin @dangerous @connection
+    \\client|reply 3 0 0 0 noscript loading stale @connection
+    \\client|setinfo 4 0 0 0 noscript loading stale @connection
+    \\client|setname 3 0 0 0 noscript loading stale @connection
+    \\client|tracking -3 0 0 0 noscript loading stale @connection
+    \\client|trackinginfo 2 0 0 0 noscript loading stale @connection
+    \\client|unblock -3 0 0 0 admin noscript loading stale @admin @dangerous @connection
+    \\client|unpause 2 0 0 0 admin noscript loading stale @admin @dangerous @connection
+    \\cluster|addslots -3 0 0 0 admin stale no_async_loading @admin @dangerous
+    \\cluster|addslotsrange -4 0 0 0 admin stale no_async_loading @admin @dangerous
+    \\cluster|bumpepoch 2 0 0 0 admin stale no_async_loading @admin @dangerous
+    \\cluster|count-failure-reports 3 0 0 0 admin stale @admin @dangerous
+    \\cluster|countkeysinslot 3 0 0 0 stale
+    \\cluster|delslots -3 0 0 0 admin stale no_async_loading @admin @dangerous
+    \\cluster|delslotsrange -4 0 0 0 admin stale no_async_loading @admin @dangerous
+    \\cluster|failover -2 0 0 0 admin stale no_async_loading @admin @dangerous
+    \\cluster|flushslots 2 0 0 0 admin stale no_async_loading @admin @dangerous
+    \\cluster|forget 3 0 0 0 admin stale no_async_loading @admin @dangerous
+    \\cluster|getkeysinslot 4 0 0 0 stale
+    \\cluster|help 2 0 0 0 loading stale
+    \\cluster|info 2 0 0 0 stale
+    \\cluster|keyslot 3 0 0 0 stale
+    \\cluster|links 2 0 0 0 stale
+    \\cluster|meet -4 0 0 0 admin stale no_async_loading @admin @dangerous
+    \\cluster|migration -3 0 0 0 admin stale no_async_loading @admin @dangerous
+    \\cluster|myid 2 0 0 0 stale
+    \\cluster|myshardid 2 0 0 0 stale
+    \\cluster|nodes 2 0 0 0 stale
+    \\cluster|replicas 3 0 0 0 admin stale @admin @dangerous
+    \\cluster|replicate 3 0 0 0 admin stale no_async_loading @admin @dangerous
+    \\cluster|reset -2 0 0 0 admin noscript stale @admin @dangerous
+    \\cluster|saveconfig 2 0 0 0 admin stale no_async_loading @admin @dangerous
+    \\cluster|set-config-epoch 3 0 0 0 admin stale no_async_loading @admin @dangerous
+    \\cluster|setslot -4 0 0 0 admin stale no_async_loading @admin @dangerous
+    \\cluster|shards 2 0 0 0 stale
+    \\cluster|slot-stats -4 0 0 0 stale
+    \\cluster|slots 2 0 0 0 stale
+    \\command|count 2 0 0 0 loading stale @connection
+    \\command|docs -2 0 0 0 loading stale @connection
+    \\command|getkeys -4 0 0 0 loading stale @connection
+    \\command|getkeysandflags -4 0 0 0 loading stale @connection
+    \\command|help 2 0 0 0 loading stale @connection
+    \\command|info -2 0 0 0 loading stale @connection
+    \\command|list -2 0 0 0 loading stale @connection
+    \\config|get -3 0 0 0 admin noscript loading stale @admin @dangerous
+    \\config|help 2 0 0 0 loading stale
+    \\config|resetstat 2 0 0 0 admin noscript loading stale @admin @dangerous
+    \\config|rewrite 2 0 0 0 admin noscript loading stale @admin @dangerous
+    \\config|set -4 0 0 0 admin noscript loading stale @admin @dangerous
+    \\function|delete 3 0 0 0 write noscript @write @scripting
+    \\function|dump 2 0 0 0 noscript @scripting
+    \\function|flush -2 0 0 0 write noscript @write @scripting
+    \\function|help 2 0 0 0 loading stale @scripting
+    \\function|kill 2 0 0 0 noscript allow_busy @scripting
+    \\function|list -2 0 0 0 noscript @scripting
+    \\function|load -3 0 0 0 write denyoom noscript @write @scripting
+    \\function|restore -3 0 0 0 write denyoom noscript @write @scripting
+    \\function|stats 2 0 0 0 noscript allow_busy @scripting
+    \\latency|doctor 2 0 0 0 admin noscript loading stale @admin @dangerous
+    \\latency|graph 3 0 0 0 admin noscript loading stale @admin @dangerous
+    \\latency|help 2 0 0 0 loading stale
+    \\latency|histogram -2 0 0 0 admin noscript loading stale @admin @dangerous
+    \\latency|history 3 0 0 0 admin noscript loading stale @admin @dangerous
+    \\latency|latest 2 0 0 0 admin noscript loading stale @admin @dangerous
+    \\latency|reset -2 0 0 0 admin noscript loading stale @admin @dangerous
+    \\memory|doctor 2 0 0 0
+    \\memory|help 2 0 0 0 loading stale
+    \\memory|malloc-stats 2 0 0 0
+    \\memory|purge 2 0 0 0
+    \\memory|stats 2 0 0 0
+    \\memory|usage -3 2 2 1 readonly @read
+    \\module|help 2 0 0 0 loading stale
+    \\module|list 2 0 0 0 admin noscript @admin @dangerous
+    \\module|load -3 0 0 0 admin noscript no_async_loading @admin @dangerous
+    \\module|loadex -3 0 0 0 admin noscript no_async_loading @admin @dangerous
+    \\module|unload 3 0 0 0 admin noscript no_async_loading @admin @dangerous
+    \\object|encoding 3 2 2 1 readonly @keyspace @read
+    \\object|freq 3 2 2 1 readonly @keyspace @read
+    \\object|help 2 0 0 0 loading stale @keyspace
+    \\object|idletime 3 2 2 1 readonly @keyspace @read
+    \\object|refcount 3 2 2 1 readonly @keyspace @read
+    \\pubsub|channels -2 0 0 0 pubsub loading stale @pubsub
+    \\pubsub|help 2 0 0 0 loading stale
+    \\pubsub|numpat 2 0 0 0 pubsub loading stale @pubsub
+    \\pubsub|numsub -2 0 0 0 pubsub loading stale @pubsub
+    \\pubsub|shardchannels -2 0 0 0 pubsub loading stale @pubsub
+    \\pubsub|shardnumsub -2 0 0 0 pubsub loading stale @pubsub
+    \\script|debug 3 0 0 0 noscript @scripting
+    \\script|exists -3 0 0 0 noscript @scripting
+    \\script|flush -2 0 0 0 noscript @scripting
+    \\script|help 2 0 0 0 loading stale @scripting
+    \\script|kill 2 0 0 0 noscript allow_busy @scripting
+    \\script|load 3 0 0 0 noscript stale @scripting
+    \\slowlog|get -2 0 0 0 admin loading stale @admin @dangerous
+    \\slowlog|help 2 0 0 0 loading stale
+    \\slowlog|len 2 0 0 0 admin loading stale @admin @dangerous
+    \\slowlog|reset 2 0 0 0 admin loading stale @admin @dangerous
+    \\xgroup|create -5 2 2 1 write denyoom @write @stream
+    \\xgroup|createconsumer 5 2 2 1 write denyoom @write @stream
+    \\xgroup|delconsumer 5 2 2 1 write @write @stream
+    \\xgroup|destroy 4 2 2 1 write @write @stream
+    \\xgroup|help 2 0 0 0 loading stale @stream
+    \\xgroup|setid -5 2 2 1 write @write @stream
+    \\xinfo|consumers 4 2 2 1 readonly @read @stream
+    \\xinfo|groups 3 2 2 1 readonly @read @stream
+    \\xinfo|help 2 0 0 0 loading stale @stream
+    \\xinfo|stream -3 2 2 1 readonly @read @stream
+;
+
 pub const all: []const Command = parsed: {
+    @setEvalBranchQuota(600_000);
+    const commands = parseAll(lines);
+    var with_subcommands = commands[0..commands.len].*;
+    for (&with_subcommands) |*command| {
+        const prefix = command.name ++ "|";
+        var start: usize = 0;
+        while (start < subcommands.len and
+            !std.mem.startsWith(u8, subcommands[start].name, prefix)) start += 1;
+        var end = start;
+        while (end < subcommands.len and
+            std.mem.startsWith(u8, subcommands[end].name, prefix)) end += 1;
+        command.subcommands = subcommands[start..end];
+    }
+    const parsed = with_subcommands;
+    break :parsed &parsed;
+};
+
+/// Of all commands. Those of one command are next to each other.
+const subcommands: []const Command = parseAll(subcommand_lines);
+
+fn parseAll(comptime text: []const u8) []const Command {
     @setEvalBranchQuota(400_000);
     var count: usize = 0;
-    var counting = std.mem.tokenizeScalar(u8, lines, '\n');
+    var counting = std.mem.tokenizeScalar(u8, text, '\n');
     while (counting.next()) |line| count += @intFromBool(line[0] != '#');
 
     var commands: [count]Command = undefined;
     var index: usize = 0;
-    var it = std.mem.tokenizeScalar(u8, lines, '\n');
+    var it = std.mem.tokenizeScalar(u8, text, '\n');
     while (it.next()) |line| {
         if (line[0] == '#') continue;
         commands[index] = parse(line);
         index += 1;
     }
     const parsed = commands;
-    break :parsed &parsed;
-};
+    return &parsed;
+}
 
 fn parse(comptime line: []const u8) Command {
     var words = std.mem.tokenizeScalar(u8, line, ' ');
@@ -557,17 +715,38 @@ fn number(comptime text: []const u8) i32 {
 
 const by_name = map: {
     @setEvalBranchQuota(400_000);
-    var entries: [all.len]struct { []const u8, *const Command } = undefined;
-    for (&entries, all) |*entry, *command| entry.* = .{ command.name, command };
+    var entries: [numbers_count]struct { []const u8, *const Command } = undefined;
+    for (entries[0..all.len], all) |*entry, *command| entry.* = .{ command.name, command };
+    for (entries[all.len..], subcommands) |*entry, *command| entry.* = .{ command.name, command };
     break :map std.StaticStringMapWithEql(
         *const Command,
         std.static_string_map.eqlAsciiIgnoreCase,
     ).initComptime(entries);
 };
 
-/// `name` is in any case.
+/// `name` is in any case, and may be the one of a subcommand.
 pub fn find(name: []const u8) ?*const Command {
     return by_name.get(name);
+}
+
+/// The command that these words call: a subcommand if the first one has any. Null if there is none.
+pub fn findCalled(words: []const []const u8) ?*const Command {
+    const command = find(words[0]) orelse return null;
+    if (command.subcommands.len == 0 or words.len == 1) return command;
+    for (command.subcommands) |*subcommand| {
+        const name = subcommand.name[command.name.len + 1 ..];
+        if (std.ascii.eqlIgnoreCase(name, words[1])) return subcommand;
+    }
+    return null;
+}
+
+/// Every command and every subcommand has a number below this.
+pub const numbers_count = all.len + subcommands.len;
+
+pub fn numberOf(command: *const Command) usize {
+    const place = (@intFromPtr(command) -% @intFromPtr(all.ptr)) / @sizeOf(Command);
+    if (place < all.len) return place;
+    return all.len + (@intFromPtr(command) - @intFromPtr(subcommands.ptr)) / @sizeOf(Command);
 }
 
 const testing = std.testing;
@@ -593,4 +772,21 @@ test "no command is there twice" {
             try testing.expect(!std.mem.eql(u8, command.name, other.name));
         }
     }
+}
+
+test "findCalled finds subcommands" {
+    const command = findCalled(&.{ "Config", "GET", "x" }).?;
+    try testing.expectEqualStrings("config|get", command.name);
+    try testing.expect(command.isIn("@admin"));
+    try testing.expectEqual(null, findCalled(&.{ "config", "nosuchsubcommand" }));
+    try testing.expectEqualStrings("config", findCalled(&.{"config"}).?.name);
+    try testing.expectEqualStrings("get", findCalled(&.{ "get", "set" }).?.name);
+    try testing.expectEqual(5, find("config").?.subcommands.len);
+
+    var is_seen: [numbers_count]bool = @splat(false);
+    for (all) |*parent| {
+        is_seen[numberOf(parent)] = true;
+        for (parent.subcommands) |*subcommand| is_seen[numberOf(subcommand)] = true;
+    }
+    for (is_seen) |seen| try testing.expect(seen);
 }

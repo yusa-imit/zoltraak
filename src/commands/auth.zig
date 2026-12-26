@@ -1,257 +1,93 @@
+//! How a connection begins: AUTH and HELLO.
+
 const std = @import("std");
-const writer_mod = @import("../protocol/writer.zig");
-const Writer = writer_mod.Writer;
-const protocol = @import("../protocol/parser.zig");
-const RespValue = protocol.RespValue;
-const Storage = @import("../storage/memory.zig").Storage;
-const ACLStore = @import("../storage/acl.zig").ACLStore;
-const ClientRegistry = @import("./client.zig").ClientRegistry;
+const access = @import("access.zig");
+const numbers = @import("../utils/numbers.zig");
+const Call = @import("call.zig").Call;
+const Command = @import("call.zig").Command;
 
-/// AUTH command - authenticate to the server
-/// Syntax: AUTH password (Redis <6.0 legacy)
-///         AUTH username password (Redis 6.0+)
-pub fn cmdAuth(
-    allocator: std.mem.Allocator,
-    array: []const RespValue,
-    storage: *Storage,
-    client_registry: *ClientRegistry,
-    client_id: u64,
-) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
+pub const commands = [_]struct { []const u8, Command }{
+    .{ "AUTH", auth },
+    .{ "HELLO", hello },
+};
 
-    // Parse arguments
-    if (array.len < 2 or array.len > 3) {
-        return w.writeError("ERR wrong number of arguments for 'auth' command");
+const default_name = @import("../storage/acl.zig").default_name;
+
+/// AUTH [username] password
+fn auth(call: *Call) !void {
+    if (call.words.len > 3) return call.failSyntax();
+    if (call.words.len == 2 and call.storage.server.users.default.needs_no_password) {
+        const message = "ERR AUTH <password> called without any password configured for the " ++
+            "default user. Are you sure your configuration is correct?";
+        return call.fail(message, .{});
     }
+    const name = if (call.words.len == 3) call.words[1] else default_name;
+    try access.logIn(call, name, call.words[call.words.len - 1]);
+    try call.reply.ok();
+}
 
-    const username: []const u8 = if (array.len == 3) blk: {
-        // AUTH username password
-        break :blk switch (array[1]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid username"),
-        };
-    } else "default"; // Legacy AUTH password -> default user
-
-    const password: []const u8 = switch (array[array.len - 1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid password"),
-    };
-
-    // Get ACL store
-    const acl_store = storage.acl orelse {
-        return w.writeError("ERR ACL not initialized");
-    };
-
-    // Get user
-    const user_opt = acl_store.getUser(username);
-    if (user_opt == null) {
-        return w.writeError("WRONGPASS invalid username-password pair or user is disabled.");
-    }
-
-    const user = user_opt.?;
-
-    // Check if user is enabled
-    if (!user.enabled) {
-        return w.writeError("WRONGPASS invalid username-password pair or user is disabled.");
-    }
-
-    // Check password
-    if (user.password) |user_pwd| {
-        // User has a password - must match
-        if (!std.mem.eql(u8, password, user_pwd)) {
-            return w.writeError("WRONGPASS invalid username-password pair or user is disabled.");
+/// HELLO [protover [AUTH username password] [SETNAME clientname]]
+fn hello(call: *Call) !void {
+    var version: ?i64 = null;
+    if (call.words.len > 1) {
+        version = numbers.parseInt(i64, call.words[1]) catch
+            return call.fail("ERR Protocol version is not an integer or out of range", .{});
+        if (version != 2 and version != 3) {
+            return call.fail("NOPROTO unsupported protocol version", .{});
         }
-    } else {
-        // User has nopass - any password accepted (legacy behavior)
-        // Note: For strict Redis 6.0+ compatibility, should reject if password provided
-        // But for now, accepting any password for nopass user (default behavior)
     }
-
-    // Authentication successful - update client's authenticated user
-    try client_registry.setAuthenticatedUser(client_id, username);
-
-    return w.writeSimpleString("OK");
-}
-
-// ── Unit Tests ────────────────────────────────────────────────────────────────
-
-test "AUTH - successful authentication with default user nopass" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var client_registry = ClientRegistry.init(allocator, std.testing.io);
-    defer client_registry.deinit();
-    const client_id = try client_registry.registerClient("127.0.0.1:54321", 10);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "AUTH" },
-        RespValue{ .bulk_string = "anypassword" }, // default user has nopass
-    };
-
-    const result = try cmdAuth(allocator, &args, storage, &client_registry, client_id);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("+OK\r\n", result);
-
-    // Verify authenticated_user was set
-    const auth_user = try client_registry.getAuthenticatedUser(client_id, allocator);
-    defer allocator.free(auth_user);
-    try std.testing.expectEqualStrings("default", auth_user);
-}
-
-test "AUTH - successful authentication with username and password" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var client_registry = ClientRegistry.init(allocator, std.testing.io);
-    defer client_registry.deinit();
-    const client_id = try client_registry.registerClient("127.0.0.1:54321", 10);
-
-    // Create a test user with password
-    const acl_store = storage.acl.?;
-    try acl_store.setUser("testuser", true, "secret123");
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "AUTH" },
-        RespValue{ .bulk_string = "testuser" },
-        RespValue{ .bulk_string = "secret123" },
-    };
-
-    const result = try cmdAuth(allocator, &args, storage, &client_registry, client_id);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("+OK\r\n", result);
-
-    // Verify authenticated_user was set
-    const auth_user = try client_registry.getAuthenticatedUser(client_id, allocator);
-    defer allocator.free(auth_user);
-    try std.testing.expectEqualStrings("testuser", auth_user);
-}
-
-test "AUTH - wrong password" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var client_registry = ClientRegistry.init(allocator, std.testing.io);
-    defer client_registry.deinit();
-    const client_id = try client_registry.registerClient("127.0.0.1:54321", 10);
-
-    // Create a test user with password
-    const acl_store = storage.acl.?;
-    try acl_store.setUser("testuser", true, "secret123");
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "AUTH" },
-        RespValue{ .bulk_string = "testuser" },
-        RespValue{ .bulk_string = "wrongpassword" },
-    };
-
-    const result = try cmdAuth(allocator, &args, storage, &client_registry, client_id);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.startsWith(u8, result, "-WRONGPASS"));
-}
-
-test "AUTH - non-existent user" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var client_registry = ClientRegistry.init(allocator, std.testing.io);
-    defer client_registry.deinit();
-    const client_id = try client_registry.registerClient("127.0.0.1:54321", 10);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "AUTH" },
-        RespValue{ .bulk_string = "nonexistent" },
-        RespValue{ .bulk_string = "password" },
-    };
-
-    const result = try cmdAuth(allocator, &args, storage, &client_registry, client_id);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.startsWith(u8, result, "-WRONGPASS"));
-}
-
-test "AUTH - disabled user" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var client_registry = ClientRegistry.init(allocator, std.testing.io);
-    defer client_registry.deinit();
-    const client_id = try client_registry.registerClient("127.0.0.1:54321", 10);
-
-    // Create a disabled user
-    const acl_store = storage.acl.?;
-    try acl_store.setUser("disableduser", false, "password");
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "AUTH" },
-        RespValue{ .bulk_string = "disableduser" },
-        RespValue{ .bulk_string = "password" },
-    };
-
-    const result = try cmdAuth(allocator, &args, storage, &client_registry, client_id);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.startsWith(u8, result, "-WRONGPASS"));
-}
-
-test "AUTH - wrong number of arguments" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var client_registry = ClientRegistry.init(allocator, std.testing.io);
-    defer client_registry.deinit();
-    const client_id = try client_registry.registerClient("127.0.0.1:54321", 10);
-
-    // No arguments
-    {
-        const args = [_]RespValue{
-            RespValue{ .bulk_string = "AUTH" },
-        };
-        const result = try cmdAuth(allocator, &args, storage, &client_registry, client_id);
-        defer allocator.free(result);
-        try std.testing.expect(std.mem.startsWith(u8, result, "-ERR wrong number of arguments"));
+    var login: ?[2][]const u8 = null;
+    var client_name: ?[]const u8 = null;
+    var index: usize = 2;
+    while (index < call.words.len) : (index += 1) {
+        const words_left = call.words.len - 1 - index;
+        if (call.is(index, "AUTH") and words_left >= 2) {
+            login = call.words[index + 1 ..][0..2].*;
+            index += 2;
+        } else if (call.is(index, "SETNAME") and words_left >= 1) {
+            index += 1;
+            client_name = call.words[index];
+            if (!isClientName(call.words[index])) {
+                const message = "ERR Client names cannot contain spaces, newlines or special " ++
+                    "characters.";
+                return call.fail(message, .{});
+            }
+        } else return call.fail("ERR Syntax error in HELLO option '{s}'", .{call.words[index]});
     }
+    if (login) |words| try access.logIn(call, words[0], words[1]);
 
-    // Too many arguments
-    {
-        const args = [_]RespValue{
-            RespValue{ .bulk_string = "AUTH" },
-            RespValue{ .bulk_string = "user" },
-            RespValue{ .bulk_string = "pass" },
-            RespValue{ .bulk_string = "extra" },
-        };
-        const result = try cmdAuth(allocator, &args, storage, &client_registry, client_id);
-        defer allocator.free(result);
-        try std.testing.expect(std.mem.startsWith(u8, result, "-ERR wrong number of arguments"));
+    const session = call.client.session;
+    const registry = session.client_registry;
+    const is_open = call.storage.server.users.default.isOpen();
+    if (!is_open and !registry.accountOf(session.client_id).is_logged_in) {
+        const message = "NOAUTH HELLO must be called with the client already authenticated, " ++
+            "otherwise the HELLO AUTH <user> <pass> option can be used to authenticate the " ++
+            "client and select the RESP protocol version at the same time";
+        return call.fail(message, .{});
     }
+    if (client_name) |name| try registry.setClientName(session.client_id, name);
+    if (version) |number| {
+        call.reply.is_resp3 = number == 3;
+        registry.setProtocol(session.client_id, if (number == 3) .RESP3 else .RESP2);
+    }
+    try writeServer(call);
 }
 
-test "AUTH - legacy single argument form with default user" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
+fn writeServer(call: *Call) !void {
+    const session = call.client.session;
+    const is_replica = if (session.repl) |repl| repl.role == .replica else false;
+    const reply = &call.reply;
+    try reply.map(7);
+    try reply.texts(&.{ "server", "zoltraak", "version", "0.1.0", "proto" });
+    try reply.integer(@as(i64, if (reply.is_resp3) 3 else 2));
+    try reply.text("id");
+    try reply.integer(session.client_id);
+    try reply.texts(&.{ "mode", if (call.storage.cluster.enabled) "cluster" else "standalone" });
+    try reply.texts(&.{ "role", if (is_replica) "replica" else "master", "modules" });
+    try reply.array(0);
+}
 
-    var client_registry = ClientRegistry.init(allocator, std.testing.io);
-    defer client_registry.deinit();
-    const client_id = try client_registry.registerClient("127.0.0.1:54321", 10);
-
-    // Legacy AUTH password (should work with default user's nopass)
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "AUTH" },
-        RespValue{ .bulk_string = "anypassword" },
-    };
-
-    const result = try cmdAuth(allocator, &args, storage, &client_registry, client_id);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("+OK\r\n", result);
+pub fn isClientName(name: []const u8) bool {
+    for (name) |byte| if (byte < '!' or byte > '~') return false;
+    return true;
 }

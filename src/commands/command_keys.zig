@@ -17,6 +17,10 @@ pub const Key = struct {
     /// its value, and `insert`, `update` and `delete` are to change it.
     flags: []const u8,
 
+    pub fn isRead(self: Key) bool {
+        return std.mem.find(u8, self.flags, "access") != null;
+    }
+
     pub fn isChanged(self: Key) bool {
         for ([_][]const u8{ "insert", "update", "delete" }) |change| {
             if (std.mem.find(u8, self.flags, change) != null) return true;
@@ -196,13 +200,24 @@ fn flagsOf(name: []const u8, words: []const []const u8) ?[]const u8 {
     if (std.mem.eql(u8, name, "SET")) {
         return if (indexOf(words, 3, "GET") == null) "OW update" else null;
     }
-    if (std.mem.eql(u8, name, "BITFIELD")) {
-        for ([_][]const u8{ "SET", "INCRBY" }) |write| {
-            if (indexOf(words, 2, write) != null) return null;
-        }
-        return "RO access";
-    }
+    if (std.mem.eql(u8, name, "BITFIELD")) return if (onlyGetsBits(words)) "RO access" else null;
     return null;
+}
+
+/// Whether a BITFIELD changes nothing. One that is wrong counts as a change.
+fn onlyGetsBits(words: []const []const u8) bool {
+    var index: usize = 2;
+    while (index < words.len) {
+        const values_count: usize = if (std.ascii.eqlIgnoreCase(words[index], "GET"))
+            2
+        else if (std.ascii.eqlIgnoreCase(words[index], "OVERFLOW"))
+            1
+        else
+            return false;
+        index += 1 + values_count;
+        if (index > words.len) return false;
+    }
+    return true;
 }
 
 fn collect(arena: Allocator, words: []const []const u8, specs: []const KeySpec) ![]Key {
@@ -274,7 +289,8 @@ fn findInMigrate(arena: Allocator, words: []const []const u8) ![]const Key {
 /// The commands of modules, and of newer versions of Redis.
 fn findInTable(arena: Allocator, name: []const u8, words: []const []const u8) ![]const Key {
     const info = command_table.find(name) orelse return &.{};
-    if (info.first_key <= 0) return &.{};
+    // The names of shard channels stand where keys would, for clusters to find their place.
+    if (info.first_key <= 0 or info.hasFlag("pubsub")) return &.{};
     const flags = if (info.hasFlag("readonly")) "RO access" else "RW access update";
     const first: usize = @intCast(info.first_key);
     const end = if (info.last_key < 0)

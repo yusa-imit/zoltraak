@@ -74,7 +74,7 @@ pub fn cmdQuit(
 pub fn cmdReset(
     allocator: std.mem.Allocator,
     args: []const []const u8,
-    _: *Storage,
+    storage: *Storage,
     ps: *PubSub,
     tx_state: *TxState,
     client_registry: *ClientRegistry,
@@ -105,8 +105,8 @@ pub fn cmdReset(
     // 5. Switch to database 0
     client_registry.setSelectedDb(client_id, 0);
 
-    // 6. Deauthenticate — a previously authenticated client must re-AUTH
-    client_registry.deauthenticate(client_id);
+    // 6. Go on as the default user, who may need a password
+    client_registry.logOut(client_id, !storage.server.users.default.isOpen());
 
     // 7. Disable CLIENT REPLY SKIP/OFF — reply mode returns to ON
     client_registry.setReplyMode(client_id, .ON);
