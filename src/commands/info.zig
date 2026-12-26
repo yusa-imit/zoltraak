@@ -6,6 +6,7 @@ const storage_mod = @import("../storage/memory.zig");
 const repl_mod = @import("../storage/replication.zig");
 const client_mod = @import("client.zig");
 const clock = @import("../utils/clock.zig");
+const system_heap = @import("../utils/system_heap.zig");
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
 const Writer = writer_mod.Writer;
@@ -303,7 +304,7 @@ fn buildMemorySection(
     try bw.writeAll("mem_clients_normal:0\r\n");
     try bw.writeAll("mem_cluster_links:0\r\n");
     try bw.writeAll("mem_aof_buffer:0\r\n");
-    try bw.writeAll("mem_allocator:zig\r\n");
+    try bw.writeAll("mem_allocator:" ++ system_heap.name ++ "\r\n");
     const is_defragmenting = server.defrag_task.getStats().is_running;
     try bw.print("active_defrag_running:{d}\r\n", .{@intFromBool(is_defragmenting)});
     try bw.print("lazyfree_pending_objects:{d}\r\n", .{server.lazyfree_task.getPendingCount()});
