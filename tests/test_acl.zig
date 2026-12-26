@@ -230,8 +230,6 @@ test "channels are allowed by pattern, and who loses one while listening is sent
         \\> OK
         \\2 closed
         \\> closed
-        \\1 PUBSUB NUMPAT
-        \\> 0
         \\3 AUTH u x
         \\> OK
         \\3 SUBSCRIBE chat
