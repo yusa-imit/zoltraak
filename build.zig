@@ -128,6 +128,23 @@ pub fn build(b: *std.Build) void {
     const tidy_record_step = b.step("tidy-record", "Regenerate tidy-baseline.zon from the current tree");
     tidy_record_step.dependOn(&tidy_record.step);
 
+    // Random commands to redis-server and to this server. Needs redis-server in the path.
+    const compare_tool = b.addExecutable(.{
+        .name = "compare",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/compare.zig"),
+            .target = b.graph.host,
+            .optimize = .safe,
+        }),
+    });
+    const compare_run = b.addRunArtifact(compare_tool);
+    compare_run.addArtifactArg(exe);
+    compare_run.addPassthruArgs();
+    const compare_step = b.step("compare", "Send random commands to redis-server and zoltraak");
+    compare_step.dependOn(&compare_run.step);
+    const compare_tests = b.addTest(.{ .root_module = compare_tool.root_module });
+    test_step.dependOn(&b.addRunArtifact(compare_tests).step);
+
     const tidy_tests = b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("tools/tidy.zig"),

@@ -116,6 +116,7 @@ test "a key goes to another database" {
         .{ "MOVE h 0", same_object },
         .{ "MOVE h 16", no_database },
         .{ "MOVE h -1", no_database },
+        .{ "MOVE h 9223372036854775807", "ERR value is out of range, value must between -2" },
         .{ "MOVE h one", no_integer },
         .{ "MOVE none 1", "0" },
         .{ "MOVE h 1", "1" },

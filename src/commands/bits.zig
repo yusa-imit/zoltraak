@@ -62,19 +62,19 @@ fn getbit(call: *Call) !void {
 /// BITCOUNT key [start end [BYTE | BIT]]
 fn bitcount(call: *Call) !void {
     const string = try call.storage.read(call.key(), .string) orelse return call.reply.integer(0);
-    if (call.words.len == 3) return call.failSyntax();
+    if (call.words.len == 3 or call.words.len > 5) return call.failSyntax();
+    if (call.words.len > 3) {
+        // It looks at both numbers before the unit, and finds nothing if the end is before the
+        // start, where BITPOS may look at the first byte or bit
+        const first = try call.integer(2);
+        const last = try call.integer(3);
+        if (first < 0 and last < first) return call.reply.integer(0);
+    }
     const range = try parseRange(call, 2, string.data.len);
-    if (range.is_backward) return call.reply.integer(0);
     try call.reply.integer(bits.count(string.data, range.start, range.end));
 }
 
-const Range = struct {
-    start: usize,
-    end: usize,
-    /// Whether it goes from one bit back to another, both counted from the end. In that, BITCOUNT
-    /// finds nothing, but BITPOS looks at the first byte or bit if both are before it.
-    is_backward: bool,
-};
+const Range = struct { start: usize, end: usize };
 
 /// Options from the word `index` on: [start [end [BYTE | BIT]]]. The result is in bits.
 fn parseRange(call: *Call, index: usize, length: usize) !Range {
@@ -86,11 +86,7 @@ fn parseRange(call: *Call, index: usize, length: usize) !Range {
     const last = if (words_count > 1) try call.integer(index + 1) else -1;
     const unit: usize = if (is_bit) 1 else 8;
     const range = numbers.stringRange(first, last, length * 8 / unit);
-    return .{
-        .start = range.start * unit,
-        .end = range.end * unit,
-        .is_backward = first < 0 and last < first,
-    };
+    return .{ .start = range.start * unit, .end = range.end * unit };
 }
 
 /// BITPOS key bit [start [end [BYTE | BIT]]]
