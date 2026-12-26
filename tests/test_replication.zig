@@ -5,6 +5,7 @@
 const std = @import("std");
 const testing = std.testing;
 const stored_data = @import("stored_data.zig");
+const running_server = @import("running_server.zig");
 const streams = @import("stream_helpers.zig");
 const write_script = @import("write_script.zig");
 const zoltraak = @import("zoltraak");
@@ -298,6 +299,7 @@ const Node = struct {
     server: *Server,
     port: u16,
     stop_event: Io.Event,
+    stopped: Io.Event,
     serving: Io.Future(anyerror!void),
 
     /// Start a primary, or a replica of the server at `primary_port`. `self` must not move until
@@ -307,23 +309,31 @@ const Node = struct {
     }
 
     fn start_with(self: *Node, gpa: std.mem.Allocator, primary_port: ?u16) !void {
-        const port = try free_port();
-        const server = try Server.init(gpa, testing.io, .{
-            .port = port,
-            .replicaof_host = if (primary_port != null) "127.0.0.1" else null,
-            .replicaof_port = primary_port orelse 0,
-        });
-        self.* = .{ .server = server, .port = port, .stop_event = .unset, .serving = undefined };
-        self.serving = testing.io.concurrent(serve, .{self}) catch |err| {
+        for (0..running_server.start_count_max) |_| {
+            const port = try running_server.free_port();
+            const server = try Server.init(gpa, testing.io, .{
+                .port = port,
+                .replicaof_host = if (primary_port != null) "127.0.0.1" else null,
+                .replicaof_port = primary_port orelse 0,
+            });
+            errdefer server.deinit();
+            self.* = .{
+                .server = server,
+                .port = port,
+                .stop_event = .unset,
+                .stopped = .unset,
+                .serving = undefined,
+            };
+            self.serving = try testing.io.concurrent(serve, .{self});
+            if (try running_server.is_listening(server, &self.stopped)) return;
+            if (self.serving.await(testing.io) != error.AddressInUse) return error.NotListening;
             server.deinit();
-            return err;
-        };
-        errdefer self.stop();
-        // A replica tries to reach its primary only once
-        (try self.connect()).close(testing.io);
+        }
+        return error.NoFreePort;
     }
 
     fn serve(self: *Node) anyerror!void {
+        defer self.stopped.set(testing.io);
         return self.server.startUntil(&self.stop_event);
     }
 
@@ -340,16 +350,7 @@ const Node = struct {
     }
 
     fn connect(self: *Node) !Io.net.Stream {
-        for (0..poll_count_max) |_| {
-            return streams.connect_port(self.port) catch |err| switch (err) {
-                error.ConnectionRefused => {
-                    try testing.io.sleep(.fromMilliseconds(10), .awake);
-                    continue;
-                },
-                else => return err,
-            };
-        }
-        return error.ServerNotListening;
+        return streams.connect_port(self.port);
     }
 
     /// Run commands on one connection. Each is a pair: the command, words separated by spaces,
@@ -386,13 +387,6 @@ const Node = struct {
         return error.ReplicaDidNotCatchUp;
     }
 };
-
-fn free_port() !u16 {
-    const address: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
-    var listener = try address.listen(testing.io, .{});
-    defer listener.deinit(testing.io);
-    return listener.socket.address.getPort();
-}
 
 fn exchange(client: Io.net.Stream, request: []const u8, reply_expected: []const u8) !void {
     try streams.write_all(client, request);

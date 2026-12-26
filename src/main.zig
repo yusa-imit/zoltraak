@@ -248,7 +248,16 @@ pub fn main(init: std.process.Init) !void {
     std.posix.sigaction(.TERM, &act, null);
 
     // Serve until SHUTDOWN or a signal
-    try server_instance.startUntil(&stop_signal.event);
+    server_instance.startUntil(&stop_signal.event) catch |err| {
+        const why = switch (err) {
+            error.AddressInUse => "another server listens there",
+            error.AddressUnavailable => "this machine does not have the address",
+            error.AccessDenied => "this user may not have the port",
+            else => @errorName(err),
+        };
+        std.log.err("Cannot serve at {s}:{d}: {s}", .{ config.host, config.port, why });
+        std.process.exit(1);
+    };
 }
 
 test "usageText - names every option and substitutes the program name" {
@@ -305,6 +314,7 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("utils/geohash.zig");
     _ = @import("utils/longest_common.zig");
     _ = @import("utils/numbers.zig");
+    _ = @import("network/listener.zig");
     _ = @import("network/stream_io.zig");
     _ = @import("network/outbox.zig");
     _ = @import("network/request.zig");

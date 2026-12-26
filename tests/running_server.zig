@@ -7,8 +7,11 @@ const zoltraak = @import("zoltraak");
 const Io = std.Io;
 const Server = zoltraak.server.Server;
 
-/// Upper bound on 10 ms polls while waiting for the server to listen.
-const poll_count_max = 500;
+/// How many ports a server tries.
+pub const start_count_max = 10;
+
+/// Upper bound on 1 ms polls until the server listens or has ended.
+const listen_poll_count_max = 20_000;
 
 /// How long a server may take to stop. Reached only when it never would.
 const stop_timeout: Io.Timeout = .{ .duration = .{ .raw = .fromSeconds(20), .clock = .awake } };
@@ -26,17 +29,24 @@ pub const Running = struct {
 
     /// `self` must not move until `deinit`: the serving task keeps its address.
     pub fn start(self: *Running) !void {
-        const port = try free_port();
-        const server = try Server.init(testing.allocator, testing.io, .{ .port = port });
-        errdefer server.deinit();
-        self.* = .{
-            .server = server,
-            .port = port,
-            .stop_event = .unset,
-            .stopped = .unset,
-            .serving = undefined,
-        };
-        self.serving = try testing.io.concurrent(serve, .{self});
+        for (0..start_count_max) |_| {
+            const port = try free_port();
+            const server = try Server.init(testing.allocator, testing.io, .{ .port = port });
+            errdefer server.deinit();
+            self.* = .{
+                .server = server,
+                .port = port,
+                .stop_event = .unset,
+                .stopped = .unset,
+                .serving = undefined,
+            };
+            self.serving = try testing.io.concurrent(serve, .{self});
+            if (try is_listening(server, &self.stopped)) return;
+            const result = self.serving.await(testing.io);
+            if (result != error.AddressInUse) return error.ServerNotListening;
+            server.deinit();
+        }
+        return error.NoFreePort;
     }
 
     fn serve(self: *Running) anyerror!void {
@@ -52,16 +62,7 @@ pub const Running = struct {
 
     pub fn connect(self: *Running) !Io.net.Stream {
         const address: Io.net.IpAddress = .{ .ip4 = .loopback(self.port) };
-        for (0..poll_count_max) |_| {
-            return address.connect(testing.io, .{ .mode = .stream }) catch |err| switch (err) {
-                error.ConnectionRefused => {
-                    try testing.io.sleep(.fromMilliseconds(10), .awake);
-                    continue;
-                },
-                else => return err,
-            };
-        }
-        return error.ServerNotListening;
+        return address.connect(testing.io, .{ .mode = .stream });
     }
 
     pub fn expect_stopped(self: *Running) !void {
@@ -74,6 +75,18 @@ pub const Running = struct {
     }
 };
 
+/// Wait until `server` listens. Returns false if it has ended before that, as it does when another
+/// program took its port after `free_port` had found it.
+pub fn is_listening(server: *Server, stopped: *Io.Event) !bool {
+    for (0..listen_poll_count_max) |_| {
+        if (server.running.load(.monotonic)) return true;
+        if (stopped.isSet()) return false;
+        try testing.io.sleep(.fromMilliseconds(1), .awake);
+    }
+    @panic("the server neither listens nor ends");
+}
+
+/// A port that nobody has now. Somebody else may have it a moment later.
 pub fn free_port() !u16 {
     const address: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
     var listener = try address.listen(testing.io, .{});

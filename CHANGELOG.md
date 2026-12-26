@@ -252,6 +252,8 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   `TOPK.ADD` that do not fit in 64 bits.
 - `--port` takes every port up to 65535 and says what is wrong with other numbers. The server ended
   with a trace, also for a port over 55535.
+- A second server with the same port ends and says why. Both ran, and the system gave each client to
+  one of the two.
 - A cuckoo filter keeps every item that was added. One that was moved for another was lost.
 - `MONITOR` writes the time as Redis does. There was a `+` in front of the microseconds.
 - `EXEC` runs nothing if a command before it was refused, because of its name or the number of its
