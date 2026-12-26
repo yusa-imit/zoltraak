@@ -272,7 +272,8 @@ pub const script =
     \\ACL SETUSER alice ~t:* -set
     \\ACL SETUSER alice +ping +ping -ping -@all +get +select +acl +auth
     \\AUTH alice secret
-    \\!GET s:1
+    \\GET s:1
+    \\!SET s:1 forbidden
     \\AUTH default other
     \\ACL DELUSER alice
     \\SLOWLOG RESET
