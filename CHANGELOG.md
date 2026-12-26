@@ -112,8 +112,8 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   nothing that came later.
 - 47 more commands that change data survive a restart and reach the replicas, among them
   `ZREMRANGEBYRANK`, `HEXPIRE`, `SORT ... STORE`, `XREADGROUP`, `BRPOPLPUSH`, `SWAPDB`,
-  `JSON.SET` and `TS.ADD`. Replicas now refuse them from their own clients. Functions, search
-  indexes and ACL users are still gone after a restart.
+  `JSON.SET` and `TS.ADD`. Replicas now refuse them from their own clients. Search indexes
+  are still gone after a restart.
 - A replica runs each command at the time when its primary ran it, so keys expire at the same
   time and `XADD *` makes the same IDs. `SPOP` removes the same members.
 - A restart no longer loses or changes data. The server ran only 15 commands of

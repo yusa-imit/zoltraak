@@ -596,6 +596,9 @@ pub fn build(b: *std.Build) void {
             },
         }),
     });
+    command_table_tests.root_module.addAnonymousImport("readme", .{
+        .root_source_file = b.path("README.md"),
+    });
     link_luajit(command_table_tests, target);
 
     const run_command_table_tests = b.addRunArtifact(command_table_tests);

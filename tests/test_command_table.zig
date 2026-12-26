@@ -90,3 +90,48 @@ test "COMMAND INFO marks sets for a client that speaks RESP3" {
     const new = start ++ "~" ++ flags ++ keys ++ "~" ++ categories ++ empty;
     try exchange(client, "COMMAND INFO get\r\n", new);
 }
+
+test "the README lists the commands of the server" {
+    var names: std.StringArrayHashMapUnmanaged(void) = .empty;
+    defer names.deinit(testing.allocator);
+    defer for (names.keys()) |name| testing.allocator.free(name);
+    try readCommands(&names);
+    try testing.expect(names.count() > 300);
+
+    const readme = @embedFile("readme");
+    const start = std.mem.find(u8, readme, "\n## Commands\n").? + 1;
+    const end = std.mem.findPos(u8, readme, start, "\n## ").?;
+    var parts = std.mem.splitScalar(u8, readme[start..end], '`');
+    while (parts.next()) |_| {
+        const listed = parts.next() orelse break;
+        var buffer: [32]u8 = undefined;
+        const name = names.fetchSwapRemove(std.ascii.lowerString(&buffer, listed)) orelse {
+            std.log.err("no command, or listed twice: {s}", .{listed});
+            return error.TestUnexpectedResult;
+        };
+        testing.allocator.free(name.key);
+    }
+    for (names.keys()) |name| std.log.err("not in the README: {s}", .{name});
+    try testing.expectEqual(0, names.count());
+}
+
+/// The names that COMMAND LIST gives. The caller frees them.
+fn readCommands(names: *std.StringArrayHashMapUnmanaged(void)) !void {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    try running_server.write_all(client, "COMMAND LIST\r\nPING ready\r\n");
+    var buffer: [256]u8 = undefined;
+    var reader = client.reader(testing.io, &buffer);
+    while (true) {
+        const line = try reader.interface.takeDelimiterInclusive('\n');
+        const name = std.mem.trimEnd(u8, line, "\r\n");
+        if (std.mem.eql(u8, name, "ready")) return;
+        if (name[0] == '*' or name[0] == '$') continue;
+        const copy = try testing.allocator.dupe(u8, name);
+        errdefer testing.allocator.free(copy);
+        try names.put(testing.allocator, copy, {});
+    }
+}
