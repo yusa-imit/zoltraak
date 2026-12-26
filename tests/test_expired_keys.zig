@@ -398,6 +398,29 @@ test "what has expired goes without anybody asking for it, however it got its ti
     }
 }
 
+test "keys that have expired stay while CLIENT PAUSE or DEBUG say so" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for ([_][2][]const u8{
+        .{ "DEBUG SET-ACTIVE-EXPIRE 0", "DEBUG SET-ACTIVE-EXPIRE 1" },
+        .{ "CLIENT PAUSE 100000 WRITE", "CLIENT UNPAUSE" },
+    }) |switches| {
+        _ = try stored_data.send(client, arena, "SET a 1 PX 20");
+        _ = try stored_data.send(client, arena, switches[0]);
+        try testing.io.sleep(.fromMilliseconds(250), .awake);
+        const reply = try stored_data.send(client, arena, "DBSIZE");
+        try testing.expectEqual(@as(i64, 1), reply.integer);
+        _ = try stored_data.send(client, arena, switches[1]);
+        try waitFor(client, arena, "PING", "DBSIZE", 0);
+    }
+}
+
 /// Repeat both commands until the reply to the second one is `expected`.
 fn waitFor(
     client: Io.net.Stream,

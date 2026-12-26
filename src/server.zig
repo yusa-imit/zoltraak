@@ -666,7 +666,7 @@ pub const Server = struct {
     fn listen(self: *Server) !std.Io.net.Server {
         const address = try std.Io.net.IpAddress.parse(self.config.host, self.config.port);
         const backlog = @min(self.setting("tcp-backlog", 511), 1 << 16);
-        return listener_mod.listen(address, @intCast(backlog));
+        return listener_mod.listen(self.io, address, @intCast(backlog));
     }
 
     /// A setting that is a number, at least 0.
@@ -1022,7 +1022,7 @@ pub const Server = struct {
     fn removeSomeExpired(self: *Server, cleaner: *Cleaner) bool {
         self.state.memory.notePeak();
         // Nothing may change while CLIENT PAUSE holds back what writes
-        if (self.client_registry.isPaused(true)) return false;
+        if (self.client_registry.isPaused(true) or !self.state.active_expire_enabled) return false;
         self.turn.startCommand(null);
         const is_primary = self.repl.role == .primary;
         // What the primary did to a key before it expired may be still on the way to a replica

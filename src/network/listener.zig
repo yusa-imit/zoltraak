@@ -5,15 +5,18 @@
 //! that option a restarted server cannot have its port back until the connections of the old one
 //! have timed out. So this sets `SO_REUSEADDR` alone, as Redis does.
 //!
+//! Windows gives a port back at once, and there `SO_REUSEADDR` is what lets two servers share it.
+//!
 //! Allocation: none.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const assert = std.debug.assert;
 const net = std.Io.net;
 const posix = std.posix;
 
 /// Darwin cannot set it when it makes the socket.
-const has_cloexec = @hasDecl(posix.SOCK, "CLOEXEC") and !@import("builtin").os.tag.isDarwin();
+const has_cloexec = @hasDecl(posix.SOCK, "CLOEXEC") and !builtin.os.tag.isDarwin();
 
 pub const Error = error{
     /// Another server listens there.
@@ -33,8 +36,14 @@ const SocketAddress = extern union {
 
 /// Listen at `address`, or if its port is 0, at any port that is free. `backlog` is how many
 /// clients may connect at the same moment.
-pub fn listen(address: net.IpAddress, backlog: u31) Error!net.Server {
-    comptime assert(net.Server.AcceptOptions == void);
+pub fn listen(io: std.Io, address: net.IpAddress, backlog: u31) Error!net.Server {
+    if (builtin.os.tag == .windows) {
+        return address.listen(io, .{ .kernel_backlog = backlog }) catch |err| switch (err) {
+            error.AddressInUse => error.AddressInUse,
+            error.AddressUnavailable => error.AddressUnavailable,
+            else => error.SocketFailed,
+        };
+    }
     var target: SocketAddress = switch (address) {
         .ip4 => |ip4| .{ .ip4 = .{
             .port = std.mem.nativeToBig(u16, ip4.port),
@@ -106,9 +115,9 @@ test "a port has one server, and is free again when that one is gone" {
 
 fn testPort(address_any: net.IpAddress) !void {
     const io = std.testing.io;
-    var server = try listen(address_any, 8);
+    var server = try listen(io, address_any, 8);
     const address = server.socket.address;
-    try std.testing.expectError(error.AddressInUse, listen(address, 8));
+    try std.testing.expectError(error.AddressInUse, listen(io, address, 8));
 
     // The side that closes first keeps the port of the connection for a while
     const near = try address.connect(io, .{ .mode = .stream });
@@ -117,7 +126,7 @@ fn testPort(address_any: net.IpAddress) !void {
     near.close(io);
     server.deinit(io);
 
-    var next = try listen(address, 8);
+    var next = try listen(io, address, 8);
     defer next.deinit(io);
     try std.testing.expectEqual(address.getPort(), next.socket.address.getPort());
 }
