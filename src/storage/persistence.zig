@@ -96,20 +96,27 @@ pub const Persistence = struct {
         return buf.toOwnedSlice(allocator);
     }
 
-    /// Load a snapshot into `databases` and return the number of keys. Keys that have expired are
-    /// left out. The value of a key that is there already is replaced. Of functions, only those in
-    /// the snapshot are there afterwards.
-    pub fn loadFromBytes(databases: []Storage, data: []const u8) !usize {
+    /// Whether `data` is a snapshot that has not changed since it was made, in a version that this
+    /// server can read.
+    pub fn check(data: []const u8) !void {
         if (data.len < magic.len + 1 + 4) return error.InvalidRdbFile;
         const payload = data[0 .. data.len - 4];
         const checksum = std.mem.readInt(u32, data[payload.len..][0..4], .little);
         if (checksum != std.hash.Crc32.hash(payload)) return error.RdbChecksumMismatch;
         if (!std.mem.startsWith(u8, payload, magic)) return error.InvalidRdbFile;
-
         const version = payload[magic.len];
         if (version == 0 or version > value_codec.version_current) {
             return error.UnsupportedRdbVersion;
         }
+    }
+
+    /// Load a snapshot into `databases` and return the number of keys. Keys that have expired are
+    /// left out. The value of a key that is there already is replaced. Of functions, only those in
+    /// the snapshot are there afterwards.
+    pub fn loadFromBytes(databases: []Storage, data: []const u8) !usize {
+        try check(data);
+        const payload = data[0 .. data.len - 4];
+        const version = payload[magic.len];
         var reader = Reader{ .data = payload, .pos = magic.len + 1, .version = version };
 
         return readDatabases(databases, &reader) catch |err| switch (err) {

@@ -155,12 +155,16 @@ test "a replica that has become a primary keeps its data after a crash" {
     try replica.run("SET own lost");
     try replica.stop(.kill);
     replica.primary_port = primary.port;
-    try replica.start();
-    // It answers once it has the data of the primary, which has replaced its own
     const data = try stored_data.read(primary.client);
     defer testing.allocator.free(data);
-    try replica.expectState(data);
-    try replica.expectSameAfter(.kill);
+    for (0..2) |_| {
+        try replica.start();
+        try replica.waitForData();
+        try replica.expectState(data);
+        try replica.stop(.kill);
+    }
+    try replica.start();
+    try replica.waitForData();
 
     // Without its primary it still has the data, but takes no writes that would be replaced later
     try primary.stop(.kill);
@@ -451,6 +455,17 @@ const Process = struct {
             try testing.io.sleep(.fromMilliseconds(10), .awake);
         }
         return error.ServerNotListening;
+    }
+
+    /// Wait until the data of the primary has replaced that of this server.
+    fn waitForData(self: *Process) !void {
+        for (0..poll_count_max) |_| {
+            const log = try self.read("log");
+            defer testing.allocator.free(log);
+            if (std.mem.find(u8, log, "bytes of data from the primary") != null) return;
+            try testing.io.sleep(.fromMilliseconds(10), .awake);
+        }
+        return error.NoDataOfPrimary;
     }
 
     fn spawn(self: *Process) !void {

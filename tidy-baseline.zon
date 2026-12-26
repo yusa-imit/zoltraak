@@ -573,7 +573,7 @@
     },
     .{
         .file = "commands/replication.zig",
-        .long_lines = 13,
+        .long_lines = 12,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -617,7 +617,7 @@
     },
     .{
         .file = "commands/strings.zig",
-        .long_lines = 90,
+        .long_lines = 89,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -676,7 +676,7 @@
     .{
         .file = "storage/config.zig",
         .name = "init",
-        .lines = 336,
+        .lines = 335,
     },
     .{
         .file = "storage/config.zig",

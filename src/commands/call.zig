@@ -170,10 +170,11 @@ pub const Call = struct {
 
     /// Wait until it is worth to look again. Returns false if the time is over.
     pub fn waitAgain(self: *Call, wait: *command_turn.Wait) !bool {
-        return switch (try wait.next()) {
+        const wake = try wait.next();
+        return switch (wake) {
             .changed => true,
             .timed_out => false,
-            .unblocked => self.fail("{s}", .{command_turn.unblocked_message}),
+            .unblocked, .became_replica => self.fail("{s}", .{wake.message()}),
         };
     }
 

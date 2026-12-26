@@ -10,7 +10,6 @@ const CommandTurn = command_turn.CommandTurn;
 const Io = std.Io;
 const Storage = zoltraak.storage.Storage;
 const TxState = zoltraak.transactions_commands.TxState;
-const UnblockMode = zoltraak.blocking.UnblockMode;
 const Wait = command_turn.Wait;
 const Wake = command_turn.Wake;
 const parseTimeout = command_turn.parseTimeout;
@@ -188,16 +187,15 @@ test "a wait ends by its timeout, by UNBLOCK and by cancelation" {
     try testing.expect(awakeMs() - start_ms >= 29);
 
     taker.timeout_ms = 0;
-    for ([_]UnblockMode{ .timeout, .error_mode }) |mode| {
+    for ([_]Wake{ .timed_out, .unblocked, .became_replica }) |wake| {
         var waiting = try testing.io.concurrent(Taker.run, .{taker});
         try waitUntilWaiting(&turn, 1);
         turn.takeUncancelable();
         const wait: *Wait = @fieldParentPtr("node", turn.waits.first.?);
-        wait.unblocked = mode;
+        wait.ended = wake;
         turn.everythingChanged();
         turn.pass();
-        const expected: Wake = if (mode == .timeout) .timed_out else .unblocked;
-        try testing.expectEqual(expected, try waiting.await(testing.io));
+        try testing.expectEqual(wake, try waiting.await(testing.io));
     }
 
     var waiting = try testing.io.concurrent(Taker.run, .{taker});

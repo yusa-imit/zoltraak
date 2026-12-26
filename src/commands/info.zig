@@ -467,29 +467,35 @@ fn buildReplicationSection(
     if (repl.role == .primary) {
         // Master-specific fields: connected_slaves, per-slave info, failover state
         try bw.print("connected_slaves:{d}\r\n", .{repl.replicas.items.len});
+        const now_ms = clock.awake_ms(repl.io);
         for (repl.replicas.items, 0..) |r, i| {
             const state_str: []const u8 = switch (r.state) {
                 .handshake => "wait_bgsave",
                 .rdb_transfer => "send_bulk",
                 .online => "online",
             };
-            try bw.print("slave{d}:ip=127.0.0.1,port={d},state={s},offset={d},lag=0\r\n", .{
+            var ip_buf: [64]u8 = undefined;
+            try bw.print("slave{d}:ip={s},port={d},state={s},offset={d},lag={d}\r\n", .{
                 i,
-                6379 + i + 1,
+                r.ip(&ip_buf),
+                r.port,
                 state_str,
                 r.repl_offset,
+                @divFloor(now_ms - (r.heard_ms orelse now_ms), 1000),
             });
         }
         // master_failover_state: Redis 7.x field (no-failover for standalone/no active failover)
         try bw.print("master_failover_state:{s}\r\n", .{repl.failover_state.toString()});
     } else {
         // Replica-specific fields
-        const link_status = if (repl.primary_link_up) "up" else "down";
+        const link_status = if (repl.link == .up) "up" else "down";
         try bw.print("master_host:{s}\r\n", .{repl.primary_host orelse "unknown"});
         try bw.print("master_port:{d}\r\n", .{repl.primary_port});
         try bw.print("master_link_status:{s}\r\n", .{link_status});
-        try bw.writeAll("master_last_io_seconds_ago:0\r\n");
-        try bw.writeAll("master_sync_in_progress:0\r\n");
+        const silent_ms = clock.awake_ms(repl.io) - repl.heard_ms;
+        const silent_s = if (repl.link == .up) @divFloor(silent_ms, 1000) else -1;
+        try bw.print("master_last_io_seconds_ago:{d}\r\n", .{silent_s});
+        try bw.print("master_sync_in_progress:{d}\r\n", .{@intFromBool(repl.link == .syncing)});
     }
 
     // Common fields (both master and replica)

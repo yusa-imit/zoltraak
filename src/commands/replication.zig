@@ -22,14 +22,12 @@ const poll_interval_ms = 10;
 /// REPLICAOF host port   — become a replica of the given primary.
 /// REPLICAOF NO ONE      — stop replication and become a primary.
 ///
-/// For Iteration 10, the handshake is synchronous (blocks until RDB is loaded).
-/// Returns +OK on success or -ERR on failure.
+/// The server links to the primary after this command and goes on trying (see `replica_link.zig`),
+/// so the reply does not say whether there is one.
 pub fn cmdReplicaof(
     allocator: std.mem.Allocator,
-    databases: []Storage,
     repl: *ReplicationState,
     args: []const []const u8,
-    my_port: u16,
 ) ![]const u8 {
     var w = Writer.init(allocator);
     defer w.deinit();
@@ -56,40 +54,21 @@ pub fn cmdReplicaof(
         return w.writeError("ERR value is not an integer or out of range");
     };
 
-    // Tear down existing primary connection if any
-    repl.disconnectPrimary();
-    if (repl.primary_host) |h| {
-        repl.allocator.free(h);
-        repl.primary_host = null;
-    }
+    const is_known = repl.role == .replica and repl.primary_port == port and
+        std.mem.eql(u8, repl.primary_host orelse "", host_arg);
+    if (is_known) return w.writeSimpleString("OK Already connected to specified master");
+    const host = try repl.allocator.dupe(u8, host_arg);
 
-    repl.role = .replica;
-    repl.primary_host = try repl.allocator.dupe(u8, host_arg);
+    if (repl.role == .primary) if (repl.turn) |turn| turn.becomeReplica();
+    // What the replicas of this server get from it would end here without a word
+    repl.dropReplicas();
+    repl.stopFollowing();
+    if (repl.primary_host) |old| repl.allocator.free(old);
+    repl.primary_host = host;
     repl.primary_port = port;
-
-    // Perform synchronous handshake + RDB load
-    repl.connectToPrimary(databases, my_port) catch |err| {
-        var buf: [256]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "ERR replication handshake failed: {any}", .{err}) catch "ERR replication handshake failed";
-        return w.writeError(msg);
-    };
+    repl.role = .replica;
 
     return w.writeSimpleString("OK");
-}
-
-/// SLAVEOF host port
-/// SLAVEOF NO ONE
-/// Deprecated alias for REPLICAOF (Redis 5.0.0)
-/// Make the server a replica or promote to primary
-pub fn cmdSlaveof(
-    allocator: std.mem.Allocator,
-    databases: []Storage,
-    repl: *ReplicationState,
-    args: []const []const u8,
-    my_port: u16,
-) ![]const u8 {
-    // SLAVEOF is a direct alias to REPLICAOF with identical arguments
-    return cmdReplicaof(allocator, databases, repl, args, my_port);
 }
 
 /// Promote this instance to primary and disconnect from the old primary.
@@ -97,16 +76,18 @@ fn cmdReplicaofNoOne(allocator: std.mem.Allocator, repl: *ReplicationState) ![]c
     var w = Writer.init(allocator);
     defer w.deinit();
 
-    repl.disconnectPrimary();
+    repl.stopFollowing();
     if (repl.primary_host) |h| {
         repl.allocator.free(h);
         repl.primary_host = null;
     }
     repl.primary_port = 0;
-    repl.role = .primary;
-    // Keep existing replid and offset so former replicas can do a partial
-    // resync (future work). For now we just flip the role.
-
+    if (repl.role == .replica) {
+        repl.role = .primary;
+        // What clients write from now on is not what the old primary has under its ID
+        repl.regenerateReplid();
+        repl.repl_offset = @max(0, repl.repl_offset);
+    }
     return w.writeSimpleString("OK");
 }
 
@@ -205,6 +186,10 @@ pub fn cmdPsync(
     repl: *ReplicationState,
     replica_idx: usize,
 ) ![]const u8 {
+    if (repl.role != .primary) {
+        // What its primary writes would never get there
+        return allocator.dupe(u8, "-NOMASTERLINK Can't SYNC, a replica passes nothing on\r\n");
+    }
     repl.sendSnapshot(replica_idx, databases) catch |err| {
         std.log.warn("Replication: no snapshot for a replica: {any}", .{err});
         return error.ReplicationError;
@@ -233,7 +218,8 @@ pub fn cmdPsync(
 /// of the produced replication stream when a given write command was executed in the
 /// context of that client."
 ///
-/// Looks every 10 ms, up to timeout_ms. Other clients run their commands meanwhile.
+/// Asks the replicas and looks every 10 ms, up to timeout_ms, or without a limit if that is 0.
+/// Other clients run their commands meanwhile.
 pub fn cmdWait(
     allocator: std.mem.Allocator,
     repl: *ReplicationState,
@@ -255,9 +241,9 @@ pub fn cmdWait(
         return w.writeError("ERR value is not an integer or out of range");
     };
 
-    if (repl.role != .primary or num_replicas == 0 or repl.replicas.items.len == 0) {
-        const count: i64 = @intCast(repl.replicas.items.len);
-        return w.writeInteger(count);
+    if (repl.role != .primary) {
+        return w.writeError("ERR WAIT cannot be used with replica instances. " ++
+            "Writes to a replica are not possible.");
     }
 
     // Get the client's replication offset (offset of the last write by this client)
@@ -266,6 +252,7 @@ pub fn cmdWait(
     var wait = command_turn.Wait.initPolling(repl.turn, repl.io, timeout_ms, poll_interval_ms);
     defer wait.deinit();
     var caught_up: u32 = 0;
+    var has_asked = false;
     while (true) {
         caught_up = 0;
         for (repl.replicas.items) |r| {
@@ -276,12 +263,13 @@ pub fn cmdWait(
         }
 
         if (caught_up >= num_replicas) break;
-        // timeout == 0: return immediately
-        if (timeout_ms == 0) break;
-        switch (try wait.next()) {
+        if (!has_asked) repl.askReplicas();
+        has_asked = true;
+        const wake = try wait.next();
+        switch (wake) {
             .changed => {},
             .timed_out => break,
-            .unblocked => return w.writeError(command_turn.unblocked_message),
+            .unblocked, .became_replica => return w.writeError(wake.message()),
         }
     }
     return w.writeInteger(@intCast(caught_up));
@@ -352,24 +340,27 @@ pub fn cmdWaitaof(
     var replicas_fsynced: u32 = 0;
 
     if (numreplicas > 0) {
+        const target = repl.repl_offset;
+        var has_asked = false;
         const interval_ms = poll_interval_ms;
         var wait = command_turn.Wait.initPolling(repl.turn, repl.io, timeout_ms, interval_ms);
         defer wait.deinit();
         while (true) {
             replicas_fsynced = 0;
             for (repl.replicas.items) |r| {
-                if (r.state == .online and r.repl_offset >= repl.repl_offset) {
+                if (r.state == .online and r.repl_offset >= target) {
                     replicas_fsynced += 1;
                 }
             }
 
             if (replicas_fsynced >= numreplicas) break;
-            // timeout == 0: for the stub implementation, check once and return.
-            if (timeout_ms == 0) break;
-            switch (try wait.next()) {
+            if (!has_asked) repl.askReplicas();
+            has_asked = true;
+            const wake = try wait.next();
+            switch (wake) {
                 .changed => {},
                 .timed_out => break,
-                .unblocked => return w.writeError(command_turn.unblocked_message),
+                .unblocked, .became_replica => return w.writeError(wake.message()),
             }
         }
     }
@@ -545,10 +536,7 @@ pub fn cmdFailover(
 ///   $<state_len>\r\n<state>\r\n
 ///   :<offset>\r\n
 ///
-/// State inference for replicas:
-///   - primary_stream == null → "connect" (not yet connected)
-///   - primary_link_up == false → "connecting" (connection exists but not fully established)
-///   - otherwise → "connected"
+/// The state is "connect", "connecting", "sync" or "connected".
 pub fn cmdRole(
     allocator: std.mem.Allocator,
     repl: *ReplicationState,
@@ -581,8 +569,8 @@ pub fn cmdRole(
             // Each replica is a 3-element array
             try buffer.appendSlice(allocator, "*3\r\n");
 
-            // IP address (hardcoded to 127.0.0.1 for now)
-            const ip = "127.0.0.1";
+            var ip_buf: [64]u8 = undefined;
+            const ip = replica.ip(&ip_buf);
             try buffer.print(allocator, "${d}\r\n{s}\r\n", .{ ip.len, ip });
 
             // Port as bulk string
@@ -608,17 +596,17 @@ pub fn cmdRole(
         try buffer.print(allocator, ":{d}\r\n", .{repl.primary_port});
 
         // Connection state as bulk string
-        const state: []const u8 = if (repl.primary_stream == null)
-            "connect"
-        else if (!repl.primary_link_up)
-            "connecting"
-        else
-            "connected";
+        const state = switch (repl.link) {
+            .down => "connect",
+            .connecting => "connecting",
+            .syncing => "sync",
+            .up => "connected",
+        };
 
         try buffer.print(allocator, "${d}\r\n{s}\r\n", .{ state.len, state });
 
         // Replication offset as integer (or -1 if not connected)
-        const offset: i64 = if (repl.primary_stream == null) -1 else repl.repl_offset;
+        const offset = if (repl.link == .up) repl.repl_offset else -1;
         try buffer.print(allocator, ":{d}\r\n", .{offset});
     }
 
@@ -692,15 +680,16 @@ pub fn buildReplicationInfo(
                 .rdb_transfer => "send_bulk",
                 .online => "online",
             };
-            try bw.print("slave{d}:ip=unknown,port={d},state={s},offset={d},lag=0\r\n", .{
-                i, r.port, state_str, r.repl_offset,
+            var ip_buf: [64]u8 = undefined;
+            try bw.print("slave{d}:ip={s},port={d},state={s},offset={d},lag=0\r\n", .{
+                i, r.ip(&ip_buf), r.port, state_str, r.repl_offset,
             });
         }
     } else {
         const host = repl.primary_host orelse "unknown";
         try bw.print("master_host:{s}\r\n", .{host});
         try bw.print("master_port:{d}\r\n", .{repl.primary_port});
-        const link_status: []const u8 = if (repl.primary_link_up) "up" else "down";
+        const link_status: []const u8 = if (repl.link == .up) "up" else "down";
         try bw.print("master_link_status:{s}\r\n", .{link_status});
         try bw.print("slave_repl_offset:{d}\r\n", .{repl.repl_offset});
     }
@@ -780,7 +769,7 @@ test "replication commands - WAIT returns 0 with no replicas" {
 
     const client_id = try registry.registerClient("127.0.0.1:12345", 3);
 
-    const args = [_][]const u8{ "WAIT", "1", "0" };
+    const args = [_][]const u8{ "WAIT", "1", "1" };
     const result = try cmdWait(allocator, &repl, &registry, client_id, &args);
     defer allocator.free(result);
 
@@ -833,13 +822,13 @@ test "replication commands - WAIT uses per-client offset" {
     });
 
     // Client1 (offset 100) should see the replica as caught up (150 >= 100)
-    const args1 = [_][]const u8{ "WAIT", "1", "0" };
+    const args1 = [_][]const u8{ "WAIT", "1", "1" };
     const result1 = try cmdWait(allocator, &repl, &registry, client1_id, &args1);
     defer allocator.free(result1);
     try std.testing.expectEqualStrings(":1\r\n", result1); // 1 replica caught up
 
     // Client2 (offset 200) should see the replica as NOT caught up (150 < 200)
-    const args2 = [_][]const u8{ "WAIT", "1", "0" };
+    const args2 = [_][]const u8{ "WAIT", "1", "1" };
     const result2 = try cmdWait(allocator, &repl, &registry, client2_id, &args2);
     defer allocator.free(result2);
     try std.testing.expectEqualStrings(":0\r\n", result2); // 0 replicas caught up
@@ -930,7 +919,7 @@ test "replication commands - WAIT default offset is 0" {
     });
 
     // Client with default offset 0 should see replica as caught up (50 >= 0)
-    const args = [_][]const u8{ "WAIT", "1", "0" };
+    const args = [_][]const u8{ "WAIT", "1", "1" };
     const result = try cmdWait(allocator, &repl, &registry, client_id, &args);
     defer allocator.free(result);
     try std.testing.expectEqualStrings(":1\r\n", result);
@@ -1229,8 +1218,7 @@ test "replication commands - ROLE returns replica not connected" {
     var repl = try ReplicationState.initReplica(allocator, std.testing.io, "192.168.1.100", 6379);
     defer repl.deinit();
 
-    // primary_stream is null → state is "connect"
-    try std.testing.expect(repl.primary_stream == null);
+    try std.testing.expect(repl.link == .down);
 
     const args = [_][]const u8{"ROLE"};
     const result = try cmdRole(allocator, &repl, &args);
@@ -1251,10 +1239,7 @@ test "replication commands - ROLE returns replica connected" {
     var repl = try ReplicationState.initReplica(allocator, std.testing.io, "10.0.0.5", 6379);
     defer repl.deinit();
 
-    // Simulate successful connection
-    const mock_stream = mockStream(200);
-    repl.primary_stream = mock_stream;
-    repl.primary_link_up = true;
+    repl.link = .up;
     repl.repl_offset = 4096;
 
     const args = [_][]const u8{"ROLE"};
@@ -1276,24 +1261,20 @@ test "replication commands - ROLE returns replica connecting" {
     var repl = try ReplicationState.initReplica(allocator, std.testing.io, "172.16.0.10", 6379);
     defer repl.deinit();
 
-    // Simulate connection exists but link not fully up
-    const mock_stream = mockStream(300);
-    repl.primary_stream = mock_stream;
-    repl.primary_link_up = false; // Link not fully established
+    repl.link = .connecting;
     repl.repl_offset = 512;
 
     const args = [_][]const u8{"ROLE"};
     const result = try cmdRole(allocator, &repl, &args);
     defer allocator.free(result);
 
-    // Expected: *5\r\n$5\r\nslave\r\n$11\r\n172.16.0.10\r\n:6379\r\n$10\r\nconnecting\r\n:512\r\n
-    // Array of 5 elements: "slave", master_ip, master_port, state ("connecting"), offset
+    // As in Redis there is an offset only while the replica gets what the primary writes
     try std.testing.expect(std.mem.startsWith(u8, result, "*5\r\n"));
     try std.testing.expect(std.mem.find(u8, result, "$5\r\nslave\r\n") != null);
     try std.testing.expect(std.mem.find(u8, result, "172.16.0.10") != null);
     try std.testing.expect(std.mem.find(u8, result, ":6379\r\n") != null);
     try std.testing.expect(std.mem.find(u8, result, "$10\r\nconnecting\r\n") != null);
-    try std.testing.expect(std.mem.find(u8, result, ":512\r\n") != null);
+    try std.testing.expect(std.mem.endsWith(u8, result, ":-1\r\n"));
 }
 
 test "replication commands - ROLE rejects arguments" {
