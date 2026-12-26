@@ -2168,6 +2168,22 @@ pub fn build(b: *std.Build) void {
     const run_replication_tests = b.addRunArtifact(replication_tests);
     test_step.dependOn(&run_replication_tests.step);
 
+    // When changes are on the disk, with one that waits or fails
+    const sync_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_sync.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(sync_tests, target);
+
+    const run_sync_tests = b.addRunArtifact(sync_tests);
+    test_step.dependOn(&run_sync_tests.step);
+
     // Module hooks unit tests
     const module_hooks_tests = b.addTest(.{
         .root_module = b.createModule(.{

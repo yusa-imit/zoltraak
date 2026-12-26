@@ -209,7 +209,7 @@ fn changeBytes(random: std.Random, bytes: []u8) void {
 
 test "a dump that someone has made up does no harm" {
     var running: Running = undefined;
-    try running.startWith(small_pieces);
+    try running.startWith(small_pieces, null);
     defer running.deinit();
     var client = try connect(&running);
     defer client.deinit();

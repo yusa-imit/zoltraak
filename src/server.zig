@@ -457,6 +457,8 @@ pub const Server = struct {
 
         var cleaning = try self.io.concurrent(removeExpired, .{self});
         defer cleaning.cancel(self.io);
+        var syncing = try self.io.concurrent(syncEverySecond, .{self});
+        defer syncing.cancel(self.io);
         var clients: std.Io.Group = .init;
         defer clients.cancel(self.io);
         while (self.running.load(.monotonic)) {
@@ -565,6 +567,8 @@ pub const Server = struct {
         active_ms: std.atomic.Value(i64),
         /// Bytes of replies since the last time that they were sent
         unsent_len: usize = 0,
+        /// What has to be on the disk before these replies go, see `Aof.written_count`
+        sync_count: u64 = 0,
         /// For one command at a time
         arena: std.heap.ArenaAllocator,
 
@@ -613,6 +617,7 @@ pub const Server = struct {
             };
         }
         // The client may still have to get replies, even if it sends nothing more
+        self.sendReplies(&connection);
         if (!connection.is_replica) try outbox.finish();
         std.log.info("Client disconnected", .{});
     }
@@ -725,12 +730,55 @@ pub const Server = struct {
 
     /// Send what is ready for the client. This does not wait for a client that reads slowly.
     fn sendReplies(self: *Server, connection: *Connection) void {
-        // Replicas have a limit of their own, see `ReplicationState.addReplica`
-        if (connection.is_replica) return;
         const outbox = connection.outbox;
+        if (connection.sync_count > 0) {
+            const is_synced = self.syncChanges(connection.sync_count);
+            connection.sync_count = 0;
+            // The client must not take for safe what is not
+            if (!is_synced) return outbox.disconnect();
+            outbox.release();
+        }
         outbox.flush();
         connection.unsent_len = 0;
-        outbox.enforce(self.state.config.output_limits.normal);
+        // Replicas have a limit of their own, see `ReplicationState.addReplica`
+        if (!connection.is_replica) outbox.enforce(self.state.config.output_limits.normal);
+    }
+
+    /// Bring changes to the disk. Returns whether they are there. Whoever calls this must not have
+    /// the turn: others go on meanwhile.
+    fn syncChanges(self: *Server, count: u64) bool {
+        const aof = self.aof orelse return true;
+        aof.syncTo(count) catch {
+            // The databases still have what the file has lost, so a new file can have it as well
+            self.turn.takeUncancelable();
+            defer self.turn.pass();
+            if (aof.synced_count.load(.acquire) >= count) return true;
+            aof.invalidate();
+            aof.commit(self.databases) catch return false;
+        };
+        return true;
+    }
+
+    /// Bring changes to the disk that nobody waits for. Has a task of its own.
+    fn syncEverySecond(self: *Server) void {
+        const aof = self.aof orelse return;
+        while (true) {
+            self.io.sleep(.fromSeconds(1), .awake) catch return;
+            if (self.state.config.sync_mode == .no) continue;
+            const count = aof.written_count.load(.acquire);
+            _ = self.syncChanges(count); // It logs a failure, and nothing more is changed then
+        }
+    }
+
+    /// Keep replies back until what they tell of is on the disk, if `appendfsync` says so. That
+    /// holds for what others have changed too: a client may have read it.
+    fn holdReplies(self: *Server, connection: *Connection) void {
+        if (self.state.config.sync_mode != .always) return;
+        const aof = self.aof orelse return;
+        const count = aof.written_count.load(.monotonic);
+        if (aof.synced_count.load(.acquire) >= count) return;
+        connection.sync_count = count;
+        connection.outbox.hold();
     }
 
     /// A replica only says how much of the stream it has: REPLCONF ACK <offset>.
@@ -813,6 +861,7 @@ pub const Server = struct {
         if (self.client_registry.getProtocol(connection.id) == .RESP3) {
             reply = try resp3_nulls.convert(arena, reply);
         }
+        if (!is_psync) self.holdReplies(connection);
         // What a client listens to is told with a message and not with a reply
         const is_message = std.ascii.endsWithIgnoreCase(name, "subscribe") and reply[0] != '-';
         if (!self.client_registry.endReply(connection.id) or is_message) {

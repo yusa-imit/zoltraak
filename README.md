@@ -17,12 +17,12 @@ Redis and to Zoltraak and compares each reply and what is stored.
   alone, and `CLUSTER MEET` or `CLUSTER ADDSLOTS` say `OK` and connect nothing.
 - **No TLS and no config file.** `CONFIG REWRITE` writes `zoltraak.conf`, and nothing reads it. A password
   that stays after a restart has to be in the ACL file, see [Users](#users).
-- **After a power failure the last writes can be missing**, whatever `appendfsync` says. See
-  [Data on disk](#data-on-disk).
+- **After a power failure the last second of writes can be missing**, unless `appendfsync` is `always`.
+  See [Data on disk](#data-on-disk).
 - **Files and values are not those of Redis.** `dump.rdb`, `appendonly.aof` and the answer of `DUMP` have
   formats of their own, so `RESTORE` and `MIGRATE` do not work between the two.
 - **Many settings are only kept and shown.** See [Settings](#settings) for those that do something.
-- `SLOWLOG` and `LATENCY` record nothing, and `WAITAOF` does not wait.
+- `SLOWLOG` and `LATENCY` record nothing.
 - `GEOADD` gives other scores than Redis, so do not copy them with `ZADD`. Places and distances are right.
 - A HyperLogLog is a type of its own, and not a string that `GET` can read.
 - `SYNC`, `RESTORE-ASKING`, `PFDEBUG` and `PFSELFTEST` are missing.
@@ -69,10 +69,16 @@ The server keeps its data in the directory where it was started, so give each se
   `appendonly.aof`. To go back to a snapshot, stop the server, move `appendonly.aof` away and
   start it again.
 
-The server does not start if it cannot read its data, and says where the file is damaged. The
-data survives a server that is killed. After a power failure the last writes may be missing,
-since the server leaves it to the system when they reach the disk; the settings `appendonly`,
-`appendfsync` and `save` have no effect on this.
+The server does not start if it cannot read its data, and says where the file is damaged.
+
+The data survives a server that is killed. What survives a power failure is up to `appendfsync`:
+
+- `everysec`, which is the default: all but about the last second.
+- `always`: everything that a client got a reply for. Replies wait until the change is on the disk,
+  and many clients share one such wait.
+- `no`: what the system has written by itself, which can be half a minute old.
+
+`appendonly` is always `yes`. There are no snapshots at certain times, so `save` can only be empty.
 
 A new version converts the files of version 0.2.14 and before when it first starts, and keeps
 them as `appendonly.aof.v1` and `dump.rdb.v1`. An older version cannot read the new files.
@@ -111,13 +117,13 @@ be empty), and use `ACL SAVE` after a change. `CONFIG SET requirepass` sets the 
   `lazyfree-lazy-user-flush`
 - clients: `maxclients`, `timeout`, `tcp-keepalive`, `client-output-buffer-limit`, `requirepass`,
   `acllog-max-len`, `tracking-table-max-keys`, `notify-keyspace-events`
+- data on disk: `appendfsync`
 - replicas: `min-replicas-to-write`, `min-replicas-max-lag`, `masterauth`, `masteruser`,
   `repl-timeout`, `repl-ping-replica-period`
 - scripts: `lua-time-limit`
 - what `OBJECT ENCODING` says: `set-max-intset-entries`, `list-max-listpack-size` and the like
 
-The others that Redis has, such as `save`, `appendfsync` and `slowlog-log-slower-than`, are kept and
-shown, and do nothing.
+The others that Redis has, such as `slowlog-log-slower-than`, are kept and shown, and do nothing.
 
 ## Commands
 

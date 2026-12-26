@@ -35,6 +35,8 @@ pub const Outbox = struct {
     taken: usize = 0,
     /// Since when more has been waiting than the soft limit allows.
     over_since_ms: ?i64 = null,
+    /// Nothing goes to the peer until `release`: it may not know yet what is in `waiting`.
+    held: bool = false,
     /// Whether the sending task runs. Until it ends, nobody else may send.
     sending: bool = false,
     /// The peer is gone or was cut off. Nothing more is sent.
@@ -76,11 +78,24 @@ pub const Outbox = struct {
         };
     }
 
+    /// Keep back what follows, and what has not been sent, until `release`.
+    pub fn hold(self: *Outbox) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.held = true;
+    }
+
+    pub fn release(self: *Outbox) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.held = false;
+    }
+
     /// Send what the socket takes now and leave the rest to the sending task.
     pub fn flush(self: *Outbox) void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        if (self.broken or self.sending or self.waiting.items.len == 0) return;
+        if (self.broken or self.sending or self.held or self.waiting.items.len == 0) return;
 
         const rest = self.waiting.items[self.sent..];
         self.sent += stream_io.write_ready(self.stream, rest) catch return self.breakOff();
@@ -182,19 +197,19 @@ pub const Outbox = struct {
     }
 
     /// Exchange the empty `batch` for what is waiting, and return how much of that is sent
-    /// already. If nothing is waiting, the sending task has to end.
+    /// already. If nothing is waiting or it may not go, the sending task has to end.
     fn takeBatch(self: *Outbox, batch: *std.ArrayList(u8)) ?usize {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         batch.clearRetainingCapacity();
         const start = self.sent;
-        self.taken = self.waiting.items.len - start;
-        self.sent = 0;
-        if (self.taken == 0 or self.broken) {
-            self.taken = 0;
+        self.taken = 0;
+        if (self.waiting.items.len == start or self.broken or self.held) {
             self.sending = false;
             return null;
         }
+        self.taken = self.waiting.items.len - start;
+        self.sent = 0;
         std.mem.swap(std.ArrayList(u8), batch, &self.waiting);
         return start;
     }
