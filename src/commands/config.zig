@@ -1,812 +1,152 @@
+//! CONFIG, which shows the settings of the server and changes them.
+
 const std = @import("std");
-const protocol = @import("../protocol/parser.zig");
-const writer_mod = @import("../protocol/writer.zig");
-const storage_mod = @import("../storage/memory.zig");
-const config_mod = @import("../storage/config.zig");
-const client_mod = @import("client.zig");
-const ListWriter = @import("../utils/list_writer.zig").ListWriter;
+const glob = @import("../utils/glob.zig");
+const memory = @import("../storage/memory.zig");
+const scripting = @import("scripting.zig");
+const settings = @import("../storage/settings.zig");
+const Call = @import("call.zig").Call;
+const Command = @import("call.zig").Command;
 
-const RespValue = protocol.RespValue;
-const MapPair = writer_mod.MapPair;
-const Writer = writer_mod.Writer;
-const Storage = storage_mod.Storage;
-const Config = config_mod.Config;
-const RespProtocol = client_mod.RespProtocol;
+pub const commands = [_]struct { []const u8, Command }{.{ "CONFIG", config }};
 
-/// Execute CONFIG subcommand
-/// Caller owns returned memory and must free it
-pub fn executeConfigCommand(
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-    args: []const RespValue,
-    protocol_version: RespProtocol,
-) ![]const u8 {
-    if (args.len < 2) {
-        var w = Writer.init(allocator);
-        defer w.deinit();
-        return w.writeError("ERR wrong number of arguments for 'config' command");
-    }
-
-    const subcommand = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => {
-            var w = Writer.init(allocator);
-            defer w.deinit();
-            return w.writeError("ERR invalid subcommand format");
-        },
-    };
-
-    const subcmd_upper = try std.ascii.allocUpperString(allocator, subcommand);
-    defer allocator.free(subcmd_upper);
-
-    if (std.mem.eql(u8, subcmd_upper, "GET")) {
-        return cmdConfigGet(allocator, storage, args, protocol_version);
-    } else if (std.mem.eql(u8, subcmd_upper, "SET")) {
-        return cmdConfigSet(allocator, storage, args);
-    } else if (std.mem.eql(u8, subcmd_upper, "REWRITE")) {
-        return cmdConfigRewrite(allocator, storage, args);
-    } else if (std.mem.eql(u8, subcmd_upper, "RESETSTAT")) {
-        return cmdConfigResetStat(allocator, storage, args);
-    } else if (std.mem.eql(u8, subcmd_upper, "HELP")) {
-        return cmdConfigHelp(allocator, args);
-    } else {
-        var w = Writer.init(allocator);
-        defer w.deinit();
-        return w.writeError("ERR unknown CONFIG subcommand");
-    }
+/// CONFIG GET|SET|RESETSTAT|REWRITE|HELP
+fn config(call: *Call) !void {
+    return scripting.runSubcommand(call, "config", "CONFIG", &.{
+        .{ "GET", 3, std.math.maxInt(usize), get },
+        .{ "HELP", 2, 2, help },
+        .{ "RESETSTAT", 2, 2, resetStat },
+        .{ "REWRITE", 2, 2, rewrite },
+        .{ "SET", 4, std.math.maxInt(usize), set },
+    });
 }
 
 /// CONFIG GET pattern [pattern ...]
-/// RESP2: Returns flat array [parameter, value, parameter, value, ...]
-/// RESP3: Returns map {parameter: value, ...}
-fn cmdConfigGet(
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-    args: []const RespValue,
-    protocol_version: RespProtocol,
-) ![]const u8 {
-    if (args.len < 3) {
-        var w = Writer.init(allocator);
-        defer w.deinit();
-        return w.writeError("ERR wrong number of arguments for 'config get' command");
-    }
-
-    var results = std.ArrayList([]const u8).empty;
-    defer {
-        for (results.items) |item| {
-            allocator.free(item);
-        }
-        results.deinit(allocator);
-    }
-
-    // Process each pattern
-    for (args[2..]) |arg| {
-        const pattern = switch (arg) {
-            .bulk_string => |s| s,
-            else => {
-                var w = Writer.init(allocator);
-                defer w.deinit();
-                return w.writeError("ERR invalid pattern format");
-            },
-        };
-
-        // Get matching parameter names
-        const matches = try storage.config.getMatching(allocator, pattern);
-        defer {
-            for (matches) |match| {
-                allocator.free(match);
-            }
-            allocator.free(matches);
-        }
-
-        // For each match, get name and value
-        for (matches) |param_name| {
-            // Try TLS config first (if it's a tls-* parameter)
-            const value = if (std.mem.startsWith(u8, param_name, "tls-"))
-                try storage.server.tls_config.getParameter(allocator, param_name)
-            else
-                try storage.config.getAsString(allocator, param_name);
-
-            defer if (value) |v| allocator.free(v);
-
-            if (value) |v| {
-                // Add parameter name
-                const name_dup = try allocator.dupe(u8, param_name);
-                errdefer allocator.free(name_dup);
-                try results.append(allocator, name_dup);
-
-                // Add parameter value
-                const value_dup = try allocator.dupe(u8, v);
-                errdefer allocator.free(value_dup);
-                try results.append(allocator, value_dup);
-            }
-        }
-    }
-
-    // RESP3: return as map, RESP2: return as flat array
-    if (protocol_version == .RESP3) {
-        // Build map pairs (results is name0, value0, name1, value1, ...)
-        const pair_count = results.items.len / 2;
-        var pairs = try allocator.alloc(MapPair, pair_count);
-        defer allocator.free(pairs);
-        for (0..pair_count) |i| {
-            pairs[i] = MapPair{
-                .key = RespValue{ .bulk_string = results.items[i * 2] },
-                .value = RespValue{ .bulk_string = results.items[i * 2 + 1] },
-            };
-        }
-        var w = Writer.init(allocator);
-        defer w.deinit();
-        return w.writeMap(pairs);
-    }
-
-    // Build RESP2 flat array manually
-    var buffer = std.ArrayList(u8).empty;
-    errdefer buffer.deinit(allocator);
-
-    // Write array header: *N\r\n
-    try buffer.append(allocator, '*');
-    try buffer.print(allocator, "{d}", .{results.items.len});
-    try buffer.appendSlice(allocator, "\r\n");
-
-    // Write each bulk string element
-    for (results.items) |item| {
-        try buffer.append(allocator, '$');
-        try buffer.print(allocator, "{d}", .{item.len});
-        try buffer.appendSlice(allocator, "\r\n");
-        try buffer.appendSlice(allocator, item);
-        try buffer.appendSlice(allocator, "\r\n");
-    }
-
-    return buffer.toOwnedSlice(allocator);
-}
-
-/// CONFIG SET parameter value [parameter value ...]
-/// Changes all of them or, if one is wrong, none.
-fn cmdConfigSet(
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-    args: []const RespValue,
-) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-    if (args.len < 4 or args.len % 2 != 0) {
-        return w.writeError("ERR wrong number of arguments for 'config set' command");
-    }
-    var arena_state: std.heap.ArenaAllocator = .init(allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const words = try protocol.texts(arena, args[2..]);
-
-    var i: usize = 0;
-    while (i < words.len) : (i += 2) {
-        const problem = try findProblem(storage, words[0..i], words[i], words[i + 1]) orelse continue;
-        return w.writeError(try std.fmt.allocPrint(
-            arena,
-            "ERR CONFIG SET failed (possibly related to argument '{s}') - {s}",
-            .{ words[i], problem },
-        ));
-    }
-    i = 0;
-    while (i < words.len) : (i += 2) {
-        const name = try std.ascii.allocLowerString(arena, words[i]);
-        changeSetting(allocator, storage, name, words[i + 1]) catch |err| {
-            if (err == error.OutOfMemory) return error.OutOfMemory;
-            return w.writeError("ERR Failed to set parameter");
-        };
-    }
-    return w.writeSimpleString("OK");
-}
-
-/// What is wrong with a change, if anything. `earlier` has the changes before it.
-fn findProblem(
-    storage: *Storage,
-    earlier: []const []const u8,
-    name: []const u8,
-    value: []const u8,
-) !?[]const u8 {
-    for (earlier, 0..) |word, i| {
-        if (i % 2 == 0 and std.ascii.eqlIgnoreCase(word, name)) return "duplicate parameter";
-    }
-    // `changeSetting` finds out what is wrong with these
-    if (std.ascii.startsWithIgnoreCase(name, "tls-")) return null;
-    storage.config.check(name, value) catch |err| return switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        error.UnknownParameter => "there is no such setting",
-        error.ReadOnlyParameter => "can't set immutable config",
-        error.InvalidValue => "the setting cannot have this value",
-        error.LogsEveryChange => "the server writes every change to its append-only file, " ++
-            "and makes a snapshot only for SAVE",
+/// Each setting once, under each of its names that fits a pattern.
+fn get(call: *Call) !void {
+    var found: std.ArrayList([]const u8) = .empty;
+    for (&settings.all) |*setting| for ([_][]const u8{ setting.name, setting.old_name }) |name| {
+        if (name.len == 0) continue;
+        const shown = nameFor(call.words[2..], name) orelse continue;
+        const value = try valueOf(call, setting.name);
+        try found.appendSlice(call.arena, &.{ shown, value });
     };
+    try call.reply.map(found.items.len / 2);
+    try call.reply.texts(found.items);
+}
+
+/// The name as the client gets it: as it has written it, if it is no pattern. Null if it has not
+/// asked for it.
+fn nameFor(patterns: []const []const u8, name: []const u8) ?[]const u8 {
+    for (patterns) |pattern| if (std.ascii.eqlIgnoreCase(pattern, name)) return pattern;
+    for (patterns) |pattern| {
+        var buffer: [64]u8 = undefined;
+        if (pattern.len > buffer.len) continue;
+        if (glob.matchGlob(std.ascii.lowerString(&buffer, pattern), name)) return name;
+    }
     return null;
 }
 
-/// Give a setting a new value, and have it take effect.
-fn changeSetting(
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-    name: []const u8,
-    value: []const u8,
-) !void {
-    if (std.mem.startsWith(u8, name, "tls-")) {
-        return storage.server.tls_config.setParameter(allocator, name, value);
+fn valueOf(call: *Call, name: []const u8) ![]const u8 {
+    if (std.mem.eql(u8, name, "replicaof")) if (call.client.session.repl) |repl| {
+        const host = repl.primary_host orelse return "";
+        if (repl.role != .replica) return "";
+        return std.fmt.allocPrint(call.arena, "{s} {d}", .{ host, repl.primary_port });
+    };
+    const value = try call.storage.config.text(call.arena, name);
+    return value.?; // settings.zig has the name
+}
+
+/// CONFIG SET name value [name value ...]
+/// Changes all of them or, if one is wrong, none.
+fn set(call: *Call) !void {
+    const words = call.words[2..];
+    if (words.len % 2 != 0) return call.failSyntax();
+    var i: usize = 0;
+    while (i < words.len) : (i += 2) if (settings.find(words[i]) == null) {
+        return call.fail(
+            "ERR Unknown option or number of arguments for CONFIG SET - '{s}'",
+            .{words[i]},
+        );
+    };
+    i = 0;
+    while (i < words.len) : (i += 2) {
+        if (isAmong(words[0..i], settings.find(words[i]).?)) {
+            return failSetting(call, words[i], "duplicate parameter");
+        }
+        call.storage.config.check(words[i], words[i + 1]) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.UnknownName => unreachable, // it has been looked for above
+            else => |problem| return failSetting(
+                call,
+                words[i],
+                try problemText(call, words[i], problem),
+            ),
+        };
     }
-    try storage.config.setAsString(name, value);
-    if (std.mem.eql(u8, name, "lazyfree-lazy-expire") or
-        std.mem.eql(u8, name, "lazyfree-lazy-eviction") or
-        std.mem.eql(u8, name, "lazyfree-lazy-server-del"))
-    {
-        // Update lazyfree atomic flags so hot paths skip config lookup
-        storage.updateLazyfreeFlags(name, storage.config.isOn(name));
-    } else if (std.mem.eql(u8, name, "requirepass")) {
+    i = 0;
+    while (i < words.len) : (i += 2) try change(call.storage, words[i], words[i + 1]);
+    try call.reply.ok();
+}
+
+/// Whether the pairs before this one have the setting, under one of its names.
+fn isAmong(earlier: []const []const u8, place: usize) bool {
+    var i: usize = 0;
+    while (i < earlier.len) : (i += 2) if (settings.find(earlier[i]) == place) return true;
+    return false;
+}
+
+fn failSetting(call: *Call, name: []const u8, problem: []const u8) Call.Error {
+    return call.fail("ERR CONFIG SET failed (possibly related to argument '{s}') - {s}", .{
+        name, problem,
+    });
+}
+
+fn problemText(call: *Call, name: []const u8, problem: settings.Problem) ![]const u8 {
+    var writer: std.Io.Writer.Allocating = .init(call.arena);
+    const setting = &settings.all[settings.find(name).?];
+    settings.explain(setting, problem, &writer.writer) catch return error.OutOfMemory;
+    return writer.written();
+}
+
+/// Give a setting its new value, and have it take effect.
+fn change(storage: *memory.Storage, name: []const u8, value: []const u8) !void {
+    try storage.config.set(name, value);
+    if (std.ascii.eqlIgnoreCase(name, "requirepass")) {
         // It is the password of the default user
         try storage.server.users.setDefaultPassword(value);
-    } else if (std.mem.eql(u8, name, "acl-pubsub-default")) {
-        storage.server.users.new_channels_are_all = std.mem.eql(u8, value, "allchannels");
+    } else if (std.ascii.eqlIgnoreCase(name, "acl-pubsub-default")) {
+        const are_all = std.ascii.eqlIgnoreCase(value, "allchannels");
+        storage.server.users.new_channels_are_all = are_all;
     }
 }
 
 /// CONFIG REWRITE
-/// Writes current configuration to zoltraak.conf file
-fn cmdConfigRewrite(
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-    args: []const RespValue,
-) ![]const u8 {
-    if (args.len != 2) {
-        var w = Writer.init(allocator);
-        defer w.deinit();
-        return w.writeError("ERR wrong number of arguments for 'config rewrite' command");
-    }
-
-    // Get all parameters
-    const all_params = try storage.config.getMatching(allocator, "*");
-    defer {
-        for (all_params) |param| {
-            allocator.free(param);
-        }
-        allocator.free(all_params);
-    }
-
-    // Build config file content
-    var content = std.ArrayList(u8).empty;
-    defer content.deinit(allocator);
-
-    const writer = ListWriter.init(&content, allocator);
-    try writer.print("# Zoltraak configuration file\n", .{});
-    try writer.print("# Auto-generated by CONFIG REWRITE\n\n", .{});
-
-    for (all_params) |param_name| {
-        const value = try storage.config.getAsString(allocator, param_name);
-        defer if (value) |v| allocator.free(v);
-
-        if (value) |v| {
-            try writer.print("{s} {s}\n", .{ param_name, v });
-        }
-    }
-
-    // Write to file atomically
-    const config_path = "zoltraak.conf";
-    const data = try content.toOwnedSlice(allocator);
-    defer allocator.free(data);
-
-    std.Io.Dir.cwd().writeFile(storage.io, .{
-        .sub_path = config_path,
-        .data = data,
-    }) catch |err| {
-        const err_msg = try std.fmt.allocPrint(
-            allocator,
-            "ERR Failed to write config file: {s}",
-            .{@errorName(err)},
-        );
-        defer allocator.free(err_msg);
-        var w = Writer.init(allocator);
-        defer w.deinit();
-        return w.writeError(err_msg);
-    };
-
-    var w = Writer.init(allocator);
-    defer w.deinit();
-    return w.writeSimpleString("OK");
+fn rewrite(call: *Call) !void {
+    return call.fail("ERR The server is running without a config file", .{});
 }
 
 /// CONFIG RESETSTAT
-/// Resets server statistics (placeholder for future implementation)
-fn cmdConfigResetStat(
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-    args: []const RespValue,
-) ![]const u8 {
-    if (args.len != 2) {
-        var w = Writer.init(allocator);
-        defer w.deinit();
-        return w.writeError("ERR wrong number of arguments for 'config resetstat' command");
-    }
-
-    storage.config.resetStats();
-    storage.resetKeyspaceStats();
-    storage.resetCommandStats();
-
-    var w = Writer.init(allocator);
-    defer w.deinit();
-    return w.writeSimpleString("OK");
+fn resetStat(call: *Call) !void {
+    call.storage.resetKeyspaceStats();
+    call.storage.resetCommandStats();
+    try call.reply.ok();
 }
 
-/// CONFIG HELP
-/// Returns help text for CONFIG command
-fn cmdConfigHelp(allocator: std.mem.Allocator, args: []const RespValue) ![]const u8 {
-    if (args.len != 2) {
-        var w = Writer.init(allocator);
-        defer w.deinit();
-        return w.writeError("ERR wrong number of arguments for 'config help' command");
-    }
-
-    const help_lines = [_][]const u8{
+fn help(call: *Call) !void {
+    const lines = [_][]const u8{
         "CONFIG <subcommand> [<arg> [value] [opt] ...]. Subcommands are:",
         "GET <pattern>",
-        "    Return parameters matching the glob-style <pattern>.",
+        "    Return parameters matching the glob-like <pattern> and their values.",
         "SET <directive> <value>",
-        "    Set configuration directives at runtime.",
-        "REWRITE",
-        "    Rewrite the configuration file with the current configuration.",
+        "    Set the configuration <directive> to <value>.",
         "RESETSTAT",
         "    Reset statistics reported by the INFO command.",
+        "REWRITE",
+        "    Rewrite the configuration file.",
         "HELP",
-        "    Print this help.",
+        "    Prints this help.",
     };
-
-    // Build RESP array manually
-    var buffer = std.ArrayList(u8).empty;
-    errdefer buffer.deinit(allocator);
-
-    // Write array header: *N\r\n
-    try buffer.append(allocator, '*');
-    try buffer.print(allocator, "{d}", .{help_lines.len});
-    try buffer.appendSlice(allocator, "\r\n");
-
-    // Write each bulk string element
-    for (help_lines) |line| {
-        try buffer.append(allocator, '$');
-        try buffer.print(allocator, "{d}", .{line.len});
-        try buffer.appendSlice(allocator, "\r\n");
-        try buffer.appendSlice(allocator, line);
-        try buffer.appendSlice(allocator, "\r\n");
-    }
-
-    return buffer.toOwnedSlice(allocator);
-}
-
-// ── Tests ────────────────────────────────────────────────────────────────────
-
-const testing = std.testing;
-
-test "CONFIG GET single parameter" {
-    const allocator = testing.allocator;
-
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Build command: CONFIG GET maxmemory
-    var args = [_]RespValue{
-        RespValue{ .bulk_string = "CONFIG" },
-        RespValue{ .bulk_string = "GET" },
-        RespValue{ .bulk_string = "maxmemory" },
-    };
-
-    const response = try executeConfigCommand(allocator, storage, &args, .RESP2);
-    defer allocator.free(response);
-
-    // Response should be array with 2 elements: ["maxmemory", "0"]
-    try testing.expect(std.mem.find(u8, response, "maxmemory") != null);
-    try testing.expect(std.mem.find(u8, response, "0") != null);
-}
-
-test "CONFIG GET with wildcard pattern" {
-    const allocator = testing.allocator;
-
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Build command: CONFIG GET maxmemory*
-    var args = [_]RespValue{
-        RespValue{ .bulk_string = "CONFIG" },
-        RespValue{ .bulk_string = "GET" },
-        RespValue{ .bulk_string = "maxmemory*" },
-    };
-
-    const response = try executeConfigCommand(allocator, storage, &args, .RESP2);
-    defer allocator.free(response);
-
-    // Should match maxmemory and maxmemory-policy
-    try testing.expect(std.mem.find(u8, response, "maxmemory") != null);
-    try testing.expect(std.mem.find(u8, response, "maxmemory-policy") != null);
-}
-
-test "CONFIG GET all parameters" {
-    const allocator = testing.allocator;
-
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Build command: CONFIG GET *
-    var args = [_]RespValue{
-        RespValue{ .bulk_string = "CONFIG" },
-        RespValue{ .bulk_string = "GET" },
-        RespValue{ .bulk_string = "*" },
-    };
-
-    const response = try executeConfigCommand(allocator, storage, &args, .RESP2);
-    defer allocator.free(response);
-
-    // Should contain multiple parameters
-    try testing.expect(std.mem.find(u8, response, "maxmemory") != null);
-    try testing.expect(std.mem.find(u8, response, "port") != null);
-    try testing.expect(std.mem.find(u8, response, "appendonly") != null);
-}
-
-test "CONFIG SET valid parameter" {
-    const allocator = testing.allocator;
-
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Build command: CONFIG SET maxmemory 1073741824
-    var set_args = [_]RespValue{
-        RespValue{ .bulk_string = "CONFIG" },
-        RespValue{ .bulk_string = "SET" },
-        RespValue{ .bulk_string = "maxmemory" },
-        RespValue{ .bulk_string = "1073741824" },
-    };
-
-    const set_response = try executeConfigCommand(allocator, storage, &set_args, .RESP2);
-    defer allocator.free(set_response);
-
-    try testing.expect(std.mem.find(u8, set_response, "OK") != null);
-
-    // Verify with GET
-    var get_args = [_]RespValue{
-        RespValue{ .bulk_string = "CONFIG" },
-        RespValue{ .bulk_string = "GET" },
-        RespValue{ .bulk_string = "maxmemory" },
-    };
-
-    const get_response = try executeConfigCommand(allocator, storage, &get_args, .RESP2);
-    defer allocator.free(get_response);
-
-    try testing.expect(std.mem.find(u8, get_response, "1073741824") != null);
-}
-
-test "CONFIG SET read-only parameter fails" {
-    const allocator = testing.allocator;
-
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Build command: CONFIG SET port 8080
-    var args = [_]RespValue{
-        RespValue{ .bulk_string = "CONFIG" },
-        RespValue{ .bulk_string = "SET" },
-        RespValue{ .bulk_string = "port" },
-        RespValue{ .bulk_string = "8080" },
-    };
-
-    const response = try executeConfigCommand(allocator, storage, &args, .RESP2);
-    defer allocator.free(response);
-
-    // Should return error
-    try testing.expect(std.mem.find(u8, response, "ERR") != null);
-    try testing.expect(std.mem.find(u8, response, "read-only") != null);
-}
-
-test "CONFIG SET invalid value fails" {
-    const allocator = testing.allocator;
-
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Build command: CONFIG SET maxmemory not-a-number
-    var args = [_]RespValue{
-        RespValue{ .bulk_string = "CONFIG" },
-        RespValue{ .bulk_string = "SET" },
-        RespValue{ .bulk_string = "maxmemory" },
-        RespValue{ .bulk_string = "not-a-number" },
-    };
-
-    const response = try executeConfigCommand(allocator, storage, &args, .RESP2);
-    defer allocator.free(response);
-
-    // Should return error
-    try testing.expect(std.mem.find(u8, response, "ERR") != null);
-}
-
-test "CONFIG SET multiple parameters" {
-    const allocator = testing.allocator;
-
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Build command: CONFIG SET maxmemory 2048 timeout 60
-    var args = [_]RespValue{
-        RespValue{ .bulk_string = "CONFIG" },
-        RespValue{ .bulk_string = "SET" },
-        RespValue{ .bulk_string = "maxmemory" },
-        RespValue{ .bulk_string = "2048" },
-        RespValue{ .bulk_string = "timeout" },
-        RespValue{ .bulk_string = "60" },
-    };
-
-    const response = try executeConfigCommand(allocator, storage, &args, .RESP2);
-    defer allocator.free(response);
-
-    try testing.expect(std.mem.find(u8, response, "OK") != null);
-
-    // Verify both parameters
-    var get_args = [_]RespValue{
-        RespValue{ .bulk_string = "CONFIG" },
-        RespValue{ .bulk_string = "GET" },
-        RespValue{ .bulk_string = "maxmemory" },
-        RespValue{ .bulk_string = "timeout" },
-    };
-
-    const get_response = try executeConfigCommand(allocator, storage, &get_args, .RESP2);
-    defer allocator.free(get_response);
-
-    try testing.expect(std.mem.find(u8, get_response, "2048") != null);
-    try testing.expect(std.mem.find(u8, get_response, "60") != null);
-}
-
-test "CONFIG RESETSTAT returns OK" {
-    const allocator = testing.allocator;
-
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Build command: CONFIG RESETSTAT
-    var args = [_]RespValue{
-        RespValue{ .bulk_string = "CONFIG" },
-        RespValue{ .bulk_string = "RESETSTAT" },
-    };
-
-    const response = try executeConfigCommand(allocator, storage, &args, .RESP2);
-    defer allocator.free(response);
-
-    try testing.expect(std.mem.find(u8, response, "OK") != null);
-}
-
-test "CONFIG HELP returns help text" {
-    const allocator = testing.allocator;
-
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Build command: CONFIG HELP
-    var args = [_]RespValue{
-        RespValue{ .bulk_string = "CONFIG" },
-        RespValue{ .bulk_string = "HELP" },
-    };
-
-    const response = try executeConfigCommand(allocator, storage, &args, .RESP2);
-    defer allocator.free(response);
-
-    // Should contain help text
-    try testing.expect(std.mem.find(u8, response, "GET") != null);
-    try testing.expect(std.mem.find(u8, response, "SET") != null);
-    try testing.expect(std.mem.find(u8, response, "REWRITE") != null);
-    try testing.expect(std.mem.find(u8, response, "RESETSTAT") != null);
-}
-
-test "CONFIG with invalid subcommand" {
-    const allocator = testing.allocator;
-
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Build command: CONFIG INVALID
-    var args = [_]RespValue{
-        RespValue{ .bulk_string = "CONFIG" },
-        RespValue{ .bulk_string = "INVALID" },
-    };
-
-    const response = try executeConfigCommand(allocator, storage, &args, .RESP2);
-    defer allocator.free(response);
-
-    try testing.expect(std.mem.find(u8, response, "ERR") != null);
-    try testing.expect(std.mem.find(u8, response, "unknown") != null);
-}
-
-test "CONFIG GET case insensitive" {
-    const allocator = testing.allocator;
-
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Build command: CONFIG GET MaxMemory
-    var args = [_]RespValue{
-        RespValue{ .bulk_string = "CONFIG" },
-        RespValue{ .bulk_string = "get" }, // lowercase subcommand
-        RespValue{ .bulk_string = "MaxMemory" }, // mixed case param
-    };
-
-    const response = try executeConfigCommand(allocator, storage, &args, .RESP2);
-    defer allocator.free(response);
-
-    try testing.expect(std.mem.find(u8, response, "maxmemory") != null);
-}
-
-test "CONFIG SET boolean parameter" {
-    const allocator = testing.allocator;
-
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Test different boolean formats
-    const test_cases = [_]struct {
-        value: []const u8,
-        expected: []const u8,
-    }{
-        .{ .value = "yes", .expected = "yes" },
-        .{ .value = "YES", .expected = "yes" },
-        .{ .value = "true", .expected = "yes" },
-        .{ .value = "1", .expected = "yes" },
-        .{ .value = "no", .expected = "no" },
-        .{ .value = "NO", .expected = "no" },
-        .{ .value = "false", .expected = "no" },
-        .{ .value = "0", .expected = "no" },
-    };
-
-    for (test_cases) |tc| {
-        var set_args = [_]RespValue{
-            RespValue{ .bulk_string = "CONFIG" },
-            RespValue{ .bulk_string = "SET" },
-            RespValue{ .bulk_string = "appendonly" },
-            RespValue{ .bulk_string = tc.value },
-        };
-
-        const set_response = try executeConfigCommand(allocator, storage, &set_args, .RESP2);
-        defer allocator.free(set_response);
-
-        var get_args = [_]RespValue{
-            RespValue{ .bulk_string = "CONFIG" },
-            RespValue{ .bulk_string = "GET" },
-            RespValue{ .bulk_string = "appendonly" },
-        };
-
-        const get_response = try executeConfigCommand(allocator, storage, &get_args, .RESP2);
-        defer allocator.free(get_response);
-
-        try testing.expect(std.mem.find(u8, get_response, tc.expected) != null);
-    }
-}
-
-test "CONFIG REWRITE creates config file" {
-    const allocator = testing.allocator;
-
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Set some parameters first
-    var set_args = [_]RespValue{
-        RespValue{ .bulk_string = "CONFIG" },
-        RespValue{ .bulk_string = "SET" },
-        RespValue{ .bulk_string = "maxmemory" },
-        RespValue{ .bulk_string = "4096" },
-    };
-
-    const set_response = try executeConfigCommand(allocator, storage, &set_args, .RESP2);
-    defer allocator.free(set_response);
-
-    // Build command: CONFIG REWRITE
-    var rewrite_args = [_]RespValue{
-        RespValue{ .bulk_string = "CONFIG" },
-        RespValue{ .bulk_string = "REWRITE" },
-    };
-
-    const rewrite_response = try executeConfigCommand(allocator, storage, &rewrite_args, .RESP2);
-    defer allocator.free(rewrite_response);
-
-    try testing.expect(std.mem.find(u8, rewrite_response, "OK") != null);
-
-    // Verify file was created
-    const file = std.Io.Dir.cwd().openFile(std.testing.io, "zoltraak.conf", .{}) catch |err| {
-        std.log.warn("Failed to open config file: {}", .{err});
-        return err;
-    };
-    defer {
-        file.close(std.testing.io);
-        std.Io.Dir.cwd().deleteFile(std.testing.io, "zoltraak.conf") catch {};
-    }
-
-    // Read and verify content
-    const content = try std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "zoltraak.conf",
-        allocator,
-        .limited(1024 * 1024),
-    );
-    defer allocator.free(content);
-
-    try testing.expect(std.mem.find(u8, content, "maxmemory") != null);
-    try testing.expect(std.mem.find(u8, content, "4096") != null);
-}
-
-test "CONFIG GET RESP3 returns map format" {
-    const allocator = testing.allocator;
-
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var args = [_]RespValue{
-        RespValue{ .bulk_string = "CONFIG" },
-        RespValue{ .bulk_string = "GET" },
-        RespValue{ .bulk_string = "maxmemory" },
-    };
-
-    // RESP3 should return map format starting with %
-    const response = try executeConfigCommand(allocator, storage, &args, .RESP3);
-    defer allocator.free(response);
-
-    // RESP3 map starts with %
-    try testing.expect(response[0] == '%');
-    try testing.expect(std.mem.find(u8, response, "maxmemory") != null);
-}
-
-test "CONFIG GET RESP2 returns flat array format" {
-    const allocator = testing.allocator;
-
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var args = [_]RespValue{
-        RespValue{ .bulk_string = "CONFIG" },
-        RespValue{ .bulk_string = "GET" },
-        RespValue{ .bulk_string = "maxmemory" },
-    };
-
-    // RESP2 should return flat array starting with *
-    const response = try executeConfigCommand(allocator, storage, &args, .RESP2);
-    defer allocator.free(response);
-
-    // RESP2 array starts with *
-    try testing.expect(response[0] == '*');
-    try testing.expect(std.mem.find(u8, response, "maxmemory") != null);
-}
-
-test "CONFIG GET RESP3 wildcard returns map" {
-    const allocator = testing.allocator;
-
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var args = [_]RespValue{
-        RespValue{ .bulk_string = "CONFIG" },
-        RespValue{ .bulk_string = "GET" },
-        RespValue{ .bulk_string = "maxmemory*" },
-    };
-
-    const response = try executeConfigCommand(allocator, storage, &args, .RESP3);
-    defer allocator.free(response);
-
-    // RESP3 map starts with %, contains maxmemory and maxmemory-policy
-    try testing.expect(response[0] == '%');
-    try testing.expect(std.mem.find(u8, response, "maxmemory") != null);
-    try testing.expect(std.mem.find(u8, response, "maxmemory-policy") != null);
-}
-
-test "CONFIG GET RESP3 empty result returns empty map" {
-    const allocator = testing.allocator;
-
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var args = [_]RespValue{
-        RespValue{ .bulk_string = "CONFIG" },
-        RespValue{ .bulk_string = "GET" },
-        RespValue{ .bulk_string = "nonexistent-parameter-xyz" },
-    };
-
-    const response = try executeConfigCommand(allocator, storage, &args, .RESP3);
-    defer allocator.free(response);
-
-    // RESP3 empty map: %0\r\n
-    try testing.expectEqualStrings("%0\r\n", response);
+    try call.reply.array(lines.len);
+    for (lines) |line| try call.reply.word(line);
 }

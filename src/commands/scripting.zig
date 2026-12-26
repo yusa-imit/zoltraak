@@ -320,9 +320,7 @@ const Runner = struct {
 };
 
 fn timeLimitMs(storage: *Storage) i64 {
-    var value = storage.config.get("lua-time-limit") catch return 5000;
-    defer value.deinit(storage.config.allocator);
-    return if (value == .int) value.int else 5000;
+    return storage.config.integer("busy-reply-threshold");
 }
 
 fn waitsForData(info: *const command_table.Command, words: []const []const u8) bool {

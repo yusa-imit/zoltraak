@@ -301,16 +301,7 @@ pub fn cmdSelect(
         return try w.writeError("ERR DB index is out of range");
     }
 
-    // Validate against configured number of databases (default 16)
-    // TODO: Once storage refactoring is complete in Iteration 126, use storage.num_databases
-    const databases = storage.config.getAsString(allocator, "databases") catch null;
-    const num_databases = if (databases) |val_str| blk: {
-        defer allocator.free(val_str);
-        const db_count = numbers.parseInt(i64, val_str) catch 16;
-        break :blk @as(u16, @intCast(@max(1, @min(16384, db_count))));
-    } else 16;
-
-    if (db_index >= num_databases) {
+    if (db_index >= storage.config.count("databases")) {
         return try w.writeError("ERR DB index is out of range");
     }
 
@@ -329,7 +320,7 @@ pub fn cmdDebug(
     _: ?*TxState,
     _: *ClientRegistry,
     _: u64,
-    config: *ServerConfig,
+    _: *ServerConfig,
     protocol_version: u8,
     repl: ?*ReplicationState,
 ) ![]const u8 {
@@ -467,12 +458,7 @@ pub fn cmdDebug(
         }
         // 0 means reset to default (4096)
         const effective: i64 = if (threshold == 0) 4096 else threshold;
-        config.setConfigValue("debug-quicklist-packed-threshold", .{ .int = effective }) catch |err| {
-            if (err == error.UnknownParameter) {
-                return try w.writeError("ERR internal error: missing config param");
-            }
-            return err;
-        };
+        storage.server.packed_node_len_max = effective;
         return try w.writeSimpleString("OK");
     } else if (std.ascii.eqlIgnoreCase(subcommand, "JMAP")) {
         // DEBUG JMAP — no-op in non-JVM environments; returns OK for compatibility
@@ -1306,10 +1292,7 @@ test "cmdDebug - QUICKLIST-PACKED-THRESHOLD sets threshold" {
 
     try std.testing.expectEqualStrings("+OK\r\n", result);
 
-    // Verify config was updated
-    var cv = try config.get("debug-quicklist-packed-threshold");
-    defer cv.deinit(allocator);
-    try std.testing.expectEqual(@as(i64, 1), cv.int);
+    try std.testing.expectEqual(1, storage.server.packed_node_len_max);
 }
 
 test "cmdDebug - QUICKLIST-PACKED-THRESHOLD 0 resets to default" {
@@ -1335,9 +1318,7 @@ test "cmdDebug - QUICKLIST-PACKED-THRESHOLD 0 resets to default" {
     defer allocator.free(result);
 
     try std.testing.expectEqualStrings("+OK\r\n", result);
-    var cv = try config.get("debug-quicklist-packed-threshold");
-    defer cv.deinit(allocator);
-    try std.testing.expectEqual(@as(i64, 4096), cv.int);
+    try std.testing.expectEqual(4096, storage.server.packed_node_len_max);
 }
 
 test "cmdDebug - JMAP returns OK" {

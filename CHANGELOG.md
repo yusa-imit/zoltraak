@@ -367,6 +367,17 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 
 ### Changed
 
+- `CONFIG SET` refuses a change that would do nothing. About 120 settings were kept and shown without
+  any effect: `appendonly no` went on writing the file, and `maxmemory-clients 1gb` limited nothing.
+  They show what the server does, and only that value is taken. A script that sets one of them to
+  something else gets an error now.
+- `CONFIG GET` shows the settings of Redis 7.0 and no others. Names that Redis does not have, such as
+  `activedefrag-cycle-min`, are gone, and those that were missing are there.
+  The defaults are those of Redis as well: `hash-max-listpack-entries` is 512 and not 128, so
+  `OBJECT ENCODING` says `listpack` of larger hashes.
+- `CONFIG SET` gives the errors of Redis, takes a wrong letter in `notify-keyspace-events` as one,
+  and shows a setting once however many patterns fit it. `CONFIG REWRITE` is an error until the
+  server reads a file; it wrote `zoltraak.conf`, which nothing read.
 - **Requires Zig 0.17.1** (was 0.15), with sailor v4.0.0 and zuda v3.0.0. `main` takes its `std.Io`
   from `std.process.Init` and hands it to `Server`, `Storage` and the other long-lived owners,
   which cache it; nothing in `src/` constructs one. Files, sockets, clocks, sleeps, locks and

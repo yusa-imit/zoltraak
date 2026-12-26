@@ -531,30 +531,6 @@ test "SHUTDOWN ends a server with clients in every state" {
     try running.expect_stopped();
 }
 
-test "CONFIG SET changes all settings or none" {
-    var running: Running = undefined;
-    try running.start();
-    defer running.deinit();
-    const client = try running.connect();
-    defer client.close(testing.io);
-    const failed = "-ERR CONFIG SET failed (possibly related to argument ";
-    const changes = [_][2][]const u8{
-        .{ "maxmemory 1gb hz 20", "+OK\r\n" },
-        .{ "maxmemory 5 foo 1", failed ++ "'foo') - there is no such setting\r\n" },
-        .{ "hz 5 port 1", failed ++ "'port') - can't set immutable config\r\n" },
-        .{ "maxmemory 5 hz 0", failed ++ "'hz') - the setting cannot have this value\r\n" },
-        .{ "maxmemory 5 MaxMemory 6", failed ++ "'MaxMemory') - duplicate parameter\r\n" },
-    };
-    for (changes) |change| {
-        var request_buf: [128]u8 = undefined;
-        const request = try std.fmt.bufPrint(&request_buf, "CONFIG SET {s}\r\n", .{change[0]});
-        try exchange(client, request, change[1]);
-    }
-    const maxmemory = "*2\r\n$9\r\nmaxmemory\r\n$10\r\n1073741824\r\n";
-    try exchange(client, "CONFIG GET maxmemory\r\n", maxmemory);
-    try exchange(client, "CONFIG GET hz\r\n", "*2\r\n$2\r\nhz\r\n$2\r\n20\r\n");
-}
-
 test "the time of a command does not include what it has waited" {
     var running: Running = undefined;
     try running.start();

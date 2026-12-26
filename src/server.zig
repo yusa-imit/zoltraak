@@ -35,7 +35,6 @@ const ClusterState = cluster_mod.ClusterState;
 pub const Config = struct {
     host: []const u8 = "127.0.0.1",
     port: u16 = 6379,
-    max_connections: u32 = 10000,
     /// If non-null, this server starts as a replica of the given primary.
     replicaof_host: ?[]const u8 = null,
     replicaof_port: u16 = 0,
@@ -591,7 +590,7 @@ pub const Server = struct {
 
     /// Serve one client until it disconnects or the server stops.
     fn serveStream(self: *Server, stream: std.Io.net.Stream) std.Io.Cancelable!void {
-        const silence_max_s = std.math.lossyCast(u32, self.setting("tcp-keepalive", 300));
+        const silence_max_s = std.math.lossyCast(u32, self.state.config.integer("tcp-keepalive"));
         stream_io.set_client_options(stream, silence_max_s);
         const outbox = Outbox.create(self.allocator, self.io, stream) catch {
             std.log.warn("Refused a client: out of memory", .{});
@@ -640,7 +639,7 @@ pub const Server = struct {
         self.stats.recordConnection();
         self.databases[0].incrementConnectionsReceived();
 
-        const clients_max = self.setting("maxclients", self.config.max_connections);
+        const clients_max = self.state.config.count("maxclients");
         if (self.connections.count() >= clients_max) {
             std.log.warn("Refused a client: there are {d} already", .{self.connections.count()});
             connection.outbox.append(too_many_clients, .none);
@@ -656,16 +655,8 @@ pub const Server = struct {
 
     fn listen(self: *Server) !std.Io.net.Server {
         const address = try std.Io.net.IpAddress.parse(self.config.host, self.config.port);
-        const backlog = @min(self.setting("tcp-backlog", 511), 1 << 16);
+        const backlog = @min(self.state.config.count("tcp-backlog"), 1 << 16);
         return listener_mod.listen(self.io, address, @intCast(backlog));
-    }
-
-    /// A setting that is a number, at least 0.
-    pub fn setting(self: *Server, name: []const u8, default: u64) u64 {
-        const config = self.state.config;
-        var value = config.get(name) catch return default;
-        defer value.deinit(config.allocator);
-        return if (value == .int) @intCast(@max(0, value.int)) else default;
     }
 
     /// Forget a client that is gone.
@@ -1094,9 +1085,9 @@ pub const Server = struct {
     fn tendReplicas(self: *Server) void {
         if (self.repl.replicas.items.len == 0) return;
         const now_ms = clock.awake_ms(self.io);
-        const timeout_s = @max(1, self.setting("repl-timeout", 60));
+        const timeout_s = self.state.config.count("repl-timeout");
         self.repl.dropSilentReplicas(now_ms, timeout_s *| 1000);
-        const period_s = @max(1, self.setting("repl-ping-replica-period", 10));
+        const period_s = self.state.config.count("repl-ping-replica-period");
         self.repl.pingReplicas(now_ms, period_s *| 1000);
     }
 

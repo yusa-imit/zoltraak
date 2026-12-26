@@ -86,7 +86,7 @@ fn follow(server: *Server, host: []const u8, port: u16) !noreturn {
     var primary: Primary = .{
         .server = server,
         .stream = stream,
-        .wait = seconds(@max(1, server.setting("repl-timeout", 60))),
+        .wait = seconds(server.state.config.count("repl-timeout")),
     };
     try primary.shakeHands(arena_state.allocator());
     try setState(server, .syncing);
@@ -141,8 +141,8 @@ const Primary = struct {
     /// Say who we are.
     fn shakeHands(self: *Primary, arena: Allocator) !void {
         const config = self.server.state.config;
-        const user = try config.getAsString(arena, "masteruser") orelse "";
-        const password = try config.getAsString(arena, "masterauth") orelse "";
+        const user = try config.text(arena, "masteruser") orelse "";
+        const password = try config.text(arena, "masterauth") orelse "";
         if (user.len > 0) {
             try self.expectOk(arena, &.{ "AUTH", user, password });
         } else if (password.len > 0) {

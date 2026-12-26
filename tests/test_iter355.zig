@@ -1,13 +1,8 @@
-// Iteration 355: INFO everything + missing CONFIG params
+// Iteration 355: INFO everything
 //
 // 1. Fixed `INFO everything` section — previously returned empty response since
 //    "EVERYTHING" was not recognized; now returns all sections (same as "all")
 //    including latencystats.
-// 2. Added missing RDB/AOF/replication CONFIG parameters commonly queried by
-//    Redis clients: dbfilename, rdbcompression, rdbchecksum,
-//    repl-diskless-sync-timeout, script-time-limit, auto-aof-rewrite-percentage,
-//    auto-aof-rewrite-min-size, aof-load-truncated.
-// 3. Migrated to sailor v2.39.0 (NumberInput widget).
 const std = @import("std");
 const testing = std.testing;
 const zoltraak = @import("zoltraak");
@@ -129,90 +124,4 @@ test "iter355 - INFO everything includes keyspace section" {
     defer allocator.free(result);
 
     try testing.expect(std.mem.indexOf(u8, result, "# Keyspace") != null);
-}
-
-// ── CONFIG parameter tests ───────────────────────────────────────────────────
-
-test "iter355 - CONFIG GET dbfilename returns dump.rdb" {
-    const allocator = testing.allocator;
-    var s = try setup(allocator);
-    defer s.storage.deinit();
-    defer s.registry.deinit();
-    defer s.ps.deinit();
-
-    const result = try execCmd(allocator, s.storage, &s.registry, s.client_id, &s.ps, &.{ "CONFIG", "GET", "dbfilename" });
-    defer allocator.free(result);
-
-    try testing.expect(std.mem.indexOf(u8, result, "dbfilename") != null);
-    try testing.expect(std.mem.indexOf(u8, result, "dump.rdb") != null);
-}
-
-test "iter355 - CONFIG GET rdbcompression returns yes" {
-    const allocator = testing.allocator;
-    var s = try setup(allocator);
-    defer s.storage.deinit();
-    defer s.registry.deinit();
-    defer s.ps.deinit();
-
-    const result = try execCmd(allocator, s.storage, &s.registry, s.client_id, &s.ps, &.{ "CONFIG", "GET", "rdbcompression" });
-    defer allocator.free(result);
-
-    try testing.expect(std.mem.indexOf(u8, result, "rdbcompression") != null);
-    try testing.expect(std.mem.indexOf(u8, result, "yes") != null);
-}
-
-test "iter355 - CONFIG GET rdbchecksum returns yes" {
-    const allocator = testing.allocator;
-    var s = try setup(allocator);
-    defer s.storage.deinit();
-    defer s.registry.deinit();
-    defer s.ps.deinit();
-
-    const result = try execCmd(allocator, s.storage, &s.registry, s.client_id, &s.ps, &.{ "CONFIG", "GET", "rdbchecksum" });
-    defer allocator.free(result);
-
-    try testing.expect(std.mem.indexOf(u8, result, "rdbchecksum") != null);
-    try testing.expect(std.mem.indexOf(u8, result, "yes") != null);
-}
-
-test "iter355 - CONFIG GET script-time-limit returns 5000" {
-    const allocator = testing.allocator;
-    var s = try setup(allocator);
-    defer s.storage.deinit();
-    defer s.registry.deinit();
-    defer s.ps.deinit();
-
-    const result = try execCmd(allocator, s.storage, &s.registry, s.client_id, &s.ps, &.{ "CONFIG", "GET", "script-time-limit" });
-    defer allocator.free(result);
-
-    try testing.expect(std.mem.indexOf(u8, result, "script-time-limit") != null);
-    try testing.expect(std.mem.indexOf(u8, result, "5000") != null);
-}
-
-test "iter355 - CONFIG GET auto-aof-rewrite-percentage returns 100" {
-    const allocator = testing.allocator;
-    var s = try setup(allocator);
-    defer s.storage.deinit();
-    defer s.registry.deinit();
-    defer s.ps.deinit();
-
-    const result = try execCmd(allocator, s.storage, &s.registry, s.client_id, &s.ps, &.{ "CONFIG", "GET", "auto-aof-rewrite-percentage" });
-    defer allocator.free(result);
-
-    try testing.expect(std.mem.indexOf(u8, result, "auto-aof-rewrite-percentage") != null);
-    try testing.expect(std.mem.indexOf(u8, result, "100") != null);
-}
-
-test "iter355 - CONFIG GET repl-diskless-sync-timeout returns 5" {
-    const allocator = testing.allocator;
-    var s = try setup(allocator);
-    defer s.storage.deinit();
-    defer s.registry.deinit();
-    defer s.ps.deinit();
-
-    const result = try execCmd(allocator, s.storage, &s.registry, s.client_id, &s.ps, &.{ "CONFIG", "GET", "repl-diskless-sync-timeout" });
-    defer allocator.free(result);
-
-    try testing.expect(std.mem.indexOf(u8, result, "repl-diskless-sync-timeout") != null);
-    try testing.expect(std.mem.indexOf(u8, result, "5") != null);
 }

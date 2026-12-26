@@ -4609,7 +4609,7 @@ test "Storage config cluster-enabled defaults to no" {
     defer storage.deinit();
 
     // CONFIG GET cluster-enabled should return "no" for standalone server
-    const val = storage.config.getAsString(allocator, "cluster-enabled") catch null;
+    const val = storage.config.text(allocator, "cluster-enabled") catch null;
     defer if (val) |v| allocator.free(v);
     try std.testing.expect(val != null);
     try std.testing.expectEqualStrings("no", val.?);
@@ -4620,7 +4620,7 @@ test "Storage config cluster-node-timeout defaults to 15000" {
     const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    const val = storage.config.getAsString(allocator, "cluster-node-timeout") catch null;
+    const val = storage.config.text(allocator, "cluster-node-timeout") catch null;
     defer if (val) |v| allocator.free(v);
     try std.testing.expect(val != null);
     try std.testing.expectEqualStrings("15000", val.?);

@@ -116,10 +116,7 @@ fn describe(
 const Event = struct { reason: acl_log.Reason, username: []const u8, object: []const u8 };
 
 fn note(arena: Allocator, storage: *memory.Storage, source: Source, event: Event) !void {
-    const entries_max = switch (try storage.server.config.get("acllog-max-len")) {
-        .int => |value| std.math.lossyCast(usize, value),
-        else => 128,
-    };
+    const entries_max = storage.server.config.count("acllog-max-len");
     try storage.server.acl_log.add(.{
         .reason = event.reason,
         .context = switch (source.context) {

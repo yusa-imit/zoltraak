@@ -302,7 +302,7 @@ fn dryRun(call: *Call) !void {
 
 /// The path of the file with the users, or null if there is none.
 fn filePath(arena: std.mem.Allocator, storage: *memory.Storage) !?[]const u8 {
-    const path = try storage.server.config.getAsString(arena, "aclfile") orelse return null;
+    const path = try storage.server.config.text(arena, "aclfile") orelse return null;
     return if (path.len > 0) path else null;
 }
 

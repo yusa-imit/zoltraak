@@ -122,7 +122,7 @@ fn isSmallHash(storage: *Storage, hash: *const Value.HashValue) bool {
 
 fn encodingOfList(storage: *Storage, list: *const Value.ListValue) []const u8 {
     const sizes = list.data.sizes();
-    if (sizes.longest > storage.config.integer("debug-quicklist-packed-threshold")) {
+    if (sizes.longest > storage.server.packed_node_len_max) {
         return "quicklist";
     }
     const limit = storage.config.integer("list-max-listpack-size");

@@ -77,7 +77,6 @@ const RespType = protocol.RespType;
 const Writer = writer_mod.Writer;
 const Storage = storage_mod.Storage;
 const Value = storage_mod.Value;
-const ConfigValue = @import("../storage/config.zig").ConfigValue;
 const Persistence = persistence_mod.Persistence;
 pub const Aof = aof_mod.Aof;
 pub const PubSub = pubsub_mod.PubSub;
@@ -99,7 +98,7 @@ const calls: std.StaticStringMap(call_mod.Command) = .initComptime(
         streams.commands ++ stream_groups.commands ++ stream_info.commands ++
         pubsub_cmds.commands ++ scripting_cmds.commands ++ function_cmds.commands ++
         auth_cmds.commands ++ acl_cmds.commands ++ client_cmds.commands ++ monitor.commands ++
-        memory_cmds.commands ++ timing.commands,
+        memory_cmds.commands ++ timing.commands ++ config_cmds.commands,
 );
 
 /// Get the RESP protocol version for a client (defaults to RESP2 if not found)
@@ -645,11 +644,6 @@ pub fn executeCommand(
             var fallback_repl = try ReplicationState.initPrimary(allocator, storage.io);
             defer fallback_repl.deinit();
             break :blk try info_cmds.cmdInfo(allocator, storage, &fallback_repl, server_config, server_stats, str_args, databases, num_databases, info_proto);
-        }
-        // Configuration commands
-        else if (std.mem.eql(u8, cmd_upper, "CONFIG")) {
-            const config_proto = getClientProtocol(client_registry, client_id);
-            break :blk try config_cmds.executeConfigCommand(allocator, storage, array, config_proto);
         }
         // Command introspection
         else if (std.mem.eql(u8, cmd_upper, "COMMAND")) {
@@ -2180,10 +2174,7 @@ fn recordRead(
     if (!info.hasFlag("readonly") or info.hasFlag("no_mandatory_keys")) return;
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
-    const keys_max: usize = switch (try storage.config.get("tracking-table-max-keys")) {
-        .int => |value| std.math.lossyCast(usize, value),
-        else => 0,
-    };
+    const keys_max = storage.config.count("tracking-table-max-keys");
     for (try command_keys.find(arena_state.allocator(), words)) |key| {
         try storage.server.tracking.noteRead(client_id, words[key.index], keys_max);
     }
