@@ -8,7 +8,6 @@ const aof_mod = @import("storage/aof.zig");
 const pubsub_mod = @import("storage/pubsub.zig");
 const repl_mod = @import("storage/replication.zig");
 const client_mod = @import("commands/client.zig");
-const scripting_mod = @import("scripting/scripts.zig");
 const cluster_mod = @import("storage/cluster.zig");
 const command_table = @import("commands/command_table.zig");
 const resp3_nulls = @import("network/resp3_nulls.zig");
@@ -24,7 +23,6 @@ const Aof = aof_mod.Aof;
 const PubSub = pubsub_mod.PubSub;
 const ReplicationState = repl_mod.ReplicationState;
 const ClientRegistry = client_mod.ClientRegistry;
-const ScriptStore = scripting_mod.ScriptStore;
 const ClusterState = cluster_mod.ClusterState;
 
 /// Server configuration
@@ -311,8 +309,6 @@ pub const Server = struct {
     repl: ReplicationState,
     /// Client registry for tracking active connections
     client_registry: ClientRegistry,
-    /// Script storage for Lua scripts
-    script_store: ScriptStore,
     /// Everyone who runs a command, or uses what the clients share, takes the turn first.
     turn: CommandTurn,
     /// The clients that are connected, by ID. For whoever has the turn.
@@ -364,7 +360,6 @@ pub const Server = struct {
             .pubsub = PubSub.init(allocator),
             .repl = repl,
             .client_registry = ClientRegistry.init(allocator, io),
-            .script_store = ScriptStore.init(allocator),
             .turn = .{ .io = io },
             .running = std.atomic.Value(bool).init(false),
             .shutdown_state = ShutdownState.init(io),
@@ -411,7 +406,6 @@ pub const Server = struct {
         self.pubsub.deinit();
         self.repl.deinit();
         self.client_registry.deinit();
-        self.script_store.deinit();
         const allocator = self.allocator;
         allocator.destroy(self);
     }
@@ -914,7 +908,7 @@ pub const Server = struct {
             source.replica_index,
             &self.client_registry,
             source.id,
-            &self.script_store,
+            &self.state.scripts,
             &self.shutdown_state,
             self.databases,
             self.num_databases,
@@ -1059,7 +1053,7 @@ pub const Server = struct {
             null,
             &self.client_registry,
             client_id,
-            &self.script_store,
+            &self.state.scripts,
             null,
             self.databases,
             self.num_databases,

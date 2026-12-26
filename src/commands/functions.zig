@@ -1,723 +1,290 @@
+//! The commands to load libraries and to call their functions.
+//!
+//! A function runs like a script, see `scripting.zig`. It gets its keys and arguments when it is
+//! called.
+
 const std = @import("std");
-const numbers = @import("../utils/numbers.zig");
-const Storage = @import("../storage/memory.zig").Storage;
-const RespValue = @import("../protocol/parser.zig").RespValue;
-const functions_mod = @import("../storage/functions.zig");
-const scripting = @import("../scripting/lua_engine.zig");
-const RedisContext = @import("../scripting/redis_api.zig").RedisContext;
-const ScriptStore = @import("../scripting/scripts.zig").ScriptStore;
-const Aof = @import("../storage/aof.zig").Aof;
-const PubSub = @import("../storage/pubsub.zig").PubSub;
-const TxState = @import("../commands/transactions.zig").TxState;
-const ReplicationState = @import("../storage/replication.zig").ReplicationState;
-const ClientRegistry = @import("../commands/client.zig").ClientRegistry;
-const RespProtocol = @import("../commands/client.zig").RespProtocol;
+const clock = @import("../utils/clock.zig");
+const glob = @import("../utils/glob.zig");
+const library_dump = @import("../scripting/library_dump.zig");
+const scripting = @import("scripting.zig");
+const Call = @import("call.zig").Call;
+const Command = @import("call.zig").Command;
+const Library = @import("../scripting/libraries.zig").Library;
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
+const Problem = @import("../scripting/libraries.zig").Problem;
 
-const library_exists_message = "ERR library already exists (use REPLACE to overwrite)";
-const function_exists_message = "ERR function name already exists in another library";
+pub const commands = [_]struct { []const u8, Command }{
+    .{ "FCALL", fcall },
+    .{ "FCALL_RO", fcallRo },
+    .{ "FUNCTION", function },
+};
 
-/// FUNCTION LOAD [REPLACE] <code>
-/// Register a Lua function library
-pub fn cmdFunctionLoad(
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-    args: [][]const u8,
-) !RespValue {
-    if (args.len < 3) {
-        return RespValue{ .error_string = try allocator.dupe(u8, "ERR wrong number of arguments for 'function load' command") };
-    }
-
-    var replace = false;
-    var code_arg_idx: usize = 2;
-
-    // Check for REPLACE flag
-    if (args.len >= 4 and std.ascii.eqlIgnoreCase(args[2], "REPLACE")) {
-        replace = true;
-        code_arg_idx = 3;
-    }
-
-    const code = args[code_arg_idx];
-
-    // Parse Shebang to extract library name
-    const shebang = functions_mod.parseShebang(code) catch {
-        return RespValue{ .error_string = try allocator.dupe(u8, "ERR library code must start with a Shebang statement") };
-    };
-
-    // Validate engine
-    if (!std.mem.eql(u8, shebang.engine, "lua")) {
-        return RespValue{ .error_string = try allocator.dupe(u8, "ERR unsupported engine (only 'lua' is supported)") };
-    }
-
-    // Lock storage
-    storage.mutex.lockUncancelable(storage.io);
-    defer storage.mutex.unlock(storage.io);
-
-    // Check if library exists
-    if (!replace and storage.functions.getLibrary(shebang.library_name) != null) {
-        return RespValue{ .error_string = try allocator.dupe(u8, "ERR library already exists (use REPLACE to overwrite)") };
-    }
-
-    // Create library. It outlives this command, so it cannot use `allocator`.
-    var library =
-        try functions_mod.Library.init(storage.allocator, shebang.library_name, "lua", code);
-    var library_stored = false;
-    defer if (!library_stored) library.deinit();
-
-    // Execute Lua code to register functions via redis.register_function()
-    var reg_context = functions_mod.FunctionRegistrationContext.init(allocator, shebang.library_name);
-    defer reg_context.deinit();
-
-    // Create Lua engine without RedisContext (FUNCTION LOAD doesn't need redis.call())
-    var lua_engine = scripting.LuaEngine.init(allocator, storage.io, null, 5000) catch |err| {
-        const err_msg = try std.fmt.allocPrint(allocator, "ERR Failed to initialize Lua engine: {}", .{err});
-        return RespValue{ .error_string = err_msg };
-    };
-    defer lua_engine.deinit();
-
-    // Load library code and collect registered functions
-    lua_engine.loadLibrary(code, &reg_context) catch |err| {
-        const err_msg = try std.fmt.allocPrint(allocator, "ERR Failed to load library: {}", .{err});
-        return RespValue{ .error_string = err_msg };
-    };
-
-    // Transfer registered functions to library
-    reg_context.transferToLibrary(&library) catch |err| {
-        const err_msg = try std.fmt.allocPrint(allocator, "ERR Failed to register functions: {}", .{err});
-        return RespValue{ .error_string = err_msg };
-    };
-
-    // Add or replace library
-    if (replace) {
-        storage.functions.replaceLibrary(library) catch |err| switch (err) {
-            // Library doesn't exist, just add it.
-            error.LibraryNotFound => try storage.functions.addLibrary(library),
-            error.LibraryExists, error.FunctionExists, error.OutOfMemory => return err,
-        };
-    } else {
-        storage.functions.addLibrary(library) catch |err| switch (err) {
-            error.LibraryExists => {
-                return RespValue{ .error_string = try allocator.dupe(u8, library_exists_message) };
-            },
-            error.FunctionExists => {
-                return RespValue{ .error_string = try allocator.dupe(u8, function_exists_message) };
-            },
-            error.OutOfMemory => return err,
-        };
-    }
-
-    library_stored = true;
-
-    // Return library name
-    return RespValue{ .bulk_string = try allocator.dupe(u8, shebang.library_name) };
+/// FCALL function numkeys [key ...] [arg ...]
+fn fcall(call: *Call) !void {
+    try callFunction(call, false);
 }
 
-/// FCALL <function> <numkeys> [key...] [arg...]
-/// Call a registered function
-pub fn cmdFcall(
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-    script_store: *ScriptStore,
-    args: [][]const u8,
-    aof: ?*Aof,
-    ps: *PubSub,
-    subscriber_id: u64,
-    tx: *TxState,
-    repl: ?*ReplicationState,
-    my_port: u16,
-    replica_stream: ?std.Io.net.Stream,
-    replica_idx: ?usize,
-    client_registry: *ClientRegistry,
-    client_id: u64,
-    shutdown_state: ?*@import("../server.zig").ShutdownState,
-    databases: []Storage,
-    num_databases: u16,
-) ![]const u8 {
-    // args are stripped of "FCALL": args[0]=function, args[1]=numkeys, args[2..]=keys+argv
-    if (args.len < 2) {
-        return try allocator.dupe(u8, "-ERR wrong number of arguments for 'fcall' command\r\n");
-    }
-
-    const function_name = args[0];
-    const numkeys_str = args[1];
-
-    // Parse numkeys
-    const numkeys = numbers.parseCount(numkeys_str) catch {
-        return try allocator.dupe(u8, "-ERR value is not an integer or out of range\r\n");
-    };
-
-    if (args.len < 2 + numkeys) {
-        return try allocator.dupe(u8, "-ERR Number of keys can't be greater than number of args\r\n");
-    }
-
-    // Extract keys and argv
-    const keys = if (numkeys > 0) args[2 .. 2 + numkeys] else &[_][]const u8{};
-    const argv = if (args.len > 2 + numkeys) args[2 + numkeys ..] else &[_][]const u8{};
-
-    // Lock storage
-    storage.mutex.lockUncancelable(storage.io);
-    defer storage.mutex.unlock(storage.io);
-
-    // Lookup function
-    const func_info = storage.functions.getFunction(function_name) orelse {
-        return try std.fmt.allocPrint(allocator, "-ERR Function not found\r\n", .{});
-    };
-
-    // Get library code
-    const library = storage.functions.getLibrary(func_info.library_name) orelse {
-        return try allocator.dupe(u8, "-ERR Library not found (internal error)\r\n");
-    };
-
-    // Start execution tracking
-    try storage.functions.startExecution(function_name, args);
-    defer storage.functions.stopExecution();
-
-    // Create RedisContext for redis.call/pcall
-    const redis_ctx = try allocator.create(RedisContext);
-    redis_ctx.* = RedisContext{
-        .allocator = allocator,
-        .storage = storage,
-        .aof = aof,
-        .ps = ps,
-        .subscriber_id = subscriber_id,
-        .tx = tx,
-        .repl = repl,
-        .my_port = my_port,
-        .replica_stream = replica_stream,
-        .replica_idx = replica_idx,
-        .client_registry = client_registry,
-        .client_id = client_id,
-        .script_store = script_store,
-        .shutdown_state = shutdown_state,
-        .databases = databases,
-        .num_databases = num_databases,
-    };
-
-    // Create Lua engine with RedisContext
-    var lua_engine = scripting.LuaEngine.init(allocator, storage.io, redis_ctx, 5000) catch |err| {
-        allocator.destroy(redis_ctx);
-        const err_msg = try std.fmt.allocPrint(allocator, "-ERR Failed to initialize Lua engine: {}\r\n", .{err});
-        return err_msg;
-    };
-    defer allocator.destroy(redis_ctx); // LuaEngine does not own redis_ctx
-    defer lua_engine.deinit();
-
-    // Call the function — returns raw RESP bytes
-    const result_bytes = lua_engine.callFunction(library.code, function_name, numkeys, keys, argv) catch |err| {
-        return try std.fmt.allocPrint(allocator, "-ERR Failed to call function: {}\r\n", .{err});
-    };
-
-    return result_bytes;
+/// FCALL_RO function numkeys [key ...] [arg ...]: the function has to say that it changes nothing.
+fn fcallRo(call: *Call) !void {
+    try callFunction(call, true);
 }
 
-/// FCALL_RO <function> <numkeys> [key...] [arg...]
-/// Call a registered function in read-only mode
-pub fn cmdFcallRo(
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-    script_store: *ScriptStore,
-    args: [][]const u8,
-    aof: ?*Aof,
-    ps: *PubSub,
-    subscriber_id: u64,
-    tx: *TxState,
-    repl: ?*ReplicationState,
-    my_port: u16,
-    replica_stream: ?std.Io.net.Stream,
-    replica_idx: ?usize,
-    client_registry: *ClientRegistry,
-    client_id: u64,
-    shutdown_state: ?*@import("../server.zig").ShutdownState,
-    databases: []Storage,
-    num_databases: u16,
-) ![]const u8 {
-    // args are stripped of "FCALL_RO": args[0]=function, args[1]=numkeys, args[2..]=keys+argv
-    if (args.len < 2) {
-        return try allocator.dupe(u8, "-ERR wrong number of arguments for 'fcall_ro' command\r\n");
+fn callFunction(call: *Call, is_read_only: bool) !void {
+    const store = call.client.session.script_store;
+    const found = store.libraries.functions.get(call.words[1]) orelse
+        return call.fail("ERR Function not found", .{});
+    const keys_count = call.integer(2) catch
+        return call.fail("ERR Bad number of keys provided", .{});
+    const arguments = call.words[3..];
+    if (keys_count > arguments.len) {
+        return call.fail("ERR Number of keys can't be greater than number of args", .{});
     }
-
-    const function_name = args[0];
-    const numkeys_str = args[1];
-
-    // Parse numkeys
-    const numkeys = numbers.parseCount(numkeys_str) catch {
-        return try allocator.dupe(u8, "-ERR value is not an integer or out of range\r\n");
-    };
-
-    if (args.len < 2 + numkeys) {
-        return try allocator.dupe(u8, "-ERR Number of keys can't be greater than number of args\r\n");
-    }
-
-    // Extract keys and argv
-    const keys = if (numkeys > 0) args[2 .. 2 + numkeys] else &[_][]const u8{};
-    const argv = if (args.len > 2 + numkeys) args[2 + numkeys ..] else &[_][]const u8{};
-
-    // Lock storage
-    storage.mutex.lockUncancelable(storage.io);
-    defer storage.mutex.unlock(storage.io);
-
-    // Lookup function
-    const func_info = storage.functions.getFunction(function_name) orelse {
-        return try allocator.dupe(u8, "-ERR Function not found\r\n");
-    };
-
-    // Get library code
-    const library = storage.functions.getLibrary(func_info.library_name) orelse {
-        return try allocator.dupe(u8, "-ERR Library not found (internal error)\r\n");
-    };
-
-    // Start execution tracking
-    try storage.functions.startExecution(function_name, args);
-    defer storage.functions.stopExecution();
-
-    // Create RedisContext for redis.call/pcall with read_only=true
-    const redis_ctx = try allocator.create(RedisContext);
-    redis_ctx.* = RedisContext{
-        .allocator = allocator,
-        .storage = storage,
-        .aof = aof,
-        .ps = ps,
-        .subscriber_id = subscriber_id,
-        .tx = tx,
-        .repl = repl,
-        .my_port = my_port,
-        .replica_stream = replica_stream,
-        .replica_idx = replica_idx,
-        .client_registry = client_registry,
-        .client_id = client_id,
-        .script_store = script_store,
-        .shutdown_state = shutdown_state,
-        .databases = databases,
-        .num_databases = num_databases,
-        .read_only = true, // FCALL_RO enforces read-only semantics
-    };
-
-    // Create Lua engine with RedisContext
-    var lua_engine = scripting.LuaEngine.init(allocator, storage.io, redis_ctx, 5000) catch |err| {
-        allocator.destroy(redis_ctx);
-        return try std.fmt.allocPrint(allocator, "-ERR Failed to initialize Lua engine: {}\r\n", .{err});
-    };
-    defer allocator.destroy(redis_ctx); // LuaEngine does not own redis_ctx
-    defer lua_engine.deinit();
-
-    // Call the function — returns raw RESP bytes
-    const result_bytes = lua_engine.callFunction(library.code, function_name, numkeys, keys, argv) catch |err| {
-        return try std.fmt.allocPrint(allocator, "-ERR Failed to call function: {}\r\n", .{err});
-    };
-
-    return result_bytes;
+    if (keys_count < 0) return call.fail("ERR Number of keys can't be negative", .{});
+    try scripting.checkServer(call, found.flags, is_read_only);
+    const count: usize = @intCast(keys_count);
+    try scripting.run(call, .{
+        .function = found.reference,
+        .name = found.name,
+        .is_function = true,
+        .is_line = false,
+        .keys = arguments[0..count],
+        .arguments = arguments[count..],
+    }, is_read_only or found.flags.contains(.@"no-writes"));
 }
 
-/// FUNCTION FLUSH [ASYNC|SYNC]
-/// Delete all function libraries
-pub fn cmdFunctionFlush(
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-    args: [][]const u8,
-) !RespValue {
-    if (args.len < 2 or args.len > 3) {
-        return RespValue{ .error_string = try allocator.dupe(u8, "ERR wrong number of arguments for 'function flush' command") };
-    }
+/// FUNCTION DELETE | DUMP | FLUSH | HELP | KILL | LIST | LOAD | RESTORE | STATS
+fn function(call: *Call) !void {
+    const any = std.math.maxInt(usize);
+    return scripting.runSubcommand(call, "function", "FUNCTION", &.{
+        .{ "DELETE", 3, 3, delete },
+        .{ "DUMP", 2, 2, dump },
+        .{ "FLUSH", 2, any, flush },
+        .{ "HELP", 2, 2, help },
+        .{ "KILL", 2, 2, kill },
+        .{ "LIST", 2, any, list },
+        .{ "LOAD", 3, any, load },
+        .{ "RESTORE", 3, any, restore },
+        .{ "STATS", 2, 2, stats },
+    });
+}
 
-    // Note: ASYNC/SYNC modes are accepted but ignored (we have no background threads)
-    if (args.len == 3) {
-        const mode = args[2];
-        if (!std.ascii.eqlIgnoreCase(mode, "ASYNC") and !std.ascii.eqlIgnoreCase(mode, "SYNC")) {
-            return RespValue{ .error_string = try allocator.dupe(u8, "ERR invalid FUNCTION FLUSH mode (expected ASYNC or SYNC)") };
+/// FUNCTION LOAD [REPLACE] code
+fn load(call: *Call) !void {
+    const last = call.words.len - 1;
+    var replaces = false;
+    for (call.words[2..last], 2..) |word, index| {
+        if (replaces or !call.is(index, "REPLACE")) {
+            return call.fail("ERR Unknown option given: {s}", .{word});
         }
+        replaces = true;
     }
-
-    storage.mutex.lockUncancelable(storage.io);
-    defer storage.mutex.unlock(storage.io);
-
-    storage.functions.flush();
-
-    return RespValue{ .simple_string = try allocator.dupe(u8, "OK") };
+    const store = call.client.session.script_store;
+    const engine = try store.getEngine();
+    var problem: Problem = .{ .arena = call.arena };
+    const io = call.storage.io;
+    const code = call.words[last];
+    const name = store.libraries.load(engine, io, code, replaces, &problem) catch |err|
+        return refuse(call, err, &problem);
+    call.has_changed = true;
+    try call.reply.text(name);
 }
 
-/// FUNCTION DELETE <library_name>
-/// Delete a function library
-pub fn cmdFunctionDelete(
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-    args: [][]const u8,
-) !RespValue {
-    if (args.len != 3) {
-        return RespValue{ .error_string = try allocator.dupe(u8, "ERR wrong number of arguments for 'function delete' command") };
-    }
-
-    const library_name = args[2];
-
-    storage.mutex.lockUncancelable(storage.io);
-    defer storage.mutex.unlock(storage.io);
-
-    storage.functions.removeLibrary(library_name) catch |err| switch (err) {
-        error.LibraryNotFound => {
-            return RespValue{ .error_string = try allocator.dupe(u8, "ERR Library not found") };
-        },
+fn refuse(call: *Call, err: Problem.Error, problem: *const Problem) Call.Error {
+    return switch (err) {
+        error.Refused => call.fail("ERR {s}", .{problem.text}),
+        error.OutOfMemory => error.OutOfMemory,
     };
-
-    return RespValue{ .simple_string = try allocator.dupe(u8, "OK") };
 }
 
-/// Recursively deinit a RespValue (for nested arrays/maps)
-fn deinitRespValue(value: *const RespValue, allocator: std.mem.Allocator) void {
-    switch (value.*) {
-        .array => |arr| {
-            for (arr) |*item| {
-                deinitRespValue(item, allocator);
+/// FUNCTION DELETE library
+fn delete(call: *Call) !void {
+    const store = call.client.session.script_store;
+    // Without an engine there is no library
+    const was_there = if (store.engine) |engine|
+        store.libraries.remove(engine, call.words[2])
+    else
+        false;
+    if (!was_there) return call.fail("ERR Library not found", .{});
+    call.has_changed = true;
+    try call.reply.ok();
+}
+
+/// FUNCTION FLUSH [ASYNC | SYNC]. Whether the memory is freed at once makes no difference here.
+fn flush(call: *Call) !void {
+    if (call.words.len > 3) return failForm(call, "FLUSH");
+    if (call.words.len == 3 and !call.is(2, "SYNC") and !call.is(2, "ASYNC")) {
+        return call.fail("ERR FUNCTION FLUSH only supports SYNC|ASYNC option", .{});
+    }
+    const store = call.client.session.script_store;
+    if (store.engine) |engine| store.libraries.clear(engine);
+    call.has_changed = true;
+    try call.reply.ok();
+}
+
+fn failForm(call: *Call, comptime name: []const u8) Call.Error {
+    return call.fail("ERR unknown subcommand or wrong number of arguments for '" ++ name ++
+        "'. Try FUNCTION HELP.", .{});
+}
+
+/// FUNCTION LIST [LIBRARYNAME pattern] [WITHCODE]
+fn list(call: *Call) !void {
+    var has_code = false;
+    var pattern: ?[]const u8 = null;
+    var index: usize = 2;
+    while (index < call.words.len) : (index += 1) {
+        if (!has_code and call.is(index, "WITHCODE")) {
+            has_code = true;
+        } else if (pattern == null and call.is(index, "LIBRARYNAME")) {
+            index += 1;
+            if (index == call.words.len) {
+                return call.fail("ERR library name argument was not given", .{});
             }
-            // Cast away const for free
-            allocator.free(@constCast(arr));
-        },
-        .bulk_string => |s| allocator.free(@constCast(s)),
-        .simple_string => |s| allocator.free(@constCast(s)),
-        .error_string => |s| allocator.free(@constCast(s)),
-        else => {},
+            pattern = call.words[index];
+        } else return call.fail("ERR Unknown argument {s}", .{call.words[index]});
     }
+
+    var found: std.ArrayList(*const Library) = .empty;
+    for (call.client.session.script_store.libraries.libraries.values()) |library| {
+        const is_meant = if (pattern) |text| glob.matchGlob(text, library.name) else true;
+        if (is_meant) try found.append(call.arena, library);
+    }
+    try call.reply.array(found.items.len);
+    for (found.items) |library| try writeLibrary(call, library, has_code);
 }
 
-/// Write a bulk string to a buffer (helper for RESP building)
-fn appendBulkString(buf: *std.ArrayList(u8), alloc: std.mem.Allocator, s: []const u8) !void {
-    try buf.print(alloc, "${d}\r\n", .{s.len});
-    try buf.appendSlice(alloc, s);
-    try buf.appendSlice(alloc, "\r\n");
+fn writeLibrary(call: *Call, library: *const Library, has_code: bool) !void {
+    const reply = &call.reply;
+    try reply.map(if (has_code) 4 else 3);
+    try reply.texts(&.{ "library_name", library.name, "engine", "LUA", "functions" });
+    try reply.array(library.functions.len);
+    for (library.functions) |found| {
+        try reply.map(3);
+        try reply.texts(&.{ "name", found.name, "description" });
+        if (found.description) |text| try reply.text(text) else try reply.nothing();
+        try reply.text("flags");
+        try reply.set(found.flags.count());
+        var flags = found.flags.iterator();
+        while (flags.next()) |flag| try reply.word(@tagName(flag));
+    }
+    if (has_code) try reply.texts(&.{ "library_code", library.code });
 }
 
-/// FUNCTION LIST [LIBRARYNAME <pattern>] [WITHCODE]
-/// List all function libraries.
-/// RESP3: each library entry is a map; each function sub-entry is a map; flags is a set.
-/// RESP2: each library entry is a flat array of key-value pairs (unchanged).
-pub fn cmdFunctionList(
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-    args: [][]const u8,
-    protocol_version: RespProtocol,
-) ![]const u8 {
-    var library_pattern: ?[]const u8 = null;
-    var with_code = false;
-
-    var i: usize = 2;
-    while (i < args.len) {
-        if (std.ascii.eqlIgnoreCase(args[i], "LIBRARYNAME")) {
-            if (i + 1 >= args.len) {
-                var w = @import("../protocol/writer.zig").Writer.init(allocator);
-                defer w.deinit();
-                return w.writeError("ERR LIBRARYNAME requires a pattern argument");
-            }
-            library_pattern = args[i + 1];
-            i += 2;
-        } else if (std.ascii.eqlIgnoreCase(args[i], "WITHCODE")) {
-            with_code = true;
-            i += 1;
-        } else {
-            var w = @import("../protocol/writer.zig").Writer.init(allocator);
-            defer w.deinit();
-            var err_buf: [128]u8 = undefined;
-            const msg = std.fmt.bufPrint(&err_buf, "ERR unknown FUNCTION LIST option: {s}", .{args[i]}) catch "ERR unknown option";
-            return w.writeError(msg);
-        }
+/// FUNCTION DUMP: all libraries, for FUNCTION RESTORE here or in Redis.
+fn dump(call: *Call) !void {
+    var bytes: std.ArrayList(u8) = .empty;
+    const writer = ListWriter.init(&bytes, call.arena);
+    for (call.client.session.script_store.libraries.libraries.values()) |library| {
+        try library_dump.writeLibrary(writer, library.code);
     }
-
-    const resp3 = protocol_version == .RESP3;
-
-    storage.mutex.lockUncancelable(storage.io);
-    defer storage.mutex.unlock(storage.io);
-
-    // First pass: count matching libraries
-    var lib_count: usize = 0;
-    {
-        var it = storage.functions.libraries.iterator();
-        while (it.next()) |entry| {
-            if (library_pattern) |pat| {
-                if (!std.mem.eql(u8, pat, entry.value_ptr.name) and !std.mem.eql(u8, pat, "*")) continue;
-            }
-            lib_count += 1;
-        }
-    }
-
-    var buf = std.ArrayList(u8).empty;
-    errdefer buf.deinit(allocator);
-    const w = ListWriter.init(&buf, allocator);
-
-    // Outer array: one entry per library
-    try w.print("*{d}\r\n", .{lib_count});
-
-    var lib_iter = storage.functions.libraries.iterator();
-    while (lib_iter.next()) |lib_entry| {
-        const lib = lib_entry.value_ptr;
-
-        if (library_pattern) |pat| {
-            if (!std.mem.eql(u8, pat, lib.name) and !std.mem.eql(u8, pat, "*")) continue;
-        }
-
-        // Library entry header: map or flat array
-        if (resp3) {
-            // %3 or %4 (with WITHCODE)
-            const nfields: usize = if (with_code) 4 else 3;
-            try w.print("%{d}\r\n", .{nfields});
-        } else {
-            // *8 or *10 (flat array of key-value pairs)
-            const nitems: usize = if (with_code) 10 else 8;
-            try w.print("*{d}\r\n", .{nitems});
-        }
-
-        // library_name
-        try appendBulkString(&buf, allocator, "library_name");
-        try appendBulkString(&buf, allocator, lib.name);
-
-        // engine
-        try appendBulkString(&buf, allocator, "engine");
-        try appendBulkString(&buf, allocator, lib.engine);
-
-        // functions
-        try appendBulkString(&buf, allocator, "functions");
-        const func_count = lib.functions.count();
-        try w.print("*{d}\r\n", .{func_count});
-
-        var func_iter = lib.functions.iterator();
-        while (func_iter.next()) |func_entry| {
-            const func = func_entry.value_ptr;
-
-            if (resp3) {
-                // %3 map per function: name, description, flags
-                try w.print("%3\r\n", .{});
-            } else {
-                // *8 flat array: name, <val>, description, <val>, flags, <val>
-                try w.print("*8\r\n", .{});
-            }
-
-            try appendBulkString(&buf, allocator, "name");
-            try appendBulkString(&buf, allocator, func.name);
-
-            try appendBulkString(&buf, allocator, "description");
-            try appendBulkString(&buf, allocator, func.description);
-
-            try appendBulkString(&buf, allocator, "flags");
-            // flags: RESP3 set (~0), RESP2 array (*0)
-            if (resp3) {
-                try buf.appendSlice(allocator, "~0\r\n");
-            } else {
-                try buf.appendSlice(allocator, "*0\r\n");
-            }
-        }
-
-        // library_code (WITHCODE only)
-        if (with_code) {
-            try appendBulkString(&buf, allocator, "library_code");
-            try appendBulkString(&buf, allocator, lib.code);
-        }
-    }
-
-    return buf.toOwnedSlice(allocator);
+    try library_dump.writeFooter(writer, &bytes);
+    try call.reply.text(bytes.items);
 }
 
-/// FUNCTION DUMP
-/// Return the serialized payload of all loaded libraries
-pub fn cmdFunctionDump(
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-    args: [][]const u8,
-) !RespValue {
-    if (args.len != 2) {
-        return RespValue{ .error_string = try allocator.dupe(u8, "ERR wrong number of arguments for 'function dump' command") };
+/// FUNCTION RESTORE payload [FLUSH | APPEND | REPLACE]
+fn restore(call: *Call) !void {
+    if (call.words.len > 4) return failForm(call, "RESTORE");
+    const has_policy = call.words.len == 4;
+    const is_alone = has_policy and call.is(3, "FLUSH");
+    const replaces = has_policy and call.is(3, "REPLACE");
+    if (has_policy and !is_alone and !replaces and !call.is(3, "APPEND")) {
+        const message = "ERR Wrong restore policy given, " ++
+            "value should be either FLUSH, APPEND or REPLACE.";
+        return call.fail(message, .{});
     }
-
-    storage.mutex.lockUncancelable(storage.io);
-    defer storage.mutex.unlock(storage.io);
-
-    const payload = try storage.functions.dump(allocator);
-
-    return RespValue{ .bulk_string = payload };
-}
-
-/// FUNCTION RESTORE <payload> [FLUSH | APPEND | REPLACE]
-/// Restore libraries from a binary payload
-pub fn cmdFunctionRestore(
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-    args: [][]const u8,
-) !RespValue {
-    if (args.len < 3) {
-        return RespValue{ .error_string = try allocator.dupe(u8, "ERR wrong number of arguments for 'function restore' command") };
-    }
-
-    const payload = args[2];
-
-    // Parse mode (default: APPEND)
-    var mode = functions_mod.FunctionStore.RestoreMode.Append;
-    if (args.len >= 4) {
-        const mode_str = args[3];
-        if (std.ascii.eqlIgnoreCase(mode_str, "FLUSH")) {
-            mode = .Flush;
-        } else if (std.ascii.eqlIgnoreCase(mode_str, "APPEND")) {
-            mode = .Append;
-        } else if (std.ascii.eqlIgnoreCase(mode_str, "REPLACE")) {
-            mode = .Replace;
-        } else {
-            return RespValue{ .error_string = try allocator.dupe(u8, "ERR invalid FUNCTION RESTORE mode (expected FLUSH, APPEND, or REPLACE)") };
-        }
-    }
-
-    storage.mutex.lockUncancelable(storage.io);
-    defer storage.mutex.unlock(storage.io);
-
-    storage.functions.restore(payload, mode) catch |err| {
-        const err_msg = switch (err) {
-            error.InvalidPayload => "ERR invalid payload format",
-            error.LibraryExists => "ERR library already exists (use REPLACE mode to overwrite)",
-            error.FunctionExists => "ERR function name already exists in another library",
-            else => "ERR failed to restore functions",
-        };
-        return RespValue{ .error_string = try allocator.dupe(u8, err_msg) };
+    const codes = library_dump.read(call.arena, call.words[2]) catch |err| return switch (err) {
+        error.WrongChecksum => call.fail("ERR DUMP payload version or checksum are wrong", .{}),
+        error.NoLibrary => call.fail("ERR given type is not a function", .{}),
+        error.Damaged => call.fail("ERR failed loading the given functions payload", .{}),
+        error.OutOfMemory => error.OutOfMemory,
     };
-
-    return RespValue{ .simple_string = try allocator.dupe(u8, "OK") };
+    const store = call.client.session.script_store;
+    const engine = try store.getEngine();
+    var problem: Problem = .{ .arena = call.arena };
+    store.libraries.loadAll(engine, codes, replaces, is_alone, &problem) catch |err|
+        return refuse(call, err, &problem);
+    call.has_changed = true;
+    try call.reply.ok();
 }
 
-/// FUNCTION STATS
-/// Return execution statistics for functions.
-/// RESP3: returns a map with running_script (false or map) and engines (map of maps).
-/// RESP2: returns a flat array of key-value pairs (unchanged).
-pub fn cmdFunctionStats(
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-    args: [][]const u8,
-    protocol_version: RespProtocol,
-) ![]const u8 {
-    var w = @import("../protocol/writer.zig").Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len != 2) {
-        return w.writeError("ERR wrong number of arguments for 'function stats' command");
-    }
-
-    const resp3 = protocol_version == .RESP3;
-
-    storage.mutex.lockUncancelable(storage.io);
-    defer storage.mutex.unlock(storage.io);
-
-    var buf = std.ArrayList(u8).empty;
-    errdefer buf.deinit(allocator);
-    const writer = ListWriter.init(&buf, allocator);
-
-    // Outer: RESP3 map (%2), RESP2 flat array (*4)
-    if (resp3) {
-        try writer.writeAll("%2\r\n");
-    } else {
-        try writer.writeAll("*4\r\n");
-    }
-
-    // running_script key
-    try appendBulkString(&buf, allocator, "running_script");
-
-    // running_script value
-    if (storage.functions.getExecutionStats()) |stats| {
-        // Running: RESP3 %3 map, RESP2 *6 flat array
-        if (resp3) {
-            try writer.writeAll("%3\r\n");
-        } else {
-            try writer.writeAll("*6\r\n");
-        }
-        try appendBulkString(&buf, allocator, "name");
-        try appendBulkString(&buf, allocator, stats.function_name);
-
-        try appendBulkString(&buf, allocator, "command");
-        try writer.print("*{d}\r\n", .{stats.command_args.len});
-        for (stats.command_args) |arg| {
-            try appendBulkString(&buf, allocator, arg);
-        }
-
-        try appendBulkString(&buf, allocator, "duration_ms");
-        try writer.print(":{d}\r\n", .{stats.duration_ms});
-    } else {
-        // Not running: RESP3 boolean false, RESP2 null bulk string
-        if (resp3) {
-            try writer.writeAll("#f\r\n");
-        } else {
-            try writer.writeAll("$-1\r\n");
-        }
-    }
-
-    // engines key
-    try appendBulkString(&buf, allocator, "engines");
-
-    // engines value: RESP3 %1 map (LUA -> %2 map), RESP2 *2 flat array
-    const lib_count = storage.functions.libraries.count();
-    const func_count = storage.functions.getTotalFunctionCount();
-
-    if (resp3) {
-        try writer.writeAll("%1\r\n");
-        try appendBulkString(&buf, allocator, "LUA");
-        try writer.writeAll("%2\r\n");
-        try appendBulkString(&buf, allocator, "libraries_count");
-        try writer.print(":{d}\r\n", .{lib_count});
-        try appendBulkString(&buf, allocator, "functions_count");
-        try writer.print(":{d}\r\n", .{func_count});
-    } else {
-        try writer.writeAll("*2\r\n");
-        try appendBulkString(&buf, allocator, "LUA");
-        try writer.writeAll("*4\r\n");
-        try appendBulkString(&buf, allocator, "libraries_count");
-        try writer.print(":{d}\r\n", .{lib_count});
-        try appendBulkString(&buf, allocator, "functions_count");
-        try writer.print(":{d}\r\n", .{func_count});
-    }
-
-    return buf.toOwnedSlice(allocator);
+/// FUNCTION STATS: which function runs, and what there is.
+fn stats(call: *Call) !void {
+    const store = call.client.session.script_store;
+    const called = if (store.running) |running| running.called orelse
+        return call.fail("{s}", .{scripting.busyMessage(false)}) else null;
+    const reply = &call.reply;
+    try reply.map(2);
+    try reply.text("running_script");
+    if (called) |found| {
+        try reply.map(3);
+        try reply.texts(&.{ "name", found.name, "command" });
+        try reply.array(found.words.len);
+        try reply.texts(found.words);
+        try reply.text("duration_ms");
+        try reply.integer(clock.awake_ms(call.storage.io) - found.start_ms);
+    } else try reply.nothing();
+    try reply.text("engines");
+    try reply.map(1);
+    try reply.text("LUA");
+    try reply.map(2);
+    try reply.text("libraries_count");
+    try reply.integer(store.libraries.libraries.count());
+    try reply.text("functions_count");
+    try reply.integer(store.libraries.functions.count());
 }
 
-/// FUNCTION KILL
-/// Terminate a long-running function
-pub fn cmdFunctionKill(
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-    args: [][]const u8,
-) !RespValue {
-    if (args.len != 2) {
-        return RespValue{ .error_string = try allocator.dupe(u8, "ERR wrong number of arguments for 'function kill' command") };
-    }
+fn kill(call: *Call) !void {
+    try scripting.kill(call, true);
+}
 
-    storage.mutex.lockUncancelable(storage.io);
-    defer storage.mutex.unlock(storage.io);
-
-    storage.functions.requestKill() catch |err| {
-        const err_msg = switch (err) {
-            error.NotBusy => "NOTBUSY No scripts in execution right now.",
-            error.Unkillable => "UNKILLABLE Sorry the script already executed write commands against the dataset. You can either wait the script termination or kill the server in a hard way using the SHUTDOWN NOSAVE command.",
-        };
-        return RespValue{ .error_string = try allocator.dupe(u8, err_msg) };
+fn help(call: *Call) !void {
+    const lines = [_][]const u8{
+        "FUNCTION <subcommand> [<arg> [value] [opt] ...]. Subcommands are:",
+        "LOAD [REPLACE] <FUNCTION CODE>",
+        "    Create a new library with the given library name and code.",
+        "DELETE <LIBRARY NAME>",
+        "    Delete the given library.",
+        "LIST [LIBRARYNAME PATTERN] [WITHCODE]",
+        "    Return general information on all the libraries:",
+        "    * Library name",
+        "    * The engine used to run the Library",
+        "    * Library description",
+        "    * Functions list",
+        "    * Library code (if WITHCODE is given)",
+        "    It also possible to get only function that matches a pattern using LIBRARYNAME.",
+        "STATS",
+        "    Return information about the current function running:",
+        "    * Function name",
+        "    * Command used to run the function",
+        "    * Duration in MS that the function is running",
+        "    If no function is running, return nil",
+        "    In addition, returns a list of available engines.",
+        "KILL",
+        "    Kill the current running function.",
+        "FLUSH [ASYNC|SYNC]",
+        "    Delete all the libraries.",
+        "    When called without the optional mode argument, the behavior is determined by the",
+        "    lazyfree-lazy-user-flush configuration directive. Valid modes are:",
+        "    * ASYNC: Asynchronously flush the libraries.",
+        "    * SYNC: Synchronously flush the libraries.",
+        "DUMP",
+        "    Return a serialized payload representing the current libraries, can be restored " ++
+            "using FUNCTION RESTORE command",
+        "RESTORE <PAYLOAD> [FLUSH|APPEND|REPLACE]",
+        "    Restore the libraries represented by the given payload, it is possible to give a " ++
+            "restore policy to",
+        "    control how to handle existing libraries (default APPEND):",
+        "    * FLUSH: delete all existing libraries.",
+        "    * APPEND: appends the restored libraries to the existing libraries. On collision, " ++
+            "abort.",
+        "    * REPLACE: appends the restored libraries to the existing libraries, On collision, " ++
+            "replace the old",
+        "      libraries with the new libraries (notice that even on this option there is a " ++
+            "chance of failure",
+        "      in case of functions name conflict with another library).",
+        "HELP",
+        "    Prints this help.",
     };
-
-    return RespValue{ .simple_string = try allocator.dupe(u8, "OK") };
-}
-
-/// FUNCTION HELP
-/// Return help text for FUNCTION subcommands
-pub fn cmdFunctionHelp(
-    allocator: std.mem.Allocator,
-    args: [][]const u8,
-) !RespValue {
-    if (args.len != 2) {
-        return RespValue{ .error_string = try allocator.dupe(u8, "ERR wrong number of arguments for 'function help' command") };
-    }
-
-    const help_lines = [_][]const u8{
-        "FUNCTION DELETE <library-name> -- Delete a library and all its functions.",
-        "FUNCTION DUMP -- Return the serialized payload of loaded libraries.",
-        "FUNCTION FLUSH [ASYNC|SYNC] -- Delete all libraries and functions.",
-        "FUNCTION HELP -- Return helpful text about FUNCTION subcommands.",
-        "FUNCTION KILL -- Kill the function currently in execution.",
-        "FUNCTION LIST [LIBRARYNAME <pattern>] [WITHCODE] -- Return information about all loaded libraries.",
-        "FUNCTION LOAD [REPLACE] <engine-name> <library-name> <code> -- Create a new library.",
-        "FUNCTION RESTORE <serialized-value> [FLUSH|APPEND|REPLACE] -- Restore libraries from a payload.",
-        "FUNCTION STATS -- Return information about the function currently running and available engines.",
-    };
-
-    var array = try allocator.alloc(RespValue, help_lines.len);
-    for (help_lines, 0..) |line, i| {
-        array[i] = RespValue{ .bulk_string = try allocator.dupe(u8, line) };
-    }
-
-    return RespValue{ .array = array };
+    try call.reply.array(lines.len);
+    for (lines) |line| try call.reply.word(line);
 }

@@ -316,7 +316,7 @@ pub fn cmdSelect(
 
     // Parse database index
     const db_index = numbers.parseInt(i64, args[1]) catch {
-        return try w.writeError("ERR invalid DB index");
+        return try w.writeError("ERR value is not an integer or out of range");
     };
 
     // Validate index range
@@ -982,7 +982,7 @@ test "cmdSelect - invalid argument" {
     const result = try cmdSelect(allocator, &args, &storage, &pubsub, null, &client_registry, 1, &config, 2);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.startsWith(u8, result, "-ERR invalid DB index"));
+    try std.testing.expectEqualStrings("-ERR value is not an integer or out of range\r\n", result);
 }
 
 test "cmdSelect - wrong number of arguments" {

@@ -624,22 +624,6 @@ pub fn build(b: *std.Build) void {
     const run_iter366_tests = b.addRunArtifact(iter366_tests);
     test_step.dependOn(&run_iter366_tests.step);
 
-    // Iteration 373: FCALL/FCALL_RO proper RESP encoding fix
-    const iter373_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter373.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter373_tests, target);
-
-    const run_iter373_tests = b.addRunArtifact(iter373_tests);
-    test_step.dependOn(&run_iter373_tests.step);
-
     // Iteration 374: sailor v2.56.0 + CLIENT NO-EVICT/NO-TOUCH arity + LPOS neg RANK order + SINTERCARD unknown opts
     const iter374_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -1571,6 +1555,22 @@ pub fn build(b: *std.Build) void {
     const run_scripts_tests = b.addRunArtifact(scripts_tests);
     test_step.dependOn(&run_scripts_tests.step);
 
+    // Libraries of functions
+    const functions_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_functions.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(functions_tests, target);
+
+    const run_functions_tests = b.addRunArtifact(functions_tests);
+    test_step.dependOn(&run_functions_tests.step);
+
     // What clients hear of the changes of keys
     const events_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -1906,21 +1906,6 @@ pub fn build(b: *std.Build) void {
     });
     const run_cluster_slot_stats_tests = b.addRunArtifact(cluster_slot_stats_tests);
     integration_test_step.dependOn(&run_cluster_slot_stats_tests.step);
-
-    // Redis Functions integration tests
-    const functions_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_functions.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(functions_tests, target);
-    const run_functions_tests = b.addRunArtifact(functions_tests);
-    integration_test_step.dependOn(&run_functions_tests.step);
 
     // JSON integration tests
     const json_tests = b.addTest(.{

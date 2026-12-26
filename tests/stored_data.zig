@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const answers = @import("answers.zig");
 const write_script = @import("write_script.zig");
 const zoltraak = @import("zoltraak");
 
@@ -51,7 +52,8 @@ fn exchange(client: Io.net.Stream, arena: Allocator, request: []const u8) !RespV
     }
 }
 
-/// Everything that is stored, one line per key, sorted: database, key, expiry, type, value.
+/// Everything that is stored, sorted. One line per key: database, key, expiry, type, value. And one
+/// per library of functions.
 pub fn read(client: Io.net.Stream) ![]u8 {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
@@ -64,6 +66,12 @@ pub fn read(client: Io.net.Stream) ![]u8 {
             const args = .{ database, key.bulk_string, value };
             try lines.append(arena, try std.fmt.allocPrint(arena, "{d} {s} {s}\n", args));
         }
+    }
+    for ((try send(client, arena, "FUNCTION LIST WITHCODE")).array) |library| {
+        var line: Io.Writer.Allocating = .init(arena);
+        try answers.write(&line.writer, library);
+        try line.writer.writeByte('\n');
+        try lines.append(arena, line.written());
     }
     std.mem.sort([]const u8, lines.items, {}, lessThan);
     return std.mem.concat(testing.allocator, u8, lines.items);

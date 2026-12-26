@@ -1,10 +1,12 @@
-//! Snapshots: every database of a server as one file or one byte string.
+//! Snapshots: every database of a server and its functions as one file or one byte string.
 //!
 //! `SAVE`, `BGSAVE` and `SHUTDOWN SAVE` write them to `dump.rdb`, a primary sends one to each new
 //! replica, and the server reads one when it starts. The format is Zoltraak's own, not the one of
 //! Redis. Integers are little-endian:
 //!
 //!   MAGIC[8] = "ZOLTRAAK", VERSION[1]
+//!   for each library of functions:
+//!     0xF5, CODE
 //!   for each database that has keys:
 //!     0xFE, INDEX (see `writeLengthEncoded`)
 //!     for each key:
@@ -13,12 +15,14 @@
 //!   CRC32[4] of everything before it
 //!
 //! `value_codec.zig` says what is in an EXPIRY, a KEY and a payload, and what the versions are.
+//! CODE is a blob like KEY.
 //!
 //! Allocation: a snapshot is built and read in memory as a whole.
 
 const std = @import("std");
 const memory = @import("memory.zig");
 const value_codec = @import("value_codec.zig");
+const Problem = @import("../scripting/libraries.zig").Problem;
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
 const Allocator = std.mem.Allocator;
@@ -30,6 +34,7 @@ pub const default_path = "dump.rdb";
 
 const magic = "ZOLTRAAK";
 
+const library_marker: u8 = 0xF5;
 const database_selector: u8 = 0xFE;
 const end_marker: u8 = 0xFF;
 
@@ -78,6 +83,10 @@ pub const Persistence = struct {
 
         try w.writeAll(magic);
         try w.writeByte(value_codec.version_current);
+        for (databases[0].server.scripts.libraries.libraries.values()) |library| {
+            try w.writeByte(library_marker);
+            try value_codec.writeBlob(w, library.code);
+        }
         const now = databases[0].nowMs();
         for (databases, 0..) |*storage, index| {
             try writeDatabase(w, storage, @intCast(index), now, allocator);
@@ -88,7 +97,8 @@ pub const Persistence = struct {
     }
 
     /// Load a snapshot into `databases` and return the number of keys. Keys that have expired are
-    /// left out. The value of a key that is there already is replaced.
+    /// left out. The value of a key that is there already is replaced. Of functions, only those in
+    /// the snapshot are there afterwards.
     pub fn loadFromBytes(databases: []Storage, data: []const u8) !usize {
         if (data.len < magic.len + 1 + 4) return error.InvalidRdbFile;
         const payload = data[0 .. data.len - 4];
@@ -110,11 +120,19 @@ pub const Persistence = struct {
 
     fn readDatabases(databases: []Storage, reader: *Reader) !usize {
         const now = databases[0].nowMs();
+        var arena_state = std.heap.ArenaAllocator.init(databases[0].allocator);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        var codes: std.ArrayList([]const u8) = .empty;
         var keys_loaded: usize = 0;
         var storage = &databases[0];
         while (true) {
             const byte = try reader.int(u8);
             if (byte == end_marker) break;
+            if (byte == library_marker) {
+                try codes.append(arena, try reader.blob());
+                continue;
+            }
             if (byte == database_selector) {
                 const index = try readLengthEncoded(reader);
                 if (index >= databases.len) return error.InvalidDatabaseIndex;
@@ -138,9 +156,23 @@ pub const Persistence = struct {
             try storage.put(key, value);
             keys_loaded += 1;
         }
+        try loadLibraries(arena, storage, codes.items);
         return keys_loaded;
     }
 };
+
+/// Replace the functions of a server.
+fn loadLibraries(arena: Allocator, storage: *Storage, codes: []const []const u8) !void {
+    const scripts = &storage.server.scripts;
+    if (codes.len == 0 and scripts.engine == null) return;
+    const engine = try scripts.getEngine();
+    var problem: Problem = .{ .arena = arena };
+    scripts.libraries.loadAll(engine, codes, false, true, &problem) catch |err| {
+        if (err == error.OutOfMemory) return err;
+        std.log.err("could not load a library of functions: {s}", .{problem.text});
+        return error.InvalidRdbFile;
+    };
+}
 
 /// Write a length the way Redis does, in 6, 14 or 32 bits.
 fn writeLengthEncoded(w: ListWriter, value: u32) !void {

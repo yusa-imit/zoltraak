@@ -22,10 +22,12 @@ test "a new replica holds every database of its primary" {
     var primary: Node = undefined;
     try primary.start(null);
     defer primary.stop();
+    const load = "FUNCTION LOAD #!lua^name=a|redis.register_function('one',function()end)";
     try primary.run(&.{
         .{ "SET zero a", "+OK\r\n" },
         .{ "SELECT 3", "+OK\r\n" },
         .{ "RPUSH three b c", ":2\r\n" },
+        .{ load, "$1\r\na\r\n" },
     });
 
     var replica: Node = undefined;
@@ -36,6 +38,8 @@ test "a new replica holds every database of its primary" {
         .{ "GET three", "$-1\r\n" },
         .{ "SELECT 3", "+OK\r\n" },
         .{ "LRANGE three 0 -1", "*2\r\n$1\r\nb\r\n$1\r\nc\r\n" },
+        .{ "FCALL one 0", "-READONLY You can't write against a read only replica.\r\n" },
+        .{ "FUNCTION DELETE a", "-READONLY You can't write against a read only replica.\r\n" },
     });
 }
 
@@ -175,9 +179,10 @@ test "a replica follows a stream that arrives in pieces of any size" {
         const reply_expected = i / 7 * value.len + value.len;
         var reply_buf: [32]u8 = undefined;
         try exchange(client, request, try std.fmt.bufPrint(&reply_buf, ":{d}\r\n", .{reply_expected}));
-        try exchange(reader, try encode(&request_buf, "CONFIG SET maxclients 100"), "+OK\r\n");
+        const change = try write_script.encode(&request_buf, "CONFIG SET maxclients 100", "");
+        try exchange(reader, change, "+OK\r\n");
         const unknown = "-ERR unknown command 'SETNAME', with args beginning with: \r\n";
-        try exchange(reader, try encode(&request_buf, "SETNAME"), unknown);
+        try exchange(reader, try write_script.encode(&request_buf, "SETNAME", ""), unknown);
     }
     reader.close(testing.io);
     client.close(testing.io);
@@ -198,7 +203,8 @@ test "a client that blocks on a replica gets what the primary sends" {
     const client = try replica.connect();
     defer client.close(testing.io);
     var request_buf: [128]u8 = undefined;
-    try streams.write_all(client, try encode(&request_buf, "XREAD BLOCK 0 STREAMS x 0-0"));
+    const request = try write_script.encode(&request_buf, "XREAD BLOCK 0 STREAMS x 0-0", "");
+    try streams.write_all(client, request);
     try testing.io.sleep(.fromMilliseconds(50), .awake);
     try primary.run(&.{.{ "XADD x 1-1 field value", "$3\r\n1-1\r\n" }});
     try expect_reply(client, "*1\r\n*2\r\n$1\r\nx\r\n*1\r\n*2\r\n$3\r\n1-1\r\n" ++
@@ -356,7 +362,8 @@ const Node = struct {
         defer client.close(testing.io);
         for (commands) |command| {
             var request_buf: [256]u8 = undefined;
-            exchange(client, try encode(&request_buf, command[0]), command[1]) catch |err| {
+            const request = try write_script.encode(&request_buf, command[0], "");
+            exchange(client, request, command[1]) catch |err| {
                 std.debug.print("command: {s}\n", .{command[0]});
                 return err;
             };
@@ -372,7 +379,8 @@ const Node = struct {
             var reply_len: usize = 0;
             for (commands) |command| {
                 var request_buf: [256]u8 = undefined;
-                try streams.write_all(client, try encode(&request_buf, command));
+                const request = try write_script.encode(&request_buf, command, "");
+                try streams.write_all(client, request);
                 reply_len = try streams.read_some(client, &reply_buf);
             }
             if (std.mem.eql(u8, reply_buf[0..reply_len], reply_expected)) return;
@@ -391,15 +399,6 @@ fn free_port() !u16 {
         if (port <= port_max) return port;
     }
     return error.NoFreePort;
-}
-
-/// Encode the words of `line` as a RESP array in `buffer`.
-fn encode(buffer: []u8, line: []const u8) ![]const u8 {
-    var writer = Io.Writer.fixed(buffer);
-    try writer.print("*{d}\r\n", .{std.mem.countScalar(u8, line, ' ') + 1});
-    var words = std.mem.splitScalar(u8, line, ' ');
-    while (words.next()) |word| try writer.print("${d}\r\n{s}\r\n", .{ word.len, word });
-    return writer.buffered();
 }
 
 fn exchange(client: Io.net.Stream, request: []const u8, reply_expected: []const u8) !void {
