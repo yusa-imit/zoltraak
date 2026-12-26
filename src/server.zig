@@ -17,6 +17,7 @@ const stream_io = @import("network/stream_io.zig");
 const clock = @import("utils/clock.zig");
 
 const CommandTurn = @import("storage/command_turn.zig").CommandTurn;
+const Cleaner = @import("storage/expiry.zig").Cleaner;
 const Outbox = @import("network/outbox.zig").Outbox;
 const RequestReader = @import("network/request.zig").RequestReader;
 const Storage = storage_mod.Storage;
@@ -326,6 +327,8 @@ pub const Server = struct {
     gossip_task: ?GossipTask,
     /// Server statistics tracking (commands processed, connections, uptime)
     stats: ServerStats,
+    /// How many keys had expired when the replicas were last told what time it is.
+    expired_told_count: u64 = 0,
 
     /// Initialize a new server instance.
     /// If `config.replicaof_host` is set, the server starts as a replica.
@@ -450,6 +453,8 @@ pub const Server = struct {
 
         std.log.info("Ready to accept connections.", .{});
 
+        var cleaning = try self.io.concurrent(removeExpired, .{self});
+        defer cleaning.cancel(self.io);
         var clients: std.Io.Group = .init;
         defer clients.cancel(self.io);
         while (self.running.load(.monotonic)) {
@@ -988,6 +993,59 @@ pub const Server = struct {
         storage.cluster.recordSlotActivity(key, elapsed_us, bytes_in, bytes_out);
     }
 
+    /// How often to look for keys that have expired.
+    const clean_interval_ms = 100;
+
+    /// How long to look for them before clients get the turn, and how often then to take it again
+    /// if there are many.
+    const clean_turn_us = 1000;
+    const clean_turns_max = 25;
+
+    /// Remove keys that have expired, as long as the server runs. Has a task of its own.
+    fn removeExpired(self: *Server) void {
+        var cleaner: Cleaner = .{};
+        while (true) {
+            self.io.sleep(.fromMilliseconds(clean_interval_ms), .awake) catch return;
+            for (0..clean_turns_max) |_| {
+                self.turn.take() catch return;
+                defer self.turn.pass();
+                if (!self.removeSomeExpired(&cleaner)) break;
+            }
+        }
+    }
+
+    /// Returns whether there are probably more. Whoever calls this has the turn.
+    fn removeSomeExpired(self: *Server, cleaner: *Cleaner) bool {
+        // Nothing may change while CLIENT PAUSE holds back what writes
+        if (self.client_registry.isPaused(true)) return false;
+        self.turn.startCommand(null);
+        const is_primary = self.repl.role == .primary;
+        // What the primary did to a key before it expired may be still on the way to a replica
+        const until_ms =
+            if (is_primary) self.turn.clock.stopped_ms.? else self.repl.applied_until_ms;
+        self.turn.clock.stopped_ms = until_ms orelse return false;
+
+        const start_us = clock.awake_us(self.io);
+        var removed_count: u32 = 0;
+        const is_end = while (clock.awake_us(self.io) - start_us < clean_turn_us) {
+            const step = cleaner.step(self.databases);
+            removed_count += step.removed_count;
+            if (step.is_end) break true;
+        } else false;
+        if (is_primary) self.tellOfExpired();
+        self.deliver(null);
+        return removed_count > 0 and !is_end;
+    }
+
+    /// Tell replicas until when they have all commands, so that they remove keys that have expired
+    /// as well. They need not know of it if none has.
+    fn tellOfExpired(self: *Server) void {
+        const count = self.state.expired_keys.load(.monotonic);
+        if (count == self.expired_told_count or self.repl.replicas.items.len == 0) return;
+        self.expired_told_count = count;
+        self.repl.propagateTime(self.turn.clock.stopped_ms.?);
+    }
+
     /// Subscriber ID of the link to the primary, which never subscribes. Clients count from 1.
     const primary_subscriber_id = 0;
 
@@ -1052,6 +1110,7 @@ pub const Server = struct {
             try self.turn.take();
             defer self.turn.pass();
             self.repl.repl_offset += @intCast(len_before - requests.unreadLen());
+            if (time_ms) |time| self.repl.applied_until_ms = time;
         }
     }
 

@@ -42,6 +42,7 @@ const HashFields = @import("hash_fields.zig").HashFields;
 pub const HyperLogLog = @import("hyper_log_log.zig").HyperLogLog;
 const value_codec = @import("value_codec.zig");
 const KeyMap = @import("key_map.zig").KeyMap;
+const Map = @import("key_map.zig").Map;
 const ServerState = @import("server_state.zig").ServerState;
 pub const BlockedClient = blocking_mod.BlockedClient;
 pub const BlockedXreadgroupClient = blocking_mod.BlockedXreadgroupClient;
@@ -241,6 +242,14 @@ pub const Value = union(ValueType) {
         switch (self.*) {
             inline else => |*value| value.expires_at = expires_at,
         }
+    }
+
+    /// When the value or the first of its fields expires, or a time before that. Null if nothing
+    /// of it does.
+    pub fn firstExpiration(self: *const Value) ?i64 {
+        const fields_ms = if (self.* == .hash) self.hash.data.expires_from_ms else null;
+        const value_ms = self.getExpiration() orelse return fields_ms;
+        return @min(value_ms, fields_ms orelse return value_ms);
     }
 
     /// Whether the value has expired as a whole, or as a hash that has no field left.
@@ -453,7 +462,6 @@ pub const Storage = struct {
     pubsub_state: ?*pubsub_mod.PubSub, // Optional pubsub state for firing notifications (set by server after init)
     /// How the commands of a server take turns. Null outside a server.
     turn: ?*CommandTurn = null,
-    key_versions: std.StringHashMap(u64), // Per-key modification counters (OBJECT VERSION, Redis 7.4)
 
     /// A database without a server, with a `ServerState` of its own. `port` and `bind` are what
     /// CONFIG GET says about where the server listens.
@@ -489,7 +497,6 @@ pub const Storage = struct {
             .lfu_counter = LFUCounter.init(allocator, io),
             .lfu_last_access = .init(allocator),
             .pubsub_state = null,
-            .key_versions = .init(allocator),
         };
         assert(storage.data.count() == 0);
     }
@@ -503,7 +510,6 @@ pub const Storage = struct {
         "lru_clock",
         "lfu_counter",
         "lfu_last_access",
-        "key_versions",
     };
 
     /// Exchange the keys of two databases (SWAPDB).
@@ -755,12 +761,6 @@ pub const Storage = struct {
         try self.lfu_counter.counters.put(key, new_counter);
     }
 
-    fn freeKeyVersions(self: *Storage) void {
-        var it = self.key_versions.keyIterator();
-        while (it.next()) |key| self.allocator.free(key.*);
-        self.key_versions.clearRetainingCapacity();
-    }
-
     fn freeLoadContexts(self: *Storage) void {
         var cuckoo_it = self.cuckoo_load_contexts.iterator();
         while (cuckoo_it.next()) |entry| {
@@ -798,8 +798,6 @@ pub const Storage = struct {
         self.lru_clock.deinit();
         self.lfu_counter.deinit();
         self.lfu_last_access.deinit();
-        self.freeKeyVersions();
-        self.key_versions.deinit();
         self.* = undefined;
     }
 
@@ -891,7 +889,6 @@ pub const Storage = struct {
         self.cleanupLfuTracking(key);
         self.lfu_counter.remove(key);
         self.lru_clock.remove(key);
-        if (self.key_versions.fetchRemove(key)) |version| self.allocator.free(version.key);
     }
 
     /// Remove a key and free it with its value.
@@ -923,12 +920,11 @@ pub const Storage = struct {
         self.lru_clock.clear();
         self.lfu_last_access.clearRetainingCapacity();
         self.lfu_counter.clear();
-        self.freeKeyVersions();
         if (when == .later) return self.server.lazyfree_task.submit(.{ .keys = keys });
         freeKeys(self.allocator, &keys);
     }
 
-    fn freeKeys(gpa: std.mem.Allocator, keys: *KeyMap.Map) void {
+    fn freeKeys(gpa: std.mem.Allocator, keys: *Map) void {
         var it = keys.iterator();
         while (it.next()) |entry| {
             gpa.free(entry.key_ptr.*);
@@ -943,14 +939,12 @@ pub const Storage = struct {
         assert(self != target or !std.mem.eql(u8, key, target_key));
         assert(self.server == target.server);
         const gpa = self.allocator;
-        // Nothing may fail once the value has left its place
         const owned_key = try gpa.dupe(u8, target_key);
         errdefer gpa.free(owned_key);
-        try target.data.map.ensureUnusedCapacity(1);
         target.destroyKey(target_key);
-        const kv = self.data.fetchRemove(key).?;
-        gpa.free(kv.key);
-        target.data.put(owned_key, kv.value) catch unreachable; // There is place for it
+        self.forgetKey(key);
+        gpa.free(try self.data.map.moveTo(key, &target.data.map, owned_key));
+        target.notify(.new, "new", target_key);
     }
 
     /// Free the fields of a hash that have expired. The caller holds the lock.
@@ -1334,26 +1328,6 @@ pub const Storage = struct {
         }
     }
 
-    /// Increment the modification counter for a key.
-    /// Creates the counter starting at 1 if this is the first tracked write.
-    /// Caller must NOT hold self.mutex (this method acquires it internally through the call path).
-    /// This method is called while mutex is already held by the public write methods.
-    fn bumpKeyVersionLocked(self: *Storage, key: []const u8) void {
-        const gop = self.key_versions.getOrPut(key) catch return;
-        if (gop.found_existing) {
-            gop.value_ptr.* +%= 1; // wrapping add to avoid overflow
-        } else {
-            // New entry: duplicate key string for ownership
-            const owned_key = self.allocator.dupe(u8, key) catch {
-                // On OOM, remove the half-inserted entry
-                _ = self.key_versions.remove(key);
-                return;
-            };
-            gop.key_ptr.* = owned_key;
-            gop.value_ptr.* = 1;
-        }
-    }
-
     /// Get string value for key
     /// Returns null if key doesn't exist, is expired, or is not a string
     /// Expired keys are lazily deleted.
@@ -1424,6 +1398,7 @@ pub const Storage = struct {
         if (self.data.getEntry(key)) |entry| {
             var old_value = entry.value_ptr.*;
             entry.value_ptr.* = value;
+            self.data.map.noteExpiration(self.data.map.places.getPtr(key).?);
             if (self.server.lazy_server_del.load(.acquire)) {
                 self.server.lazyfree_task.submit(.{ .value = old_value });
             } else {
@@ -1666,7 +1641,7 @@ pub const Storage = struct {
 
     /// Count a change of a key.
     pub fn noteChange(self: *Storage, key: []const u8) void {
-        if (self.data.map.contains(key)) self.bumpKeyVersionLocked(key);
+        self.data.map.noteChange(key);
         self.incrementDirty(1);
     }
 
@@ -1683,19 +1658,9 @@ pub const Storage = struct {
         return true;
     }
 
-    /// Get current Unix timestamp in milliseconds
-    /// Return the number of keys in storage (excluding expired)
-    pub fn dbSize(self: *Storage) usize {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const now = self.nowMs();
-        var count: usize = 0;
-        var it = self.data.iterator();
-        while (it.next()) |entry| {
-            if (!entry.value_ptr.isExpired(now)) count += 1;
-        }
-        return count;
+    /// The number of keys, with those that have expired and are not gone yet, as in Redis.
+    pub fn dbSize(self: *const Storage) usize {
+        return self.data.count();
     }
 
     /// The value of a key as DUMP gives it, or null if there is no such key.

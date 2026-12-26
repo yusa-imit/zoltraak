@@ -9,6 +9,7 @@ const clock = @import("../utils/clock.zig");
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
 const Writer = writer_mod.Writer;
+const Map = @import("../storage/key_map.zig").Map;
 const Storage = storage_mod.Storage;
 const ReplicationState = repl_mod.ReplicationState;
 const ClientRegistry = client_mod.ClientRegistry;
@@ -648,68 +649,39 @@ fn buildKeyspaceSection(
 
     try bw.writeAll("# Keyspace\r\n");
 
-    const now_ms = clock.unix_ms(storage.io);
-
     if (databases) |dbs| {
-        // Show stats for all databases that have data
-        const db_count: usize = @min(num_databases, dbs.len);
-        for (dbs[0..db_count], 0..) |*db, db_idx| {
-            var total_keys: usize = 0;
-            var keys_with_expiry: usize = 0;
-            var ttl_sum: i64 = 0;
-
-            db.mutex.lockUncancelable(db.io);
-            var iter = db.data.iterator();
-            while (iter.next()) |entry| {
-                total_keys += 1;
-                if (entry.value_ptr.*.getExpiration()) |exp_ms| {
-                    keys_with_expiry += 1;
-                    const remaining = exp_ms - now_ms;
-                    if (remaining > 0) {
-                        ttl_sum += remaining;
-                    }
-                }
-            }
-            db.mutex.unlock(db.io);
-
-            if (total_keys > 0) {
-                const avg_ttl: u64 = if (keys_with_expiry > 0)
-                    @intCast(@divTrunc(ttl_sum, @as(i64, @intCast(keys_with_expiry))))
-                else
-                    0;
-                try bw.print("db{d}:keys={d},expires={d},avg_ttl={d}\r\n", .{ db_idx, total_keys, keys_with_expiry, avg_ttl });
-            }
-        }
-    } else {
-        // Fallback: only the single storage passed in (db0)
-        var total_keys: usize = 0;
-        var keys_with_expiry: usize = 0;
-        var ttl_sum: i64 = 0;
-
-        storage.mutex.lockUncancelable(storage.io);
-        var iter = storage.data.iterator();
-        while (iter.next()) |entry| {
-            total_keys += 1;
-            if (entry.value_ptr.*.getExpiration()) |exp_ms| {
-                keys_with_expiry += 1;
-                const remaining = exp_ms - now_ms;
-                if (remaining > 0) {
-                    ttl_sum += remaining;
-                }
-            }
-        }
-        storage.mutex.unlock(storage.io);
-
-        if (total_keys > 0) {
-            const avg_ttl: u64 = if (keys_with_expiry > 0)
-                @intCast(@divTrunc(ttl_sum, @as(i64, @intCast(keys_with_expiry))))
-            else
-                0;
-            try bw.print("db0:keys={d},expires={d},avg_ttl={d}\r\n", .{ total_keys, keys_with_expiry, avg_ttl });
-        }
-    }
-
+        for (dbs[0..@min(num_databases, dbs.len)]) |*database| try describeKeys(bw, database);
+    } else try describeKeys(bw, storage);
     try bw.writeAll("\r\n");
+}
+
+/// One line about the keys of a database, or nothing if it is empty.
+fn describeKeys(bw: ListWriter, storage: *Storage) !void {
+    const map = &storage.data.map;
+    if (map.count() == 0) return;
+    try bw.print("db{d}:keys={d},expires={d},avg_ttl={d}\r\n", .{
+        storage.index,
+        map.count(),
+        map.expiring_count,
+        averageTtl(map, storage.nowMs()),
+    });
+}
+
+/// For how long keys that expire still live, in milliseconds. Keys have places by chance, so in a
+/// big map some of them can stand for all.
+fn averageTtl(map: *const Map, now_ms: i64) i64 {
+    const places_max = 16 * 1024;
+    var sum_ms: i64 = 0;
+    var count: i64 = 0;
+    var it = map.places.iterator();
+    while (it.next()) |place| {
+        if (it.index > places_max) break;
+        const expires_at_ms = place.value_ptr.expires_at_ms;
+        if (expires_at_ms == Map.never) continue;
+        sum_ms +|= @max(0, expires_at_ms -| now_ms);
+        count += 1;
+    }
+    return if (count == 0) 0 else @divTrunc(sum_ms, count);
 }
 
 fn buildCommandstatsSection(

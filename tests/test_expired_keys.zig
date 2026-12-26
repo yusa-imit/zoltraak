@@ -336,7 +336,143 @@ test "SET with a time that has passed deletes the key" {
     for ([_][]const u8{ "SET a v EXAT 1000", "SET a v", "SET a v PXAT 1000" }) |line| {
         try testing.expectEqualStrings("OK", (try stored_data.send(client, arena, line)).simple_string);
     }
-    try testing.expectEqual(@as(i64, 0), (try stored_data.send(client, arena, "DBSIZE")).integer);
+    try testing.expectEqual(@as(i64, 0), (try stored_data.send(client, arena, "EXISTS a")).integer);
+    try waitFor(client, arena, "PING", "DBSIZE", 0);
+}
+
+test "what has expired goes without anybody asking for it, however it got its time" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for ([_][]const u8{
+        "SET stays v",
+        "HSET fields a 1 b 2",
+        "HPEXPIRE fields 60 FIELDS 1 a",
+        "SET a v PX 60",
+        "PSETEX b 60 v",
+        "MSETEX 1 c v PX 60",
+        "SET d v",
+        "GETEX d PX 60",
+        "RPUSH e a b",
+        "PEXPIRE e 60",
+        "HSET f a 1 b 2",
+        "HPEXPIRE f 60 FIELDS 2 a b",
+        "HSETEX g PX 60 FIELDS 1 a v",
+        "SET h v PX 60",
+        "RENAME h i",
+        "COPY i j",
+        "SET k v PX 60",
+        "MOVE k 3",
+        "EVAL redis.call('SET',KEYS[1],1,'PX',60) 1 l",
+        "MULTI",
+        "ZADD m 1 a",
+        "PEXPIRE m 60",
+        "EXEC",
+        "SET n v PX 100000",
+        "PEXPIRE n 60 LT",
+        // These do not go after all
+        "SET stays2 v PX 60",
+        "PERSIST stays2",
+        "SET stays3 v PX 60",
+        "SET stays3 v",
+        "SET stays4 v PX 60",
+        "PEXPIRE stays4 100000",
+    }) |line| {
+        errdefer std.debug.print("{s}\n", .{line});
+        const reply = try stored_data.send(client, arena, line);
+        try testing.expect(reply != .error_string);
+    }
+    // DBSIZE counts what is there and looks at no key
+    try waitFor(client, arena, "SELECT 3", "DBSIZE", 0);
+    try waitFor(client, arena, "SELECT 0", "DBSIZE", 5);
+    try waitFor(client, arena, "SELECT 0", "HLEN fields", 1);
+    const info = (try stored_data.send(client, arena, "INFO")).bulk_string;
+    for ([_][]const u8{ "expired_keys:13\r\n", "db0:keys=5,expires=1,avg_ttl=" }) |text| {
+        errdefer std.debug.print("{s} is not in {s}\n", .{ text, info });
+        try testing.expect(std.mem.find(u8, info, text) != null);
+    }
+}
+
+/// Repeat both commands until the reply to the second one is `expected`.
+fn waitFor(
+    client: Io.net.Stream,
+    arena: std.mem.Allocator,
+    first: []const u8,
+    second: []const u8,
+    expected: i64,
+) !void {
+    for (0..2000) |_| {
+        _ = try stored_data.send(client, arena, first);
+        if ((try stored_data.send(client, arena, second)).integer == expected) return;
+        try testing.io.sleep(.fromMilliseconds(10), .awake);
+    }
+    const reply = try stored_data.send(client, arena, second);
+    try testing.expectEqual(expected, reply.integer);
+}
+
+test "the places of keys that have expired are given back, and others keep theirs" {
+    const Map = zoltraak.key_map.Map;
+    const storage = try Storage.init(testing.allocator, testing.io, 6379, "127.0.0.1");
+    defer storage.deinit();
+    var name_buf: [16]u8 = undefined;
+    for (0..10_000) |index| {
+        const name = try std.fmt.bufPrint(&name_buf, "{d}", .{index});
+        const later_ms: ?i64 = if (index % 20 == 0) Map.never - 1 else null;
+        try storage.set(name, "value", if (index % 10 == 0) later_ms else 1);
+    }
+    const map = &storage.data.map;
+    try testing.expectEqual(10_000, map.count());
+    const capacity = map.places.capacity();
+
+    var cleaner: zoltraak.expiry.Cleaner = .{};
+    var removed_count: u32 = 0;
+    while (true) {
+        const step = cleaner.step(storage[0..1]);
+        removed_count += step.removed_count;
+        if (step.is_end) break;
+    }
+    try testing.expectEqual(9000, removed_count);
+    try testing.expectEqual(1000, map.count());
+    try testing.expectEqual(500, map.expiring_count);
+    try testing.expect(map.places.capacity() <= capacity / 4);
+    for (0..1000) |index| {
+        const name = try std.fmt.bufPrint(&name_buf, "{d}", .{index * 10});
+        try testing.expectEqualStrings("value", storage.get(name).?);
+    }
+}
+
+test "keys that come and go do not make it slower to look for others" {
+    const storage = try Storage.init(testing.allocator, testing.io, 6379, "127.0.0.1");
+    defer storage.deinit();
+    const map = &storage.data.map;
+    var name_buf: [16]u8 = undefined;
+    // As full as the map gets before it grows
+    const stays_count = 1600;
+    for (0..stays_count) |index| {
+        try storage.set(try std.fmt.bufPrint(&name_buf, "{d}", .{index}), "value", null);
+    }
+    try testing.expectEqual(2048, map.places.capacity());
+    for (stays_count..50_000) |index| {
+        const name = try std.fmt.bufPrint(&name_buf, "{d}", .{index});
+        try storage.set(name, "value", null);
+        storage.destroyKey(name);
+        var marks_count: u32 = 0;
+        for (map.places.metadata.?[0..2048]) |place| {
+            marks_count += @intFromBool(place.isTombstone());
+        }
+        try testing.expect(marks_count <= map.marks_count);
+        // Whoever looks for a key goes on until it comes to a place without key and mark
+        try testing.expect(marks_count <= (2048 - stays_count) / 2 + 1);
+    }
+    try testing.expectEqual(stays_count, map.count());
+    for (0..stays_count) |index| {
+        try testing.expect(map.contains(try std.fmt.bufPrint(&name_buf, "{d}", .{index})));
+    }
 }
 
 test "a replica keeps an expired key that a client reads until its primary has changed it" {

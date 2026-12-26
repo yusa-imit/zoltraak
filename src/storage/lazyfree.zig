@@ -4,7 +4,7 @@
 
 const std = @import("std");
 const memory = @import("memory.zig");
-const KeyMap = @import("key_map.zig").KeyMap;
+const Map = @import("key_map.zig").Map;
 
 const Allocator = std.mem.Allocator;
 const Value = memory.Value;
@@ -13,7 +13,7 @@ const Value = memory.Value;
 pub const Garbage = union(enum) {
     value: Value,
     /// All keys of a database, with their values.
-    keys: KeyMap.Map,
+    keys: Map,
 
     /// Returns the number of values.
     fn free(self: *Garbage, gpa: Allocator) u64 {
@@ -126,11 +126,11 @@ test "what waits in the queue is freed, by the thread or at the end" {
         if (has_thread) try task.start();
         const text = try gpa.dupe(u8, "text");
         task.submit(.{ .value = .{ .string = .{ .data = text, .expires_at = null } } });
-        var keys: KeyMap.Map = .init(gpa);
+        var keys: Map = .init(gpa);
         for ([_][]const u8{ "a", "b" }) |name| {
             const data = try gpa.dupe(u8, "text");
             const key = try gpa.dupe(u8, name);
-            try keys.putNoClobber(key, .{ .string = .{ .data = data, .expires_at = null } });
+            try keys.put(key, .{ .string = .{ .data = data, .expires_at = null } });
         }
         task.submit(.{ .keys = keys });
         if (!has_thread) try std.testing.expectEqual(3, task.getPendingCount());
