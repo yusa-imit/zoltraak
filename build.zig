@@ -167,18 +167,6 @@ pub fn build(b: *std.Build) void {
     // Add extended tests to main integration test step
     integration_test_step.dependOn(&run_config_extended_tests.step);
 
-    // Hash increment tests (HINCRBY/HINCRBYFLOAT)
-    const hash_incr_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_hash_incr.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-
-    const run_hash_incr_tests = b.addRunArtifact(hash_incr_tests);
-    integration_test_step.dependOn(&run_hash_incr_tests.step);
-
     // BF.INFO tests
     const bf_info_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -421,7 +409,7 @@ pub fn build(b: *std.Build) void {
     const run_scan_cursor_tests = b.addRunArtifact(scan_cursor_tests);
     test_step.dependOn(&run_scan_cursor_tests.step);
 
-    // HRANDFIELD empty-array fix + TTL round-to-nearest (Iteration 338)
+    // TTL round-to-nearest (Iteration 338)
     const iter338_tests = b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("tests/test_iter338.zig"),
@@ -1886,6 +1874,22 @@ pub fn build(b: *std.Build) void {
 
     const run_bit_command_tests = b.addRunArtifact(bit_command_tests);
     test_step.dependOn(&run_bit_command_tests.step);
+
+    // The commands of hashes, over TCP
+    const hash_command_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_hashes.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(hash_command_tests, target);
+
+    const run_hash_command_tests = b.addRunArtifact(hash_command_tests);
+    test_step.dependOn(&run_hash_command_tests.step);
 
     // The commands of sorted sets, over TCP
     const sorted_sets_tests = b.addTest(.{

@@ -4,6 +4,9 @@
 //! command can forget it. `KeyMap` drops such fields when it finds their hash, except on a replica
 //! that reads for its own client: there they stay until the primary has dealt with them.
 //!
+//! The fields are in the order in which they came. If there are many, one that goes leaves its
+//! place to the last one, because to move all others would take long.
+//!
 //! Allocation: names and values are copies, made with the allocator of the map.
 
 const std = @import("std");
@@ -12,11 +15,15 @@ const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 
 pub const HashFields = struct {
-    map: Map,
+    gpa: Allocator,
+    map: Map = .empty,
     /// No field expires before this. Null if none expires at all.
     expires_from_ms: ?i64 = null,
 
-    const Map = std.StringHashMap(Field);
+    const Map = std.StringArrayHashMapUnmanaged(Field);
+
+    /// So many can move without anybody noticing.
+    const moved_max = 512;
 
     pub const Field = struct {
         data: []const u8,
@@ -36,19 +43,18 @@ pub const HashFields = struct {
     };
 
     pub fn init(gpa: Allocator) HashFields {
-        return .{ .map = .init(gpa) };
+        return .{ .gpa = gpa };
     }
 
     pub fn deinit(self: *HashFields) void {
-        var it = self.map.iterator();
-        while (it.next()) |entry| self.freeEntry(entry.key_ptr.*, entry.value_ptr.data);
-        self.map.deinit();
+        for (self.map.keys(), self.map.values()) |name, field| self.freeEntry(name, field.data);
+        self.map.deinit(self.gpa);
         self.* = undefined;
     }
 
     fn freeEntry(self: *HashFields, name: []const u8, data: []const u8) void {
-        self.map.allocator.free(name);
-        self.map.allocator.free(data);
+        self.gpa.free(name);
+        self.gpa.free(data);
     }
 
     pub fn clone(self: *const HashFields, gpa: Allocator, now_ms: i64) !HashFields {
@@ -85,24 +91,39 @@ pub const HashFields = struct {
     }
 
     pub fn iterator(self: *const HashFields, now_ms: i64) Iterator {
-        return .{ .entries = self.map.iterator(), .now_ms = now_ms };
+        return .{ .fields = self, .now_ms = now_ms };
     }
 
     /// A change of the fields ends its life.
     pub const Iterator = struct {
-        entries: Map.Iterator,
+        fields: *const HashFields,
+        index: usize = 0,
         now_ms: i64,
 
-        pub const Entry = struct { name: []const u8, field: Field };
-
         pub fn next(self: *Iterator) ?Entry {
-            while (self.entries.next()) |entry| {
-                if (entry.value_ptr.hasExpired(self.now_ms)) continue;
-                return .{ .name = entry.key_ptr.*, .field = entry.value_ptr.* };
+            while (self.index < self.fields.storedCount()) {
+                const entry = self.fields.at(self.index);
+                self.index += 1;
+                if (!entry.field.hasExpired(self.now_ms)) return entry;
             }
             return null;
         }
     };
+
+    pub const Entry = struct { name: []const u8, field: Field };
+
+    /// All fields that are there. The names and values are not copies.
+    pub fn list(self: *const HashFields, arena: Allocator, now_ms: i64) ![]const Entry {
+        var entries: std.ArrayList(Entry) = .empty;
+        var it = self.iterator(now_ms);
+        while (it.next()) |entry| try entries.append(arena, entry);
+        return entries.items;
+    }
+
+    /// One of the stored fields, which may have expired.
+    pub fn at(self: *const HashFields, index: usize) Entry {
+        return .{ .name = self.map.keys()[index], .field = self.map.values()[index] };
+    }
 
     /// Copy a field into the hash. Returns whether it is new.
     pub fn put(
@@ -112,7 +133,7 @@ pub const HashFields = struct {
         expiry: Expiry,
         now_ms: i64,
     ) !bool {
-        const gpa = self.map.allocator;
+        const gpa = self.gpa;
         const data_owned = try gpa.dupe(u8, data);
         errdefer gpa.free(data_owned);
         const old = self.get(name, now_ms);
@@ -126,7 +147,7 @@ pub const HashFields = struct {
         } else {
             const name_owned = try gpa.dupe(u8, name);
             errdefer gpa.free(name_owned);
-            try self.map.putNoClobber(name_owned, field);
+            try self.map.putNoClobber(gpa, name_owned, field);
         }
         self.noteExpiry(field.expires_at);
         return old == null;
@@ -147,9 +168,20 @@ pub const HashFields = struct {
 
     /// Returns whether the field was there.
     pub fn remove(self: *HashFields, name: []const u8, now_ms: i64) bool {
-        const removed = self.map.fetchRemove(name) orelse return false;
-        defer self.freeEntry(removed.key, removed.value.data);
-        return !removed.value.hasExpired(now_ms);
+        const index = self.map.getIndex(name) orelse return false;
+        const is_there = !self.at(index).field.hasExpired(now_ms);
+        self.removeAt(index);
+        return is_there;
+    }
+
+    fn removeAt(self: *HashFields, index: usize) void {
+        const removed = self.at(index);
+        if (self.map.count() - index <= moved_max) {
+            self.map.orderedRemoveAt(index);
+        } else {
+            self.map.swapRemoveAt(index);
+        }
+        self.freeEntry(removed.name, removed.field.data);
     }
 
     /// False means that no field has expired.
@@ -163,18 +195,15 @@ pub const HashFields = struct {
         if (!self.mayHaveExpired(now_ms)) return 0;
         var dropped_count: usize = 0;
         self.expires_from_ms = null;
-        var it = self.map.iterator();
-        while (it.next()) |entry| {
-            const field = entry.value_ptr.*;
-            if (!field.hasExpired(now_ms)) {
-                self.noteExpiry(field.expires_at);
-                continue;
-            }
-            const name = entry.key_ptr.*;
-            // Only marks the place as free, so the iterator goes on
-            self.map.removeByPtr(entry.key_ptr);
-            self.freeEntry(name, field.data);
-            dropped_count += 1;
+        // From the last one on, because one that goes only changes the places behind it
+        var index = self.map.count();
+        while (index > 0) {
+            index -= 1;
+            const field = self.at(index).field;
+            if (field.hasExpired(now_ms)) {
+                self.removeAt(index);
+                dropped_count += 1;
+            } else self.noteExpiry(field.expires_at);
         }
         assert(!self.mayHaveExpired(now_ms));
         return dropped_count;
@@ -224,4 +253,21 @@ test "dropping the fields that have expired leaves the others" {
         const name = try std.fmt.bufPrint(&name_buf, "{d}", .{i});
         try testing.expectEqual(i % 3 == 0 or i > 501, fields.contains(name, 501));
     }
+}
+
+test "the fields stay in the order in which they came" {
+    const testing = std.testing;
+    var fields = HashFields.init(testing.allocator);
+    defer fields.deinit();
+    for ([_][]const u8{ "d", "b", "a", "c", "e" }, 0..) |name, index| {
+        const expires_at: ?i64 = if (index % 2 == 1) 100 else null;
+        _ = try fields.put(name, "1", .{ .at_ms = expires_at }, 0);
+    }
+    _ = try fields.put("d", "2", .keep, 0);
+    try testing.expect(fields.remove("a", 0));
+    try testing.expectEqual(2, fields.dropExpired(100));
+    var it = fields.iterator(100);
+    try testing.expectEqualStrings("d", it.next().?.name);
+    try testing.expectEqualStrings("e", it.next().?.name);
+    try testing.expectEqual(null, it.next());
 }

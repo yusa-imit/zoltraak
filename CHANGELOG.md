@@ -155,6 +155,9 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   look only at places near it. Their errors, events and options are those of Redis.
 - All commands of sorted sets but `ZSCAN` answer what Redis does, errors and keyspace events
   included. In RESP3 a member and its score are an array of two, and not an entry of a map.
+- The fields of a hash are in the order in which they came. `HGET` and the others with a key of
+  another type are errors, not nil. `HRANDFIELD` picks by chance and not neighbors, and
+  `HGETDEL`, `HGETEX`, `HSETEX` and `HEXPIRE` tell why they refuse something in the words of Redis.
 - `BITFIELD` with `u63` or `i64` no longer ends the server. On a key of another type it put a string
   in its place, and it took the expiry away. `#` before an offset counts fields, as in Redis.
 - `BITOP` removes the destination if there is nothing to store. It left an empty string.

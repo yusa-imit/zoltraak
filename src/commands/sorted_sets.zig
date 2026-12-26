@@ -21,9 +21,6 @@ const SortedMembers = sorted_members.SortedMembers;
 const Value = memory.Value;
 const Wait = command_turn.Wait;
 
-/// The most members that ZRANDMEMBER returns when they may repeat.
-const repeats_max = 1 << 24;
-
 pub const commands = [_]struct { []const u8, Command }{
     .{ "ZADD", zadd },
     .{ "ZINCRBY", zincrby },
@@ -619,23 +616,12 @@ fn zrandmember(call: *Call) !void {
         const places = try call.randomPlaces(set.count(), 1);
         return call.reply.text(set.entries.items[places[0]].member);
     }
-    const count = try call.integer(2);
+    const count = try call.choiceCount(2);
     const with_scores = call.is(3, "WITHSCORES");
     if (call.words.len > 4 or (call.words.len == 4 and !with_scores)) return call.failSyntax();
-    if (count < -repeats_max) return call.fail("ERR value is out of range", .{});
     const set = try readSet(call, call.key()) orelse return call.reply.array(0);
     const entries = set.entries.items;
-    if (count < 0) {
-        var source: std.Random.IoSource = .{ .io = call.storage.io };
-        const random = source.interface();
-        try replyPairs(call, @intCast(-count), with_scores);
-        for (0..@as(usize, @intCast(-count))) |_| {
-            try replyEntry(call, entries[random.uintLessThan(usize, entries.len)], with_scores);
-        }
-        return;
-    }
-    const amount = @min(std.math.cast(usize, count).?, entries.len);
-    const places = try call.randomPlaces(entries.len, amount);
+    const places = try call.choosePlaces(entries.len, count);
     try replyPairs(call, places.len, with_scores);
     for (places) |place| try replyEntry(call, entries[place], with_scores);
 }

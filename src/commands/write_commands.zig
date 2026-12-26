@@ -50,7 +50,7 @@ const write_commands = nameSet(names);
 
 /// The commands that count what they have changed, so that zero says that they have done nothing.
 const zero_says_unchanged = nameSet(
-    \\COPY DEL EXPIRE EXPIREAT HDEL HSETNX MOVE PERSIST PEXPIRE PEXPIREAT RENAMENX UNLINK XACK
+    \\COPY DEL EXPIRE EXPIREAT MOVE PERSIST PEXPIRE PEXPIREAT RENAMENX UNLINK XACK
     \\XDEL XTRIM
 );
 
