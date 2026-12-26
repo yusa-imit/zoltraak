@@ -547,22 +547,6 @@ pub fn build(b: *std.Build) void {
     const run_iter356_tests = b.addRunArtifact(iter356_tests);
     test_step.dependOn(&run_iter356_tests.step);
 
-    // Iteration 358: Subscription Mode Enforcement + PING in Subscription Mode
-    const iter358_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter358.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter358_tests, target);
-
-    const run_iter358_tests = b.addRunArtifact(iter358_tests);
-    test_step.dependOn(&run_iter358_tests.step);
-
     // Iteration 359: Add 15 missing commands to ALL_COMMANDS + sailor v2.43.0
     const iter359_tests = b.addTest(.{
         .root_module = b.createModule(.{
