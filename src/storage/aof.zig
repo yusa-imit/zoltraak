@@ -28,10 +28,10 @@ const assert = std.debug.assert;
 /// The setting `appendfsync`: when a change is on the disk, so that it survives a power failure. If
 /// only the server ends, no change is lost whatever this says.
 pub const SyncMode = enum {
-    /// Before the client gets the reply.
-    always,
     /// About a second later at most.
     everysec,
+    /// Before the client gets the reply.
+    always,
     /// When the system thinks fit, which can take half a minute.
     no,
 };

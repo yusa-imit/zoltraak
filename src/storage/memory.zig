@@ -489,18 +489,6 @@ pub const Storage = struct {
         return self.server.evicted_keys.load(.monotonic);
     }
 
-    /// Update lazyfree flags from config values.
-    /// Called by CONFIG SET handlers for the 3 lazyfree-lazy-* parameters.
-    pub fn updateLazyfreeFlags(self: *Storage, param: []const u8, enabled: bool) void {
-        if (std.mem.eql(u8, param, "lazyfree-lazy-expire")) {
-            self.server.lazy_expire.store(enabled, .release);
-        } else if (std.mem.eql(u8, param, "lazyfree-lazy-eviction")) {
-            self.server.lazy_eviction.store(enabled, .release);
-        } else if (std.mem.eql(u8, param, "lazyfree-lazy-server-del")) {
-            self.server.lazy_server_del.store(enabled, .release);
-        }
-    }
-
     /// Increment the total commands processed counter atomically
     pub fn incrementCommandsProcessed(self: *Storage) void {
         _ = self.server.total_commands_processed.fetchAdd(1, .monotonic);
@@ -734,7 +722,7 @@ pub const Storage = struct {
         self.notify(.expired, "expired", key);
         self.server.tracking.keyChanged(key, tracking.nobody);
         _ = self.server.expired_keys.fetchAdd(1, .monotonic);
-        const is_lazy = self.server.lazy_expire.load(.acquire);
+        const is_lazy = self.config.frees_later.expired;
         if (is_lazy) self.destroyKeyLater(key) else self.destroyKey(key);
     }
 
@@ -744,7 +732,7 @@ pub const Storage = struct {
         self.server.tracking.keyChanged(key, tracking.nobody);
         if (self.turn) |turn| turn.keysChanged(self, &.{key});
         _ = self.server.evicted_keys.fetchAdd(1, .monotonic);
-        const is_lazy = self.server.lazy_eviction.load(.acquire);
+        const is_lazy = self.config.frees_later.evicted;
         if (is_lazy) self.destroyKeyLater(key) else self.destroyKey(key);
     }
 
@@ -829,7 +817,7 @@ pub const Storage = struct {
             var old_value = entry.value_ptr.*;
             entry.value_ptr.* = value;
             self.data.map.noteExpiration(self.data.map.places.getPtr(key).?);
-            if (self.server.lazy_server_del.load(.acquire)) {
+            if (self.config.frees_later.replaced) {
                 self.server.lazyfree_task.submit(.{ .value = old_value });
             } else {
                 old_value.deinit(self.allocator);
@@ -871,9 +859,7 @@ pub const Storage = struct {
 
     /// More members than that are never kept as numbers.
     pub fn setIntegersMax(self: *Storage) usize {
-        const value = self.config.get("set-max-intset-entries") catch return 512;
-        const count = if (value == .int) value.int else return 512;
-        return std.math.cast(usize, count) orelse 0;
+        return self.config.count("set-max-intset-entries");
     }
 
     /// The same for a string. An empty one may stay.
@@ -892,10 +878,7 @@ pub const Storage = struct {
 
     /// No command makes a string longer than that.
     pub fn stringLengthMax(self: *Storage) usize {
-        const default = 512 * 1024 * 1024;
-        const value = self.config.get("proto-max-bulk-len") catch return default;
-        const length = if (value == .int) value.int else return default;
-        return std.math.cast(usize, length) orelse default;
+        return self.config.count("proto-max-bulk-len");
     }
 
     // Values for whoever fills or reads them without a command
@@ -1825,40 +1808,10 @@ test "storage - the notification flags follow the setting" {
 
     try std.testing.expectEqual(0, storage.config.notification_flags);
     try storage.config.set("notify-keyspace-events", "Kg");
-    const expected = notifications_mod.parseNotificationFlags("Kg");
+    const expected = notifications_mod.parse("Kg").?.flags;
     try std.testing.expect(expected != 0);
     try std.testing.expectEqual(expected, storage.config.notification_flags);
 
-    // Letters that mean nothing are ignored
-    try storage.config.set("notify-keyspace-events", "Q!?");
-    try std.testing.expectEqual(0, storage.config.notification_flags);
+    try std.testing.expectError(error.NoEvent, storage.config.set("notify-keyspace-events", "Q"));
+    try std.testing.expectEqual(expected, storage.config.notification_flags);
 }
-
-test "storage - updateLazyfreeFlags sets each flag independently and ignores unknown names" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try std.testing.expect(!storage.server.lazy_expire.load(.acquire));
-    try std.testing.expect(!storage.server.lazy_eviction.load(.acquire));
-    try std.testing.expect(!storage.server.lazy_server_del.load(.acquire));
-
-    storage.updateLazyfreeFlags("lazyfree-lazy-expire", true);
-    try std.testing.expect(storage.server.lazy_expire.load(.acquire));
-    try std.testing.expect(!storage.server.lazy_eviction.load(.acquire));
-    try std.testing.expect(!storage.server.lazy_server_del.load(.acquire));
-
-    storage.updateLazyfreeFlags("lazyfree-lazy-eviction", true);
-    storage.updateLazyfreeFlags("lazyfree-lazy-server-del", true);
-    try std.testing.expect(storage.server.lazy_eviction.load(.acquire));
-    try std.testing.expect(storage.server.lazy_server_del.load(.acquire));
-
-    // An unrecognized parameter name must not touch any flag.
-    storage.updateLazyfreeFlags("lazyfree-lazy-unknown", true);
-    storage.updateLazyfreeFlags("lazyfree-lazy-expire", false);
-    try std.testing.expect(!storage.server.lazy_expire.load(.acquire));
-    try std.testing.expect(storage.server.lazy_eviction.load(.acquire));
-    try std.testing.expect(storage.server.lazy_server_del.load(.acquire));
-}
-
-// ── XINFO STREAM FULL format tests (Iteration 319) ───────────────────────────

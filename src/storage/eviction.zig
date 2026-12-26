@@ -17,14 +17,14 @@ const minute_ms = 60_000;
 
 /// The names are those of the setting `maxmemory-policy`.
 pub const Policy = enum {
-    noeviction,
-    @"allkeys-lru",
-    @"allkeys-lfu",
-    @"allkeys-random",
     @"volatile-lru",
     @"volatile-lfu",
     @"volatile-random",
     @"volatile-ttl",
+    @"allkeys-lru",
+    @"allkeys-lfu",
+    @"allkeys-random",
+    noeviction,
 
     /// In any case, as Redis takes it.
     pub fn parse(name: []const u8) ?Policy {

@@ -41,33 +41,56 @@ pub const NotificationFlag = enum(u16) {
     all = 0x0FFC, // Whoever wants to know of misses and new keys has to say so
 };
 
-/// Parse notify-keyspace-events config string to bit flags
-/// Examples: "KEA" (all events), "Kgx" (generic+expired), "" (disabled)
-pub fn parseNotificationFlags(config_str: []const u8) u16 {
-    var flags: u16 = 0;
+const letters = [_]struct { u8, NotificationFlag }{
+    .{ 'g', .generic },
+    .{ '$', .string },
+    .{ 'l', .list },
+    .{ 's', .set },
+    .{ 'h', .hash },
+    .{ 'z', .sorted_set },
+    .{ 'x', .expired },
+    .{ 'e', .evicted },
+    .{ 't', .stream },
+    .{ 'd', .module },
+    .{ 'n', .new },
+    .{ 'K', .keyspace },
+    .{ 'E', .keyevent },
+    .{ 'm', .missed },
+};
 
-    for (config_str) |c| {
-        switch (c) {
-            'K' => flags |= @backingInt(NotificationFlag.keyspace),
-            'E' => flags |= @backingInt(NotificationFlag.keyevent),
-            'g' => flags |= @backingInt(NotificationFlag.generic),
-            '$' => flags |= @backingInt(NotificationFlag.string),
-            'l' => flags |= @backingInt(NotificationFlag.list),
-            's' => flags |= @backingInt(NotificationFlag.set),
-            'h' => flags |= @backingInt(NotificationFlag.hash),
-            'z' => flags |= @backingInt(NotificationFlag.sorted_set),
-            't' => flags |= @backingInt(NotificationFlag.stream),
-            'd' => flags |= @backingInt(NotificationFlag.module),
-            'x' => flags |= @backingInt(NotificationFlag.expired),
-            'e' => flags |= @backingInt(NotificationFlag.evicted),
-            'm' => flags |= @backingInt(NotificationFlag.missed),
-            'n' => flags |= @backingInt(NotificationFlag.new),
-            'A' => flags |= @backingInt(NotificationFlag.all),
-            else => {},
+/// What `notify-keyspace-events` says.
+pub const Classes = struct {
+    flags: u16,
+
+    /// The letters of the setting, in the order that Redis gives them.
+    pub fn format(self: Classes, writer: *std.Io.Writer) !void {
+        const all = @backingInt(NotificationFlag.all);
+        const has_all = self.flags & all == all;
+        if (has_all) try writer.writeByte('A');
+        for (letters) |entry| {
+            const letter, const flag = entry;
+            if (self.flags & @backingInt(flag) == 0) continue;
+            if (has_all and @backingInt(flag) & all != 0) continue;
+            try writer.writeByte(letter);
         }
     }
+};
 
-    return flags;
+/// Null if a letter stands for nothing.
+pub fn parse(text: []const u8) ?Classes {
+    var flags: u16 = 0;
+    next: for (text) |letter| {
+        if (letter == 'A') {
+            flags |= @backingInt(NotificationFlag.all);
+            continue;
+        }
+        for (letters) |entry| if (entry[0] == letter) {
+            flags |= @backingInt(entry[1]);
+            continue :next;
+        };
+        return null;
+    }
+    return .{ .flags = flags };
 }
 
 /// Check if a specific notification type should fire
@@ -128,29 +151,20 @@ pub fn publishNotification(
 }
 
 // Tests
-test "parseNotificationFlags - all flags" {
-    const flags = parseNotificationFlags("KEA");
-    try std.testing.expect(shouldNotify(flags, .keyspace));
-    try std.testing.expect(shouldNotify(flags, .keyevent));
-    try std.testing.expect(shouldNotify(flags, .generic));
-    try std.testing.expect(shouldNotify(flags, .string));
-    try std.testing.expect(shouldNotify(flags, .expired));
-}
-
-test "parseNotificationFlags - selective flags" {
-    const flags = parseNotificationFlags("Kgx");
-    try std.testing.expect(shouldNotify(flags, .keyspace));
-    try std.testing.expect(shouldNotify(flags, .generic));
-    try std.testing.expect(shouldNotify(flags, .expired));
-    try std.testing.expect(!shouldNotify(flags, .keyevent));
-    try std.testing.expect(!shouldNotify(flags, .string));
-}
-
-test "parseNotificationFlags - empty (disabled)" {
-    const flags = parseNotificationFlags("");
-    try std.testing.expect(flags == 0);
-    try std.testing.expect(!shouldNotify(flags, .keyspace));
-    try std.testing.expect(!shouldNotify(flags, .keyevent));
+test "the classes are written as letters" {
+    const cases = [_][2][]const u8{
+        .{ "", "" },       .{ "A", "A" },       .{ "KEA", "AKE" },
+        .{ "Kg", "gK" },   .{ "KExe", "xeKE" }, .{ "KEg$lshzxetdm", "AKEm" },
+        .{ "KAn", "AnK" }, .{ "nmK", "nKm" },
+    };
+    for (cases) |case| {
+        var buffer: [16]u8 = undefined;
+        const text = try std.fmt.bufPrint(&buffer, "{f}", .{parse(case[0]).?});
+        try std.testing.expectEqualStrings(case[1], text);
+        try std.testing.expectEqual(parse(case[0]), parse(text));
+    }
+    try std.testing.expectEqual(null, parse("KQ"));
+    try std.testing.expectEqual(null, parse(" K"));
 }
 
 test "shouldNotify - individual flags" {
@@ -175,7 +189,7 @@ test "a change is told to who listens to the key and to who listens to the event
         .{ "", "", "" },
     }) |case| {
         const flags, const key_expected, const event_expected = case;
-        const parsed = parseNotificationFlags(flags);
+        const parsed = parse(flags).?.flags;
         try publishNotification(gpa, &pubsub, 3, "k", "del", parsed);
         try std.testing.expectEqualStrings(key_expected, pubsub.messages(1));
         try std.testing.expectEqualStrings(event_expected, pubsub.messages(2));

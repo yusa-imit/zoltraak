@@ -162,13 +162,6 @@ fn buildServerSection(
 ) !void {
     const bw = ListWriter.init(buf, allocator);
 
-    // Read hz from config (default 10, may be changed via CONFIG SET hz)
-    const hz_val = storage.config.get("hz") catch null;
-    const hz: i64 = if (hz_val) |v| switch (v) {
-        .int => |n| n,
-        else => 10,
-    } else 10;
-
     const multiplexing_api = comptime switch (builtin.os.tag) {
         .linux => "epoll",
         .macos, .freebsd, .openbsd, .netbsd, .dragonfly => "kqueue",
@@ -202,6 +195,7 @@ fn buildServerSection(
     try bw.print("server_time_usec:{d}\r\n", .{clock.unix_us(storage.io)});
     try bw.print("uptime_in_seconds:{d}\r\n", .{clock.unix_s(storage.io) - start_time_seconds});
     try bw.print("uptime_in_days:{d}\r\n", .{@divTrunc(clock.unix_s(storage.io) - start_time_seconds, 86400)});
+    const hz = storage.config.integer("hz");
     try bw.print("hz:{d}\r\n", .{hz});
     try bw.print("configured_hz:{d}\r\n", .{hz});
     try bw.writeAll("lru_clock:");
@@ -221,15 +215,7 @@ fn buildClientsSection(
 ) !void {
     const bw = ListWriter.init(buf, allocator);
 
-    // Read maxclients from config (default 10000)
-    const maxclients: i64 = blk: {
-        var cv = storage.config.get("maxclients") catch break :blk 10000;
-        defer cv.deinit(storage.config.allocator);
-        break :blk switch (cv) {
-            .int => |i| i,
-            else => 10000,
-        };
-    };
+    const maxclients = storage.config.integer("maxclients");
 
     try bw.writeAll("# Clients\r\n");
     try bw.print("connected_clients:{d}\r\n", .{client_count});
@@ -446,16 +432,6 @@ fn buildReplicationSection(
 ) !void {
     const bw = ListWriter.init(buf, allocator);
 
-    // Read repl_backlog_size from config (default 1MB)
-    const backlog_size: i64 = blk: {
-        var cv = storage.config.get("repl-backlog-size") catch break :blk 1048576;
-        defer cv.deinit(storage.config.allocator);
-        break :blk switch (cv) {
-            .int => |i| i,
-            else => 1048576,
-        };
-    };
-
     try bw.writeAll("# Replication\r\n");
 
     const role_str: []const u8 = switch (repl.role) {
@@ -508,10 +484,9 @@ fn buildReplicationSection(
     try bw.writeAll("master_replid2:0000000000000000000000000000000000000000\r\n");
     try bw.print("master_repl_offset:{d}\r\n", .{repl.repl_offset});
     try bw.writeAll("second_repl_offset:-1\r\n");
-    // repl_backlog_active: 1 when at least one replica is connected, 0 otherwise
-    const backlog_active: u8 = if (repl.role == .primary and repl.replicas.items.len > 0) 1 else 0;
-    try bw.print("repl_backlog_active:{d}\r\n", .{backlog_active});
-    try bw.print("repl_backlog_size:{d}\r\n", .{backlog_size});
+    // There is none: a replica that comes back gets everything anew
+    try bw.writeAll("repl_backlog_active:0\r\n");
+    try bw.writeAll("repl_backlog_size:0\r\n");
     try bw.writeAll("repl_backlog_first_byte_offset:0\r\n");
     try bw.writeAll("repl_backlog_histlen:0\r\n");
     try bw.writeAll("\r\n");
@@ -1593,27 +1568,6 @@ test "INFO server section run_id is 40 hex chars" {
     try std.testing.expect(std.mem.find(u8, result, "run_id:zoltraak-instance-001") == null);
 }
 
-test "INFO server section hz reads from config" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Set hz to 25 via config
-    try storage.config.set("hz", "25");
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-    const config = ServerConfig{ .port = 6379, .bind = "127.0.0.1", .maxmemory = 0, .maxmemory_policy = "noeviction", .timeout = 0, .tcp_keepalive = 300, .save = "", .appendonly = false, .appendfsync = "everysec", .databases = 1 };
-    const stats = ServerStats{ .client_count = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
-
-    const args = [_][]const u8{ "INFO", "server" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "hz:25\r\n") != null);
-    try std.testing.expect(std.mem.find(u8, result, "configured_hz:25\r\n") != null);
-}
-
 test "INFO stats section expired_keys counter" {
     const allocator = std.testing.allocator;
     var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
@@ -2000,27 +1954,6 @@ test "INFO replication includes master_replid2 (Redis 7.x)" {
     defer allocator.free(result);
 
     try std.testing.expect(std.mem.find(u8, result, "master_replid2:0000000000000000000000000000000000000000\r\n") != null);
-}
-
-test "INFO replication repl_backlog_size reads from config" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Set a custom repl-backlog-size (2MB)
-    try storage.config.set("repl-backlog-size", "2097152");
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-    const config = ServerConfig{ .port = 6379, .bind = "127.0.0.1", .maxmemory = 0, .maxmemory_policy = "noeviction", .timeout = 0, .tcp_keepalive = 300, .save = "", .appendonly = false, .appendfsync = "everysec", .databases = 1 };
-    const stats = ServerStats{ .client_count = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
-
-    const args = [_][]const u8{ "INFO", "replication" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "repl_backlog_size:2097152\r\n") != null);
 }
 
 test "INFO replication repl_backlog_active is 0 when no replicas connected" {

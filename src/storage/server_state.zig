@@ -31,7 +31,6 @@ pub const ServerState = struct {
     io: std.Io,
     /// The settings of CONFIG SET.
     config: *memory.Config,
-    tls_config: memory.TlsConfig,
     /// The users and what each may do.
     users: Users,
     acl_log: AclLog,
@@ -51,13 +50,10 @@ pub const ServerState = struct {
     hotkey_tracker: ?*memory.HotkeyTracker = null,
     lazyfree_task: memory.LazyFreeTask,
     defrag_task: memory.DefragTask,
+    /// DEBUG QUICKLIST-PACKED-THRESHOLD: a list with a longer element is no listpack.
+    packed_node_len_max: i64 = 4096,
     /// DEBUG SET-ACTIVE-EXPIRE.
     active_expire_enabled: bool = true,
-    /// Whether what has expired, been evicted or been replaced is freed by `lazyfree_task`. These
-    /// are settings too, kept apart because so many commands need them.
-    lazy_expire: Atomic(bool) = .init(false),
-    lazy_eviction: Atomic(bool) = .init(false),
-    lazy_server_del: Atomic(bool) = .init(false),
 
     /// For what need not be hard to guess.
     random_source: std.Random.DefaultPrng,
@@ -92,8 +88,6 @@ pub const ServerState = struct {
 
         const config = try memory.Config.init(gpa, io, port, bind);
         errdefer config.deinit();
-        var tls_config = try memory.TlsConfig.init(gpa);
-        errdefer tls_config.deinit();
         var users = try Users.init(gpa);
         errdefer users.deinit();
         var lazyfree_task = try memory.LazyFreeTask.init(gpa, io);
@@ -105,7 +99,6 @@ pub const ServerState = struct {
             .gpa = gpa,
             .io = io,
             .config = config,
-            .tls_config = tls_config,
             .users = users,
             .acl_log = .{ .gpa = gpa },
             .tracking = .init(gpa),
@@ -126,7 +119,6 @@ pub const ServerState = struct {
         try addOwnNode(&self.cluster, port, bind);
         // From here on, the threads have the addresses of the tasks
         try self.lazyfree_task.start();
-        if (config.isOn("activedefrag")) try self.defrag_task.start();
         return self;
     }
 
@@ -137,7 +129,6 @@ pub const ServerState = struct {
         // First the threads, which use what the others own
         self.lazyfree_task.deinit();
         self.defrag_task.deinit();
-        self.tls_config.deinit();
         self.users.deinit();
         self.acl_log.deinit();
         self.tracking.deinit();

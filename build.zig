@@ -350,22 +350,6 @@ pub fn build(b: *std.Build) void {
     const run_hyperloglog_tests = b.addRunArtifact(hyperloglog_tests);
     test_step.dependOn(&run_hyperloglog_tests.step);
 
-    // Config alias sync unit tests (Iteration 333)
-    const config_alias_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_config_aliases.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(config_alias_tests, target);
-
-    const run_config_alias_tests = b.addRunArtifact(config_alias_tests);
-    test_step.dependOn(&run_config_alias_tests.step);
-
     // Iteration 344: MULTI/EXEC allocator fix + CLIENT SETNAME validation
     const iter344_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -381,22 +365,6 @@ pub fn build(b: *std.Build) void {
 
     const run_iter344_tests = b.addRunArtifact(iter344_tests);
     test_step.dependOn(&run_iter344_tests.step);
-
-    // Iteration 354: Missing CONFIG parameters (client-output-buffer-limit etc.)
-    const iter354_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter354.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter354_tests, target);
-
-    const run_iter354_tests = b.addRunArtifact(iter354_tests);
-    test_step.dependOn(&run_iter354_tests.step);
 
     // Iteration 355: INFO everything + missing CONFIG params
     const iter355_tests = b.addTest(.{
@@ -1421,6 +1389,22 @@ pub fn build(b: *std.Build) void {
     const run_databases_tests = b.addRunArtifact(databases_tests);
     test_step.dependOn(&run_databases_tests.step);
 
+    // CONFIG over TCP
+    const config_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_config.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(config_tests, target);
+
+    const run_config_tests = b.addRunArtifact(config_tests);
+    test_step.dependOn(&run_config_tests.step);
+
     // Keys that have expired, over TCP and in a snapshot
     const expired_keys_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -2364,17 +2348,6 @@ pub fn build(b: *std.Build) void {
     });
     const run_encodings_tests = b.addRunArtifact(encodings_tests);
     integration_test_step.dependOn(&run_encodings_tests.step);
-
-    // TLS CONFIG GET/SET integration tests (Iteration 252)
-    const config_tls_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_config_tls.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-    const run_config_tls_tests = b.addRunArtifact(config_tls_tests);
-    integration_test_step.dependOn(&run_config_tls_tests.step);
 
     // TLS socket initialization and handshake tests (Iteration 253)
     const tls_tests = b.addTest(.{

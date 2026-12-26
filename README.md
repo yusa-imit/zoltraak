@@ -15,13 +15,14 @@ Redis and to Zoltraak and compares each reply and what is stored.
 
 - **One server.** There is no cluster and no Sentinel. Their commands answer for a server that stands
   alone, and `CLUSTER MEET` or `CLUSTER ADDSLOTS` say `OK` and connect nothing.
-- **No TLS and no config file.** `CONFIG REWRITE` writes `zoltraak.conf`, and nothing reads it. A password
-  that stays after a restart has to be in the ACL file, see [Users](#users).
+- **No TLS and no config file.** `CONFIG REWRITE` is an error, and a password that stays after a restart has
+  to be in the ACL file, see [Users](#users).
 - **After a power failure the last second of writes can be missing**, unless `appendfsync` is `always`.
   See [Data on disk](#data-on-disk).
 - **Files and values are not those of Redis.** `dump.rdb`, `appendonly.aof` and the answer of `DUMP` have
   formats of their own, so `RESTORE` and `MIGRATE` do not work between the two.
-- **Many settings are only kept and shown.** See [Settings](#settings) for those that do something.
+- **It has fewer settings.** `CONFIG SET` refuses a change that would do nothing here. See
+  [Settings](#settings).
 - `GEOADD` gives other scores than Redis, so do not copy them with `ZADD`. Places and distances are right.
 - A HyperLogLog is a type of its own, and not a string that `GET` can read.
 - `SYNC`, `RESTORE-ASKING`, `PFDEBUG` and `PFSELFTEST` are missing.
@@ -110,20 +111,24 @@ be empty), and use `ACL SAVE` after a change. `CONFIG SET requirepass` sets the 
 
 ### Settings
 
-`CONFIG SET` changes them until the server stops. These do something:
+`CONFIG SET` changes these until the server stops:
 
-- memory: `maxmemory`, `maxmemory-policy`, `proto-max-bulk-len`, `lazyfree-lazy-user-del`,
-  `lazyfree-lazy-user-flush`
+- memory: `maxmemory`, `maxmemory-policy`, `maxmemory-samples`, `maxmemory-eviction-tenacity`,
+  `lfu-log-factor`, `lfu-decay-time`, `replica-ignore-maxmemory`, `proto-max-bulk-len`,
+  `lazyfree-lazy-eviction`, `lazyfree-lazy-expire`, `lazyfree-lazy-server-del`,
+  `lazyfree-lazy-user-del`, `lazyfree-lazy-user-flush`
 - clients: `maxclients`, `timeout`, `tcp-keepalive`, `client-output-buffer-limit`, `requirepass`,
-  `acllog-max-len`, `tracking-table-max-keys`, `notify-keyspace-events`
+  `acl-pubsub-default`, `acllog-max-len`, `tracking-table-max-keys`, `notify-keyspace-events`
 - data on disk: `appendfsync`
 - replicas: `min-replicas-to-write`, `min-replicas-max-lag`, `masterauth`, `masteruser`,
   `repl-timeout`, `repl-ping-replica-period`
-- scripts: `lua-time-limit`
+- scripts: `busy-reply-threshold`, which is `lua-time-limit` too
 - what took long: `slowlog-log-slower-than`, `slowlog-max-len`, `latency-monitor-threshold`
-- what `OBJECT ENCODING` says: `set-max-intset-entries`, `list-max-listpack-size` and the like
+- what `OBJECT ENCODING` says: `set-max-intset-entries`, `list-max-listpack-size`, and the
+  `-max-listpack-entries` and `-max-listpack-value` of `hash`, `set` and `zset`
 
-The others that Redis has, such as `maxmemory-clients`, are kept and shown, and do nothing.
+`CONFIG GET` shows the others of Redis 7.0 with what this server does, such as `appendonly yes` and
+`protected-mode no`. `CONFIG SET` takes that value, and refuses another.
 
 ## Commands
 
