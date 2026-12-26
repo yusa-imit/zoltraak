@@ -136,7 +136,7 @@ pub const Persistence = struct {
         const now = databases[0].nowMs();
         var keys_loaded: usize = 0;
         var storage = &databases[0];
-        while (reader.pos < payload.len) {
+        while (true) {
             const byte = try reader.int(u8);
             if (byte == end_marker) break;
             if (byte == database_selector) {

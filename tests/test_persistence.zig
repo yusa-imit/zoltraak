@@ -441,10 +441,13 @@ test "persistence: a snapshot that ends early is rejected" {
     defer gpa.free(bytes);
 
     // Cut the payload anywhere and make the checksum match, so that only the reader can object
+    const cut = try gpa.dupe(u8, bytes);
+    defer gpa.free(cut);
     const end = bytes.len - 5;
     for ("ZOLTRAAK".len + 2..end) |len| {
-        std.mem.writeInt(u32, bytes[len..][0..4], std.hash.Crc32.hash(bytes[0..len]), .little);
-        const result = Persistence.loadFromBytes(one(storage), bytes[0 .. len + 4], gpa);
+        @memcpy(cut[0..len], bytes[0..len]); // The last round has put its checksum there
+        std.mem.writeInt(u32, cut[len..][0..4], std.hash.Crc32.hash(cut[0..len]), .little);
+        const result = Persistence.loadFromBytes(one(storage), cut[0 .. len + 4], gpa);
         try std.testing.expectError(error.InvalidRdbFile, result);
     }
 }
