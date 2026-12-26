@@ -394,7 +394,10 @@ test "MONITOR shows the commands of others, and a transaction when it runs" {
 
     var buffer: [256]u8 = undefined;
     var reader = monitor.reader(testing.io, &buffer);
-    for ([_][]const u8{ "\"MULTI\"", "\"SET\" \"a\" \"1\"", "\"GET\" \"a\"" }) |command| {
+    const commands = [_][]const u8{
+        "\"MULTI\"", "\"SET\" \"a\" \"1\"", "\"EXEC\"", "\"AUTH\" \"(redacted)\"", "\"GET\" \"a\"",
+    };
+    for (commands) |command| {
         const line = std.mem.trimEnd(u8, try reader.interface.takeDelimiterInclusive('\n'), "\r\n");
         try testing.expect(std.mem.endsWith(u8, line, command));
         // The time in front has six digits for the microseconds

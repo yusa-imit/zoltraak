@@ -614,21 +614,6 @@ pub fn build(b: *std.Build) void {
     const run_iter389_tests = b.addRunArtifact(iter389_tests);
     test_step.dependOn(&run_iter389_tests.step);
 
-    const iter391_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter391.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter391_tests, target);
-
-    const run_iter391_tests = b.addRunArtifact(iter391_tests);
-    test_step.dependOn(&run_iter391_tests.step);
-
     const iter392_tests = b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("tests/test_iter392.zig"),

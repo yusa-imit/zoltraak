@@ -280,6 +280,9 @@ fn pause(call: *Call) !void {
     const duration_ms = numbers.parseInt(i64, call.words[2]) catch
         return call.fail("ERR timeout is not an integer or out of range", .{});
     if (duration_ms < 0) return call.fail("ERR timeout is negative", .{});
+    // Only a restart would end it, as UNPAUSE has to wait as well
+    if (duration_ms > std.math.maxInt(i64) - clock.unix_ms(call.storage.io))
+        return call.fail("ERR timeout is out of range", .{});
     registryOf(call).pauseClients(duration_ms, wanted);
     try call.reply.ok();
 }

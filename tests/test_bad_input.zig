@@ -93,8 +93,7 @@ const cases = [_]answers.Case{
     .{ "BF.LOADCHUNK b 0 abc", "ERR" },
     .{ "CF.LOADCHUNK c 0 abc", "ERR" },
     .{ "KEYS [bc]", "[]" },
-    .{ "CLIENT PAUSE 9223372036854775807", "OK" },
-    .{ "CLIENT UNPAUSE", "OK" },
+    .{ "CLIENT PAUSE 9223372036854775807", "ERR timeout is out of range" },
     .{ "EVAL return^1e300 0", "-9223372036854775808" },
 };
 

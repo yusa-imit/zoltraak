@@ -874,6 +874,38 @@ test "CLIENT PAUSE holds back what writes, or everything" {
     );
 }
 
+test "a client is described by a line, which is a text for people in RESP3" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    var buffer: [1024]u8 = undefined;
+    var reader = client.reader(testing.io, &buffer);
+    try running_server.exchange(client, "CLIENT SETNAME bee\r\nSELECT 3\r\n", "+OK\r\n+OK\r\n");
+    const cases = [_]struct { hello: []const u8, start: []const u8, protocol: []const u8 }{
+        .{ .hello = "HELLO 2", .start = "$", .protocol = " resp=2 " },
+        .{ .hello = "HELLO 3", .start = "=", .protocol = " resp=3 " },
+    };
+    for (cases) |case| {
+        try running_server.run_unread(client, case.hello);
+        for ([_][]const u8{ "CLIENT INFO\r\n", "CLIENT LIST\r\n" }) |command| {
+            try running_server.write_all(client, command);
+            const head = try reader.interface.takeDelimiterInclusive('\n');
+            try testing.expectEqualStrings(case.start, head[0..1]);
+            const len = try std.fmt.parseInt(usize, head[1 .. head.len - "\r\n".len], 10);
+            var line = try reader.interface.take(len);
+            if (case.start[0] == '=') line = line["txt:".len..];
+            try testing.expect(std.mem.startsWith(u8, line, "id="));
+            try testing.expect(std.mem.endsWith(u8, line, "\n"));
+            for ([_][]const u8{ " name=bee ", " db=3 ", " flags=N ", case.protocol }) |field| {
+                try testing.expect(std.mem.find(u8, line, field) != null);
+            }
+            try reader.interface.discardAll("\r\n".len);
+        }
+    }
+}
+
 test "MONITOR shows what clients send, but no passwords" {
     var running: Running = undefined;
     try running.start();
