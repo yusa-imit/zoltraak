@@ -164,22 +164,6 @@ pub const Bucket = struct {
         return true;
     }
 
-    /// Remove fingerprint from bucket (random victim for eviction)
-    /// Returns the evicted fingerprint
-    pub fn evict(self: *Bucket, prng: *std.Random.DefaultPrng) u8 {
-        const rand = prng.random();
-        const idx = rand.intRangeAtMost(u32, 0, self.count);
-        const evicted = self.fingerprints[idx];
-
-        // Shift last element into evicted position
-        if (idx < self.count - 1) {
-            self.fingerprints[idx] = self.fingerprints[self.count - 1];
-        }
-        self.count -= 1;
-
-        return evicted;
-    }
-
     /// Delete a specific fingerprint from bucket
     /// Returns true if fingerprint was found and removed, false otherwise
     pub fn delete(self: *Bucket, fp: u8) bool {
@@ -461,65 +445,45 @@ pub const CuckooFilterValue = struct {
         return false;
     }
 
-    /// Add an item to the Cuckoo filter
-    /// Uses cuckoo hashing with eviction chain up to max_iterations
-    /// Returns CuckooError.FilterFull if unable to find a bucket after max iterations
-    pub fn add(self: *CuckooFilterValue, now_ms: i64, item: []const u8) !void {
+    /// Add an item, also if it is there already.
+    /// Returns CuckooError.FilterFull if no way is found to make room for it.
+    pub fn add(self: *CuckooFilterValue, item: []const u8) !void {
         const fp = fingerprint(item);
-        var prng = std.Random.DefaultPrng.init(@intCast(now_ms));
+        const filter = &self.filters.items[self.filters.items.len - 1];
+        const first = murmurHash3(item) % filter.num_buckets;
+        if (filter.buckets[first].insert(fp)) return;
+        const second = computeAltIndex(first, fp, filter.num_buckets);
+        if (filter.buckets[second].insert(fp)) return;
+        if (!self.makeRoom(filter, first, fp)) return CuckooError.FilterFull;
+    }
 
-        var filter = &self.filters.items[self.filters.items.len - 1];
-
-        // Compute two candidate bucket indices
-        const hash = murmurHash3(item);
-        const idx1 = hash % filter.num_buckets;
-        const idx2 = computeAltIndex(idx1, fp, filter.num_buckets);
-
-        // Try to insert in first bucket
-        if (filter.buckets[idx1].insert(fp)) {
-            return;
+    /// Put a fingerprint into a full bucket. The one that it takes the place of goes to its other
+    /// bucket, where it may take the place of the next one. If that does not end, everything goes
+    /// back to where it was.
+    fn makeRoom(self: *const CuckooFilterValue, filter: *SubFilter, start: u64, fp: u8) bool {
+        var moved = fp;
+        var index = start;
+        var place: u32 = 0;
+        for (0..self.max_iterations) |_| {
+            std.mem.swap(u8, &filter.buckets[index].fingerprints[place], &moved);
+            index = computeAltIndex(index, moved, filter.num_buckets);
+            if (filter.buckets[index].insert(moved)) return true;
+            place = (place + 1) % self.bucketsize;
         }
-
-        // Try to insert in second bucket
-        if (filter.buckets[idx2].insert(fp)) {
-            return;
+        for (0..self.max_iterations) |_| {
+            place = (place + self.bucketsize - 1) % self.bucketsize;
+            index = computeAltIndex(index, moved, filter.num_buckets);
+            std.mem.swap(u8, &filter.buckets[index].fingerprints[place], &moved);
         }
-
-        // Perform cuckoo eviction chain
-        var current_fp = fp;
-        var current_i = idx1;
-        var iterations: u16 = 0;
-
-        while (iterations < self.max_iterations) : (iterations += 1) {
-            // Randomly select one of the two buckets
-            const rand = prng.random();
-            const use_i1 = rand.boolean();
-            const bucket_idx = if (use_i1) current_i else computeAltIndex(current_i, current_fp, filter.num_buckets);
-
-            // Evict a random victim from the selected bucket
-            const evicted_fp = filter.buckets[bucket_idx].evict(&prng);
-
-            // Try to insert current fingerprint
-            if (filter.buckets[bucket_idx].insert(current_fp)) {
-                return;
-            }
-
-            // Update for next iteration
-            current_fp = evicted_fp;
-            current_i = bucket_idx;
-        }
-
-        // If we get here, filter is full
-        return CuckooError.FilterFull;
+        std.debug.assert(moved == fp and index == start);
+        return false;
     }
 
     /// Add an item only if it doesn't already exist
     /// Returns true if item was added, false if it already existed
-    pub fn addnx(self: *CuckooFilterValue, now_ms: i64, item: []const u8) !bool {
-        if (self.exists(item)) {
-            return false;
-        }
-        try self.add(now_ms, item);
+    pub fn addnx(self: *CuckooFilterValue, item: []const u8) !bool {
+        if (self.exists(item)) return false;
+        try self.add(item);
         return true;
     }
 
@@ -894,7 +858,7 @@ test "cuckoo filter add basic item" {
     var cf = try CuckooFilterValue.init(allocator, 100, 2, 20, 1);
     defer cf.deinit();
 
-    try cf.add(1_000, "hello");
+    try cf.add("hello");
     try std.testing.expect(cf.exists("hello"));
 }
 
@@ -911,7 +875,7 @@ test "cuckoo filter addnx returns true for new item" {
     var cf = try CuckooFilterValue.init(allocator, 100, 2, 20, 1);
     defer cf.deinit();
 
-    const added = try cf.addnx(1_000, "newitem");
+    const added = try cf.addnx("newitem");
     try std.testing.expect(added);
     try std.testing.expect(cf.exists("newitem"));
 }
@@ -921,8 +885,8 @@ test "cuckoo filter addnx returns false for existing item" {
     var cf = try CuckooFilterValue.init(allocator, 100, 2, 20, 1);
     defer cf.deinit();
 
-    _ = try cf.addnx(1_000, "item");
-    const added_again = try cf.addnx(1_000, "item");
+    _ = try cf.addnx("item");
+    const added_again = try cf.addnx("item");
     try std.testing.expect(!added_again);
 }
 
@@ -934,7 +898,7 @@ test "cuckoo filter no false negatives" {
     const items = [_][]const u8{ "item1", "item2", "item3", "item4", "item5" };
 
     for (items) |item| {
-        try cf.add(1_000, item);
+        try cf.add(item);
     }
 
     for (items) |item| {
@@ -974,7 +938,7 @@ test "cuckoo filter delete removes item" {
     var cf = try CuckooFilterValue.init(allocator, 100, 2, 20, 1);
     defer cf.deinit();
 
-    try cf.add(1_000, "testitem");
+    try cf.add("testitem");
     try std.testing.expect(cf.exists("testitem"));
 
     const deleted = cf.delete("testitem");
@@ -997,8 +961,8 @@ test "cuckoo filter delete only removes one instance" {
     defer cf.deinit();
 
     // Add same item twice
-    try cf.add(1_000, "duplicate");
-    try cf.add(1_000, "duplicate");
+    try cf.add("duplicate");
+    try cf.add("duplicate");
 
     // First delete succeeds
     const deleted1 = cf.delete("duplicate");
@@ -1018,7 +982,7 @@ test "cuckoo filter delete multiple different items" {
     const items = [_][]const u8{ "item1", "item2", "item3" };
 
     for (items) |item| {
-        try cf.add(1_000, item);
+        try cf.add(item);
     }
 
     // Delete item2
@@ -1078,7 +1042,7 @@ test "cuckoo filter count returns 1 for single add" {
     var cf = try CuckooFilterValue.init(allocator, 100, 2, 20, 1);
     defer cf.deinit();
 
-    try cf.add(1_000, "item");
+    try cf.add("item");
     const count = cf.count("item");
     try std.testing.expectEqual(@as(u64, 1), count);
 }
@@ -1089,9 +1053,9 @@ test "cuckoo filter count returns correct count for multiple adds" {
     defer cf.deinit();
 
     // Add same item 3 times
-    try cf.add(1_000, "duplicate");
-    try cf.add(1_000, "duplicate");
-    try cf.add(1_000, "duplicate");
+    try cf.add("duplicate");
+    try cf.add("duplicate");
+    try cf.add("duplicate");
 
     const count = cf.count("duplicate");
     try std.testing.expectEqual(@as(u64, 3), count);
@@ -1103,8 +1067,8 @@ test "cuckoo filter count decreases after delete" {
     defer cf.deinit();
 
     // Add same item twice
-    try cf.add(1_000, "item");
-    try cf.add(1_000, "item");
+    try cf.add("item");
+    try cf.add("item");
 
     const count_before = cf.count("item");
     try std.testing.expectEqual(@as(u64, 2), count_before);
@@ -1122,9 +1086,9 @@ test "cuckoo filter count different items independently" {
     var cf = try CuckooFilterValue.init(allocator, 100, 2, 20, 1);
     defer cf.deinit();
 
-    try cf.add(1_000, "item1");
-    try cf.add(1_000, "item2");
-    try cf.add(1_000, "item2");
+    try cf.add("item1");
+    try cf.add("item2");
+    try cf.add("item2");
 
     try std.testing.expectEqual(@as(u64, 1), cf.count("item1"));
     try std.testing.expectEqual(@as(u64, 2), cf.count("item2"));
@@ -1135,9 +1099,9 @@ test "getTotalItems returns sum of all fingerprints" {
     var cf = try CuckooFilterValue.init(allocator, 100, 4, 20, 2);
     defer cf.deinit();
 
-    try cf.add(1_000, "item1");
-    try cf.add(1_000, "item2");
-    try cf.add(1_000, "item3");
+    try cf.add("item1");
+    try cf.add("item2");
+    try cf.add("item3");
 
     const total = cf.getTotalItems();
     try std.testing.expectEqual(@as(u64, 3), total);
@@ -1159,7 +1123,7 @@ test "scanDump returns single chunk for small filter" {
     var cf = try CuckooFilterValue.init(allocator, 10, 2, 20, 2);
     defer cf.deinit();
 
-    try cf.add(1_000, "test");
+    try cf.add("test");
 
     const result = try cf.scanDump(allocator, 0);
     defer if (result.data) |data| allocator.free(data);
@@ -1203,9 +1167,9 @@ test "loadChunk restores filter from serialized data" {
     var original = try CuckooFilterValue.init(allocator, 100, 4, 20, 2);
     defer original.deinit();
 
-    try original.add(1_000, "item1");
-    try original.add(1_000, "item2");
-    try original.add(1_000, "item3");
+    try original.add("item1");
+    try original.add("item2");
+    try original.add("item3");
 
     // Dump filter
     const dump_result = try original.scanDump(allocator, 0);

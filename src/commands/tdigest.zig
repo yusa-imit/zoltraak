@@ -271,42 +271,14 @@ pub fn cmdTdigestMerge(allocator: std.mem.Allocator, storage: *Storage, args: []
         sources[i] = &source_value_ptr.t_digest;
     }
 
-    // Create or get destination sketch. Uses storage.allocator (not the
-    // per-request allocator) because the value and its key must outlive
-    // this request.
-    var dest_td: TDigestValue = undefined;
-    var need_to_store = false;
-
-    if (dest_exists and override_flag) {
-        // Create new dest BEFORE removing old one (atomicity)
-        const new_td = try TDigestValue.init(storage.allocator, compression_override orelse 100);
-        errdefer new_td.deinit();
-
-        // Now safe to remove old dest
-        const old_kv = storage.data.fetchRemove(destkey).?;
-        storage.allocator.free(old_kv.key);
-        var old_val = old_kv.value;
-        old_val.deinit(storage.allocator);
-
-        dest_td = new_td;
-        need_to_store = true;
-    } else if (!dest_exists) {
-        // Create new dest
-        dest_td = try TDigestValue.init(storage.allocator, compression_override orelse 100);
-        errdefer dest_td.deinit();
-        need_to_store = true;
-    }
-
-    // Perform merge
-    try dest_td.merge(sources, compression_override);
-
-    // Store destination if needed
-    if (need_to_store) {
-        const key_copy = try storage.allocator.dupe(u8, destkey);
-        errdefer storage.allocator.free(key_copy);
-
-        try storage.data.put(key_copy, Value{ .t_digest = dest_td });
-    }
+    // The old value of the destination may be one of the sources
+    var merged = try TDigestValue.init(storage.allocator, compression_override orelse 100);
+    errdefer merged.deinit();
+    try merged.merge(sources, null);
+    storage.destroyKey(destkey);
+    const key_copy = try storage.allocator.dupe(u8, destkey);
+    errdefer storage.allocator.free(key_copy);
+    try storage.data.put(key_copy, Value{ .t_digest = merged });
 
     return protocol.RespValue{ .simple_string = "OK" };
 }

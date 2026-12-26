@@ -170,7 +170,7 @@ pub fn cmdCfAdd(_: std.mem.Allocator, storage: *Storage, args: []const RespValue
         // Key exists - verify it's a Cuckoo filter
         switch (entry.value_ptr.*) {
             .cuckoo => |*cf| {
-                cf.add(storage.nowMs(), item) catch |err| {
+                cf.add(item) catch |err| {
                     return switch (err) {
                         cuckoo_mod.CuckooError.FilterFull => RespValue{ .error_string = "ERR cuckoo filter is full" },
                         else => RespValue{ .error_string = "ERR failed to add item" },
@@ -189,7 +189,7 @@ pub fn cmdCfAdd(_: std.mem.Allocator, storage: *Storage, args: []const RespValue
         };
 
         // Try to add item
-        cf.add(storage.nowMs(), item) catch |err| {
+        cf.add(item) catch |err| {
             cf.deinit();
             return switch (err) {
                 cuckoo_mod.CuckooError.FilterFull => RespValue{ .error_string = "ERR cuckoo filter is full" },
@@ -242,7 +242,7 @@ pub fn cmdCfAddnx(_: std.mem.Allocator, storage: *Storage, args: []const RespVal
         // Key exists - verify it's a Cuckoo filter
         switch (entry.value_ptr.*) {
             .cuckoo => |*cf| {
-                const was_added = cf.addnx(storage.nowMs(), item) catch |err| {
+                const was_added = cf.addnx(item) catch |err| {
                     return switch (err) {
                         cuckoo_mod.CuckooError.FilterFull => RespValue{ .error_string = "ERR cuckoo filter is full" },
                         else => RespValue{ .error_string = "ERR failed to add item" },
@@ -261,7 +261,7 @@ pub fn cmdCfAddnx(_: std.mem.Allocator, storage: *Storage, args: []const RespVal
         };
 
         // Try to add item (should always succeed since new filter is empty)
-        const was_added = cf.addnx(storage.nowMs(), item) catch |err| {
+        const was_added = cf.addnx(item) catch |err| {
             cf.deinit();
             return switch (err) {
                 cuckoo_mod.CuckooError.FilterFull => RespValue{ .error_string = "ERR cuckoo filter is full" },
@@ -628,7 +628,7 @@ pub fn cmdCfInsert(allocator: std.mem.Allocator, storage: *Storage, args: []cons
                             return RespValue{ .error_string = "ERR invalid item" };
                         },
                     };
-                    cf.add(storage.nowMs(), item) catch |err| {
+                    cf.add(item) catch |err| {
                         const result: i64 = switch (err) {
                             cuckoo_mod.CuckooError.FilterFull => -1,
                             else => -1,
@@ -678,7 +678,7 @@ pub fn cmdCfInsert(allocator: std.mem.Allocator, storage: *Storage, args: []cons
                     return RespValue{ .error_string = "ERR invalid item" };
                 },
             };
-            cf.add(storage.nowMs(), item) catch |err| {
+            cf.add(item) catch |err| {
                 const result: i64 = switch (err) {
                     cuckoo_mod.CuckooError.FilterFull => -1,
                     else => -1,
@@ -786,7 +786,7 @@ pub fn cmdCfInsertnx(allocator: std.mem.Allocator, storage: *Storage, args: []co
                             return RespValue{ .error_string = "ERR invalid item" };
                         },
                     };
-                    const was_added = cf.addnx(storage.nowMs(), item) catch |err| {
+                    const was_added = cf.addnx(item) catch |err| {
                         const result: i64 = switch (err) {
                             cuckoo_mod.CuckooError.FilterFull => -1,
                             else => -1,
@@ -836,7 +836,7 @@ pub fn cmdCfInsertnx(allocator: std.mem.Allocator, storage: *Storage, args: []co
                     return RespValue{ .error_string = "ERR invalid item" };
                 },
             };
-            const was_added = cf.addnx(storage.nowMs(), item) catch |err| {
+            const was_added = cf.addnx(item) catch |err| {
                 const result: i64 = switch (err) {
                     cuckoo_mod.CuckooError.FilterFull => -1,
                     else => -1,

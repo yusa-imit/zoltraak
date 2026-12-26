@@ -89,7 +89,7 @@
     },
     .{
         .file = "storage/cuckoo.zig",
-        .long_lines = 8,
+        .long_lines = 7,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -419,7 +419,7 @@
     },
     .{
         .file = "commands/topk.zig",
-        .long_lines = 26,
+        .long_lines = 25,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -834,7 +834,7 @@
     .{
         .file = "commands/tdigest.zig",
         .name = "cmdTdigestMerge",
-        .lines = 142,
+        .lines = 114,
     },
     .{
         .file = "commands/tdigest.zig",

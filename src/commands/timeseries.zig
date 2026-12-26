@@ -111,7 +111,6 @@ pub fn cmdTsCreate(
                     std.ascii.eqlIgnoreCase(next, "CHUNK_SIZE") or
                     std.ascii.eqlIgnoreCase(next, "DUPLICATE_POLICY"))
                 {
-                    i -= 1; // Back up so outer loop can process this option
                     break;
                 }
 
@@ -358,7 +357,6 @@ pub fn cmdTsAdd(
                     std.ascii.eqlIgnoreCase(next, "DUPLICATE_POLICY") or
                     std.ascii.eqlIgnoreCase(next, "ON_DUPLICATE"))
                 {
-                    i -= 1;
                     break;
                 }
 
@@ -591,7 +589,6 @@ pub fn cmdTsIncrby(
                     std.ascii.eqlIgnoreCase(next, "DUPLICATE_POLICY") or
                     std.ascii.eqlIgnoreCase(next, "IGNORE"))
                 {
-                    i -= 1;
                     break;
                 }
 
@@ -749,7 +746,6 @@ pub fn cmdTsDecrby(
                     std.ascii.eqlIgnoreCase(next, "DUPLICATE_POLICY") or
                     std.ascii.eqlIgnoreCase(next, "IGNORE"))
                 {
-                    i -= 1;
                     break;
                 }
 
@@ -1428,7 +1424,6 @@ pub fn cmdTsAlter(
                     std.ascii.eqlIgnoreCase(next, "DUPLICATE_POLICY") or
                     std.ascii.eqlIgnoreCase(next, "ENCODING"))
                 {
-                    i -= 1;
                     break;
                 }
 

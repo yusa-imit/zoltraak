@@ -17,6 +17,9 @@ const rdb_path = "dump.rdb";
 /// Upper bound on 10 ms polls while waiting for the server to listen.
 const poll_count_max = 2000;
 
+/// How many ports a server tries.
+const start_count_max = 10;
+
 /// A command line that ends the server instead of being sent to it.
 const Stop = enum { kill, term, shutdown_nosave, shutdown_save };
 
@@ -293,6 +296,28 @@ test "a second server in the same directory does not start" {
     try server.expectSameAfter(.kill);
 }
 
+test "a port belongs to one server, and may be any that there is" {
+    var server: Process = undefined;
+    try server.init();
+    defer server.deinit();
+    var other: Process = undefined;
+    try other.init();
+    defer other.deinit();
+    try other.stop(.kill);
+
+    var port_buf: [8]u8 = undefined;
+    const port_taken = try std.fmt.bufPrint(&port_buf, "{d}", .{server.port});
+    try other.expectNoStartAt(port_taken, "another server listens there");
+    for ([_][]const u8{ "65536", "99999", "-1" }) |port| {
+        try other.expectNoStartAt(port, "--port must be between 0 and 65535");
+    }
+    try other.expectNoStartAt("x", "invalid options");
+    // Over this, a port plus 10000 is none. A cluster would have used it to talk to other nodes
+    other.port_min = 55_536;
+    try other.start();
+    try other.run("SET k v");
+}
+
 test "files of an older version are converted" {
     const old_aof = "*4\r\n$5\r\nRPUSH\r\n$1\r\nl\r\n$1\r\na\r\n$1\r\nb\r\n" ++
         "*2\r\n$4\r\nINCR\r\n$1\r\nn\r\n" ++
@@ -367,6 +392,8 @@ const Process = struct {
     child: std.process.Child,
     /// The server starts as a replica of the one at this port, if it is not null.
     primary_port: ?u16 = null,
+    /// Its port is not under this.
+    port_min: u16 = 0,
     /// The server starts with this file of users, if it is not null.
     users_path: ?[]const u8 = null,
     port: u16,
@@ -374,6 +401,7 @@ const Process = struct {
 
     fn init(self: *Process) !void {
         self.primary_port = null;
+        self.port_min = 0;
         self.users_path = null;
         const cwd = Io.Dir.cwd();
         const path = @import("build_options").zoltraak_path;
@@ -392,7 +420,34 @@ const Process = struct {
     }
 
     fn start(self: *Process) !void {
-        self.port = try freePort();
+        for (0..start_count_max) |_| {
+            try self.spawn();
+            errdefer self.child.kill(testing.io);
+            errdefer self.printLog();
+            if (try self.isListening()) {
+                self.client = try self.connect();
+                return;
+            }
+            _ = try self.child.wait(testing.io);
+        }
+        return error.NoFreePort;
+    }
+
+    /// Wait until the server listens. Returns false if another program took its port after
+    /// `freePort` had found it, which ends the server.
+    fn isListening(self: *Process) !bool {
+        for (0..poll_count_max) |_| {
+            const log = try self.read("log");
+            defer testing.allocator.free(log);
+            if (std.mem.find(u8, log, "Ready to accept connections") != null) return true;
+            if (std.mem.find(u8, log, "another server listens there") != null) return false;
+            try testing.io.sleep(.fromMilliseconds(10), .awake);
+        }
+        return error.ServerNotListening;
+    }
+
+    fn spawn(self: *Process) !void {
+        self.port = try freePort(self.port_min);
         const log = try self.dir.dir.createFile(testing.io, "log", .{});
         defer log.close(testing.io);
         var port_buf: [8]u8 = undefined;
@@ -413,23 +468,11 @@ const Process = struct {
             .stdout = .{ .file = log },
             .stderr = .{ .file = log },
         });
-        errdefer self.child.kill(testing.io);
-        errdefer self.printLog();
-        self.client = try self.connect();
     }
 
     fn connect(self: *Process) !Io.net.Stream {
         const address: Io.net.IpAddress = .{ .ip4 = .loopback(self.port) };
-        for (0..poll_count_max) |_| {
-            return address.connect(testing.io, .{ .mode = .stream }) catch |err| switch (err) {
-                error.ConnectionRefused => {
-                    try testing.io.sleep(.fromMilliseconds(10), .awake);
-                    continue;
-                },
-                else => return err,
-            };
-        }
-        return error.ServerNotListening;
+        return address.connect(testing.io, .{ .mode = .stream });
     }
 
     fn printLog(self: *Process) void {
@@ -452,9 +495,13 @@ const Process = struct {
     /// Start another server in the directory, which has to end by itself with `message`.
     fn expectNoStart(self: *Process, message: []const u8) !void {
         var port_buf: [8]u8 = undefined;
-        const port_text = try std.fmt.bufPrint(&port_buf, "{d}", .{try freePort()});
+        const port = try std.fmt.bufPrint(&port_buf, "{d}", .{try freePort(0)});
+        return self.expectNoStartAt(port, message);
+    }
+
+    fn expectNoStartAt(self: *Process, port: []const u8, message: []const u8) !void {
         const result = try std.process.run(testing.allocator, testing.io, .{
-            .argv = &.{ self.exe_path, "--port", port_text, "--aclfile", self.users_path orelse "" },
+            .argv = &.{ self.exe_path, "--port", port, "--aclfile", self.users_path orelse "" },
             .cwd = .{ .dir = self.dir.dir },
             .timeout = .{ .duration = .{ .raw = .fromSeconds(20), .clock = .awake } },
         });
@@ -517,14 +564,21 @@ const Process = struct {
     }
 };
 
-fn freePort() !u16 {
+/// A port that nobody has now. Somebody else may have it a moment later.
+fn freePort(port_min: u16) !u16 {
     for (0..poll_count_max) |_| {
-        const address: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
-        var listener = try address.listen(testing.io, .{});
+        // Not every system chooses from all ports, but each of them can be asked for
+        const wanted = if (port_min == 0) 0 else random: {
+            const source: std.Random.IoSource = .{ .io = testing.io };
+            break :random source.interface().intRangeAtMost(u16, port_min, std.math.maxInt(u16));
+        };
+        const address: Io.net.IpAddress = .{ .ip4 = .loopback(wanted) };
+        var listener = address.listen(testing.io, .{}) catch |err| switch (err) {
+            error.AddressInUse => continue,
+            else => return err,
+        };
         defer listener.deinit(testing.io);
-        const port = listener.socket.address.getPort();
-        // The cluster bus port is the port plus 10000 and has to fit in a u16
-        if (port <= std.math.maxInt(u16) - 10_000) return port;
+        return listener.socket.address.getPort();
     }
     return error.NoFreePort;
 }
