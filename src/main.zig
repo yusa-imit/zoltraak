@@ -218,12 +218,9 @@ pub fn main(init: std.process.Init) !void {
     var server_instance = try Server.init(allocator, io, config);
     defer server_instance.deinit();
 
-    if (config.replicaof_host == null) {
-        // Any error has been logged
-        restore.restore(server_instance) catch std.process.exit(1);
-    } else {
-        std.log.info("replica mode: the data will come from the primary", .{});
-    }
+    // Any error has been logged. A replica too starts with its own data, which has to be there if
+    // the primary cannot be reached or if the replica takes its place.
+    restore.restore(server_instance) catch std.process.exit(1);
 
     // Stop on SIGINT and SIGTERM. The handler only sets the event: logging or locking there
     // could deadlock with the code that the signal interrupted.

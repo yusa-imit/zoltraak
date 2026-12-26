@@ -88,6 +88,37 @@ test "data is the same after each way to stop, also next to SAVE and BGREWRITEAO
     }
 }
 
+test "a replica that has become a primary keeps its data after a crash" {
+    var primary: Process = undefined;
+    try primary.init();
+    defer primary.deinit();
+    try primary.run("SET from primary");
+    try primary.run("SELECT 3");
+    try primary.run("RPUSH l a b");
+
+    var replica: Process = undefined;
+    try replica.init();
+    defer replica.deinit();
+    try replica.run("SET own lost");
+    try replica.stop(.kill);
+    replica.primary_port = primary.port;
+    try replica.start();
+    // It answers once it has the data of the primary, which has replaced its own
+    const data = try stored_data.read(primary.client);
+    defer testing.allocator.free(data);
+    try replica.expectState(data);
+    try replica.expectSameAfter(.kill);
+
+    // Without its primary it still has the data, but takes no writes that would be replaced later
+    try primary.stop(.kill);
+    try replica.expectSameAfter(.kill);
+    try replica.run("!SET more 1");
+    try replica.run("REPLICAOF NO ONE");
+    try replica.run("SET more 1");
+    replica.primary_port = null;
+    try replica.expectSameAfter(.kill);
+}
+
 test "a key that MIGRATE has moved to another server does not come back" {
     var source: Process = undefined;
     try source.init();
@@ -244,10 +275,13 @@ const Process = struct {
     exe_path: [:0]const u8,
     dir: testing.TmpDir,
     child: std.process.Child,
+    /// The server starts as a replica of the one at this port, if it is not null.
+    primary_port: ?u16 = null,
     port: u16,
     client: Io.net.Stream,
 
     fn init(self: *Process) !void {
+        self.primary_port = null;
         const cwd = Io.Dir.cwd();
         const path = @import("build_options").zoltraak_path;
         self.exe_path = try cwd.realPathFileAlloc(testing.io, path, testing.allocator);
@@ -270,8 +304,13 @@ const Process = struct {
         defer log.close(testing.io);
         var port_buf: [8]u8 = undefined;
         const port_text = try std.fmt.bufPrint(&port_buf, "{d}", .{self.port});
+        var primary_buf: [32]u8 = undefined;
+        const primary = try std.fmt.bufPrint(&primary_buf, "127.0.0.1:{d}", .{
+            self.primary_port orelse 0,
+        });
+        const argv = [_][]const u8{ self.exe_path, "--port", port_text, "--replicaof", primary };
         self.child = try std.process.spawn(testing.io, .{
-            .argv = &.{ self.exe_path, "--port", port_text },
+            .argv = argv[0..if (self.primary_port == null) 3 else argv.len],
             .cwd = .{ .dir = self.dir.dir },
             .stdin = .ignore,
             .stdout = .{ .file = log },
