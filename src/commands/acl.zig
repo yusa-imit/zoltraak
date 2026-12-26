@@ -252,7 +252,7 @@ fn log(call: *Call) !void {
         try reply.texts(&.{ "reason", @tagName(event.reason), "context", @tagName(event.context) });
         try reply.texts(&.{ "object", event.object, "username", event.username, "age-seconds" });
         const age_ms: f64 = @floatFromInt(@max(0, now_ms - event.time_ms));
-        try reply.double(age_ms / std.time.ms_per_s);
+        try reply.double(age_ms / 1000);
         try reply.texts(&.{ "client-info", event.client });
     }
 }

@@ -622,6 +622,15 @@ pub const Config = struct {
         try self.replace(name_lower, new_value);
     }
 
+    /// Give a parameter of text its value from the command line, also one that CONFIG SET cannot
+    /// change.
+    pub fn setAtStart(self: *Config, name: []const u8, text: []const u8) !void {
+        std.debug.assert(self.params.get(name).? == .string);
+        const owned = try self.allocator.dupe(u8, text);
+        errdefer self.allocator.free(owned);
+        try self.replace(name, .{ .string = owned });
+    }
+
     /// Give a parameter that exists, and the one that means the same under an older name, a new
     /// value. It belongs to the parameter from now on.
     fn replace(self: *Config, name: []const u8, value: ConfigValue) !void {

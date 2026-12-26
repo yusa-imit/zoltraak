@@ -308,17 +308,6 @@
         .header_missing = true,
     },
     .{
-        .file = "storage/acl.zig",
-        .long_lines = 8,
-        .debug_print = 0,
-        .time_calls = 0,
-        .catch_unreachable = 0,
-        .else_unreachable = 0,
-        .io_constructed = 0,
-        .usize_wire = 0,
-        .header_missing = true,
-    },
-    .{
         .file = "storage/blocking.zig",
         .long_lines = 2,
         .debug_print = 0,
@@ -473,17 +462,6 @@
         .header_missing = true,
     },
     .{
-        .file = "commands/auth.zig",
-        .long_lines = 1,
-        .debug_print = 0,
-        .time_calls = 0,
-        .catch_unreachable = 0,
-        .else_unreachable = 0,
-        .io_constructed = 0,
-        .usize_wire = 0,
-        .header_missing = true,
-    },
-    .{
         .file = "commands/tdigest.zig",
         .long_lines = 71,
         .debug_print = 0,
@@ -550,17 +528,6 @@
         .header_missing = true,
     },
     .{
-        .file = "commands/server_commands.zig",
-        .long_lines = 2,
-        .debug_print = 0,
-        .time_calls = 0,
-        .catch_unreachable = 0,
-        .else_unreachable = 0,
-        .io_constructed = 0,
-        .usize_wire = 0,
-        .header_missing = true,
-    },
-    .{
         .file = "commands/vectors.zig",
         .long_lines = 61,
         .debug_print = 0,
@@ -607,17 +574,6 @@
     .{
         .file = "commands/hotkeys.zig",
         .long_lines = 8,
-        .debug_print = 0,
-        .time_calls = 0,
-        .catch_unreachable = 0,
-        .else_unreachable = 0,
-        .io_constructed = 0,
-        .usize_wire = 0,
-        .header_missing = true,
-    },
-    .{
-        .file = "commands/acl.zig",
-        .long_lines = 24,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -694,7 +650,7 @@
     },
     .{
         .file = "commands/strings.zig",
-        .long_lines = 105,
+        .long_lines = 94,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -789,11 +745,6 @@
         .file = "storage/memory.zig",
         .name = "evictOneKey",
         .lines = 346,
-    },
-    .{
-        .file = "storage/acl.zig",
-        .name = "clone",
-        .lines = 120,
     },
     .{
         .file = "storage/bloom.zig",
@@ -941,11 +892,6 @@
         .lines = 97,
     },
     .{
-        .file = "commands/acl.zig",
-        .name = "formatLogEntry",
-        .lines = 76,
-    },
-    .{
         .file = "commands/search_aggregate.zig",
         .name = "cmdFtAggregate",
         .lines = 205,
@@ -974,10 +920,5 @@
         .file = "commands/bloom.zig",
         .name = "cmdBfLoadchunk",
         .lines = 125,
-    },
-    .{
-        .file = "commands/strings.zig",
-        .name = "getCommandKeyPositions",
-        .lines = 136,
     },
 } }

@@ -219,7 +219,9 @@ const Runner = struct {
         if (!info.takes(words.len)) {
             return "-ERR Wrong number of args calling Redis command from script\r\n";
         }
-        if (info.hasFlag("noscript")) return "-ERR This Redis command is not allowed from script\r\n";
+        if (info.hasFlag("noscript")) {
+            return "-ERR This Redis command is not allowed from script\r\n";
+        }
         if (waitsForData(info, words)) return std.fmt.allocPrint(
             self.scratch.allocator(),
             "-ERR {s} command is not allowed with BLOCK option from scripts\r\n",

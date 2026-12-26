@@ -393,81 +393,6 @@ pub fn build(b: *std.Build) void {
     const run_iter344_tests = b.addRunArtifact(iter344_tests);
     test_step.dependOn(&run_iter344_tests.step);
 
-    const iter347_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter347.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter347_tests, target);
-
-    const run_iter347_tests = b.addRunArtifact(iter347_tests);
-    test_step.dependOn(&run_iter347_tests.step);
-
-    const iter348_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter348.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter348_tests, target);
-
-    const run_iter348_tests = b.addRunArtifact(iter348_tests);
-    test_step.dependOn(&run_iter348_tests.step);
-
-    const iter349_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter349.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter349_tests, target);
-
-    const run_iter349_tests = b.addRunArtifact(iter349_tests);
-    test_step.dependOn(&run_iter349_tests.step);
-
-    const iter350_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter350.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter350_tests, target);
-
-    const run_iter350_tests = b.addRunArtifact(iter350_tests);
-    test_step.dependOn(&run_iter350_tests.step);
-
-    const iter351_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter351.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter351_tests, target);
-
-    const run_iter351_tests = b.addRunArtifact(iter351_tests);
-    test_step.dependOn(&run_iter351_tests.step);
-
     const iter352_tests = b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("tests/test_iter352.zig"),
@@ -926,23 +851,6 @@ pub fn build(b: *std.Build) void {
     const run_iter403_tests = b.addRunArtifact(iter403_tests);
     test_step.dependOn(&run_iter403_tests.step);
 
-    // Iteration 404: RESP3 map type for ACL GETUSER
-    const iter404_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter404.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-                .{ .name = "sailor", .module = sailor_mod },
-            },
-        }),
-    });
-    link_luajit(iter404_tests, target);
-
-    const run_iter404_tests = b.addRunArtifact(iter404_tests);
-    test_step.dependOn(&run_iter404_tests.step);
-
     // Iteration 405: sailor v2.81.0 + SunburstChart TUI widget
     const iter405_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -1223,23 +1131,6 @@ pub fn build(b: *std.Build) void {
 
     const run_iter424_tests = b.addRunArtifact(iter424_tests);
     test_step.dependOn(&run_iter424_tests.step);
-
-    // Iteration 431: ACL SAVE / ACL LOAD real aclfile-backed persistence
-    const iter431_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter431.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-                .{ .name = "sailor", .module = sailor_mod },
-            },
-        }),
-    });
-    link_luajit(iter431_tests, target);
-
-    const run_iter431_tests = b.addRunArtifact(iter431_tests);
-    test_step.dependOn(&run_iter431_tests.step);
 
     // Iteration 432: RDB persistence — stream serialization + type-byte collision fix
     const iter432_tests = b.addTest(.{
@@ -1539,6 +1430,22 @@ pub fn build(b: *std.Build) void {
     const run_scripts_tests = b.addRunArtifact(scripts_tests);
     test_step.dependOn(&run_scripts_tests.step);
 
+    // Users and what they may do
+    const acl_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_acl.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(acl_tests, target);
+
+    const run_acl_tests = b.addRunArtifact(acl_tests);
+    test_step.dependOn(&run_acl_tests.step);
+
     // Libraries of functions
     const functions_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -1811,18 +1718,6 @@ pub fn build(b: *std.Build) void {
 
     const run_arena_escape_tests = b.addRunArtifact(arena_escape_tests);
     test_step.dependOn(&run_arena_escape_tests.step);
-
-    // ACL dispatcher integration tests (Iteration 117)
-    const acl_dispatcher_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_acl_dispatcher.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-
-    const run_acl_dispatcher_tests = b.addRunArtifact(acl_dispatcher_tests);
-    integration_test_step.dependOn(&run_acl_dispatcher_tests.step);
 
     // Multi-database integration tests (Iteration 126)
     const multi_database_tests = b.addTest(.{

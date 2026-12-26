@@ -174,8 +174,9 @@ fn parseArgs(
     parsed.config.port = @intCast(parser.getInt("port", 6379));
 
     if (parser.get("aclfile")) |path| {
-        parsed.acl_path_owned = try allocator.dupe(u8, try path.asString());
-        parsed.config.acl_path = parsed.acl_path_owned;
+        const text = try path.asString();
+        parsed.acl_path_owned = try allocator.dupe(u8, text);
+        if (text.len > 0) parsed.config.acl_path = parsed.acl_path_owned;
     }
 
     // Handle --replicaof if provided
@@ -231,8 +232,8 @@ pub fn main(init: std.process.Init) !void {
 
     // Any error has been logged. A replica too starts with its own data, which has to be there if
     // the primary cannot be reached or if the replica takes its place.
-    restore.restore(server_instance) catch std.process.exit(1);
     restore.restoreUsers(server_instance) catch std.process.exit(1);
+    restore.restore(server_instance) catch std.process.exit(1);
 
     // Stop on SIGINT and SIGTERM. The handler only sets the event: logging or locking there
     // could deadlock with the code that the signal interrupted.

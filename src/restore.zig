@@ -32,11 +32,15 @@ pub fn restoreUsers(server: *Server) !void {
     var arena_state = std.heap.ArenaAllocator.init(server.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    try server.state.config.set("aclfile", path);
+    try server.state.config.setAtStart("aclfile", path);
     var problems: std.Io.Writer.Allocating = .init(arena);
     const storage = &server.databases[0];
     const registry = &server.client_registry;
-    if (try acl.loadFile(arena, storage, registry, path, &problems.writer)) return;
+    const is_loaded = acl.loadFile(arena, storage, registry, path, &problems.writer) catch |err| {
+        std.log.err("could not read the users from {s}: {t}", .{ path, err });
+        return err;
+    };
+    if (is_loaded) return;
     std.log.err("{s}", .{problems.written()});
     return error.InvalidUsers;
 }

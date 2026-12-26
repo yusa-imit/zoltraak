@@ -246,6 +246,19 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   the one that `REPLACE` names stays.
 - `FUNCTION DUMP` and `FUNCTION RESTORE` use the format of Redis and work in both directions. What an
   older version of Zoltraak has dumped can still be restored.
+- A user of `ACL SETUSER` may do what the rules say and nothing else. Key patterns, `%R~`, `%W~`,
+  channels, selectors and rules for subcommands such as `+config|get` were taken and not kept to, so
+  a user with `~a*` could read and change every key.
+- Commands in a script, a function or a transaction need the permissions too. `SORT` with `BY` or
+  `GET` and searches that find keys by themselves need a permission to read all keys.
+- `ACL SETUSER` changes nothing if one of its rules is wrong. A user who loses a channel while
+  listening to it, or who is deleted, is disconnected.
+- `ACL GETUSER`, `ACL LIST`, `ACL CAT`, `ACL LOG` and `ACL DRYRUN` answer as Redis does. The server
+  keeps the SHA-256 of a password instead of the password.
+- `--aclfile PATH` names a file of users that is read at the start. The server does not start if a
+  line in it is wrong. Users were gone after a restart.
+- `AUTH` without a password being set is an error, as in Redis. It answered `OK` to any password.
+- After `CONFIG SET requirepass`, every new connection has to log in, and so does one after `RESET`.
 - `MONITOR` writes the time as Redis does. There was a `+` in front of the microseconds.
 - `EXEC` runs nothing if a command before it was refused, because of its name or the number of its
   words. It ran the others.

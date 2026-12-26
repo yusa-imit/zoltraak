@@ -389,7 +389,11 @@ pub const ClientRegistry = struct {
     }
 
     /// The clients of a user. Null is the default one.
-    pub fn clientsOf(self: *ClientRegistry, arena: std.mem.Allocator, user: ?*acl.User) ![]const u64 {
+    pub fn clientsOf(
+        self: *ClientRegistry,
+        arena: std.mem.Allocator,
+        user: ?*acl.User,
+    ) ![]const u64 {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
