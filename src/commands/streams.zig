@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const protocol = @import("../protocol/parser.zig");
 const writer_mod = @import("../protocol/writer.zig");
 const storage_mod = @import("../storage/memory.zig");
@@ -113,7 +114,7 @@ pub fn cmdXadd(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
                 };
             } else threshold_arg;
 
-            opts.maxlen = std.fmt.parseInt(usize, maxlen_str, 10) catch {
+            opts.maxlen = numbers.parseCount(maxlen_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
             idx += 1;
@@ -131,7 +132,7 @@ pub fn cmdXadd(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
                         .bulk_string => |s| s,
                         else => return w.writeError("ERR syntax error"),
                     };
-                    opts.limit = std.fmt.parseInt(usize, limit_str, 10) catch {
+                    opts.limit = numbers.parseCount(limit_str) catch {
                         return w.writeError("ERR value is not an integer or out of range");
                     };
                     idx += 1;
@@ -180,7 +181,7 @@ pub fn cmdXadd(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
                         .bulk_string => |s| s,
                         else => return w.writeError("ERR syntax error"),
                     };
-                    opts.limit = std.fmt.parseInt(usize, limit_str, 10) catch {
+                    opts.limit = numbers.parseCount(limit_str) catch {
                         return w.writeError("ERR value is not an integer or out of range");
                     };
                     idx += 1;
@@ -329,7 +330,7 @@ pub fn cmdXrange(allocator: std.mem.Allocator, storage: *Storage, args: []const 
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR value is not an integer or out of range"),
             };
-            const count_i64 = std.fmt.parseInt(i64, count_str, 10) catch {
+            const count_i64 = numbers.parseInt(i64, count_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
             if (count_i64 < 0) return w.writeError("ERR COUNT must be >= 0");
@@ -427,7 +428,7 @@ pub fn cmdXrevrange(allocator: std.mem.Allocator, storage: *Storage, args: []con
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR value is not an integer or out of range"),
             };
-            const count_i64 = std.fmt.parseInt(i64, count_str, 10) catch {
+            const count_i64 = numbers.parseInt(i64, count_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
             if (count_i64 < 0) return w.writeError("ERR COUNT must be >= 0");
@@ -570,7 +571,7 @@ pub fn cmdXtrim(allocator: std.mem.Allocator, storage: *Storage, args: []const R
             };
         } else maxlen_arg;
 
-        const maxlen = std.fmt.parseInt(usize, maxlen_str, 10) catch {
+        const maxlen = numbers.parseCount(maxlen_str) catch {
             return w.writeError("ERR value is not an integer or out of range");
         };
         idx += 1;
@@ -588,7 +589,7 @@ pub fn cmdXtrim(allocator: std.mem.Allocator, storage: *Storage, args: []const R
                     .bulk_string => |s| s,
                     else => return w.writeError("ERR syntax error"),
                 };
-                limit = std.fmt.parseInt(usize, limit_str, 10) catch {
+                limit = numbers.parseCount(limit_str) catch {
                     return w.writeError("ERR value is not an integer or out of range");
                 };
             }
@@ -643,7 +644,7 @@ pub fn cmdXtrim(allocator: std.mem.Allocator, storage: *Storage, args: []const R
                     .bulk_string => |s| s,
                     else => return w.writeError("ERR syntax error"),
                 };
-                limit = std.fmt.parseInt(usize, limit_str, 10) catch {
+                limit = numbers.parseCount(limit_str) catch {
                     return w.writeError("ERR value is not an integer or out of range");
                 };
             }
@@ -707,7 +708,7 @@ pub fn cmdXsetid(allocator: std.mem.Allocator, storage: *Storage, args: []const 
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR value is not an integer or out of range"),
             };
-            entries_added = std.fmt.parseInt(u64, value_str, 10) catch {
+            entries_added = numbers.parseInt(u64, value_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
         } else if (std.ascii.eqlIgnoreCase(param, "MAXDELETEDID")) {
@@ -728,9 +729,9 @@ pub fn cmdXsetid(allocator: std.mem.Allocator, storage: *Storage, args: []const 
 
     // Execute XSETID
     storage.xsetid(key, new_last_id, entries_added, max_deleted_id) catch |err| switch (err) {
+        error.NoSuchKey => return w.writeError("ERR no such key"),
         error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
         error.InvalidStreamId, error.InvalidCharacter, error.Overflow => return w.writeError("ERR invalid stream ID specified as stream command argument"),
-        else => return err,
     };
 
     // Publish notification (NEVER fire "del" for streams)
@@ -775,7 +776,7 @@ pub fn cmdXcfgset(allocator: std.mem.Allocator, storage: *Storage, args: []const
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR value is not an integer or out of range"),
             };
-            duration = std.fmt.parseInt(u32, value_str, 10) catch {
+            duration = numbers.parseInt(u32, value_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
         } else if (std.ascii.eqlIgnoreCase(param, "IDMP-MAXSIZE")) {
@@ -787,7 +788,7 @@ pub fn cmdXcfgset(allocator: std.mem.Allocator, storage: *Storage, args: []const
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR value is not an integer or out of range"),
             };
-            maxsize = std.fmt.parseInt(u32, value_str, 10) catch {
+            maxsize = numbers.parseInt(u32, value_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
         } else {
@@ -1395,7 +1396,7 @@ pub fn cmdXpending(allocator: std.mem.Allocator, storage: *Storage, args: []cons
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR invalid idle time"),
             };
-            idle_time = std.fmt.parseInt(i64, idle_str, 10) catch {
+            idle_time = numbers.parseInt(i64, idle_str) catch {
                 return w.writeError("ERR invalid idle time");
             };
             start_idx = 5;
@@ -1421,7 +1422,7 @@ pub fn cmdXpending(allocator: std.mem.Allocator, storage: *Storage, args: []cons
         else => return w.writeError("ERR invalid count"),
     };
 
-    const count = std.fmt.parseInt(usize, count_str, 10) catch {
+    const count = numbers.parseCount(count_str) catch {
         return w.writeError("ERR invalid count");
     };
 
@@ -1533,7 +1534,7 @@ pub fn cmdXinfoStream(allocator: std.mem.Allocator, storage: *Storage, args: []c
                         .bulk_string => |s| s,
                         else => return w.writeError("ERR invalid count"),
                     };
-                    count_limit = std.fmt.parseInt(usize, count_str, 10) catch {
+                    count_limit = numbers.parseCount(count_str) catch {
                         return w.writeError("ERR invalid count");
                     };
                 }

@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const protocol = @import("../protocol/parser.zig");
 const writer_mod = @import("../protocol/writer.zig");
 const blocking_mod = @import("../storage/blocking.zig");
@@ -788,7 +789,7 @@ pub const ClientRegistry = struct {
         defer self.mutex.unlock(self.io);
 
         const now = clock.unix_ms(self.io);
-        self.pause_until_ms = now + timeout_ms;
+        self.pause_until_ms = now +| timeout_ms;
         self.pause_all = pause_all;
     }
 
@@ -1487,7 +1488,7 @@ fn cmdClientList(
                 };
                 // Stop if the token looks like a keyword (TYPE or ID)
                 if (std.ascii.eqlIgnoreCase(id_str, "TYPE") or std.ascii.eqlIgnoreCase(id_str, "ID")) break;
-                const id_val = std.fmt.parseInt(u64, id_str, 10) catch {
+                const id_val = numbers.parseInt(u64, id_str) catch {
                     var w = Writer.init(allocator);
                     defer w.deinit();
                     return w.writeError("ERR value is not an integer or out of range");
@@ -1677,7 +1678,7 @@ fn cmdClientKill(
                     return w.writeError("ERR syntax error");
                 },
             };
-            filter.id = std.fmt.parseInt(u64, id_str, 10) catch {
+            filter.id = numbers.parseInt(u64, id_str) catch {
                 var w = Writer.init(allocator);
                 defer w.deinit();
                 return w.writeError("ERR invalid ID");
@@ -1793,7 +1794,7 @@ fn cmdClientKill(
                     return w.writeError("ERR syntax error");
                 },
             };
-            filter.maxage = std.fmt.parseInt(i64, age_str, 10) catch {
+            filter.maxage = numbers.parseInt(i64, age_str) catch {
                 var w = Writer.init(allocator);
                 defer w.deinit();
                 return w.writeError("ERR invalid maxage");
@@ -1889,7 +1890,7 @@ fn cmdClientPause(
         },
     };
 
-    const timeout_ms = std.fmt.parseInt(i64, timeout_str, 10) catch {
+    const timeout_ms = numbers.parseInt(i64, timeout_str) catch {
         var w = Writer.init(allocator);
         defer w.deinit();
         return w.writeError("ERR timeout is not an integer or out of range");
@@ -1972,7 +1973,7 @@ fn cmdClientUnblock(
         else => return w.writeError("ERR invalid client ID"),
     };
 
-    const client_id = std.fmt.parseInt(u64, client_id_str, 10) catch {
+    const client_id = numbers.parseInt(u64, client_id_str) catch {
         return w.writeError("ERR invalid client ID");
     };
 
@@ -2204,7 +2205,7 @@ fn cmdClientTracking(
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR syntax error"),
             };
-            redirect = std.fmt.parseInt(i64, redirect_str, 10) catch {
+            redirect = numbers.parseInt(i64, redirect_str) catch {
                 return w.writeError("ERR invalid client ID");
             };
             i += 2;

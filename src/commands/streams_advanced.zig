@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const protocol = @import("../protocol/parser.zig");
 const writer_mod = @import("../protocol/writer.zig");
 const storage_mod = @import("../storage/memory.zig");
@@ -56,7 +57,7 @@ pub fn cmdXgroup(allocator: std.mem.Allocator, storage: *Storage, args: []const 
     };
 
     if (std.ascii.eqlIgnoreCase(subcommand, "CREATE")) {
-        if (args.len < 4) {
+        if (args.len < 5) {
             return w.writeError("ERR wrong number of arguments for 'xgroup create' command");
         }
 
@@ -93,7 +94,7 @@ pub fn cmdXgroup(allocator: std.mem.Allocator, storage: *Storage, args: []const 
                     .bulk_string => |s| s,
                     else => return w.writeError("ERR value is not an integer or out of range"),
                 };
-                entries_read_opt = std.fmt.parseUnsigned(u64, count_str, 10) catch {
+                entries_read_opt = numbers.parseInt(u64, count_str) catch {
                     return w.writeError("ERR value is not an integer or out of range");
                 };
                 opt_idx += 2;
@@ -184,7 +185,7 @@ pub fn cmdXgroup(allocator: std.mem.Allocator, storage: *Storage, args: []const 
                     .bulk_string => |s| s,
                     else => return w.writeError("ERR value is not an integer or out of range"),
                 };
-                entries_read = std.fmt.parseUnsigned(u64, count_str, 10) catch {
+                entries_read = numbers.parseInt(u64, count_str) catch {
                     return w.writeError("ERR value is not an integer or out of range");
                 };
                 i += 2;
@@ -285,7 +286,7 @@ fn startAfter(
     const last = if (std.mem.eql(u8, id, "$"))
         storage.getStreamLastId(key) orelse StreamId{ .ms = 0, .seq = 0 }
     else if (std.mem.findScalar(u8, id, '-') == null)
-        StreamId{ .ms = try std.fmt.parseInt(i64, id, 10), .seq = 0 }
+        StreamId{ .ms = try numbers.parseInt(i64, id), .seq = 0 }
     else
         try StreamId.parse(storage.nowMs(), id, null);
     if (last.seq < std.math.maxInt(u64)) {
@@ -323,7 +324,7 @@ pub fn cmdXread(allocator: std.mem.Allocator, storage: *Storage, args: []const R
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR syntax error"),
             };
-            count = std.fmt.parseInt(usize, count_str, 10) catch {
+            count = numbers.parseCount(count_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
         } else if (std.ascii.eqlIgnoreCase(arg, "BLOCK")) {
@@ -333,7 +334,7 @@ pub fn cmdXread(allocator: std.mem.Allocator, storage: *Storage, args: []const R
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR syntax error"),
             };
-            const timeout_ms = std.fmt.parseInt(i64, block_str, 10) catch {
+            const timeout_ms = numbers.parseInt(i64, block_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
             if (timeout_ms < 0) {
@@ -516,7 +517,7 @@ pub fn cmdXreadgroup(allocator: std.mem.Allocator, storage: *Storage, args: []co
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR syntax error"),
             };
-            count = std.fmt.parseInt(usize, count_str, 10) catch {
+            count = numbers.parseCount(count_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
         } else if (std.ascii.eqlIgnoreCase(arg, "BLOCK")) {
@@ -526,7 +527,7 @@ pub fn cmdXreadgroup(allocator: std.mem.Allocator, storage: *Storage, args: []co
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR syntax error"),
             };
-            const timeout_ms = std.fmt.parseInt(i64, block_str, 10) catch {
+            const timeout_ms = numbers.parseInt(i64, block_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
             if (timeout_ms < 0) {
@@ -844,7 +845,7 @@ pub fn cmdXclaim(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         .bulk_string => |s| s,
         else => return w.writeError("ERR invalid min-idle-time"),
     };
-    const min_idle_time = std.fmt.parseInt(i64, min_idle_str, 10) catch {
+    const min_idle_time = numbers.parseInt(i64, min_idle_str) catch {
         return w.writeError("ERR min-idle-time is not an integer or out of range");
     };
     if (min_idle_time < 0) {
@@ -875,7 +876,7 @@ pub fn cmdXclaim(allocator: std.mem.Allocator, storage: *Storage, args: []const 
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR syntax error"),
             };
-            idle = std.fmt.parseInt(i64, idle_str, 10) catch {
+            idle = numbers.parseInt(i64, idle_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
         } else if (std.ascii.eqlIgnoreCase(arg, "TIME")) {
@@ -885,7 +886,7 @@ pub fn cmdXclaim(allocator: std.mem.Allocator, storage: *Storage, args: []const 
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR syntax error"),
             };
-            time = std.fmt.parseInt(i64, time_str, 10) catch {
+            time = numbers.parseInt(i64, time_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
         } else if (std.ascii.eqlIgnoreCase(arg, "RETRYCOUNT")) {
@@ -895,7 +896,7 @@ pub fn cmdXclaim(allocator: std.mem.Allocator, storage: *Storage, args: []const 
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR syntax error"),
             };
-            retrycount = std.fmt.parseInt(u64, rc_str, 10) catch {
+            retrycount = numbers.parseInt(u64, rc_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
         } else if (std.ascii.eqlIgnoreCase(arg, "FORCE")) {
@@ -1005,7 +1006,7 @@ pub fn cmdXautoclaim(allocator: std.mem.Allocator, storage: *Storage, args: []co
         .bulk_string => |s| s,
         else => return w.writeError("ERR invalid min-idle-time"),
     };
-    const min_idle_time = std.fmt.parseInt(i64, min_idle_str, 10) catch {
+    const min_idle_time = numbers.parseInt(i64, min_idle_str) catch {
         return w.writeError("ERR min-idle-time is not an integer or out of range");
     };
     if (min_idle_time < 0) {
@@ -1035,7 +1036,7 @@ pub fn cmdXautoclaim(allocator: std.mem.Allocator, storage: *Storage, args: []co
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR syntax error"),
             };
-            count = std.fmt.parseInt(usize, count_str, 10) catch {
+            count = numbers.parseCount(count_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
             if (count == 0) {
@@ -1428,7 +1429,7 @@ pub fn cmdXackdel(allocator: std.mem.Allocator, storage: *Storage, args: []const
         else => return w.writeError("ERR invalid numids"),
     };
 
-    const numids = std.fmt.parseInt(usize, numids_str, 10) catch {
+    const numids = numbers.parseCount(numids_str) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
 
@@ -1534,7 +1535,7 @@ pub fn cmdXdelex(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         else => return w.writeError("ERR invalid numids"),
     };
 
-    const numids = std.fmt.parseInt(usize, numids_str, 10) catch {
+    const numids = numbers.parseCount(numids_str) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
 

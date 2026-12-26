@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const protocol = @import("../protocol/parser.zig");
 const writer_mod = @import("../protocol/writer.zig");
 const storage_mod = @import("../storage/memory.zig");
@@ -62,19 +63,8 @@ fn parseScore(s: []const u8) !f64 {
     } else if (std.mem.eql(u8, s, "-inf")) {
         return -std.math.inf(f64);
     } else {
-        const result = std.fmt.parseFloat(f64, s) catch return error.InvalidScore;
-        if (std.math.isNan(result)) return error.InvalidScore;
-        return result;
+        return numbers.parseFloat(f64, s) catch error.InvalidScore;
     }
-}
-
-/// Format a score value for RESP output.
-/// Redis convention: positive infinity → "+inf", negative infinity → "-inf",
-/// other values → standard decimal (Zig's {d} format, trailing zeros stripped).
-fn formatScore(buf: []u8, score: f64) []const u8 {
-    if (std.math.isPositiveInf(score)) return "+inf";
-    if (std.math.isNegativeInf(score)) return "-inf";
-    return std.fmt.bufPrint(buf, "{d}", .{score}) catch "0";
 }
 
 /// ZADD key [NX|XX] [GT|LT] [CH] [INCR] score member [score member ...]
@@ -163,10 +153,10 @@ pub fn cmdZadd(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
     while (i < args.len) : (i += 2) {
         const score_str = switch (args[i]) {
             .bulk_string => |s| s,
-            else => return w.writeError("ERR score is not a valid float"),
+            else => return w.writeError("ERR value is not a valid float"),
         };
         const score = parseScore(score_str) catch {
-            return w.writeError("ERR score is not a valid float");
+            return w.writeError("ERR value is not a valid float");
         };
 
         const member = switch (args[i + 1]) {
@@ -230,8 +220,8 @@ pub fn cmdZadd(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
         if (protocol_version == .RESP3) {
             return w.writeDouble(final_score);
         }
-        var score_buf: [64]u8 = undefined;
-        const score_str_out = formatScore(&score_buf, final_score);
+        var score_buf: [numbers.double_text_max]u8 = undefined;
+        const score_str_out = numbers.formatDouble(&score_buf, final_score);
         return w.writeBulkString(score_str_out);
     }
 
@@ -367,10 +357,10 @@ pub fn cmdZrange(allocator: std.mem.Allocator, storage: *Storage, args: []const 
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR value is not an integer or out of range"),
             };
-            limit_offset = std.fmt.parseUnsigned(usize, offset_str, 10) catch {
+            limit_offset = numbers.parseInt(usize, offset_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
-            const count_val = std.fmt.parseInt(i64, count_str, 10) catch {
+            const count_val = numbers.parseInt(i64, count_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
             limit_count = if (count_val < 0) null else @intCast(count_val);
@@ -406,10 +396,10 @@ pub fn cmdZrange(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         result_items = try handleZrangeBylex(allocator, storage, key, min_arg, max_arg, reverse, limit_offset, limit_count);
     } else {
         // Default: rank-based range
-        const start = std.fmt.parseInt(i64, min_arg, 10) catch {
+        const start = numbers.parseInt(i64, min_arg) catch {
             return w.writeError("ERR value is not an integer or out of range");
         };
-        const stop = std.fmt.parseInt(i64, max_arg, 10) catch {
+        const stop = numbers.parseInt(i64, max_arg) catch {
             return w.writeError("ERR value is not an integer or out of range");
         };
         result_items = try storage.zrange(allocator, key, start, stop, with_scores);
@@ -625,7 +615,7 @@ pub fn cmdZrangebyscore(allocator: std.mem.Allocator, storage: *Storage, args: [
     // Parse min score
     const min_arg = switch (args[2]) {
         .bulk_string => |s| s,
-        else => return w.writeError("ERR min is not a valid float"),
+        else => return w.writeError("ERR min or max is not a float"),
     };
     var min_exclusive = false;
     var min_str = min_arg;
@@ -634,13 +624,13 @@ pub fn cmdZrangebyscore(allocator: std.mem.Allocator, storage: *Storage, args: [
         min_str = min_str[1..];
     }
     const min_score = parseScore(min_str) catch {
-        return w.writeError("ERR min is not a valid float");
+        return w.writeError("ERR min or max is not a float");
     };
 
     // Parse max score
     const max_arg = switch (args[3]) {
         .bulk_string => |s| s,
-        else => return w.writeError("ERR max is not a valid float"),
+        else => return w.writeError("ERR min or max is not a float"),
     };
     var max_exclusive = false;
     var max_str = max_arg;
@@ -649,7 +639,7 @@ pub fn cmdZrangebyscore(allocator: std.mem.Allocator, storage: *Storage, args: [
         max_str = max_str[1..];
     }
     const max_score = parseScore(max_str) catch {
-        return w.writeError("ERR max is not a valid float");
+        return w.writeError("ERR min or max is not a float");
     };
 
     // Parse optional WITHSCORES and LIMIT
@@ -681,10 +671,10 @@ pub fn cmdZrangebyscore(allocator: std.mem.Allocator, storage: *Storage, args: [
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR value is not an integer or out of range"),
             };
-            limit_offset = std.fmt.parseUnsigned(usize, offset_str, 10) catch {
+            limit_offset = numbers.parseInt(usize, offset_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
-            const count_val = std.fmt.parseInt(i64, count_str, 10) catch {
+            const count_val = numbers.parseInt(i64, count_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
             // Negative count means no limit (take all)
@@ -782,8 +772,8 @@ pub fn cmdZscore(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         if (protocol_version == .RESP3) {
             return w.writeDouble(s);
         }
-        var score_buf: [64]u8 = undefined;
-        const score_str = formatScore(&score_buf, s);
+        var score_buf: [numbers.double_text_max]u8 = undefined;
+        const score_str = numbers.formatDouble(&score_buf, s);
         return w.writeBulkString(score_str);
     } else {
         return w.writeNull();
@@ -861,8 +851,8 @@ pub fn cmdZrank(allocator: std.mem.Allocator, storage: *Storage, args: []const R
             };
             return w.writeArray(&items);
         } else {
-            var score_buf: [64]u8 = undefined;
-            const score_str = formatScore(&score_buf, score);
+            var score_buf: [numbers.double_text_max]u8 = undefined;
+            const score_str = numbers.formatDouble(&score_buf, score);
             const owned_score = try allocator.dupe(u8, score_str);
             defer allocator.free(owned_score);
             const items = [_]RespValue{
@@ -926,8 +916,8 @@ pub fn cmdZrevrank(allocator: std.mem.Allocator, storage: *Storage, args: []cons
             };
             return w.writeArray(&items);
         } else {
-            var score_buf: [64]u8 = undefined;
-            const score_str = formatScore(&score_buf, score);
+            var score_buf: [numbers.double_text_max]u8 = undefined;
+            const score_str = numbers.formatDouble(&score_buf, score);
             const owned_score = try allocator.dupe(u8, score_str);
             defer allocator.free(owned_score);
             const items = [_]RespValue{
@@ -985,8 +975,8 @@ pub fn cmdZincrby(allocator: std.mem.Allocator, storage: *Storage, args: []const
     if (protocol_version == .RESP3) {
         return w.writeDouble(new_score);
     }
-    var score_buf: [64]u8 = undefined;
-    const score_str = formatScore(&score_buf, new_score);
+    var score_buf: [numbers.double_text_max]u8 = undefined;
+    const score_str = numbers.formatDouble(&score_buf, new_score);
     return w.writeBulkString(score_str);
 }
 
@@ -1009,7 +999,7 @@ pub fn cmdZcount(allocator: std.mem.Allocator, storage: *Storage, args: []const 
 
     const min_arg = switch (args[2]) {
         .bulk_string => |s| s,
-        else => return w.writeError("ERR min is not a valid float"),
+        else => return w.writeError("ERR min or max is not a float"),
     };
     var min_excl = false;
     var min_str = min_arg;
@@ -1018,12 +1008,12 @@ pub fn cmdZcount(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         min_str = min_str[1..];
     }
     const min_score = parseScore(min_str) catch {
-        return w.writeError("ERR min is not a valid float");
+        return w.writeError("ERR min or max is not a float");
     };
 
     const max_arg = switch (args[3]) {
         .bulk_string => |s| s,
-        else => return w.writeError("ERR max is not a valid float"),
+        else => return w.writeError("ERR min or max is not a float"),
     };
     var max_excl = false;
     var max_str = max_arg;
@@ -1032,7 +1022,7 @@ pub fn cmdZcount(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         max_str = max_str[1..];
     }
     const max_score = parseScore(max_str) catch {
-        return w.writeError("ERR max is not a valid float");
+        return w.writeError("ERR min or max is not a float");
     };
 
     const count = storage.zcount(key, min_score, max_score, min_excl, max_excl);
@@ -1060,7 +1050,7 @@ pub fn cmdZpopmin(allocator: std.mem.Allocator, storage: *Storage, args: []const
             .bulk_string => |s| s,
             else => return w.writeError("ERR value is not an integer or out of range"),
         };
-        const n = std.fmt.parseInt(i64, cs, 10) catch {
+        const n = numbers.parseInt(i64, cs) catch {
             return w.writeError("ERR value is not an integer or out of range");
         };
         if (n < 0) return w.writeError("ERR value is not an integer or out of range");
@@ -1098,8 +1088,8 @@ pub fn cmdZpopmin(allocator: std.mem.Allocator, storage: *Storage, args: []const
             if (protocol_version == .RESP3) {
                 try resp_values.append(allocator, RespValue{ .double = sm.score });
             } else {
-                var score_buf: [64]u8 = undefined;
-                const score_str = formatScore(&score_buf, sm.score);
+                var score_buf: [numbers.double_text_max]u8 = undefined;
+                const score_str = numbers.formatDouble(&score_buf, sm.score);
                 const owned_score = try allocator.dupe(u8, score_str);
                 try score_strings.append(allocator, owned_score);
                 try resp_values.append(allocator, RespValue{ .bulk_string = owned_score });
@@ -1131,7 +1121,7 @@ pub fn cmdZpopmax(allocator: std.mem.Allocator, storage: *Storage, args: []const
             .bulk_string => |s| s,
             else => return w.writeError("ERR value is not an integer or out of range"),
         };
-        const n = std.fmt.parseInt(i64, cs, 10) catch {
+        const n = numbers.parseInt(i64, cs) catch {
             return w.writeError("ERR value is not an integer or out of range");
         };
         if (n < 0) return w.writeError("ERR value is not an integer or out of range");
@@ -1168,8 +1158,8 @@ pub fn cmdZpopmax(allocator: std.mem.Allocator, storage: *Storage, args: []const
             if (protocol_version == .RESP3) {
                 try resp_values.append(allocator, RespValue{ .double = sm.score });
             } else {
-                var score_buf: [64]u8 = undefined;
-                const score_str = formatScore(&score_buf, sm.score);
+                var score_buf: [numbers.double_text_max]u8 = undefined;
+                const score_str = numbers.formatDouble(&score_buf, sm.score);
                 const owned_score = try allocator.dupe(u8, score_str);
                 try score_strings.append(allocator, owned_score);
                 try resp_values.append(allocator, RespValue{ .bulk_string = owned_score });
@@ -1221,13 +1211,9 @@ pub fn cmdZmscore(allocator: std.mem.Allocator, storage: *Storage, args: []const
         try buf.print(allocator, "*{d}\r\n", .{scores.len});
         for (scores) |maybe_score| {
             if (maybe_score) |score| {
-                if (std.math.isPositiveInf(score)) {
-                    try buf.appendSlice(allocator, ",inf\r\n");
-                } else if (std.math.isNegativeInf(score)) {
-                    try buf.appendSlice(allocator, ",-inf\r\n");
-                } else {
-                    try buf.print(allocator, ",{d}\r\n", .{score});
-                }
+                var double_buf: [numbers.double_text_max]u8 = undefined;
+                const text = numbers.formatDouble(&double_buf, score);
+                try buf.print(allocator, ",{s}\r\n", .{text});
             } else {
                 try buf.appendSlice(allocator, "$-1\r\n");
             }
@@ -1245,8 +1231,8 @@ pub fn cmdZmscore(allocator: std.mem.Allocator, storage: *Storage, args: []const
     }
     for (scores) |maybe_score| {
         if (maybe_score) |score| {
-            var score_buf: [64]u8 = undefined;
-            const score_str = formatScore(&score_buf, score);
+            var score_buf: [numbers.double_text_max]u8 = undefined;
+            const score_str = numbers.formatDouble(&score_buf, score);
             const owned_score = try allocator.dupe(u8, score_str);
             try score_strings.append(allocator, owned_score);
             try resp_values.append(allocator, RespValue{ .bulk_string = owned_score });
@@ -1282,10 +1268,10 @@ pub fn cmdZrevrange(allocator: std.mem.Allocator, storage: *Storage, args: []con
         else => return w.writeError("ERR value is not an integer or out of range"),
     };
 
-    const start = std.fmt.parseInt(i64, start_str, 10) catch {
+    const start = numbers.parseInt(i64, start_str) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
-    const stop = std.fmt.parseInt(i64, stop_str, 10) catch {
+    const stop = numbers.parseInt(i64, stop_str) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
 
@@ -1343,8 +1329,8 @@ pub fn cmdZrevrange(allocator: std.mem.Allocator, storage: *Storage, args: []con
             for (ms) |sm| {
                 try resp_values.append(allocator, RespValue{ .bulk_string = sm.member });
                 if (with_scores) {
-                    var score_buf: [64]u8 = undefined;
-                    const score_str = formatScore(&score_buf, sm.score);
+                    var score_buf: [numbers.double_text_max]u8 = undefined;
+                    const score_str = numbers.formatDouble(&score_buf, sm.score);
                     const owned_score = try allocator.dupe(u8, score_str);
                     try score_strings.append(allocator, owned_score);
                     try resp_values.append(allocator, RespValue{ .bulk_string = owned_score });
@@ -1380,18 +1366,18 @@ pub fn cmdZrevrangebyscore(allocator: std.mem.Allocator, storage: *Storage, args
 
     const max_str = switch (args[2]) {
         .bulk_string => |s| s,
-        else => return w.writeError("ERR max is not a valid float"),
+        else => return w.writeError("ERR min or max is not a float"),
     };
     const min_str = switch (args[3]) {
         .bulk_string => |s| s,
-        else => return w.writeError("ERR min is not a valid float"),
+        else => return w.writeError("ERR min or max is not a float"),
     };
 
     const max_score = parseScore(max_str) catch {
-        return w.writeError("ERR max is not a valid float");
+        return w.writeError("ERR min or max is not a float");
     };
     const min_score = parseScore(min_str) catch {
-        return w.writeError("ERR min is not a valid float");
+        return w.writeError("ERR min or max is not a float");
     };
 
     var with_scores = false;
@@ -1415,7 +1401,7 @@ pub fn cmdZrevrangebyscore(allocator: std.mem.Allocator, storage: *Storage, args
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR syntax error"),
             };
-            offset = std.fmt.parseInt(usize, off_str, 10) catch {
+            offset = numbers.parseCount(off_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
             i += 1;
@@ -1424,7 +1410,7 @@ pub fn cmdZrevrangebyscore(allocator: std.mem.Allocator, storage: *Storage, args
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR syntax error"),
             };
-            limit = std.fmt.parseInt(i64, cnt_str, 10) catch {
+            limit = numbers.parseInt(i64, cnt_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
         } else {
@@ -1469,8 +1455,8 @@ pub fn cmdZrevrangebyscore(allocator: std.mem.Allocator, storage: *Storage, args
         for (ms) |sm| {
             try resp_values.append(allocator, RespValue{ .bulk_string = sm.member });
             if (with_scores) {
-                var score_buf: [64]u8 = undefined;
-                const score_str = formatScore(&score_buf, sm.score);
+                var score_buf: [numbers.double_text_max]u8 = undefined;
+                const score_str = numbers.formatDouble(&score_buf, sm.score);
                 const owned_score = try allocator.dupe(u8, score_str);
                 try score_strings.append(allocator, owned_score);
                 try resp_values.append(allocator, RespValue{ .bulk_string = owned_score });
@@ -1504,7 +1490,7 @@ pub fn cmdZrandmember(allocator: std.mem.Allocator, storage: *Storage, args: []c
             .bulk_string => |s| s,
             else => return w.writeError("ERR value is not an integer or out of range"),
         };
-        break :blk std.fmt.parseInt(i64, cs, 10) catch {
+        break :blk numbers.parseInt(i64, cs) catch {
             return w.writeError("ERR value is not an integer or out of range");
         };
     } else 1;
@@ -1571,8 +1557,8 @@ pub fn cmdZrandmember(allocator: std.mem.Allocator, storage: *Storage, args: []c
             for (ms) |sm| {
                 try resp_values.append(allocator, RespValue{ .bulk_string = sm.member });
                 if (with_scores) {
-                    var score_buf: [64]u8 = undefined;
-                    const score_str = formatScore(&score_buf, sm.score);
+                    var score_buf: [numbers.double_text_max]u8 = undefined;
+                    const score_str = numbers.formatDouble(&score_buf, sm.score);
                     const owned_score = try allocator.dupe(u8, score_str);
                     try score_strings.append(allocator, owned_score);
                     try resp_values.append(allocator, RespValue{ .bulk_string = owned_score });
@@ -1611,7 +1597,7 @@ pub fn cmdZrangestore(allocator: std.mem.Allocator, storage: *Storage, args: []c
         .bulk_string => |s| s,
         else => return w.writeError("ERR invalid start index"),
     };
-    const start = std.fmt.parseInt(i64, start_str, 10) catch {
+    const start = numbers.parseInt(i64, start_str) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
 
@@ -1619,7 +1605,7 @@ pub fn cmdZrangestore(allocator: std.mem.Allocator, storage: *Storage, args: []c
         .bulk_string => |s| s,
         else => return w.writeError("ERR invalid stop index"),
     };
-    const stop = std.fmt.parseInt(i64, stop_str, 10) catch {
+    const stop = numbers.parseInt(i64, stop_str) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
 
@@ -1651,7 +1637,7 @@ pub fn cmdZintercard(allocator: std.mem.Allocator, storage: *Storage, args: []co
         .bulk_string => |s| s,
         else => return w.writeError("ERR numkeys must be a number"),
     };
-    const numkeys = std.fmt.parseInt(usize, numkeys_str, 10) catch {
+    const numkeys = numbers.parseCount(numkeys_str) catch {
         return w.writeError("ERR numkeys must be a number");
     };
 
@@ -1696,7 +1682,7 @@ pub fn cmdZintercard(allocator: std.mem.Allocator, storage: *Storage, args: []co
             .bulk_string => |s| s,
             else => return w.writeError("ERR limit must be a number"),
         };
-        limit = std.fmt.parseInt(usize, limit_str, 10) catch {
+        limit = numbers.parseCount(limit_str) catch {
             return w.writeError("ERR limit must be a number");
         };
     }
@@ -2581,7 +2567,7 @@ pub fn cmdZmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const R
         .bulk_string => |s| s,
         else => return w.writeError("ERR numkeys is not an integer or out of range"),
     };
-    const numkeys = std.fmt.parseInt(i64, numkeys_str, 10) catch {
+    const numkeys = numbers.parseInt(i64, numkeys_str) catch {
         return w.writeError("ERR numkeys is not an integer or out of range");
     };
     if (numkeys <= 0) {
@@ -2624,7 +2610,7 @@ pub fn cmdZmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const R
             .bulk_string => |s| s,
             else => return w.writeError("ERR count is not an integer or out of range"),
         };
-        const count_i64 = std.fmt.parseInt(i64, count_str, 10) catch {
+        const count_i64 = numbers.parseInt(i64, count_str) catch {
             return w.writeError("ERR count is not an integer or out of range");
         };
         if (count_i64 <= 0) {
@@ -2678,16 +2664,12 @@ pub fn cmdZmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const R
                 try ms_writer.print("${d}\r\n{s}\r\n", .{ sm.member.len, sm.member });
 
                 if (protocol_version == .RESP3) {
-                    if (std.math.isPositiveInf(sm.score)) {
-                        try ms_writer.writeAll(",inf\r\n");
-                    } else if (std.math.isNegativeInf(sm.score)) {
-                        try ms_writer.writeAll(",-inf\r\n");
-                    } else {
-                        try ms_writer.print(",{d}\r\n", .{sm.score});
-                    }
+                    var double_buf: [numbers.double_text_max]u8 = undefined;
+                    const text = numbers.formatDouble(&double_buf, sm.score);
+                    try ms_writer.print(",{s}\r\n", .{text});
                 } else {
-                    var score_buf: [64]u8 = undefined;
-                    const score_str = formatScore(&score_buf, sm.score);
+                    var score_buf: [numbers.double_text_max]u8 = undefined;
+                    const score_str = numbers.formatDouble(&score_buf, sm.score);
                     try ms_writer.print("${d}\r\n{s}\r\n", .{ score_str.len, score_str });
                 }
             }
@@ -2733,7 +2715,7 @@ pub fn cmdBzmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         .bulk_string => |s| s,
         else => return w.writeError("ERR numkeys is not an integer or out of range"),
     };
-    const numkeys = std.fmt.parseInt(i64, numkeys_str, 10) catch {
+    const numkeys = numbers.parseInt(i64, numkeys_str) catch {
         return w.writeError("ERR numkeys is not an integer or out of range");
     };
     if (numkeys <= 0) {
@@ -2776,7 +2758,7 @@ pub fn cmdBzmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const 
             .bulk_string => |s| s,
             else => return w.writeError("ERR count is not an integer or out of range"),
         };
-        const count_i64 = std.fmt.parseInt(i64, count_str, 10) catch {
+        const count_i64 = numbers.parseInt(i64, count_str) catch {
             return w.writeError("ERR count is not an integer or out of range");
         };
         if (count_i64 <= 0) {
@@ -2839,16 +2821,12 @@ pub fn cmdBzmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const 
                     try ms_writer.print("${d}\r\n{s}\r\n", .{ sm.member.len, sm.member });
 
                     if (protocol_version == .RESP3) {
-                        if (std.math.isPositiveInf(sm.score)) {
-                            try ms_writer.writeAll(",inf\r\n");
-                        } else if (std.math.isNegativeInf(sm.score)) {
-                            try ms_writer.writeAll(",-inf\r\n");
-                        } else {
-                            try ms_writer.print(",{d}\r\n", .{sm.score});
-                        }
+                        var double_buf: [numbers.double_text_max]u8 = undefined;
+                        const text = numbers.formatDouble(&double_buf, sm.score);
+                        try ms_writer.print(",{s}\r\n", .{text});
                     } else {
-                        var score_buf: [64]u8 = undefined;
-                        const score_str = formatScore(&score_buf, sm.score);
+                        var score_buf: [numbers.double_text_max]u8 = undefined;
+                        const score_str = numbers.formatDouble(&score_buf, sm.score);
                         try ms_writer.print("${d}\r\n{s}\r\n", .{ score_str.len, score_str });
                     }
                 }
@@ -2938,11 +2916,11 @@ pub fn cmdBzpopmin(allocator: std.mem.Allocator, storage: *Storage, args: []cons
                     try resp_values.append(allocator, RespValue{ .bulk_string = key });
                     try resp_values.append(allocator, RespValue{ .bulk_string = members[0].member });
 
-                    var score_buf: [64]u8 = undefined;
+                    var score_buf: [numbers.double_text_max]u8 = undefined;
                     if (protocol_version == .RESP3) {
                         try resp_values.append(allocator, RespValue{ .double = members[0].score });
                     } else {
-                        const score_str = formatScore(&score_buf, members[0].score);
+                        const score_str = numbers.formatDouble(&score_buf, members[0].score);
                         try resp_values.append(allocator, RespValue{ .bulk_string = score_str });
                     }
 
@@ -3023,11 +3001,11 @@ pub fn cmdBzpopmax(allocator: std.mem.Allocator, storage: *Storage, args: []cons
                     try resp_values.append(allocator, RespValue{ .bulk_string = key });
                     try resp_values.append(allocator, RespValue{ .bulk_string = members[0].member });
 
-                    var score_buf: [64]u8 = undefined;
+                    var score_buf: [numbers.double_text_max]u8 = undefined;
                     if (protocol_version == .RESP3) {
                         try resp_values.append(allocator, RespValue{ .double = members[0].score });
                     } else {
-                        const score_str = formatScore(&score_buf, members[0].score);
+                        const score_str = numbers.formatDouble(&score_buf, members[0].score);
                         try resp_values.append(allocator, RespValue{ .bulk_string = score_str });
                     }
 
@@ -3498,7 +3476,7 @@ pub fn cmdZunion(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         .bulk_string => |s| s,
         else => return w.writeError("ERR numkeys must be a number"),
     };
-    const numkeys = std.fmt.parseInt(usize, numkeys_str, 10) catch {
+    const numkeys = numbers.parseCount(numkeys_str) catch {
         return w.writeError("ERR numkeys must be a valid integer");
     };
 
@@ -3563,8 +3541,8 @@ pub fn cmdZunion(allocator: std.mem.Allocator, storage: *Storage, args: []const 
             var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, members.len * 2);
             defer resp_values.deinit(allocator);
             for (members) |sm| {
-                var score_buf: [32]u8 = undefined;
-                const score_str = formatScore(&score_buf, sm.score);
+                var score_buf: [numbers.double_text_max]u8 = undefined;
+                const score_str = numbers.formatDouble(&score_buf, sm.score);
                 try resp_values.append(allocator, RespValue{ .bulk_string = sm.member });
                 try resp_values.append(allocator, RespValue{ .bulk_string = score_str });
             }
@@ -3594,7 +3572,7 @@ pub fn cmdZinter(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         .bulk_string => |s| s,
         else => return w.writeError("ERR numkeys must be a number"),
     };
-    const numkeys = std.fmt.parseInt(usize, numkeys_str, 10) catch {
+    const numkeys = numbers.parseCount(numkeys_str) catch {
         return w.writeError("ERR numkeys must be a valid integer");
     };
 
@@ -3659,8 +3637,8 @@ pub fn cmdZinter(allocator: std.mem.Allocator, storage: *Storage, args: []const 
             var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, members.len * 2);
             defer resp_values.deinit(allocator);
             for (members) |sm| {
-                var score_buf: [32]u8 = undefined;
-                const score_str = formatScore(&score_buf, sm.score);
+                var score_buf: [numbers.double_text_max]u8 = undefined;
+                const score_str = numbers.formatDouble(&score_buf, sm.score);
                 try resp_values.append(allocator, RespValue{ .bulk_string = sm.member });
                 try resp_values.append(allocator, RespValue{ .bulk_string = score_str });
             }
@@ -3690,7 +3668,7 @@ pub fn cmdZdiff(allocator: std.mem.Allocator, storage: *Storage, args: []const R
         .bulk_string => |s| s,
         else => return w.writeError("ERR numkeys must be a number"),
     };
-    const numkeys = std.fmt.parseInt(usize, numkeys_str, 10) catch {
+    const numkeys = numbers.parseCount(numkeys_str) catch {
         return w.writeError("ERR numkeys must be a valid integer");
     };
 
@@ -3755,8 +3733,8 @@ pub fn cmdZdiff(allocator: std.mem.Allocator, storage: *Storage, args: []const R
             var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, members.len * 2);
             defer resp_values.deinit(allocator);
             for (members) |sm| {
-                var score_buf: [32]u8 = undefined;
-                const score_str = formatScore(&score_buf, sm.score);
+                var score_buf: [numbers.double_text_max]u8 = undefined;
+                const score_str = numbers.formatDouble(&score_buf, sm.score);
                 try resp_values.append(allocator, RespValue{ .bulk_string = sm.member });
                 try resp_values.append(allocator, RespValue{ .bulk_string = score_str });
             }
@@ -3791,7 +3769,7 @@ pub fn cmdZunionstore(allocator: std.mem.Allocator, storage: *Storage, args: []c
         .bulk_string => |s| s,
         else => return w.writeError("ERR numkeys must be a number"),
     };
-    const numkeys = std.fmt.parseInt(usize, numkeys_str, 10) catch {
+    const numkeys = numbers.parseCount(numkeys_str) catch {
         return w.writeError("ERR numkeys must be a valid integer");
     };
 
@@ -3849,7 +3827,7 @@ pub fn cmdZinterstore(allocator: std.mem.Allocator, storage: *Storage, args: []c
         .bulk_string => |s| s,
         else => return w.writeError("ERR numkeys must be a number"),
     };
-    const numkeys = std.fmt.parseInt(usize, numkeys_str, 10) catch {
+    const numkeys = numbers.parseCount(numkeys_str) catch {
         return w.writeError("ERR numkeys must be a valid integer");
     };
 
@@ -3907,7 +3885,7 @@ pub fn cmdZdiffstore(allocator: std.mem.Allocator, storage: *Storage, args: []co
         .bulk_string => |s| s,
         else => return w.writeError("ERR numkeys must be a number"),
     };
-    const numkeys = std.fmt.parseInt(usize, numkeys_str, 10) catch {
+    const numkeys = numbers.parseCount(numkeys_str) catch {
         return w.writeError("ERR numkeys must be a valid integer");
     };
 
@@ -3965,7 +3943,7 @@ pub fn cmdZremrangebyrank(allocator: std.mem.Allocator, storage: *Storage, args:
         .bulk_string => |s| s,
         else => return w.writeError("ERR invalid start index"),
     };
-    const start = std.fmt.parseInt(i64, start_str, 10) catch {
+    const start = numbers.parseInt(i64, start_str) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
 
@@ -3973,7 +3951,7 @@ pub fn cmdZremrangebyrank(allocator: std.mem.Allocator, storage: *Storage, args:
         .bulk_string => |s| s,
         else => return w.writeError("ERR invalid stop index"),
     };
-    const stop = std.fmt.parseInt(i64, stop_str, 10) catch {
+    const stop = numbers.parseInt(i64, stop_str) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
 
@@ -4144,7 +4122,7 @@ pub fn cmdZrangebylex(allocator: std.mem.Allocator, storage: *Storage, args: []c
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR value is not an integer or out of range"),
             };
-            offset = std.fmt.parseInt(usize, offset_str, 10) catch {
+            offset = numbers.parseCount(offset_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
 
@@ -4152,7 +4130,7 @@ pub fn cmdZrangebylex(allocator: std.mem.Allocator, storage: *Storage, args: []c
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR value is not an integer or out of range"),
             };
-            count = std.fmt.parseInt(usize, count_str, 10) catch {
+            count = numbers.parseCount(count_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
 
@@ -4233,7 +4211,7 @@ pub fn cmdZrevrangebylex(allocator: std.mem.Allocator, storage: *Storage, args: 
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR value is not an integer or out of range"),
             };
-            offset = std.fmt.parseInt(usize, offset_str, 10) catch {
+            offset = numbers.parseCount(offset_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
 
@@ -4241,7 +4219,7 @@ pub fn cmdZrevrangebylex(allocator: std.mem.Allocator, storage: *Storage, args: 
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR value is not an integer or out of range"),
             };
-            count = std.fmt.parseInt(usize, count_str, 10) catch {
+            count = numbers.parseCount(count_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
 
@@ -4996,7 +4974,7 @@ test "ZADD - rejects NaN score" {
     };
     const result = try cmdZadd(allocator, storage, &args, &pubsub, 0);
     defer allocator.free(result);
-    try std.testing.expectEqualStrings("-ERR score is not a valid float\r\n", result);
+    try std.testing.expectEqualStrings("-ERR value is not a valid float\r\n", result);
 }
 
 test "ZADD - rejects NaN score uppercase" {
@@ -5015,7 +4993,7 @@ test "ZADD - rejects NaN score uppercase" {
     };
     const result = try cmdZadd(allocator, storage, &args, &pubsub, 0);
     defer allocator.free(result);
-    try std.testing.expectEqualStrings("-ERR score is not a valid float\r\n", result);
+    try std.testing.expectEqualStrings("-ERR value is not a valid float\r\n", result);
 }
 
 test "ZADD - accepts +inf and -inf scores" {

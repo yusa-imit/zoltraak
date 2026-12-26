@@ -1989,6 +1989,22 @@ pub fn build(b: *std.Build) void {
     const run_command_turn_tests = b.addRunArtifact(command_turn_tests);
     test_step.dependOn(&run_command_turn_tests.step);
 
+    // Input that no client should send, over TCP
+    const bad_input_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_bad_input.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(bad_input_tests, target);
+
+    const run_bad_input_tests = b.addRunArtifact(bad_input_tests);
+    test_step.dependOn(&run_bad_input_tests.step);
+
     // Keys that have expired, over TCP and in a snapshot
     const expired_keys_tests = b.addTest(.{
         .root_module = b.createModule(.{

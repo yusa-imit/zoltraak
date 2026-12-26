@@ -23,7 +23,6 @@ pub const KeyMap = struct {
     pub const Map = std.StringHashMap(Value);
     pub const Entry = Map.Entry;
     pub const KV = Map.KV;
-    pub const GetOrPutResult = Map.GetOrPutResult;
     pub const Iterator = Map.Iterator;
     pub const KeyIterator = Map.KeyIterator;
 
@@ -82,14 +81,21 @@ pub const KeyMap = struct {
         return self.getEntry(key) != null;
     }
 
-    pub fn getOrPut(self: *KeyMap, key: []const u8) !GetOrPutResult {
+    /// Add a key that is not there, with its whole value. The key is copied. After an error the
+    /// value still belongs to the caller. The pointer is good until the next key is added.
+    pub fn add(self: *KeyMap, key: []const u8, value: Value) !*Value {
         self.removeExpired(key);
-        return self.map.getOrPut(key);
+        const gpa = self.owner().allocator;
+        const owned_key = try gpa.dupe(u8, key);
+        errdefer gpa.free(owned_key);
+        try self.map.putNoClobber(owned_key, value);
+        return self.map.getPtr(key).?;
     }
 
+    /// Add a key that is not there. It belongs to the map from now on.
     pub fn put(self: *KeyMap, key: []const u8, value: Value) !void {
         self.removeExpired(key);
-        return self.map.put(key, value);
+        return self.map.putNoClobber(key, value);
     }
 
     /// The key must not be there, not even as one that has expired.

@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const protocol = @import("../protocol/parser.zig");
 const Storage = @import("../storage/memory.zig").Storage;
 const Value = @import("../storage/memory.zig").Value;
@@ -25,7 +26,7 @@ pub fn cmdTopkReserve(allocator: std.mem.Allocator, storage: *Storage, args: []p
         else => return protocol.RespValue{ .error_string = "ERR invalid topk parameter" },
     };
 
-    const k = std.fmt.parseInt(u32, topk_str, 10) catch {
+    const k = numbers.parseInt(u32, topk_str) catch {
         return protocol.RespValue{ .error_string = "ERR invalid topk parameter" };
     };
 
@@ -43,7 +44,7 @@ pub fn cmdTopkReserve(allocator: std.mem.Allocator, storage: *Storage, args: []p
             .bulk_string => |s| s,
             else => return protocol.RespValue{ .error_string = "ERR invalid width parameter" },
         };
-        width = std.fmt.parseInt(u32, width_str, 10) catch {
+        width = numbers.parseInt(u32, width_str) catch {
             return protocol.RespValue{ .error_string = "ERR invalid width parameter" };
         };
     }
@@ -53,7 +54,7 @@ pub fn cmdTopkReserve(allocator: std.mem.Allocator, storage: *Storage, args: []p
             .bulk_string => |s| s,
             else => return protocol.RespValue{ .error_string = "ERR invalid depth parameter" },
         };
-        depth = std.fmt.parseInt(u32, depth_str, 10) catch {
+        depth = numbers.parseInt(u32, depth_str) catch {
             return protocol.RespValue{ .error_string = "ERR invalid depth parameter" };
         };
     }
@@ -63,7 +64,7 @@ pub fn cmdTopkReserve(allocator: std.mem.Allocator, storage: *Storage, args: []p
             .bulk_string => |s| s,
             else => return protocol.RespValue{ .error_string = "ERR invalid decay parameter" },
         };
-        decay = std.fmt.parseFloat(f64, decay_str) catch {
+        decay = numbers.parseFloat(f64, decay_str) catch {
             return protocol.RespValue{ .error_string = "ERR invalid decay parameter" };
         };
     }
@@ -338,7 +339,7 @@ pub fn cmdTopkIncrby(allocator: std.mem.Allocator, storage: *Storage, args: []pr
             },
         };
 
-        const increment = std.fmt.parseInt(u64, incr_str, 10) catch {
+        const increment = numbers.parseInt(u64, incr_str) catch {
             for (results.items) |*r| {
                 if (r.* == .bulk_string) {
                     allocator.free(r.bulk_string);

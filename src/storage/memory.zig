@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const assert = std.debug.assert;
 const zuda = @import("zuda");
 const config_mod = @import("config.zig");
@@ -238,7 +239,7 @@ pub const Value = union(ValueType) {
         pub fn contains(self: *const SetValue, member: []const u8) !bool {
             return switch (self.encoding) {
                 .intset => blk: {
-                    const int_val = std.fmt.parseInt(i64, member, 10) catch break :blk false;
+                    const int_val = numbers.parseInt(i64, member) catch break :blk false;
                     break :blk try self.data.intset.contains(int_val);
                 },
                 .hashmap => self.data.hashmap.contains(member),
@@ -301,24 +302,28 @@ pub const Value = union(ValueType) {
         pub fn parse(now_ms: i64, s: []const u8, last_id: ?StreamId) !StreamId {
             if (std.mem.eql(u8, s, "*")) {
                 // Auto-generate ID based on current time
-                const ms = if (last_id) |lid| @max(now_ms, lid.ms) else now_ms;
-                const seq = if (last_id) |lid| (if (ms == lid.ms) lid.seq + 1 else 0) else 0;
-                return StreamId{ .ms = ms, .seq = seq };
+                const last = last_id orelse return StreamId{ .ms = now_ms, .seq = 0 };
+                if (now_ms > last.ms) return StreamId{ .ms = now_ms, .seq = 0 };
+                const seq = std.math.add(u64, last.seq, 1) catch {
+                    const next_ms = std.math.add(i64, last.ms, 1) catch return error.InvalidStreamId;
+                    return StreamId{ .ms = next_ms, .seq = 0 };
+                };
+                return StreamId{ .ms = last.ms, .seq = seq };
             }
 
-            // Parse "ms-seq" or "ms-*" (partial auto-seq) format
-            const dash = std.mem.find(u8, s, "-") orelse return error.InvalidStreamId;
-            const ms = try std.fmt.parseInt(i64, s[0..dash], 10);
+            // Parse "ms-seq", "ms-*" (partial auto-seq) or "ms", which is "ms-0"
+            const dash = std.mem.find(u8, s, "-") orelse s.len;
+            const ms = std.fmt.parseInt(i64, s[0..dash], 10) catch return error.InvalidStreamId;
+            if (dash == s.len) return StreamId{ .ms = ms, .seq = 0 };
             const seq_str = s[dash + 1 ..];
             if (std.mem.eql(u8, seq_str, "*")) {
                 // Partial ID: ms is given, seq is auto-generated
-                const seq = if (last_id) |lid|
-                    (if (ms == lid.ms) lid.seq + 1 else 0)
-                else
-                    0;
-                return StreamId{ .ms = ms, .seq = seq };
+                const last = last_id orelse return StreamId{ .ms = ms, .seq = 0 };
+                if (ms != last.ms) return StreamId{ .ms = ms, .seq = 0 };
+                // Without an ID after the last one, this one is not greater
+                return StreamId{ .ms = ms, .seq = last.seq +| 1 };
             }
-            const seq = try std.fmt.parseInt(u64, seq_str, 10);
+            const seq = std.fmt.parseInt(u64, seq_str, 10) catch return error.InvalidStreamId;
             return StreamId{ .ms = ms, .seq = seq };
         }
 
@@ -1384,7 +1389,7 @@ pub const Storage = struct {
         defer if (decay_time_str) |s| self.allocator.free(s);
 
         const decay_time_minutes: i64 = if (decay_time_str) |s|
-            std.fmt.parseInt(i64, s, 10) catch 1
+            numbers.parseInt(i64, s) catch 1
         else
             1; // Default to 1 minute
 
@@ -1539,7 +1544,7 @@ pub const Storage = struct {
 
         if (maxmemory_str == null) return; // No limit configured
 
-        const maxmemory_i64 = std.fmt.parseInt(i64, maxmemory_str.?, 10) catch return;
+        const maxmemory_i64 = numbers.parseInt(i64, maxmemory_str.?) catch return;
         if (maxmemory_i64 <= 0) return; // 0 or negative = unlimited
         const maxmemory: usize = @intCast(maxmemory_i64);
 
@@ -1616,6 +1621,15 @@ pub const Storage = struct {
         self.cleanupLfuTracking(key);
         self.lru_clock.remove(key);
         return self.data.remove(key);
+    }
+
+    /// Remove a key and free it with its value. The caller holds the lock.
+    pub fn destroyKey(self: *Storage, key: []const u8) void {
+        self.cleanupLfuTracking(key);
+        self.lru_clock.remove(key);
+        var kv = self.data.map.fetchRemove(key) orelse return;
+        self.allocator.free(kv.key);
+        kv.value.deinit(self.allocator);
     }
 
     /// Free the fields of a hash that have expired. The caller holds the lock.
@@ -2058,8 +2072,6 @@ pub const Storage = struct {
     }
 
     pub fn getType(self: *Storage, key: []const u8) ?ValueType {
-        assert(key.len > 0); // Precondition: callers always pass a real key.
-
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
@@ -2083,7 +2095,7 @@ pub const Storage = struct {
 
         return switch (entry.value_ptr.*) {
             .string => |s| {
-                if (std.fmt.parseInt(i64, s.data, 10)) |_| return "int" else |_| {}
+                if (numbers.parseInt(i64, s.data)) |_| return "int" else |_| {}
                 return if (s.data.len <= 44) "embstr" else "raw";
             },
             else => null,
@@ -2672,11 +2684,7 @@ pub const Storage = struct {
 
                 // Auto-delete if empty
                 if (list_val.data.items.len == 0) {
-                    const owned_key = entry.key_ptr.*;
-                    var value = entry.value_ptr.*;
-                    _ = self.removeKeyCleanup(key);
-                    self.allocator.free(owned_key);
-                    value.deinit(self.allocator);
+                    self.destroyKey(key);
                 }
 
                 return result;
@@ -2730,11 +2738,7 @@ pub const Storage = struct {
 
                 // Auto-delete if empty
                 if (list_val.data.items.len == 0) {
-                    const owned_key = entry.key_ptr.*;
-                    var value = entry.value_ptr.*;
-                    _ = self.removeKeyCleanup(key);
-                    self.allocator.free(owned_key);
-                    value.deinit(self.allocator);
+                    self.destroyKey(key);
                 }
 
                 return result;
@@ -2754,39 +2758,8 @@ pub const Storage = struct {
 
         switch (entry.value_ptr.*) {
             .list => |*list_val| {
-                const len = list_val.data.items.len;
-                if (len == 0) {
-                    return try allocator.alloc([]const u8, 0);
-                }
-
-                // Normalize indices
-                const norm_start: i64 = if (start < 0)
-                    @max(0, @as(i64, @intCast(len)) + start)
-                else
-                    @min(start, @as(i64, @intCast(len)));
-
-                const norm_stop: i64 = if (stop < 0)
-                    @max(-1, @as(i64, @intCast(len)) + stop)
-                else
-                    @min(stop, @as(i64, @intCast(len)) - 1);
-
-                // Handle invalid range
-                if (norm_start > norm_stop or norm_start >= @as(i64, @intCast(len))) {
-                    return try allocator.alloc([]const u8, 0);
-                }
-
-                const u_start: usize = @intCast(norm_start);
-                const u_stop: usize = @intCast(norm_stop);
-                const range_len = u_stop - u_start + 1;
-
-                var result = try allocator.alloc([]const u8, range_len);
-                errdefer allocator.free(result);
-
-                for (0..range_len) |i| {
-                    result[i] = list_val.data.items[u_start + i];
-                }
-
-                return result;
+                const range = numbers.indexRange(start, stop, list_val.data.items.len);
+                return try allocator.dupe([]const u8, list_val.data.items[range.start..range.end]);
             },
             else => return null,
         }
@@ -2859,66 +2832,13 @@ pub const Storage = struct {
 
         switch (entry.value_ptr.*) {
             .list => |*list_val| {
-                const len = list_val.data.items.len;
-
-                // Normalize start/stop the same way lrange does
-                const norm_start: usize = blk: {
-                    if (start < 0) {
-                        const s = @as(i64, @intCast(len)) + start;
-                        break :blk if (s < 0) 0 else @as(usize, @intCast(s));
-                    } else {
-                        break :blk @min(@as(usize, @intCast(start)), len);
-                    }
-                };
-
-                const norm_stop: usize = blk: {
-                    if (stop < 0) {
-                        const s = @as(i64, @intCast(len)) + stop;
-                        if (s < 0) {
-                            // Entire list should be deleted
-                            break :blk 0;
-                        }
-                        break :blk @as(usize, @intCast(s));
-                    } else {
-                        break :blk @min(@as(usize, @intCast(stop)), len -| 1);
-                    }
-                };
-
-                // If range is invalid (start > stop or start >= len), delete whole list
-                if (norm_start > norm_stop or norm_start >= len) {
-                    const owned_key = entry.key_ptr.*;
-                    var value = entry.value_ptr.*;
-                    _ = self.removeKeyCleanup(key);
-                    self.allocator.free(owned_key);
-                    value.deinit(self.allocator);
-                    return;
-                }
-
-                // Free elements before norm_start
-                for (0..norm_start) |i| {
-                    self.allocator.free(list_val.data.items[i]);
-                }
-
-                // Free elements after norm_stop
-                for (norm_stop + 1..len) |i| {
-                    self.allocator.free(list_val.data.items[i]);
-                }
-
-                // Shift kept elements to front
-                const keep_len = norm_stop - norm_start + 1;
-                for (0..keep_len) |i| {
-                    list_val.data.items[i] = list_val.data.items[norm_start + i];
-                }
-                list_val.data.items.len = keep_len;
-
-                // If list is now empty, delete the key
-                if (list_val.data.items.len == 0) {
-                    const owned_key = entry.key_ptr.*;
-                    var value = entry.value_ptr.*;
-                    _ = self.removeKeyCleanup(key);
-                    self.allocator.free(owned_key);
-                    value.deinit(self.allocator);
-                }
+                const items = list_val.data.items;
+                const range = numbers.indexRange(start, stop, items.len);
+                for (items[0..range.start]) |item| self.allocator.free(item);
+                for (items[range.end..]) |item| self.allocator.free(item);
+                std.mem.copyForwards([]const u8, items, items[range.start..range.end]);
+                list_val.data.items.len = range.end - range.start;
+                if (list_val.data.items.len == 0) self.destroyKey(key);
             },
             else => return error.WrongType,
         }
@@ -2937,7 +2857,7 @@ pub const Storage = struct {
         switch (entry.value_ptr.*) {
             .list => |*list_val| {
                 const items = list_val.data.items;
-                const limit: usize = if (count == 0) items.len else @as(usize, @intCast(if (count < 0) -count else count));
+                const limit: usize = if (count == 0) items.len else @abs(count);
                 var removed: usize = 0;
 
                 if (count >= 0) {
@@ -2967,11 +2887,7 @@ pub const Storage = struct {
 
                 // Auto-delete if empty
                 if (list_val.data.items.len == 0) {
-                    const owned_key = entry.key_ptr.*;
-                    var value = entry.value_ptr.*;
-                    _ = self.removeKeyCleanup(key);
-                    self.allocator.free(owned_key);
-                    value.deinit(self.allocator);
+                    self.destroyKey(key);
                 }
 
                 return removed;
@@ -3114,7 +3030,7 @@ pub const Storage = struct {
                 var results = std.ArrayList(usize).empty;
                 errdefer results.deinit(allocator);
 
-                const abs_rank: usize = if (rank < 0) @as(usize, @intCast(-rank)) else @as(usize, @intCast(rank));
+                const abs_rank: usize = @abs(rank);
                 const search_limit = if (maxlen == 0) len else @min(maxlen, len);
 
                 if (rank >= 0) {
@@ -3316,7 +3232,7 @@ pub const Storage = struct {
                             // Try to add to intset
                             for (members) |member| {
                                 // Check if member is an integer
-                                const int_val = std.fmt.parseInt(i64, member, 10) catch {
+                                const int_val = numbers.parseInt(i64, member) catch {
                                     // Non-integer - must promote to hashmap
                                     try set_val.promoteToHashmap(self.allocator);
                                     // Retry adding all remaining members as hashmap
@@ -3363,7 +3279,7 @@ pub const Storage = struct {
             defer unique_members.deinit(self.allocator);
 
             for (members) |member| {
-                const int_val = std.fmt.parseInt(i64, member, 10) catch {
+                const int_val = numbers.parseInt(i64, member) catch {
                     all_integers = false;
                     break;
                 };
@@ -3474,18 +3390,14 @@ pub const Storage = struct {
                     .intset => {
                         for (members) |member| {
                             // Try to parse as integer
-                            const int_val = std.fmt.parseInt(i64, member, 10) catch continue;
+                            const int_val = numbers.parseInt(i64, member) catch continue;
                             const was_removed = try set_val.data.intset.remove(int_val);
                             if (was_removed) removed_count += 1;
                         }
 
                         // Auto-delete if set becomes empty
                         if (set_val.data.intset.length == 0) {
-                            const owned_key = entry.key_ptr.*;
-                            var value = entry.value_ptr.*;
-                            _ = self.removeKeyCleanup(key);
-                            self.allocator.free(owned_key);
-                            value.deinit(self.allocator);
+                            self.destroyKey(key);
                         }
 
                         return removed_count;
@@ -3500,11 +3412,7 @@ pub const Storage = struct {
 
                         // Auto-delete if set becomes empty
                         if (set_val.data.hashmap.count() == 0) {
-                            const owned_key = entry.key_ptr.*;
-                            var value = entry.value_ptr.*;
-                            _ = self.removeKeyCleanup(key);
-                            self.allocator.free(owned_key);
-                            value.deinit(self.allocator);
+                            self.destroyKey(key);
                         }
 
                         return removed_count;
@@ -3533,7 +3441,7 @@ pub const Storage = struct {
             .set => |*set_val| {
                 switch (set_val.encoding) {
                     .intset => {
-                        const int_val = std.fmt.parseInt(i64, member, 10) catch return false;
+                        const int_val = numbers.parseInt(i64, member) catch return false;
                         return try set_val.data.intset.contains(int_val);
                     },
                     .hashmap => {
@@ -3664,11 +3572,7 @@ pub const Storage = struct {
         const entry = self.data.map.getEntry(key) orelse return;
         if (entry.value_ptr.* != .hash) return;
         if (entry.value_ptr.hash.data.storedCount() > 0) return;
-        const owned_key = entry.key_ptr.*;
-        var value = entry.value_ptr.*;
-        _ = self.removeKeyCleanup(key);
-        self.allocator.free(owned_key);
-        value.deinit(self.allocator);
+        self.destroyKey(key);
     }
 
     /// Get value of a field in a hash
@@ -3988,11 +3892,7 @@ pub const Storage = struct {
 
                 // Auto-delete if sorted set becomes empty
                 if (zset.members.count() == 0) {
-                    const owned_key = entry.key_ptr.*;
-                    var value = entry.value_ptr.*;
-                    _ = self.removeKeyCleanup(key);
-                    self.allocator.free(owned_key);
-                    value.deinit(self.allocator);
+                    self.destroyKey(key);
                 }
 
                 return removed_count;
@@ -4025,24 +3925,9 @@ pub const Storage = struct {
                     return try allocator.alloc([]const u8, 0);
                 }
 
-                // Normalize indices
-                const norm_start: i64 = if (start < 0)
-                    @max(0, @as(i64, @intCast(len)) + start)
-                else
-                    @min(start, @as(i64, @intCast(len)));
-
-                const norm_stop: i64 = if (stop < 0)
-                    @max(-1, @as(i64, @intCast(len)) + stop)
-                else
-                    @min(stop, @as(i64, @intCast(len)) - 1);
-
-                if (norm_start > norm_stop or norm_start >= @as(i64, @intCast(len))) {
-                    return try allocator.alloc([]const u8, 0);
-                }
-
-                const u_start: usize = @intCast(norm_start);
-                const u_stop: usize = @intCast(norm_stop);
-                const range_len = u_stop - u_start + 1;
+                const range = numbers.indexRange(start, stop, len);
+                const u_start = range.start;
+                const range_len = range.end - range.start;
                 const result_len = if (with_scores) range_len * 2 else range_len;
 
                 var result = try allocator.alloc([]const u8, result_len);
@@ -4050,13 +3935,13 @@ pub const Storage = struct {
 
                 if (with_scores) {
                     var i: usize = 0;
-                    for (u_start..u_stop + 1) |idx| {
+                    for (range.start..range.end) |idx| {
                         const item = zset.sorted_list.items[idx];
                         result[i] = item.member;
                         i += 1;
                         // Format score as string
-                        var score_buf: [64]u8 = undefined;
-                        const score_str: []const u8 = if (std.math.isPositiveInf(item.score)) "+inf" else if (std.math.isNegativeInf(item.score)) "-inf" else try std.fmt.bufPrint(&score_buf, "{d}", .{item.score});
+                        var score_buf: [numbers.double_text_max]u8 = undefined;
+                        const score_str = numbers.formatDouble(&score_buf, item.score);
                         const owned_score = try allocator.dupe(u8, score_str);
                         result[i] = owned_score;
                         i += 1;
@@ -4141,8 +4026,8 @@ pub const Storage = struct {
                     for (result_members.items[start_idx..end_idx]) |item| {
                         result[i] = item.member;
                         i += 1;
-                        var score_buf: [64]u8 = undefined;
-                        const score_str: []const u8 = if (std.math.isPositiveInf(item.score)) "+inf" else if (std.math.isNegativeInf(item.score)) "-inf" else try std.fmt.bufPrint(&score_buf, "{d}", .{item.score});
+                        var score_buf: [numbers.double_text_max]u8 = undefined;
+                        const score_str = numbers.formatDouble(&score_buf, item.score);
                         const owned_score = try allocator.dupe(u8, score_str);
                         result[i] = owned_score;
                         i += 1;
@@ -4215,7 +4100,7 @@ pub const Storage = struct {
         errdefer self.removeEmptyHash(key);
         const now_ms = self.nowMs();
         const current_str = if (hash.data.get(field, now_ms)) |found| found.data else "0";
-        const current = std.fmt.parseInt(i64, current_str, 10) catch return error.InvalidValue;
+        const current = numbers.parseInt(i64, current_str) catch return error.InvalidValue;
         const new_value = std.math.add(i64, current, increment) catch return error.Overflow;
         var buf: [32]u8 = undefined;
         const new_str = std.fmt.bufPrint(&buf, "{d}", .{new_value}) catch return error.InvalidValue;
@@ -4233,8 +4118,8 @@ pub const Storage = struct {
         allocator: std.mem.Allocator,
         key: []const u8,
         field: []const u8,
-        increment: f64,
-    ) !f64 {
+        increment: numbers.LongFloat,
+    ) ![]const u8 {
         _ = allocator;
         if (!std.math.isFinite(increment)) return error.NanOrInfinity;
 
@@ -4244,14 +4129,14 @@ pub const Storage = struct {
         const hash = try self.hashAt(key);
         errdefer self.removeEmptyHash(key);
         const now_ms = self.nowMs();
-        const current_str = if (hash.data.get(field, now_ms)) |found| found.data else "0";
-        const current = std.fmt.parseFloat(f64, current_str) catch return error.InvalidValue;
-        if (!std.math.isFinite(current)) return error.InvalidValue;
-        const new_value = current + increment;
-        if (!std.math.isFinite(new_value)) return error.NanOrInfinity;
-        var buf: [64]u8 = undefined;
-        _ = try hash.data.put(field, formatFloat(&buf, new_value), .keep, now_ms);
-        return new_value;
+        const current_text = if (hash.data.get(field, now_ms)) |found| found.data else "0";
+        const current = numbers.parseFloat(numbers.LongFloat, current_text) catch
+            return error.InvalidValue;
+        const sum = current + increment;
+        if (!std.math.isFinite(sum)) return error.NanOrInfinity;
+        var buffer: [numbers.long_text_max]u8 = undefined;
+        _ = try hash.data.put(field, numbers.formatLong(&buffer, sum), .keep, now_ms);
+        return hash.data.get(field, now_ms).?.data;
     }
 
     /// Set field in hash only if field does not already exist.
@@ -4377,7 +4262,7 @@ pub const Storage = struct {
         self.removeEmptyHash(key);
     }
 
-    /// What the options of HEXPIRE say about a field that expires at `current`, or never.
+    /// What the options of EXPIRE and HEXPIRE say about what expires at `current`, or never.
     fn mayExpireAt(current: ?i64, wanted: i64, options: u8) bool {
         const nx_flag = (options & 1) != 0; // NX: set expiry only if field has no expiry
         const xx_flag = (options & 2) != 0; // XX: set expiry only if field has expiry
@@ -4990,19 +4875,6 @@ pub const Storage = struct {
         return count;
     }
 
-    /// Format a float as a string without trailing zeros
-    fn formatFloat(buf: []u8, value: f64) []const u8 {
-        // Use standard formatting then trim trailing zeros after decimal
-        const s = std.fmt.bufPrint(buf, "{d}", .{value}) catch return "0";
-        // If no decimal point, return as-is
-        if (std.mem.find(u8, s, ".") == null) return s;
-        // Trim trailing zeros
-        var end = s.len;
-        while (end > 0 and s[end - 1] == '0') end -= 1;
-        if (end > 0 and s[end - 1] == '.') end -= 1;
-        return s[0..end];
-    }
-
     /// Get current Unix timestamp in milliseconds
     /// Return the number of keys in storage (excluding expired)
     pub fn dbSize(self: *Storage) usize {
@@ -5020,13 +4892,34 @@ pub const Storage = struct {
 
     // ── Keyspace / TTL operations ─────────────────────────────────────────────
 
+    pub const ExpireResult = enum {
+        /// The key is not there, or an option forbids it.
+        refused,
+        set,
+        /// The time has passed, so the key is gone.
+        deleted,
+    };
+
+    /// What EXPIRE does. The options are those of `setExpiry`.
+    pub fn expireAt(self: *Storage, key: []const u8, expires_at: i64, options: u8) ExpireResult {
+        if (expires_at > self.nowMs()) {
+            return if (self.setExpiry(key, expires_at, options)) .set else .refused;
+        }
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const entry = self.data.getEntry(key) orelse return .refused;
+        const current = entry.value_ptr.getExpiration();
+        if (!mayExpireAt(current, expires_at, options)) return .refused;
+        self.destroyKey(key);
+        return .deleted;
+    }
+
     /// Set expiry on an existing key.
     /// Returns false if key doesn't exist or is already expired.
     /// Pass null expires_at to remove expiry (PERSIST behavior).
     /// options bitmask: 1=NX (only if no expiry), 2=XX (only if has expiry),
     ///                  4=GT (only if new > current), 8=LT (only if new < current)
     pub fn setExpiry(self: *Storage, key: []const u8, expires_at: ?i64, options: u8) bool {
-        assert(key.len > 0); // Precondition: callers always pass a real key.
         if (expires_at) |exp| assert(exp >= 0); // Precondition: never a negative epoch-ms value.
 
         self.mutex.lockUncancelable(self.io);
@@ -5036,24 +4929,7 @@ pub const Storage = struct {
 
         const current_exp = entry.value_ptr.getExpiration();
 
-        // NX: only set if no current expiry
-        if (options & 1 != 0 and current_exp != null) return false;
-        // XX: only set if has current expiry
-        if (options & 2 != 0 and current_exp == null) return false;
-        // GT: only set if new expiry > current
-        if (options & 4 != 0) {
-            if (expires_at == null) return false;
-            if (current_exp) |cur| {
-                if (expires_at.? <= cur) return false;
-            }
-        }
-        // LT: only set if new expiry < current
-        if (options & 8 != 0) {
-            if (expires_at == null) return false;
-            if (current_exp) |cur| {
-                if (expires_at.? >= cur) return false;
-            }
-        }
+        if (expires_at) |wanted| if (!mayExpireAt(current_exp, wanted, options)) return false;
 
         // Types below take no expiry field; setExpiry is a documented no-op for them.
         const expiry_unsupported = switch (entry.value_ptr.*) {
@@ -5090,8 +4966,6 @@ pub const Storage = struct {
     /// Returns -1 if key has no expiry.
     /// Otherwise returns remaining milliseconds.
     pub fn getTtlMs(self: *Storage, key: []const u8) i64 {
-        assert(key.len > 0); // Precondition: callers always pass a real key.
-
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
@@ -5114,8 +4988,6 @@ pub const Storage = struct {
     /// or error.NotInteger if the value is not a parseable integer,
     /// or error.Overflow if the operation would overflow.
     pub fn incrby(self: *Storage, key: []const u8, delta: i64) !i64 {
-        assert(key.len > 0); // Precondition: callers always pass a real key.
-
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
@@ -5125,7 +4997,7 @@ pub const Storage = struct {
         if (self.data.getEntry(key)) |entry| {
             switch (entry.value_ptr.*) {
                 .string => |*sv| {
-                    current = std.fmt.parseInt(i64, sv.data, 10) catch return error.NotInteger;
+                    current = numbers.parseInt(i64, sv.data) catch return error.NotInteger;
                     current_exp = sv.expires_at;
                 },
                 else => return error.WrongType,
@@ -5159,70 +5031,34 @@ pub const Storage = struct {
         assert(self.data.contains(key));
         const stored = self.data.get(key).?.string.data;
         // stored was formatted from new_val just above, so it always reparses.
-        assert((std.fmt.parseInt(i64, stored, 10) catch unreachable) == new_val);
+        assert((numbers.parseInt(i64, stored) catch unreachable) == new_val);
         return new_val;
     }
 
-    /// Increment a string value by a float delta. Creates key at "0" if missing.
-    /// Returns the new value, or error.WrongType / error.NotFloat.
-    pub fn incrbyfloat(self: *Storage, key: []const u8, delta: f64) !f64 {
-        assert(key.len > 0); // Precondition: callers always pass a real key.
-
-        // Reject NaN and infinity as delta values immediately
-        if (std.math.isNan(delta) or std.math.isInf(delta)) {
-            return error.NanOrInfinity;
-        }
-
+    /// Add `delta` to the number in a string, which is 0 if it is missing. The new value belongs to
+    /// the storage and is good until the next change of the key.
+    pub fn incrbyfloat(self: *Storage, key: []const u8, delta: numbers.LongFloat) ![]const u8 {
+        if (!std.math.isFinite(delta)) return error.NanOrInfinity;
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        var current: f64 = 0.0;
-        var current_exp: ?i64 = null;
+        const existing = self.data.getPtr(key);
+        if (existing) |value| if (value.* != .string) return error.WrongType;
+        const current_text = if (existing) |value| value.string.data else "0";
+        const current = numbers.parseFloat(numbers.LongFloat, current_text) catch
+            return error.NotFloat;
+        const sum = current + delta;
+        if (!std.math.isFinite(sum)) return error.NanOrInfinity;
 
-        if (self.data.getEntry(key)) |entry| {
-            switch (entry.value_ptr.*) {
-                .string => |*sv| {
-                    const parsed = std.fmt.parseFloat(f64, sv.data) catch return error.NotFloat;
-                    if (std.math.isNan(parsed) or std.math.isInf(parsed)) {
-                        return error.NanOrInfinity;
-                    }
-                    current = parsed;
-                    current_exp = sv.expires_at;
-                },
-                else => return error.WrongType,
-            }
-        }
-
-        const new_val = current + delta;
-
-        // Reject NaN and infinity as result
-        if (std.math.isNan(new_val) or std.math.isInf(new_val)) {
-            return error.NanOrInfinity;
-        }
-
-        // Format new value matching Redis: use decimal notation, strip trailing zeros
-        var buf: [64]u8 = undefined;
-        const new_str = formatFloat(&buf, new_val);
-        const owned_str = try self.allocator.dupe(u8, new_str);
-        errdefer self.allocator.free(owned_str);
-
-        if (self.data.getEntry(key)) |entry| {
-            var old_value = entry.value_ptr.*;
-            old_value.deinit(self.allocator);
-            entry.value_ptr.* = Value{ .string = .{ .data = owned_str, .expires_at = current_exp } };
-        } else {
-            const owned_key = try self.allocator.dupe(u8, key);
-            errdefer self.allocator.free(owned_key);
-            try self.data.put(owned_key, Value{ .string = .{ .data = owned_str, .expires_at = current_exp } });
-        }
-
-        // Postcondition: the stored string now round-trips back to new_val — an
-        // independent derivation (re-parse) from the arithmetic result above.
-        assert(self.data.contains(key));
-        const stored = self.data.get(key).?.string.data;
-        // stored was formatted from new_val just above, so it always reparses.
-        assert((std.fmt.parseFloat(f64, stored) catch unreachable) == new_val);
-        return new_val;
+        var buffer: [numbers.long_text_max]u8 = undefined;
+        const text = try self.allocator.dupe(u8, numbers.formatLong(&buffer, sum));
+        errdefer self.allocator.free(text);
+        if (existing) |value| {
+            const expires_at = value.string.expires_at;
+            value.deinit(self.allocator);
+            value.* = .{ .string = .{ .data = text, .expires_at = expires_at } };
+        } else _ = try self.data.add(key, .{ .string = .{ .data = text, .expires_at = null } });
+        return text;
     }
 
     // ── String mutation operations ────────────────────────────────────────────
@@ -5276,11 +5112,7 @@ pub const Storage = struct {
             .string => |sv| {
                 // Copy the value before deleting the key
                 const result = try self.allocator.dupe(u8, sv.data);
-                const owned_key = entry.key_ptr.*;
-                var value = entry.value_ptr.*;
-                _ = self.removeKeyCleanup(key);
-                self.allocator.free(owned_key);
-                value.deinit(self.allocator);
+                self.destroyKey(key);
                 return result;
             },
             else => return error.WrongType,
@@ -6249,7 +6081,7 @@ pub const Storage = struct {
                     try set_val.promoteToHashmap(self.allocator);
                 }
 
-                const pop_count = if (count == 0) @as(usize, 1) else @min(count, set_val.count());
+                const pop_count = @min(@max(count, 1), set_val.count());
                 if (pop_count == 0) return try allocator.alloc([]const u8, 0);
 
                 var result = try allocator.alloc([]const u8, pop_count);
@@ -6282,11 +6114,7 @@ pub const Storage = struct {
 
                 // Auto-delete empty set
                 if (set_val.count() == 0) {
-                    const owned_key = entry.key_ptr.*;
-                    var value = entry.value_ptr.*;
-                    _ = self.removeKeyCleanup(key);
-                    self.allocator.free(owned_key);
-                    value.deinit(self.allocator);
+                    self.destroyKey(key);
                 }
 
                 return result;
@@ -6315,6 +6143,7 @@ pub const Storage = struct {
         switch (entry.value_ptr.*) {
             .set => |*set_val| {
                 const set_len = set_val.count();
+                if (set_len == 0) return try allocator.alloc([]const u8, 0);
 
                 // Collect all members into a temporary slice for indexing
                 var all_members = try allocator.alloc([]const u8, set_len);
@@ -6366,7 +6195,7 @@ pub const Storage = struct {
                     return result;
                 } else {
                     // May repeat; abs(count) elements
-                    const n = @as(usize, @intCast(-count));
+                    const n: usize = @min(@abs(count), numbers.count_max);
                     var result = try allocator.alloc([]const u8, n);
                     errdefer {
                         for (result) |s| allocator.free(s);
@@ -6415,7 +6244,7 @@ pub const Storage = struct {
         const owned_member: []const u8 = blk: {
             switch (src_set.encoding) {
                 .intset => {
-                    const int_val = std.fmt.parseInt(i64, member, 10) catch return false;
+                    const int_val = numbers.parseInt(i64, member) catch return false;
                     _ = try src_set.data.intset.remove(int_val);
                     break :blk try self.allocator.dupe(u8, member);
                 },
@@ -6564,11 +6393,7 @@ pub const Storage = struct {
                 }
 
                 if (zset.members.count() == 0) {
-                    const owned_key = entry.key_ptr.*;
-                    var value = entry.value_ptr.*;
-                    _ = self.removeKeyCleanup(key);
-                    self.allocator.free(owned_key);
-                    value.deinit(self.allocator);
+                    self.destroyKey(key);
                 }
 
                 return result;
@@ -6612,11 +6437,7 @@ pub const Storage = struct {
                 }
 
                 if (zset.members.count() == 0) {
-                    const owned_key = entry.key_ptr.*;
-                    var value = entry.value_ptr.*;
-                    _ = self.removeKeyCleanup(key);
-                    self.allocator.free(owned_key);
-                    value.deinit(self.allocator);
+                    self.destroyKey(key);
                 }
 
                 return result;
@@ -6707,7 +6528,7 @@ pub const Storage = struct {
                     }
                     return result;
                 } else {
-                    const n = @as(usize, @intCast(-count));
+                    const n: usize = @min(@abs(count), numbers.count_max);
                     var result = try allocator.alloc(Value.ScoredMember, n);
                     errdefer {
                         for (result) |sm| allocator.free(sm.member);
@@ -6747,30 +6568,10 @@ pub const Storage = struct {
                 const len = zset.sorted_list.items.len;
                 if (len == 0) return try allocator.alloc(Value.ScoredMember, 0);
 
-                // Normalize indices as ZRANGE but the view is reversed
-                const norm_start: usize = blk: {
-                    if (start < 0) {
-                        const s = @as(i64, @intCast(len)) + start;
-                        break :blk if (s < 0) 0 else @as(usize, @intCast(s));
-                    } else {
-                        if (@as(usize, @intCast(start)) >= len) return try allocator.alloc(Value.ScoredMember, 0);
-                        break :blk @as(usize, @intCast(start));
-                    }
-                };
-
-                const norm_stop: usize = blk: {
-                    if (stop < 0) {
-                        const s = @as(i64, @intCast(len)) + stop;
-                        if (s < 0) return try allocator.alloc(Value.ScoredMember, 0);
-                        break :blk @as(usize, @intCast(s));
-                    } else {
-                        break :blk @min(@as(usize, @intCast(stop)), len - 1);
-                    }
-                };
-
-                if (norm_start > norm_stop) return try allocator.alloc(Value.ScoredMember, 0);
-
-                const count = norm_stop - norm_start + 1;
+                // The indexes count from the highest score down
+                const range = numbers.indexRange(start, stop, len);
+                const norm_start = range.start;
+                const count = range.end - range.start;
                 var result = try allocator.alloc(Value.ScoredMember, count);
                 errdefer {
                     for (result) |sm| allocator.free(sm.member);
@@ -7181,26 +6982,16 @@ pub const Storage = struct {
 
         switch (entry.value_ptr.*) {
             .sorted_set => |*zset| {
-                const len = @as(i64, @intCast(zset.sorted_list.items.len));
-                if (len == 0) return 0;
-
-                // Normalize negative indices
-                const norm_start: i64 = if (start < 0) @max(len + start, 0) else @min(start, len - 1);
-                const norm_stop: i64 = if (stop < 0) @max(len + stop, -1) else @min(stop, len - 1);
-
-                if (norm_start > norm_stop or norm_start >= len) return 0;
-
-                const start_idx = @as(usize, @intCast(norm_start));
-                const stop_idx = @as(usize, @intCast(norm_stop));
-                const count = stop_idx - start_idx + 1;
+                const range = numbers.indexRange(start, stop, zset.sorted_list.items.len);
+                const count = range.end - range.start;
+                if (count == 0) return 0;
 
                 // Collect members to remove
                 var to_remove = try std.ArrayList([]const u8).initCapacity(self.allocator, count);
                 defer to_remove.deinit(self.allocator);
 
-                var i: usize = start_idx;
-                while (i <= stop_idx and i < zset.sorted_list.items.len) : (i += 1) {
-                    try to_remove.append(self.allocator, zset.sorted_list.items[i].member);
+                for (zset.sorted_list.items[range.start..range.end]) |item| {
+                    try to_remove.append(self.allocator, item.member);
                 }
 
                 // Remove from both structures
@@ -7213,20 +7004,11 @@ pub const Storage = struct {
                     }
                 }
 
-                // Remove from sorted list (in reverse to maintain indices)
-                var j: usize = stop_idx + 1;
-                while (j > start_idx) {
-                    j -= 1;
-                    _ = zset.sorted_list.orderedRemove(j);
-                }
+                zset.sorted_list.replaceRangeAssumeCapacity(range.start, count, &.{});
 
                 // Auto-delete if sorted set becomes empty
                 if (zset.members.count() == 0) {
-                    const owned_key = entry.key_ptr.*;
-                    var value = entry.value_ptr.*;
-                    _ = self.removeKeyCleanup(key);
-                    self.allocator.free(owned_key);
-                    value.deinit(self.allocator);
+                    self.destroyKey(key);
                 }
 
                 return removed;
@@ -7284,11 +7066,7 @@ pub const Storage = struct {
 
                 // Auto-delete if sorted set becomes empty
                 if (zset.members.count() == 0) {
-                    const owned_key = entry.key_ptr.*;
-                    var value = entry.value_ptr.*;
-                    _ = self.removeKeyCleanup(key);
-                    self.allocator.free(owned_key);
-                    value.deinit(self.allocator);
+                    self.destroyKey(key);
                 }
 
                 return removed;
@@ -7345,11 +7123,7 @@ pub const Storage = struct {
 
                 // Auto-delete if sorted set becomes empty
                 if (zset.members.count() == 0) {
-                    const owned_key = entry.key_ptr.*;
-                    var value = entry.value_ptr.*;
-                    _ = self.removeKeyCleanup(key);
-                    self.allocator.free(owned_key);
-                    value.deinit(self.allocator);
+                    self.destroyKey(key);
                 }
 
                 return removed;
@@ -7865,14 +7639,14 @@ pub const Storage = struct {
                     const start_bit: i64 = if (unit == .bit) blk: {
                         if (start) |s| {
                             const s_norm = if (s < 0) bit_len + s else s;
-                            break :blk @max(0, @min(s_norm, bit_len - 1));
+                            break :blk @max(0, s_norm);
                         }
                         break :blk 0;
                     } else blk: {
                         // BYTE mode: start is a byte index
                         if (start) |s| {
                             const s_norm = if (s < 0) byte_len + s else s;
-                            break :blk @max(0, @min(s_norm, byte_len - 1)) * 8;
+                            break :blk @max(0, s_norm) *| 8;
                         }
                         break :blk 0;
                     };
@@ -8177,7 +7951,7 @@ pub const Storage = struct {
                         // BIT mode: start/end are bit indices
                         if (start) |s| {
                             const s_norm = if (s < 0) bit_len + s else s;
-                            start_bit = @max(0, @min(s_norm, bit_len - 1));
+                            start_bit = @max(0, s_norm);
                         }
                         if (end) |e| {
                             const e_norm = if (e < 0) bit_len + e else e;
@@ -8191,7 +7965,7 @@ pub const Storage = struct {
                         // BYTE mode: start/end are byte indices
                         if (start) |s| {
                             const s_norm = if (s < 0) byte_len + s else s;
-                            start_bit = @max(0, @min(s_norm, byte_len - 1)) * 8;
+                            start_bit = @max(0, s_norm) *| 8;
                         }
                         if (end) |e| {
                             const e_norm = if (e < 0) byte_len + e else e;
@@ -8334,34 +8108,20 @@ pub const Storage = struct {
 
         const now = self.nowMs();
 
-        const is_new = !self.data.contains(key);
-        if (is_new and opts.nomkstream) return null;
+        const existing = self.data.getPtr(key);
+        if (existing == null and opts.nomkstream) return null;
+        const value = existing orelse try self.data.add(key, .{ .stream = .{
+            .entries = .empty,
+            .last_id = null,
+            .expires_at = expires_at,
+            .consumer_groups = .init(self.allocator),
+            .entries_added = 0,
+            .max_deleted_entry_id = .{ .ms = 0, .seq = 0 },
+        } });
         // Without the entry that was to be added, there is no stream either.
-        errdefer if (is_new) if (self.data.fetchRemove(key)) |kv| {
-            self.allocator.free(kv.key);
-            var value = kv.value;
-            value.deinit(self.allocator);
-        };
+        errdefer if (existing == null) self.destroyKey(key);
 
-        const owned_key = if (is_new) try self.allocator.dupe(u8, key) else key;
-        const entry = self.data.getOrPut(owned_key) catch |err| {
-            if (is_new) self.allocator.free(owned_key);
-            return err;
-        };
-        if (is_new) {
-            entry.value_ptr.* = Value{
-                .stream = .{
-                    .entries = std.ArrayList(Value.StreamEntry).empty,
-                    .last_id = null,
-                    .expires_at = expires_at,
-                    .consumer_groups = std.StringHashMap(Value.ConsumerGroup).init(self.allocator),
-                    .entries_added = 0,
-                    .max_deleted_entry_id = .{ .ms = 0, .seq = 0 },
-                },
-            };
-        }
-
-        switch (entry.value_ptr.*) {
+        switch (value.*) {
             .stream => |*stream_val| {
                 // Resolve IDMP producer/idempotent IDs up front so a duplicate
                 // can short-circuit before any entry is created.
@@ -8402,23 +8162,27 @@ pub const Storage = struct {
                     }
                 }
 
-                // Create owned copies of fields
-                var owned_fields = try std.ArrayList([]const u8).initCapacity(self.allocator, fields.len);
-                errdefer {
-                    for (owned_fields.items) |f| self.allocator.free(f);
-                    owned_fields.deinit(self.allocator);
-                }
+                const minid = if (opts.minid_str) |text|
+                    try Value.StreamId.parse(now, text, null)
+                else
+                    null;
 
-                for (fields) |field| {
-                    const owned = try self.allocator.dupe(u8, field);
-                    try owned_fields.append(self.allocator, owned);
+                // Until the stream has them, the copies of the fields are freed here
+                {
+                    var owned_fields: std.ArrayList([]const u8) = .empty;
+                    errdefer {
+                        for (owned_fields.items) |f| self.allocator.free(f);
+                        owned_fields.deinit(self.allocator);
+                    }
+                    try owned_fields.ensureTotalCapacityPrecise(self.allocator, fields.len);
+                    for (fields) |field| {
+                        owned_fields.appendAssumeCapacity(try self.allocator.dupe(u8, field));
+                    }
+                    try stream_val.entries.append(self.allocator, .{
+                        .id = id,
+                        .fields = owned_fields,
+                    });
                 }
-
-                // Add entry
-                try stream_val.entries.append(self.allocator, .{
-                    .id = id,
-                    .fields = owned_fields,
-                });
                 stream_val.last_id = id;
                 stream_val.entries_added += 1;
 
@@ -8430,8 +8194,8 @@ pub const Storage = struct {
                 if (opts.maxlen) |maxlen| {
                     _ = try self.xtrimByMaxlen(key, maxlen, opts.limit);
                 }
-                if (opts.minid_str) |minid_str| {
-                    _ = try self.xtrimByMinId(key, minid_str, opts.limit);
+                if (minid) |first| {
+                    _ = try self.xtrimByMinId(key, first, opts.limit);
                 }
 
                 return id;
@@ -8665,12 +8429,9 @@ pub const Storage = struct {
     fn xtrimByMinId(
         self: *Storage,
         key: []const u8,
-        minid_str: []const u8,
+        minid: Value.StreamId,
         limit: ?usize,
     ) !usize {
-        const minid = Value.StreamId.parse(self.nowMs(), minid_str, null) catch
-            return error.InvalidStreamId;
-
         const entry = self.data.getEntry(key) orelse return 0;
 
         switch (entry.value_ptr.*) {
@@ -8740,7 +8501,8 @@ pub const Storage = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        return try self.xtrimByMinId(key, minid_str, limit);
+        const minid = try Value.StreamId.parse(self.nowMs(), minid_str, null);
+        return try self.xtrimByMinId(key, minid, limit);
     }
 
     /// Create a consumer group for a stream
@@ -10383,69 +10145,24 @@ pub const Storage = struct {
         new_last_id: []const u8,
         entries_added: ?u64,
         max_deleted_id: ?[]const u8,
-    ) error{ WrongType, InvalidStreamId, OutOfMemory, Overflow, InvalidCharacter }!void {
+    ) error{ NoSuchKey, WrongType, InvalidStreamId, Overflow, InvalidCharacter }!void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        // Get or create stream
-        const entry = try self.data.getOrPut(key);
-        if (!entry.found_existing) {
-            // Create new stream
-            const owned_key = try self.allocator.dupe(u8, key);
-            errdefer {
-                self.allocator.free(owned_key);
-                _ = self.removeKeyCleanup(key);
-            }
-            entry.key_ptr.* = owned_key;
+        const value = self.data.getPtr(key) orelse return error.NoSuchKey;
+        if (value.* != .stream) return error.WrongType;
+        const stream = &value.stream;
 
-            // Parse new_last_id ($ means 0-0 for empty streams)
-            const parsed_id = if (std.mem.eql(u8, new_last_id, "$"))
-                Value.StreamId{ .ms = 0, .seq = 0 }
-            else
-                try Value.StreamId.parse(self.nowMs(), new_last_id, null);
-
-            // Parse max_deleted_id if provided
-            const parsed_max_deleted = if (max_deleted_id) |mdid|
-                try Value.StreamId.parse(self.nowMs(), mdid, null)
-            else
-                Value.StreamId{ .ms = 0, .seq = 0 };
-
-            entry.value_ptr.* = Value{
-                .stream = .{
-                    .entries = std.ArrayList(Value.StreamEntry).empty,
-                    .last_id = parsed_id,
-                    .expires_at = null,
-                    .consumer_groups = std.StringHashMap(Value.ConsumerGroup).init(self.allocator),
-                    .entries_added = entries_added orelse 0,
-                    .max_deleted_entry_id = parsed_max_deleted,
-                },
-            };
-        } else {
-            // Update existing stream
-            switch (entry.value_ptr.*) {
-                .stream => |*stream_val| {
-                    // Parse new_last_id ($ means use current last_id, or 0-0 for empty streams)
-                    const parsed_id = if (std.mem.eql(u8, new_last_id, "$"))
-                        stream_val.last_id orelse Value.StreamId{ .ms = 0, .seq = 0 }
-                    else
-                        try Value.StreamId.parse(self.nowMs(), new_last_id, null);
-
-                    stream_val.last_id = parsed_id;
-
-                    // Update entries_added if provided
-                    if (entries_added) |ea| {
-                        stream_val.entries_added = ea;
-                    }
-
-                    // Update max_deleted_entry_id if provided
-                    if (max_deleted_id) |mdid| {
-                        stream_val.max_deleted_entry_id =
-                            try Value.StreamId.parse(self.nowMs(), mdid, null);
-                    }
-                },
-                else => return error.WrongType,
-            }
+        // Read both before changing anything. $ is the ID that the stream has.
+        const last_id = if (std.mem.eql(u8, new_last_id, "$"))
+            stream.last_id orelse Value.StreamId{ .ms = 0, .seq = 0 }
+        else
+            try Value.StreamId.parse(self.nowMs(), new_last_id, null);
+        if (max_deleted_id) |text| {
+            stream.max_deleted_entry_id = try Value.StreamId.parse(self.nowMs(), text, null);
         }
+        stream.last_id = last_id;
+        if (entries_added) |count| stream.entries_added = count;
     }
 
     /// Configure stream IDMP (Idempotent Message Processing) settings (Redis 8.6+)

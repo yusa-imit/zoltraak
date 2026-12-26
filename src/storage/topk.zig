@@ -561,7 +561,7 @@ pub const TopKValue = struct {
                 min_count = @min(min_count, increment);
             } else if (cell.fingerprint == fingerprint) {
                 // Same fingerprint, add increment
-                cell.counter += increment;
+                cell.counter +|= increment;
                 min_count = @min(min_count, cell.counter);
             } else {
                 // Different fingerprint, probabilistic decay

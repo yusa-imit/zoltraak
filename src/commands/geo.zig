@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const protocol = @import("../protocol/parser.zig");
 const writer_mod = @import("../protocol/writer.zig");
 const storage_mod = @import("../storage/memory.zig");
@@ -170,6 +171,8 @@ fn encodeGeohashBase32(hash: u64, buf: []u8) ![]const u8 {
     return buf[0..11];
 }
 
+const wrongtype_message = "WRONGTYPE Operation against a key holding the wrong kind of value";
+
 /// GEOADD key [NX | XX] [CH] longitude latitude member [longitude latitude member ...]
 pub fn cmdGeoadd(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue) ![]const u8 {
     var w = Writer.init(allocator);
@@ -238,12 +241,10 @@ pub fn cmdGeoadd(allocator: std.mem.Allocator, storage: *Storage, args: []const 
             else => return w.writeError("ERR invalid member"),
         };
 
-        const lon = std.fmt.parseFloat(f64, lon_str) catch {
+        const lon = numbers.parseFloat(f64, lon_str) catch
             return w.writeError("ERR invalid longitude");
-        };
-        const lat = std.fmt.parseFloat(f64, lat_str) catch {
+        const lat = numbers.parseFloat(f64, lat_str) catch
             return w.writeError("ERR invalid latitude");
-        };
 
         // Encode coordinates as geohash
         const geohash = encodeGeohash(lat, lon) catch {
@@ -251,8 +252,10 @@ pub fn cmdGeoadd(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         };
 
         // Store as sorted set with geohash as score
-        const score = @as(f64, @floatFromInt(geohash));
-        const result = try storage.zadd(key, &[_]f64{score}, &[_][]const u8{member}, options, null);
+        const score: f64 = @floatFromInt(geohash);
+        const result = storage.zadd(key, &.{score}, &.{member}, options, null) catch |err| {
+            return if (err == error.WrongType) w.writeError(wrongtype_message) else err;
+        };
         added_count += result.added;
         changed_count += result.changed;
     }
@@ -303,7 +306,7 @@ pub fn cmdGeopos(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         };
 
         if (storage.zscore(key, member)) |score| {
-            const geohash: u64 = @intFromFloat(score);
+            const geohash: u64 = std.math.lossyCast(u64, score);
             const coords = decodeGeohash(geohash);
 
             try buf.appendSlice(allocator, "*2\r\n");
@@ -364,8 +367,8 @@ pub fn cmdGeodist(allocator: std.mem.Allocator, storage: *Storage, args: []const
         return w.writeNull();
     };
 
-    const geohash1: u64 = @intFromFloat(score1);
-    const geohash2: u64 = @intFromFloat(score2);
+    const geohash1: u64 = std.math.lossyCast(u64, score1);
+    const geohash2: u64 = std.math.lossyCast(u64, score2);
     const coords1 = decodeGeohash(geohash1);
     const coords2 = decodeGeohash(geohash2);
 
@@ -431,7 +434,7 @@ pub fn cmdGeohash(allocator: std.mem.Allocator, storage: *Storage, args: []const
         };
 
         if (storage.zscore(key, member)) |score| {
-            const geohash: u64 = @intFromFloat(score);
+            const geohash: u64 = std.math.lossyCast(u64, score);
             var hash_buf: [32]u8 = undefined;
             const hash_str = try encodeGeohashBase32(geohash, &hash_buf);
             try buf.print(allocator, "${d}\r\n{s}\r\n", .{ hash_str.len, hash_str });
@@ -484,13 +487,13 @@ pub fn cmdGeoradius(allocator: std.mem.Allocator, storage: *Storage, args: []con
         else => return w.writeError("ERR invalid unit"),
     };
 
-    const lon = std.fmt.parseFloat(f64, lon_str) catch {
+    const lon = numbers.parseFloat(f64, lon_str) catch {
         return w.writeError("ERR invalid longitude");
     };
-    const lat = std.fmt.parseFloat(f64, lat_str) catch {
+    const lat = numbers.parseFloat(f64, lat_str) catch {
         return w.writeError("ERR invalid latitude");
     };
-    var radius = std.fmt.parseFloat(f64, radius_str) catch {
+    var radius = numbers.parseFloat(f64, radius_str) catch {
         return w.writeError("ERR invalid radius");
     };
 
@@ -544,7 +547,7 @@ pub fn cmdGeoradius(allocator: std.mem.Allocator, storage: *Storage, args: []con
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR invalid count"),
             };
-            count_limit = std.fmt.parseInt(usize, count_str, 10) catch {
+            count_limit = numbers.parseCount(count_str) catch {
                 return w.writeError("ERR invalid count");
             };
             i += 2;
@@ -611,7 +614,7 @@ pub fn cmdGeoradius(allocator: std.mem.Allocator, storage: *Storage, args: []con
 
     for (all_members) |member| {
         if (storage.zscore(key, member)) |score| {
-            const geohash: u64 = @intFromFloat(score);
+            const geohash: u64 = std.math.lossyCast(u64, score);
             const coords = decodeGeohash(geohash);
             const distance = haversineDistance(lat, lon, coords.lat, coords.lon);
 
@@ -797,12 +800,12 @@ pub fn cmdGeoradiusbymember(allocator: std.mem.Allocator, storage: *Storage, arg
         return buf.toOwnedSlice(allocator);
     };
 
-    const geohash: u64 = @intFromFloat(score);
+    const geohash: u64 = std.math.lossyCast(u64, score);
     const coords = decodeGeohash(geohash);
     const lat = coords.lat;
     const lon = coords.lon;
 
-    var radius = std.fmt.parseFloat(f64, radius_str) catch {
+    var radius = numbers.parseFloat(f64, radius_str) catch {
         return w.writeError("ERR invalid radius");
     };
 
@@ -857,7 +860,7 @@ pub fn cmdGeoradiusbymember(allocator: std.mem.Allocator, storage: *Storage, arg
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR invalid count"),
             };
-            count_limit = std.fmt.parseInt(usize, count_str, 10) catch {
+            count_limit = numbers.parseCount(count_str) catch {
                 return w.writeError("ERR invalid count");
             };
             i += 2;
@@ -923,7 +926,7 @@ pub fn cmdGeoradiusbymember(allocator: std.mem.Allocator, storage: *Storage, arg
 
     for (all_members) |m| {
         if (storage.zscore(key, m)) |member_score| {
-            const member_geohash: u64 = @intFromFloat(member_score);
+            const member_geohash: u64 = std.math.lossyCast(u64, member_score);
             const member_coords = decodeGeohash(member_geohash);
             const distance = haversineDistance(lat, lon, member_coords.lat, member_coords.lon);
 
@@ -1116,7 +1119,7 @@ pub fn cmdGeosearch(allocator: std.mem.Allocator, storage: *Storage, args: []con
             try buf.appendSlice(allocator, "*0\r\n");
             return buf.toOwnedSlice(allocator);
         };
-        const geohash: u64 = @intFromFloat(score);
+        const geohash: u64 = std.math.lossyCast(u64, score);
         const coords = decodeGeohash(geohash);
         lat = coords.lat;
         lon = coords.lon;
@@ -1133,10 +1136,10 @@ pub fn cmdGeosearch(allocator: std.mem.Allocator, storage: *Storage, args: []con
             .bulk_string => |s| s,
             else => return w.writeError("ERR invalid latitude"),
         };
-        lon = std.fmt.parseFloat(f64, lon_str) catch {
+        lon = numbers.parseFloat(f64, lon_str) catch {
             return w.writeError("ERR invalid longitude");
         };
-        lat = std.fmt.parseFloat(f64, lat_str) catch {
+        lat = numbers.parseFloat(f64, lat_str) catch {
             return w.writeError("ERR invalid latitude");
         };
         idx += 3;
@@ -1178,7 +1181,7 @@ pub fn cmdGeosearch(allocator: std.mem.Allocator, storage: *Storage, args: []con
             else => return w.writeError("ERR invalid unit"),
         };
 
-        const radius = std.fmt.parseFloat(f64, radius_str) catch {
+        const radius = numbers.parseFloat(f64, radius_str) catch {
             return w.writeError("ERR invalid radius");
         };
         idx += 3;
@@ -1215,10 +1218,10 @@ pub fn cmdGeosearch(allocator: std.mem.Allocator, storage: *Storage, args: []con
             else => return w.writeError("ERR invalid unit"),
         };
 
-        const width = std.fmt.parseFloat(f64, width_str) catch {
+        const width = numbers.parseFloat(f64, width_str) catch {
             return w.writeError("ERR invalid width");
         };
-        const height = std.fmt.parseFloat(f64, height_str) catch {
+        const height = numbers.parseFloat(f64, height_str) catch {
             return w.writeError("ERR invalid height");
         };
         idx += 4;
@@ -1276,7 +1279,7 @@ pub fn cmdGeosearch(allocator: std.mem.Allocator, storage: *Storage, args: []con
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR invalid count"),
             };
-            count_limit = std.fmt.parseInt(usize, count_str, 10) catch {
+            count_limit = numbers.parseCount(count_str) catch {
                 return w.writeError("ERR invalid count");
             };
             idx += 2;
@@ -1306,7 +1309,7 @@ pub fn cmdGeosearch(allocator: std.mem.Allocator, storage: *Storage, args: []con
 
     for (all_members) |member| {
         if (storage.zscore(key, member)) |score| {
-            const geohash: u64 = @intFromFloat(score);
+            const geohash: u64 = std.math.lossyCast(u64, score);
             const coords = decodeGeohash(geohash);
             const distance = haversineDistance(lat, lon, coords.lat, coords.lon);
 
@@ -1453,7 +1456,7 @@ pub fn cmdGeosearchstore(allocator: std.mem.Allocator, storage: *Storage, args: 
             try buf.appendSlice(allocator, ":0\r\n");
             return buf.toOwnedSlice(allocator);
         };
-        const geohash: u64 = @intFromFloat(score);
+        const geohash: u64 = std.math.lossyCast(u64, score);
         const coords = decodeGeohash(geohash);
         lat = coords.lat;
         lon = coords.lon;
@@ -1470,10 +1473,10 @@ pub fn cmdGeosearchstore(allocator: std.mem.Allocator, storage: *Storage, args: 
             .bulk_string => |s| s,
             else => return w.writeError("ERR invalid latitude"),
         };
-        lon = std.fmt.parseFloat(f64, lon_str) catch {
+        lon = numbers.parseFloat(f64, lon_str) catch {
             return w.writeError("ERR invalid longitude");
         };
-        lat = std.fmt.parseFloat(f64, lat_str) catch {
+        lat = numbers.parseFloat(f64, lat_str) catch {
             return w.writeError("ERR invalid latitude");
         };
         idx += 3;
@@ -1515,7 +1518,7 @@ pub fn cmdGeosearchstore(allocator: std.mem.Allocator, storage: *Storage, args: 
             else => return w.writeError("ERR invalid unit"),
         };
 
-        const radius = std.fmt.parseFloat(f64, radius_str) catch {
+        const radius = numbers.parseFloat(f64, radius_str) catch {
             return w.writeError("ERR invalid radius");
         };
         idx += 3;
@@ -1552,10 +1555,10 @@ pub fn cmdGeosearchstore(allocator: std.mem.Allocator, storage: *Storage, args: 
             else => return w.writeError("ERR invalid unit"),
         };
 
-        const width = std.fmt.parseFloat(f64, width_str) catch {
+        const width = numbers.parseFloat(f64, width_str) catch {
             return w.writeError("ERR invalid width");
         };
-        const height = std.fmt.parseFloat(f64, height_str) catch {
+        const height = numbers.parseFloat(f64, height_str) catch {
             return w.writeError("ERR invalid height");
         };
         idx += 4;
@@ -1602,7 +1605,7 @@ pub fn cmdGeosearchstore(allocator: std.mem.Allocator, storage: *Storage, args: 
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR invalid count"),
             };
-            count_limit = std.fmt.parseInt(usize, count_str, 10) catch {
+            count_limit = numbers.parseCount(count_str) catch {
                 return w.writeError("ERR invalid count");
             };
             idx += 2;
@@ -1648,7 +1651,7 @@ pub fn cmdGeosearchstore(allocator: std.mem.Allocator, storage: *Storage, args: 
 
     for (all_members) |member| {
         if (storage.zscore(key, member)) |score| {
-            const geohash: u64 = @intFromFloat(score);
+            const geohash: u64 = std.math.lossyCast(u64, score);
             const coords = decodeGeohash(geohash);
             const distance = haversineDistance(lat, lon, coords.lat, coords.lon);
 

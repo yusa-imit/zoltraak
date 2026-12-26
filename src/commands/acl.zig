@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const Allocator = std.mem.Allocator;
 const Writer = @import("../protocol/writer.zig").Writer;
 const MapPair = @import("../protocol/writer.zig").MapPair;
@@ -1030,7 +1031,7 @@ pub fn cmdACLLog(
             return w.writeOK();
         }
 
-        const n = std.fmt.parseInt(u64, subcmd, 10) catch {
+        const n = numbers.parseInt(u64, subcmd) catch {
             return w.writeError("ERR Invalid arguments");
         };
         count = @intCast(n);
@@ -1223,7 +1224,7 @@ pub fn cmdACLGenpass(
             .bulk_string => |s| s,
             else => return w.writeError("ERR Invalid arguments"),
         };
-        const parsed = std.fmt.parseInt(i64, bits_str, 10) catch {
+        const parsed = numbers.parseInt(i64, bits_str) catch {
             return w.writeError("ERR Invalid arguments");
         };
         if (parsed < 1 or parsed > 4096) {

@@ -16,6 +16,7 @@
 //! Allocation: none. A wait and a transaction live with the task that they belong to.
 
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const assert = std.debug.assert;
 const clock = @import("../utils/clock.zig");
 const stream_io = @import("../network/stream_io.zig");
@@ -427,7 +428,7 @@ pub const Wait = struct {
 /// timeout.
 pub fn parseTimeout(value: RespValue) error{ InvalidTimeout, NegativeTimeout }!u64 {
     if (value != .bulk_string) return error.InvalidTimeout;
-    const seconds = std.fmt.parseFloat(f64, value.bulk_string) catch return error.InvalidTimeout;
+    const seconds = numbers.parseFloat(f64, value.bulk_string) catch return error.InvalidTimeout;
     const milliseconds = @ceil(seconds * 1000);
     if (milliseconds < 0) return error.NegativeTimeout;
     // Also false if it is not a number

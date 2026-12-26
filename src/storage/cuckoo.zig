@@ -220,13 +220,9 @@ pub const SubFilter = struct {
         const buckets = try allocator.alloc(Bucket, num_buckets);
         errdefer allocator.free(buckets);
 
-        for (0..num_buckets) |i| {
-            buckets[i] = try Bucket.init(allocator, bucketsize);
-        }
-        errdefer {
-            for (0..num_buckets) |i| {
-                buckets[i].deinit();
-            }
+        for (buckets, 0..) |*bucket, done| {
+            errdefer for (buckets[0..done]) |*other| other.deinit();
+            bucket.* = try Bucket.init(allocator, bucketsize);
         }
 
         return .{
@@ -269,10 +265,8 @@ pub const CuckooFilterValue = struct {
         if (max_iterations == 0) return CuckooError.InvalidMaxIterations;
 
         // Round capacity up to next power of 2 for num_buckets
-        var num_buckets = @as(u64, 1);
-        while (num_buckets < capacity) {
-            num_buckets <<= 1;
-        }
+        const num_buckets = std.math.ceilPowerOfTwo(u64, capacity) catch
+            return CuckooError.InvalidCapacity;
 
         var filters = try std.ArrayList(SubFilter).initCapacity(allocator, 1);
         errdefer filters.deinit(allocator);
@@ -736,6 +730,56 @@ pub const CuckooFilterValue = struct {
         }
     };
 
+    /// Become the filter in `dump`. If that holds none, this one stays as it is.
+    fn readDump(self: *CuckooFilterValue, gpa: std.mem.Allocator, dump: []const u8) !void {
+        var reader: std.Io.Reader = .fixed(dump);
+        const capacity = try reader.takeInt(u64, .little);
+        const bucketsize = try reader.takeInt(u32, .little);
+        const max_iterations = try reader.takeInt(u16, .little);
+        const expansion = try reader.takeInt(u16, .little);
+        const filter_count = try reader.takeInt(u64, .little);
+        if (capacity == 0 or max_iterations == 0) return error.InvalidData;
+        if (bucketsize == 0 or bucketsize > 255) return error.InvalidData;
+        if (filter_count == 0) return error.InvalidData;
+
+        var filters: std.ArrayList(SubFilter) = .empty;
+        errdefer {
+            for (filters.items) |*filter| filter.deinit();
+            filters.deinit(gpa);
+        }
+        for (0..filter_count) |_| {
+            try filters.ensureUnusedCapacity(gpa, 1);
+            filters.appendAssumeCapacity(try readSubFilter(gpa, &reader));
+        }
+
+        for (self.filters.items) |*filter| filter.deinit();
+        self.filters.deinit(self.allocator);
+        self.filters = filters;
+        self.capacity = capacity;
+        self.bucketsize = bucketsize;
+        self.max_iterations = max_iterations;
+        self.expansion = expansion;
+    }
+
+    fn readSubFilter(gpa: std.mem.Allocator, reader: *std.Io.Reader) !SubFilter {
+        const bucket_count = try reader.takeInt(u64, .little);
+        const bucketsize = try reader.takeInt(u32, .little);
+        if (!std.math.isPowerOfTwo(bucket_count)) return error.InvalidData;
+        if (bucketsize == 0 or bucketsize > 255) return error.InvalidData;
+        // Every bucket takes 4 bytes at least, so a short dump cannot ask for much memory
+        if (bucket_count > reader.bufferedLen() / 4) return error.InvalidData;
+
+        var filter: SubFilter = try .init(gpa, bucket_count, bucketsize);
+        errdefer filter.deinit();
+        for (filter.buckets) |*bucket| {
+            const used = try reader.takeInt(u32, .little);
+            if (used > bucket.capacity) return error.InvalidData;
+            @memcpy(bucket.fingerprints[0..used], try reader.take(used));
+            bucket.count = used;
+        }
+        return filter;
+    }
+
     /// Load a chunk of Cuckoo filter data from CF.LOADCHUNK
     /// Must be called with sequential iterators (0, N, 2N, ..., 0)
     /// Returns true if loading is complete, false if more chunks expected
@@ -756,66 +800,10 @@ pub const CuckooFilterValue = struct {
 
         // If iterator is 0, this is the last chunk - deserialize
         if (iterator == 0) {
-            const buffer = context.buffer.items;
-            var offset: usize = 0;
-
-            // Read metadata
-            const metadata_size = @sizeOf(u64) + @sizeOf(u32) + @sizeOf(u16) + @sizeOf(u16) + @sizeOf(u64);
-            if (buffer.len < metadata_size) return error.InvalidData;
-
-            const capacity = std.mem.readInt(u64, buffer[offset..][0..8], .little);
-            offset += 8;
-            const bucketsize = std.mem.readInt(u32, buffer[offset..][0..4], .little);
-            offset += 4;
-            const max_iterations = std.mem.readInt(u16, buffer[offset..][0..2], .little);
-            offset += 2;
-            const expansion = std.mem.readInt(u16, buffer[offset..][0..2], .little);
-            offset += 2;
-            const num_filters = std.mem.readInt(u64, buffer[offset..][0..8], .little);
-            offset += 8;
-
-            // Clear existing filters
-            for (self.filters.items) |*filter| {
-                filter.deinit();
-            }
-            self.filters.clearRetainingCapacity();
-
-            // Read filters
-            for (0..num_filters) |_| {
-                if (offset + 8 > buffer.len) return error.InvalidData;
-                const num_buckets = std.mem.readInt(u64, buffer[offset..][0..8], .little);
-                offset += 8;
-
-                if (offset + 4 > buffer.len) return error.InvalidData;
-                const bucket_size = std.mem.readInt(u32, buffer[offset..][0..4], .little);
-                offset += 4;
-
-                // Create sub-filter
-                var sub = try SubFilter.init(allocator, num_buckets, bucket_size);
-                errdefer sub.deinit();
-
-                // Read buckets
-                for (sub.buckets) |*bucket| {
-                    if (offset + 4 > buffer.len) return error.InvalidData;
-                    const bucket_count = std.mem.readInt(u32, buffer[offset..][0..4], .little);
-                    offset += 4;
-
-                    if (bucket_count > bucket.capacity) return error.InvalidData;
-                    if (offset + bucket_count > buffer.len) return error.InvalidData;
-
-                    @memcpy(bucket.fingerprints[0..bucket_count], buffer[offset .. offset + bucket_count]);
-                    bucket.count = bucket_count;
-                    offset += bucket_count;
-                }
-
-                try self.filters.append(allocator, sub);
-            }
-
-            // Update metadata
-            self.capacity = capacity;
-            self.bucketsize = bucketsize;
-            self.max_iterations = max_iterations;
-            self.expansion = expansion;
+            self.readDump(allocator, context.buffer.items) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return error.InvalidData,
+            };
 
             // Update expected iterator for next chunk (complete)
             context.expected_iterator = 0;

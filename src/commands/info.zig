@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const builtin = @import("builtin");
 const writer_mod = @import("../protocol/writer.zig");
 const storage_mod = @import("../storage/memory.zig");
@@ -134,7 +135,7 @@ fn getTotalSystemMemory(io: std.Io) usize {
             const idx = std.mem.find(u8, content, prefix) orelse return 0;
             const after = std.mem.trim(u8, content[idx + prefix.len ..], " \t");
             const end = std.mem.find(u8, after, " ") orelse after.len;
-            const kb = std.fmt.parseInt(usize, after[0..end], 10) catch return 0;
+            const kb = numbers.parseCount(after[0..end]) catch return 0;
             return kb * 1024;
         },
         .macos, .ios, .tvos, .watchos => {
@@ -222,7 +223,7 @@ fn buildClientsSection(
     // Read maxclients from config (default 10000)
     const maxclients: i64 = blk: {
         var cv = storage.config.get("maxclients") catch break :blk 10000;
-        defer cv.deinit(allocator);
+        defer cv.deinit(storage.config.allocator);
         break :blk switch (cv) {
             .int => |i| i,
             else => 10000,
@@ -269,7 +270,7 @@ fn buildMemorySection(
     // Read maxmemory from config (0 = unlimited)
     const maxmemory: i64 = blk: {
         var cv = storage.config.get("maxmemory") catch break :blk 0;
-        defer cv.deinit(allocator);
+        defer cv.deinit(storage.config.allocator);
         break :blk switch (cv) {
             .int => |i| i,
             else => 0,
@@ -278,7 +279,7 @@ fn buildMemorySection(
     // Read maxmemory-policy from config
     const maxmemory_policy: []const u8 = blk: {
         var cv = storage.config.get("maxmemory-policy") catch break :blk try allocator.dupe(u8, "noeviction");
-        defer cv.deinit(allocator);
+        defer cv.deinit(storage.config.allocator);
         break :blk switch (cv) {
             .string => |s| try allocator.dupe(u8, s),
             else => try allocator.dupe(u8, "noeviction"),
@@ -523,7 +524,7 @@ fn buildReplicationSection(
     // Read repl_backlog_size from config (default 1MB)
     const backlog_size: i64 = blk: {
         var cv = storage.config.get("repl-backlog-size") catch break :blk 1048576;
-        defer cv.deinit(allocator);
+        defer cv.deinit(storage.config.allocator);
         break :blk switch (cv) {
             .int => |i| i,
             else => 1048576,
@@ -816,7 +817,7 @@ fn estimateValueMemory(value: storage_mod.Value) usize {
         },
         .count_min_sketch => |cms| blk: {
             // Count-Min Sketch memory: depth * width * sizeof(u64)
-            const total = cms.depth * cms.width * @sizeOf(u64);
+            const total = @as(usize, cms.depth) * cms.width * @sizeOf(u64);
             break :blk total;
         },
         .top_k => |tk| blk: {
@@ -1059,7 +1060,7 @@ test "INFO server section uptime is reasonable (not Unix timestamp)" {
     var line_end = line_start;
     while (line_end < result.len and result[line_end] != '\r') line_end += 1;
     const uptime_str = result[line_start..line_end];
-    const uptime = try std.fmt.parseInt(i64, uptime_str, 10);
+    const uptime = try numbers.parseInt(i64, uptime_str);
 
     // Must be small (< 5s since we just started), NOT a Unix timestamp (which would be ~1.7B)
     try std.testing.expect(uptime >= 0);
@@ -1106,7 +1107,7 @@ test "INFO server section lru_clock is 24-bit truncated" {
     var val_end = val_start;
     while (val_end < result.len and result[val_end] != '\r') val_end += 1;
     const lru_str = result[val_start..val_end];
-    const lru_val = try std.fmt.parseInt(u32, lru_str, 10);
+    const lru_val = try numbers.parseInt(u32, lru_str);
 
     try std.testing.expect(lru_val <= 0xFFFFFF); // Must fit in 24 bits
 }

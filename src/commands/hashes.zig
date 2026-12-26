@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const protocol = @import("../protocol/parser.zig");
 const writer_mod = @import("../protocol/writer.zig");
 const storage_mod = @import("../storage/memory.zig");
@@ -505,7 +506,7 @@ pub fn cmdHincrby(allocator: std.mem.Allocator, storage: *Storage, args: []const
         else => return w.writeError("ERR value is not an integer or out of range"),
     };
 
-    const increment = std.fmt.parseInt(i64, incr_str, 10) catch {
+    const increment = numbers.parseInt(i64, incr_str) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
 
@@ -525,7 +526,7 @@ pub fn cmdHincrby(allocator: std.mem.Allocator, storage: *Storage, args: []const
 /// HINCRBYFLOAT key field increment
 /// Increment float field in a hash by increment
 /// Returns new value as bulk string
-pub fn cmdHincrbyfloat(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32, protocol_version: RespProtocol) ![]const u8 {
+pub fn cmdHincrbyfloat(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
     var w = Writer.init(allocator);
     defer w.deinit();
 
@@ -548,43 +549,18 @@ pub fn cmdHincrbyfloat(allocator: std.mem.Allocator, storage: *Storage, args: []
         else => return w.writeError("ERR value is not a valid float"),
     };
 
-    const increment = std.fmt.parseFloat(f64, incr_str) catch {
+    const increment = numbers.parseFloat(numbers.LongFloat, incr_str) catch {
         return w.writeError("ERR value is not a valid float");
     };
-
-    // Reject NaN and infinity as increment value
-    if (std.math.isNan(increment) or std.math.isInf(increment)) {
-        return w.writeError("ERR increment would produce NaN or Infinity");
-    }
-
-    const new_value = storage.hincrbyfloat(allocator, key, field, increment) catch |err| switch (err) {
+    const sum = storage.hincrbyfloat(allocator, key, field, increment) catch |err| switch (err) {
         error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-        error.InvalidValue => return w.writeError("ERR hash value is not a valid float"),
+        error.InvalidValue => return w.writeError("ERR hash value is not a float"),
         error.NanOrInfinity => return w.writeError("ERR increment would produce NaN or Infinity"),
         else => return err,
     };
-
-    // Publish notification
     notifyHashEvent(allocator, storage, ps, db_index, key, "hincrbyfloat");
-
-    // RESP3: return native double type
-    if (protocol_version == .RESP3) {
-        return w.writeDouble(new_value);
-    }
-
-    // RESP2: bulk string with no trailing zeros
-    var buf: [64]u8 = undefined;
-    const raw = std.fmt.bufPrint(&buf, "{d}", .{new_value}) catch "0";
-    const result_str = blk: {
-        if (std.mem.find(u8, raw, ".") != null) {
-            var end = raw.len;
-            while (end > 0 and raw[end - 1] == '0') end -= 1;
-            if (end > 0 and raw[end - 1] == '.') end -= 1;
-            break :blk raw[0..end];
-        }
-        break :blk raw;
-    };
-    return w.writeBulkString(result_str);
+    // A string also in RESP3, as in Redis
+    return w.writeBulkString(sum);
 }
 
 /// HSETNX key field value
@@ -1402,7 +1378,7 @@ pub fn cmdHrandfield(allocator: std.mem.Allocator, storage: *Storage, args: []co
 
     if (args.len >= 3) {
         count = switch (args[2]) {
-            .bulk_string => |s| std.fmt.parseInt(i64, s, 10) catch {
+            .bulk_string => |s| numbers.parseInt(i64, s) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             },
             else => return w.writeError("ERR value is not an integer or out of range"),
@@ -1517,7 +1493,7 @@ pub fn cmdHgetdel(allocator: std.mem.Allocator, storage: *Storage, args: []const
         .bulk_string => |s| s,
         else => return w.writeError("ERR invalid numfields"),
     };
-    const numfields = std.fmt.parseInt(usize, numfields_str, 10) catch {
+    const numfields = numbers.parseCount(numfields_str) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
 
@@ -1627,7 +1603,7 @@ pub fn cmdHgetex(allocator: std.mem.Allocator, storage: *Storage, args: []const 
                     else => return w.writeError("ERR syntax error"),
                 };
 
-                const time_value = std.fmt.parseInt(i64, time_str, 10) catch {
+                const time_value = numbers.parseInt(i64, time_str) catch {
                     return w.writeError("ERR value is not an integer or out of range");
                 };
 
@@ -1635,15 +1611,11 @@ pub fn cmdHgetex(allocator: std.mem.Allocator, storage: *Storage, args: []const 
                     return w.writeError("ERR invalid expire time");
                 }
 
-                if (std.ascii.eqlIgnoreCase(arg, "EX")) {
-                    expires_at_ms = storage.nowMs() + (time_value * 1000);
-                } else if (std.ascii.eqlIgnoreCase(arg, "PX")) {
-                    expires_at_ms = storage.nowMs() + time_value;
-                } else if (std.ascii.eqlIgnoreCase(arg, "EXAT")) {
-                    expires_at_ms = time_value * 1000;
-                } else if (std.ascii.eqlIgnoreCase(arg, "PXAT")) {
-                    expires_at_ms = time_value;
-                }
+                // EX, PX, EXAT and PXAT: the first two count from now, the first letter is the unit
+                const base_ms = if (arg.len == 2) storage.nowMs() else 0;
+                const unit_ms: i64 = if (std.ascii.toLower(arg[0]) == 'e') 1000 else 1;
+                expires_at_ms = numbers.expiryMs(base_ms, time_value, unit_ms) catch
+                    return w.writeError("ERR invalid expire time");
 
                 arg_idx += 2;
             }
@@ -1674,7 +1646,7 @@ pub fn cmdHgetex(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         .bulk_string => |s| s,
         else => return w.writeError("ERR invalid numfields"),
     };
-    const numfields = std.fmt.parseInt(usize, numfields_str, 10) catch {
+    const numfields = numbers.parseCount(numfields_str) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
     arg_idx += 1;
@@ -1803,7 +1775,7 @@ pub fn cmdHsetex(allocator: std.mem.Allocator, storage: *Storage, args: []const 
                     else => return w.writeError("ERR syntax error"),
                 };
 
-                const time_value = std.fmt.parseInt(i64, time_str, 10) catch {
+                const time_value = numbers.parseInt(i64, time_str) catch {
                     return w.writeError("ERR value is not an integer or out of range");
                 };
 
@@ -1811,15 +1783,11 @@ pub fn cmdHsetex(allocator: std.mem.Allocator, storage: *Storage, args: []const 
                     return w.writeError("ERR invalid expire time");
                 }
 
-                if (std.ascii.eqlIgnoreCase(arg, "EX")) {
-                    expires_at_ms = storage.nowMs() + (time_value * 1000);
-                } else if (std.ascii.eqlIgnoreCase(arg, "PX")) {
-                    expires_at_ms = storage.nowMs() + time_value;
-                } else if (std.ascii.eqlIgnoreCase(arg, "EXAT")) {
-                    expires_at_ms = time_value * 1000;
-                } else if (std.ascii.eqlIgnoreCase(arg, "PXAT")) {
-                    expires_at_ms = time_value;
-                }
+                // EX, PX, EXAT and PXAT: the first two count from now, the first letter is the unit
+                const base_ms = if (arg.len == 2) storage.nowMs() else 0;
+                const unit_ms: i64 = if (std.ascii.toLower(arg[0]) == 'e') 1000 else 1;
+                expires_at_ms = numbers.expiryMs(base_ms, time_value, unit_ms) catch
+                    return w.writeError("ERR invalid expire time");
 
                 arg_idx += 2;
             }
@@ -1850,7 +1818,7 @@ pub fn cmdHsetex(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         .bulk_string => |s| s,
         else => return w.writeError("ERR invalid numfields"),
     };
-    const numfields = std.fmt.parseInt(usize, numfields_str, 10) catch {
+    const numfields = numbers.parseCount(numfields_str) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
     arg_idx += 1;

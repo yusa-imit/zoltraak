@@ -113,6 +113,21 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   and the next command for it could end the server.
 - A client that reads an expired key on a replica does not delete it there. The primary may have
   changed it in time, and that change was made to an empty key instead.
+- No input of a client ends the server. An empty key, a time or a count near the largest number, a
+  damaged `BF.LOADCHUNK` and others did.
+- Scores and other numbers with a fraction are written as Redis writes them. `ZSCORE` and
+  `ZRANGE ... WITHSCORES` showed 0 or an error for a score like 1.5e300, and `+inf` for `inf`.
+- `INCRBYFLOAT` and `HINCRBYFLOAT` calculate with more digits, as Redis does: 0.1 and 0.2 make 0.3.
+  In RESP3 they answer with a string too.
+- `SADD s 01` stores `01`. It stored `1`, because it took every text that looks like a number for
+  one. Numbers like `+1`, `01` or `1_000` are errors where a command wants a number.
+- `LTRIM l 0 -100` empties a list with fewer elements, `ZREMRANGEBYRANK` beyond the end removes
+  nothing, and `BITCOUNT` and `BITPOS` beyond the end find nothing. Each took the first or the last
+  element.
+- `EXPIRE` with a time that has passed looks at `NX`, `XX`, `GT` and `LT` before it deletes the key.
+- `TS.CREATE` with a key of another type is an error. It replaced the value. `JSON.ARRTRIM` no
+  longer frees elements that stay.
+- `XSETID` with a missing key is an error. It made an empty stream.
 
 ### Changed
 

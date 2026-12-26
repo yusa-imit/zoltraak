@@ -9,7 +9,7 @@ const sorted_sets = zoltraak.sorted_sets;
 // Iteration 340: ZADD/ZINCRBY NaN score validation
 //
 // Redis rejects NaN scores with an error:
-//   ZADD key nan member -> ERR score is not a valid float
+//   ZADD key nan member -> ERR value is not a valid float
 //   ZINCRBY key nan member -> ERR value is not a valid float
 //   ZINCRBY key +inf member (member score = -inf) -> ERR resulting score is not a number (NaN)
 //
@@ -31,7 +31,7 @@ test "ZADD - rejects NaN score lowercase" {
     };
     const result = try sorted_sets.cmdZadd(allocator, storage, &args, &pubsub, 0, .RESP2);
     defer allocator.free(result);
-    try std.testing.expectEqualStrings("-ERR score is not a valid float\r\n", result);
+    try std.testing.expectEqualStrings("-ERR value is not a valid float\r\n", result);
     // NaN must not have been stored
     try std.testing.expectEqual(@as(usize, 0), storage.zcard("zs") orelse 0);
 }
@@ -52,7 +52,7 @@ test "ZADD - rejects NaN score uppercase NaN" {
     };
     const result = try sorted_sets.cmdZadd(allocator, storage, &args, &pubsub, 0, .RESP2);
     defer allocator.free(result);
-    try std.testing.expectEqualStrings("-ERR score is not a valid float\r\n", result);
+    try std.testing.expectEqualStrings("-ERR value is not a valid float\r\n", result);
 }
 
 test "ZADD - accepts +inf score" {
@@ -214,7 +214,7 @@ test "ZINCRBY - valid +inf increment on finite score gives +inf" {
     };
     const result = try sorted_sets.cmdZincrby(allocator, storage, &args, &pubsub, 0, .RESP2);
     defer allocator.free(result);
-    try std.testing.expectEqualStrings("$4\r\n+inf\r\n", result);
+    try std.testing.expectEqualStrings("$3\r\ninf\r\n", result);
 }
 
 test "ZINCRBY - neg-inf incremented by pos-inf gives NaN error" {

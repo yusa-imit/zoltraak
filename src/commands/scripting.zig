@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const Allocator = std.mem.Allocator;
 const Storage = @import("../storage/memory.zig").Storage;
 const ScriptStore = @import("../storage/scripting.zig").ScriptStore;
@@ -48,7 +49,7 @@ pub fn cmdEval(
     const numkeys_str = args[1];
 
     // Parse numkeys
-    const numkeys = std.fmt.parseInt(usize, numkeys_str, 10) catch {
+    const numkeys = numbers.parseCount(numkeys_str) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
 
@@ -155,7 +156,7 @@ pub fn cmdEvalSHA(
     };
 
     // Parse numkeys
-    const numkeys = std.fmt.parseInt(usize, numkeys_str, 10) catch {
+    const numkeys = numbers.parseCount(numkeys_str) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
 
@@ -242,7 +243,7 @@ pub fn cmdEvalRo(
     const script = args[0];
     const numkeys_str = args[1];
 
-    const numkeys = std.fmt.parseInt(usize, numkeys_str, 10) catch {
+    const numkeys = numbers.parseCount(numkeys_str) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
 
@@ -337,7 +338,7 @@ pub fn cmdEvalShaRo(
         return w.writeError("NOSCRIPT No matching script. Please use EVAL.");
     };
 
-    const numkeys = std.fmt.parseInt(usize, numkeys_str, 10) catch {
+    const numkeys = numbers.parseCount(numkeys_str) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
 

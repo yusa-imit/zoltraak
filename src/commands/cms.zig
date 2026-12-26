@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const Allocator = std.mem.Allocator;
 const protocol = @import("../protocol/parser.zig");
 const Storage = @import("../storage/memory.zig").Storage;
@@ -35,12 +36,12 @@ pub fn cmdCmsInitByDim(
     };
 
     // Parse width
-    const width = std.fmt.parseInt(u32, width_str, 10) catch {
+    const width = numbers.parseInt(u32, width_str) catch {
         return RespValue{ .error_string = "ERR invalid width: must be a positive integer" };
     };
 
     // Parse depth
-    const depth = std.fmt.parseInt(u32, depth_str, 10) catch {
+    const depth = numbers.parseInt(u32, depth_str) catch {
         return RespValue{ .error_string = "ERR invalid depth: must be a positive integer" };
     };
 
@@ -153,7 +154,7 @@ pub fn cmdCmsIncrBy(
             },
         };
 
-        const increment = std.fmt.parseInt(i64, incr_str, 10) catch {
+        const increment = numbers.parseInt(i64, incr_str) catch {
             allocator.free(results);
             return RespValue{ .error_string = "ERR invalid increment: must be a valid integer" };
         };
@@ -266,12 +267,12 @@ pub fn cmdCmsInitByProb(
     };
 
     // Parse error_rate
-    const error_rate = std.fmt.parseFloat(f64, error_rate_str) catch {
+    const error_rate = numbers.parseFloat(f64, error_rate_str) catch {
         return RespValue{ .error_string = "ERR invalid error_rate: must be a float between 0 and 1" };
     };
 
     // Parse probability
-    const probability = std.fmt.parseFloat(f64, probability_str) catch {
+    const probability = numbers.parseFloat(f64, probability_str) catch {
         return RespValue{ .error_string = "ERR invalid probability: must be a float between 0 and 1" };
     };
 

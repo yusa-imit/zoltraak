@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const Storage = @import("../storage/memory.zig").Storage;
 const Value = @import("../storage/memory.zig").Value;
 const TimeSeriesValue = @import("../storage/memory.zig").TimeSeriesValue;
@@ -12,7 +13,7 @@ const PubSub = @import("../storage/pubsub.zig").PubSub;
 const notifications_mod = @import("../storage/notifications.zig");
 
 /// Reply sent when the BLOCK duplicate policy rejects a sample at an existing timestamp.
-const duplicate_blocked_message = "ERR DUPLICATE_POLICY is BLOCK and timestamp already exists\r\n";
+const duplicate_blocked_message = "-ERR DUPLICATE_POLICY is BLOCK and timestamp already exists\r\n";
 
 /// Publish keyspace notification for a time series command
 fn notifyTimeSeriesEvent(
@@ -38,12 +39,12 @@ fn parseTimestamp(storage: *Storage, arg: []const u8) !i64 {
     if (std.mem.eql(u8, arg, "*")) {
         return storage.nowMs();
     }
-    return std.fmt.parseInt(i64, arg, 10) catch return error.InvalidTimestamp;
+    return numbers.parseInt(i64, arg) catch return error.InvalidTimestamp;
 }
 
 /// Parse a floating-point value for a data point
 fn parseValue(arg: []const u8) !f64 {
-    const value = std.fmt.parseFloat(f64, arg) catch return error.InvalidValue;
+    const value = numbers.parseFloat(f64, arg) catch return error.InvalidValue;
     if (std.math.isNan(value)) return error.InvalidValue;
     return value;
 }
@@ -60,10 +61,8 @@ pub fn cmdTsCreate(
     args: []const []const u8,
     arena: std.mem.Allocator,
 ) ![]const u8 {
-    _ = arena; // Not needed for this command
-
     if (args.len < 2) {
-        return storage.allocator.dupe(u8, "ERR wrong number of arguments for 'TS.CREATE' command\r\n");
+        return arena.dupe(u8, "-ERR wrong number of arguments for 'TS.CREATE' command\r\n");
     }
 
     const key = args[1];
@@ -73,8 +72,8 @@ pub fn cmdTsCreate(
     var encoding: Encoding = .uncompressed;
     var chunk_size: u32 = 4096;
     var duplicate_policy: DuplicatePolicy = .last;
-    var labels = try std.ArrayList(struct { key: []const u8, value: []const u8 }).initCapacity(storage.allocator, 10);
-    defer labels.deinit(storage.allocator);
+    var labels = try std.ArrayList(struct { key: []const u8, value: []const u8 }).initCapacity(arena, 10);
+    defer labels.deinit(arena);
 
     var i: usize = 2;
     while (i < args.len) : (i += 1) {
@@ -82,29 +81,29 @@ pub fn cmdTsCreate(
 
         if (std.ascii.eqlIgnoreCase(option, "RETENTION")) {
             i += 1;
-            if (i >= args.len) return storage.allocator.dupe(u8, "ERR RETENTION requires a value\r\n");
-            retention_ms = std.fmt.parseInt(i64, args[i], 10) catch {
-                return storage.allocator.dupe(u8, "ERR invalid RETENTION value\r\n");
+            if (i >= args.len) return arena.dupe(u8, "-ERR RETENTION requires a value\r\n");
+            retention_ms = numbers.parseInt(i64, args[i]) catch {
+                return arena.dupe(u8, "-ERR invalid RETENTION value\r\n");
             };
-            if (retention_ms < 0) return storage.allocator.dupe(u8, "ERR RETENTION must be non-negative\r\n");
+            if (retention_ms < 0) return arena.dupe(u8, "-ERR RETENTION must be non-negative\r\n");
         } else if (std.ascii.eqlIgnoreCase(option, "ENCODING")) {
             i += 1;
-            if (i >= args.len) return storage.allocator.dupe(u8, "ERR ENCODING requires a value\r\n");
+            if (i >= args.len) return arena.dupe(u8, "-ERR ENCODING requires a value\r\n");
             encoding = Encoding.fromString(args[i]) orelse {
-                return storage.allocator.dupe(u8, "ERR invalid ENCODING value (must be COMPRESSED or UNCOMPRESSED)\r\n");
+                return arena.dupe(u8, "-ERR invalid ENCODING value (must be COMPRESSED or UNCOMPRESSED)\r\n");
             };
         } else if (std.ascii.eqlIgnoreCase(option, "CHUNK_SIZE")) {
             i += 1;
-            if (i >= args.len) return storage.allocator.dupe(u8, "ERR CHUNK_SIZE requires a value\r\n");
-            chunk_size = std.fmt.parseInt(u32, args[i], 10) catch {
-                return storage.allocator.dupe(u8, "ERR invalid CHUNK_SIZE value\r\n");
+            if (i >= args.len) return arena.dupe(u8, "-ERR CHUNK_SIZE requires a value\r\n");
+            chunk_size = numbers.parseInt(u32, args[i]) catch {
+                return arena.dupe(u8, "-ERR invalid CHUNK_SIZE value\r\n");
             };
-            if (chunk_size == 0) return storage.allocator.dupe(u8, "ERR CHUNK_SIZE must be positive\r\n");
+            if (chunk_size == 0) return arena.dupe(u8, "-ERR CHUNK_SIZE must be positive\r\n");
         } else if (std.ascii.eqlIgnoreCase(option, "DUPLICATE_POLICY")) {
             i += 1;
-            if (i >= args.len) return storage.allocator.dupe(u8, "ERR DUPLICATE_POLICY requires a value\r\n");
+            if (i >= args.len) return arena.dupe(u8, "-ERR DUPLICATE_POLICY requires a value\r\n");
             duplicate_policy = DuplicatePolicy.fromString(args[i]) orelse {
-                return storage.allocator.dupe(u8, "ERR invalid DUPLICATE_POLICY value\r\n");
+                return arena.dupe(u8, "-ERR invalid DUPLICATE_POLICY value\r\n");
             };
         } else if (std.ascii.eqlIgnoreCase(option, "LABELS")) {
             i += 1;
@@ -123,20 +122,20 @@ pub fn cmdTsCreate(
 
                 const label_key = args[i];
                 i += 1;
-                if (i >= args.len) return storage.allocator.dupe(u8, "ERR LABELS requires key-value pairs\r\n");
+                if (i >= args.len) return arena.dupe(u8, "-ERR LABELS requires key-value pairs\r\n");
                 const label_value = args[i];
-                try labels.append(storage.allocator, .{ .key = label_key, .value = label_value });
+                try labels.append(arena, .{ .key = label_key, .value = label_value });
                 i += 1;
             }
             i -= 1; // Adjust for outer loop increment
         } else {
-            return storage.allocator.dupe(u8, "ERR unknown option for TS.CREATE\r\n");
+            return arena.dupe(u8, "-ERR unknown option for TS.CREATE\r\n");
         }
     }
 
     // Check if key already exists
-    if (storage.get(key)) |_| {
-        return storage.allocator.dupe(u8, "ERR key already exists\r\n");
+    if (storage.data.contains(key)) {
+        return arena.dupe(u8, "-ERR key already exists\r\n");
     }
 
     // Create time series value
@@ -154,11 +153,9 @@ pub fn cmdTsCreate(
     }
 
     // Store in database
-    const key_owned = try storage.allocator.dupe(u8, key);
-    errdefer storage.allocator.free(key_owned);
-    try storage.data.put(key_owned, Value{ .timeseries = ts });
+    _ = try storage.data.add(key, .{ .timeseries = ts });
 
-    return storage.allocator.dupe(u8, "+OK\r\n");
+    return arena.dupe(u8, "+OK\r\n");
 }
 
 /// TS.INFO key
@@ -170,16 +167,14 @@ pub fn cmdTsInfo(
     args: []const []const u8,
     arena: std.mem.Allocator,
 ) ![]const u8 {
-    _ = arena;
-
     if (args.len != 2) {
-        return "ERR wrong number of arguments for 'TS.INFO' command\r\n";
+        return "-ERR wrong number of arguments for 'TS.INFO' command\r\n";
     }
 
     const key = args[1];
 
     const val = storage.data.get(key) orelse {
-        return "ERR key does not exist\r\n";
+        return "-ERR key does not exist\r\n";
     };
 
     if (val != .timeseries) {
@@ -189,31 +184,31 @@ pub fn cmdTsInfo(
     const ts = &val.timeseries;
 
     // Format response as RESP array
-    var buf = try std.ArrayList(u8).initCapacity(storage.allocator, 512);
-    defer buf.deinit(storage.allocator);
+    var buf = try std.ArrayList(u8).initCapacity(arena, 512);
+    defer buf.deinit(arena);
 
-    const writer = ListWriter.init(&buf, storage.allocator);
+    const writer = ListWriter.init(&buf, arena);
 
     // Array of 18 elements (9 key-value pairs)
     try writer.writeAll("*18\r\n");
 
     // totalSamples
     try writer.writeAll("$12\r\ntotalSamples\r\n");
-    const samples_str = try std.fmt.allocPrint(storage.allocator, ":{d}\r\n", .{ts.info.total_samples});
-    defer storage.allocator.free(samples_str);
+    const samples_str = try std.fmt.allocPrint(arena, ":{d}\r\n", .{ts.info.total_samples});
+    defer arena.free(samples_str);
     try writer.writeAll(samples_str);
 
     // memoryUsage
     try writer.writeAll("$11\r\nmemoryUsage\r\n");
-    const memory_str = try std.fmt.allocPrint(storage.allocator, ":{d}\r\n", .{ts.info.memory_bytes});
-    defer storage.allocator.free(memory_str);
+    const memory_str = try std.fmt.allocPrint(arena, ":{d}\r\n", .{ts.info.memory_bytes});
+    defer arena.free(memory_str);
     try writer.writeAll(memory_str);
 
     // firstTimestamp
     try writer.writeAll("$14\r\nfirstTimestamp\r\n");
     if (ts.info.first_timestamp) |first_ts| {
-        const first_str = try std.fmt.allocPrint(storage.allocator, ":{d}\r\n", .{first_ts});
-        defer storage.allocator.free(first_str);
+        const first_str = try std.fmt.allocPrint(arena, ":{d}\r\n", .{first_ts});
+        defer arena.free(first_str);
         try writer.writeAll(first_str);
     } else {
         try writer.writeAll("$-1\r\n"); // null
@@ -222,8 +217,8 @@ pub fn cmdTsInfo(
     // lastTimestamp
     try writer.writeAll("$13\r\nlastTimestamp\r\n");
     if (ts.info.last_timestamp) |last_ts| {
-        const last_str = try std.fmt.allocPrint(storage.allocator, ":{d}\r\n", .{last_ts});
-        defer storage.allocator.free(last_str);
+        const last_str = try std.fmt.allocPrint(arena, ":{d}\r\n", .{last_ts});
+        defer arena.free(last_str);
         try writer.writeAll(last_str);
     } else {
         try writer.writeAll("$-1\r\n"); // null
@@ -231,49 +226,49 @@ pub fn cmdTsInfo(
 
     // retentionTime
     try writer.writeAll("$13\r\nretentionTime\r\n");
-    const retention_str = try std.fmt.allocPrint(storage.allocator, ":{d}\r\n", .{ts.info.retention_ms});
-    defer storage.allocator.free(retention_str);
+    const retention_str = try std.fmt.allocPrint(arena, ":{d}\r\n", .{ts.info.retention_ms});
+    defer arena.free(retention_str);
     try writer.writeAll(retention_str);
 
     // chunkSize
     try writer.writeAll("$9\r\nchunkSize\r\n");
-    const chunk_str = try std.fmt.allocPrint(storage.allocator, ":{d}\r\n", .{ts.info.chunk_size});
-    defer storage.allocator.free(chunk_str);
+    const chunk_str = try std.fmt.allocPrint(arena, ":{d}\r\n", .{ts.info.chunk_size});
+    defer arena.free(chunk_str);
     try writer.writeAll(chunk_str);
 
     // duplicatePolicy
     try writer.writeAll("$15\r\nduplicatePolicy\r\n");
     const policy_name = ts.info.duplicate_policy.toString();
-    const policy_str = try std.fmt.allocPrint(storage.allocator, "${d}\r\n{s}\r\n", .{ policy_name.len, policy_name });
-    defer storage.allocator.free(policy_str);
+    const policy_str = try std.fmt.allocPrint(arena, "${d}\r\n{s}\r\n", .{ policy_name.len, policy_name });
+    defer arena.free(policy_str);
     try writer.writeAll(policy_str);
 
     // encoding
     try writer.writeAll("$8\r\nencoding\r\n");
     const encoding_name = ts.info.encoding.toString();
-    const encoding_str = try std.fmt.allocPrint(storage.allocator, "${d}\r\n{s}\r\n", .{ encoding_name.len, encoding_name });
-    defer storage.allocator.free(encoding_str);
+    const encoding_str = try std.fmt.allocPrint(arena, "${d}\r\n{s}\r\n", .{ encoding_name.len, encoding_name });
+    defer arena.free(encoding_str);
     try writer.writeAll(encoding_str);
 
     // labels (array of label key-value pairs)
     try writer.writeAll("$6\r\nlabels\r\n");
     const label_count = ts.info.labels.count();
-    const labels_array_str = try std.fmt.allocPrint(storage.allocator, "*{d}\r\n", .{label_count * 2});
-    defer storage.allocator.free(labels_array_str);
+    const labels_array_str = try std.fmt.allocPrint(arena, "*{d}\r\n", .{label_count * 2});
+    defer arena.free(labels_array_str);
     try writer.writeAll(labels_array_str);
 
     var it = ts.info.labels.iterator();
     while (it.next()) |entry| {
-        const key_str = try std.fmt.allocPrint(storage.allocator, "${d}\r\n{s}\r\n", .{ entry.key_ptr.*.len, entry.key_ptr.* });
-        defer storage.allocator.free(key_str);
+        const key_str = try std.fmt.allocPrint(arena, "${d}\r\n{s}\r\n", .{ entry.key_ptr.*.len, entry.key_ptr.* });
+        defer arena.free(key_str);
         try writer.writeAll(key_str);
 
-        const val_str = try std.fmt.allocPrint(storage.allocator, "${d}\r\n{s}\r\n", .{ entry.value_ptr.*.len, entry.value_ptr.* });
-        defer storage.allocator.free(val_str);
+        const val_str = try std.fmt.allocPrint(arena, "${d}\r\n{s}\r\n", .{ entry.value_ptr.*.len, entry.value_ptr.* });
+        defer arena.free(val_str);
         try writer.writeAll(val_str);
     }
 
-    return try buf.toOwnedSlice(storage.allocator);
+    return try buf.toOwnedSlice(arena);
 }
 
 /// TS.ADD key timestamp value [RETENTION ms] [ENCODING type] [CHUNK_SIZE size]
@@ -289,7 +284,7 @@ pub fn cmdTsAdd(
     db_index: u32,
 ) ![]const u8 {
     if (args.len < 4) {
-        return "ERR wrong number of arguments for 'TS.ADD' command\r\n";
+        return "-ERR wrong number of arguments for 'TS.ADD' command\r\n";
     }
 
     const key = args[1];
@@ -298,11 +293,11 @@ pub fn cmdTsAdd(
 
     // Parse timestamp and value
     const timestamp = parseTimestamp(storage, timestamp_arg) catch {
-        return "ERR invalid timestamp\r\n";
+        return "-ERR invalid timestamp\r\n";
     };
 
     const value = parseValue(value_arg) catch {
-        return "ERR invalid value\r\n";
+        return "-ERR invalid value\r\n";
     };
 
     // Parse optional arguments
@@ -323,38 +318,38 @@ pub fn cmdTsAdd(
         if (std.ascii.eqlIgnoreCase(option, "RETENTION")) {
             is_creation = true;
             i += 1;
-            if (i >= args.len) return "ERR RETENTION requires a value\r\n";
-            retention_ms = std.fmt.parseInt(i64, args[i], 10) catch {
-                return "ERR invalid RETENTION value\r\n";
+            if (i >= args.len) return "-ERR RETENTION requires a value\r\n";
+            retention_ms = numbers.parseInt(i64, args[i]) catch {
+                return "-ERR invalid RETENTION value\r\n";
             };
-            if (retention_ms < 0) return "ERR RETENTION must be non-negative\r\n";
+            if (retention_ms < 0) return "-ERR RETENTION must be non-negative\r\n";
         } else if (std.ascii.eqlIgnoreCase(option, "ENCODING")) {
             is_creation = true;
             i += 1;
-            if (i >= args.len) return "ERR ENCODING requires a value\r\n";
+            if (i >= args.len) return "-ERR ENCODING requires a value\r\n";
             encoding = Encoding.fromString(args[i]) orelse {
-                return "ERR invalid ENCODING value (must be COMPRESSED or UNCOMPRESSED)\r\n";
+                return "-ERR invalid ENCODING value (must be COMPRESSED or UNCOMPRESSED)\r\n";
             };
         } else if (std.ascii.eqlIgnoreCase(option, "CHUNK_SIZE")) {
             is_creation = true;
             i += 1;
-            if (i >= args.len) return "ERR CHUNK_SIZE requires a value\r\n";
-            chunk_size = std.fmt.parseInt(u32, args[i], 10) catch {
-                return "ERR invalid CHUNK_SIZE value\r\n";
+            if (i >= args.len) return "-ERR CHUNK_SIZE requires a value\r\n";
+            chunk_size = numbers.parseInt(u32, args[i]) catch {
+                return "-ERR invalid CHUNK_SIZE value\r\n";
             };
-            if (chunk_size == 0) return "ERR CHUNK_SIZE must be positive\r\n";
+            if (chunk_size == 0) return "-ERR CHUNK_SIZE must be positive\r\n";
         } else if (std.ascii.eqlIgnoreCase(option, "DUPLICATE_POLICY")) {
             is_creation = true;
             i += 1;
-            if (i >= args.len) return "ERR DUPLICATE_POLICY requires a value\r\n";
+            if (i >= args.len) return "-ERR DUPLICATE_POLICY requires a value\r\n";
             duplicate_policy = DuplicatePolicy.fromString(args[i]) orelse {
-                return "ERR invalid DUPLICATE_POLICY value\r\n";
+                return "-ERR invalid DUPLICATE_POLICY value\r\n";
             };
         } else if (std.ascii.eqlIgnoreCase(option, "ON_DUPLICATE")) {
             i += 1;
-            if (i >= args.len) return "ERR ON_DUPLICATE requires a value\r\n";
+            if (i >= args.len) return "-ERR ON_DUPLICATE requires a value\r\n";
             on_duplicate_policy = DuplicatePolicy.fromString(args[i]) orelse {
-                return "ERR invalid ON_DUPLICATE value\r\n";
+                return "-ERR invalid ON_DUPLICATE value\r\n";
             };
         } else if (std.ascii.eqlIgnoreCase(option, "LABELS")) {
             is_creation = true;
@@ -374,33 +369,31 @@ pub fn cmdTsAdd(
 
                 const label_key = args[i];
                 i += 1;
-                if (i >= args.len) return "ERR LABELS requires key-value pairs\r\n";
+                if (i >= args.len) return "-ERR LABELS requires key-value pairs\r\n";
                 const label_value = args[i];
                 try labels.append(arena, .{ .key = label_key, .value = label_value });
                 i += 1;
             }
             i -= 1;
         } else {
-            return "ERR unknown option for TS.ADD\r\n";
+            return "-ERR unknown option for TS.ADD\r\n";
         }
     }
 
     // Check if key exists
-    const entry = try storage.data.getOrPut(key);
-
-    if (entry.found_existing) {
+    if (storage.data.getPtr(key)) |value_ptr| {
         // Key exists - must be a time series
-        if (entry.value_ptr.* != .timeseries) {
+        if (value_ptr.* != .timeseries) {
             return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
         }
 
-        var ts = &entry.value_ptr.timeseries;
+        var ts = &value_ptr.timeseries;
 
         // Add the sample (with ON_DUPLICATE override if specified)
         ts.add(timestamp, value, on_duplicate_policy) catch |err| {
             switch (err) {
                 error.DuplicateTimestamp => return duplicate_blocked_message,
-                error.OutOfMemory => return "ERR failed to add sample\r\n",
+                error.OutOfMemory => return "-ERR failed to add sample\r\n",
             }
         };
     } else {
@@ -421,11 +414,7 @@ pub fn cmdTsAdd(
         // Add the sample (ON_DUPLICATE override for new keys)
         try ts.add(timestamp, value, on_duplicate_policy);
 
-        // Store in database (getOrPut allocated key already)
-        const key_copy = try storage.allocator.dupe(u8, key);
-        errdefer storage.allocator.free(key_copy);
-        entry.key_ptr.* = key_copy;
-        entry.value_ptr.* = Value{ .timeseries = ts };
+        _ = try storage.data.add(key, .{ .timeseries = ts });
     }
 
     // Fire keyspace notification for TS.ADD
@@ -453,7 +442,7 @@ pub fn cmdTsMadd(
 ) ![]const u8 {
     // Validate arity: must have 1 + 3N arguments
     if (args.len < 4 or ((args.len - 1) % 3) != 0) {
-        return "ERR wrong number of arguments for 'TS.MADD' command\r\n";
+        return "-ERR wrong number of arguments for 'TS.MADD' command\r\n";
     }
 
     var timestamps = try std.ArrayList(i64).initCapacity(arena, 32);
@@ -468,7 +457,7 @@ pub fn cmdTsMadd(
 
         // Check key exists and get mutable pointer
         const val_ptr = storage.data.getPtr(key) orelse {
-            return "ERR key does not exist\r\n";
+            return "-ERR key does not exist\r\n";
         };
 
         // Check type
@@ -478,11 +467,11 @@ pub fn cmdTsMadd(
 
         // Parse timestamp and value
         const timestamp = parseTimestamp(storage, timestamp_arg) catch {
-            return "ERR invalid timestamp\r\n";
+            return "-ERR invalid timestamp\r\n";
         };
 
         const value = parseValue(value_arg) catch {
-            return "ERR invalid value\r\n";
+            return "-ERR invalid value\r\n";
         };
 
         // Add sample (no ON_DUPLICATE override for MADD)
@@ -490,7 +479,7 @@ pub fn cmdTsMadd(
         ts.add(timestamp, value, null) catch |err| {
             switch (err) {
                 error.DuplicateTimestamp => return duplicate_blocked_message,
-                error.OutOfMemory => return "ERR failed to add sample\r\n",
+                error.OutOfMemory => return "-ERR failed to add sample\r\n",
             }
         };
 
@@ -530,7 +519,7 @@ pub fn cmdTsIncrby(
     db_index: u32,
 ) ![]const u8 {
     if (args.len < 4) {
-        return "ERR wrong number of arguments for 'TS.INCRBY' command\r\n";
+        return "-ERR wrong number of arguments for 'TS.INCRBY' command\r\n";
     }
 
     const key = args[1];
@@ -539,11 +528,11 @@ pub fn cmdTsIncrby(
 
     // Parse timestamp and delta
     const timestamp = parseTimestamp(storage, timestamp_arg) catch {
-        return "ERR invalid timestamp\r\n";
+        return "-ERR invalid timestamp\r\n";
     };
 
     const delta = parseValue(delta_arg) catch {
-        return "ERR invalid delta value\r\n";
+        return "-ERR invalid delta value\r\n";
     };
 
     // Parse optional arguments
@@ -565,32 +554,32 @@ pub fn cmdTsIncrby(
         if (std.ascii.eqlIgnoreCase(option, "RETENTION")) {
             is_creation = true;
             i += 1;
-            if (i >= args.len) return "ERR RETENTION requires a value\r\n";
-            retention_ms = std.fmt.parseInt(i64, args[i], 10) catch {
-                return "ERR invalid RETENTION value\r\n";
+            if (i >= args.len) return "-ERR RETENTION requires a value\r\n";
+            retention_ms = numbers.parseInt(i64, args[i]) catch {
+                return "-ERR invalid RETENTION value\r\n";
             };
-            if (retention_ms < 0) return "ERR RETENTION must be non-negative\r\n";
+            if (retention_ms < 0) return "-ERR RETENTION must be non-negative\r\n";
         } else if (std.ascii.eqlIgnoreCase(option, "ENCODING")) {
             is_creation = true;
             i += 1;
-            if (i >= args.len) return "ERR ENCODING requires a value\r\n";
+            if (i >= args.len) return "-ERR ENCODING requires a value\r\n";
             encoding = Encoding.fromString(args[i]) orelse {
-                return "ERR invalid ENCODING value (must be COMPRESSED or UNCOMPRESSED)\r\n";
+                return "-ERR invalid ENCODING value (must be COMPRESSED or UNCOMPRESSED)\r\n";
             };
         } else if (std.ascii.eqlIgnoreCase(option, "CHUNK_SIZE")) {
             is_creation = true;
             i += 1;
-            if (i >= args.len) return "ERR CHUNK_SIZE requires a value\r\n";
-            chunk_size = std.fmt.parseInt(u32, args[i], 10) catch {
-                return "ERR invalid CHUNK_SIZE value\r\n";
+            if (i >= args.len) return "-ERR CHUNK_SIZE requires a value\r\n";
+            chunk_size = numbers.parseInt(u32, args[i]) catch {
+                return "-ERR invalid CHUNK_SIZE value\r\n";
             };
-            if (chunk_size == 0) return "ERR CHUNK_SIZE must be positive\r\n";
+            if (chunk_size == 0) return "-ERR CHUNK_SIZE must be positive\r\n";
         } else if (std.ascii.eqlIgnoreCase(option, "DUPLICATE_POLICY")) {
             is_creation = true;
             i += 1;
-            if (i >= args.len) return "ERR DUPLICATE_POLICY requires a value\r\n";
+            if (i >= args.len) return "-ERR DUPLICATE_POLICY requires a value\r\n";
             duplicate_policy = DuplicatePolicy.fromString(args[i]) orelse {
-                return "ERR invalid DUPLICATE_POLICY value\r\n";
+                return "-ERR invalid DUPLICATE_POLICY value\r\n";
             };
         } else if (std.ascii.eqlIgnoreCase(option, "IGNORE")) {
             // Parse but don't use (stub for filtering based on duplicate policy)
@@ -613,33 +602,31 @@ pub fn cmdTsIncrby(
 
                 const label_key = args[i];
                 i += 1;
-                if (i >= args.len) return "ERR LABELS requires key-value pairs\r\n";
+                if (i >= args.len) return "-ERR LABELS requires key-value pairs\r\n";
                 const label_value = args[i];
                 try labels.append(arena, .{ .key = label_key, .value = label_value });
                 i += 1;
             }
             i -= 1;
         } else {
-            return "ERR unknown option for TS.INCRBY\r\n";
+            return "-ERR unknown option for TS.INCRBY\r\n";
         }
     }
 
     // Check if key exists
-    const entry = try storage.data.getOrPut(key);
-
-    if (entry.found_existing) {
+    if (storage.data.getPtr(key)) |value_ptr| {
         // Key exists - must be a time series
-        if (entry.value_ptr.* != .timeseries) {
+        if (value_ptr.* != .timeseries) {
             return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
         }
 
-        var ts = &entry.value_ptr.timeseries;
+        var ts = &value_ptr.timeseries;
 
         // Increment the sample
         ts.incrementBy(timestamp, delta) catch |err| {
             switch (err) {
                 error.DuplicateTimestamp => return duplicate_blocked_message,
-                error.OutOfMemory => return "ERR failed to increment sample\r\n",
+                error.OutOfMemory => return "-ERR failed to increment sample\r\n",
             }
         };
     } else {
@@ -660,11 +647,7 @@ pub fn cmdTsIncrby(
         // Increment the sample
         try ts.incrementBy(timestamp, delta);
 
-        // Store in database
-        const key_copy = try storage.allocator.dupe(u8, key);
-        errdefer storage.allocator.free(key_copy);
-        entry.key_ptr.* = key_copy;
-        entry.value_ptr.* = Value{ .timeseries = ts };
+        _ = try storage.data.add(key, .{ .timeseries = ts });
     }
 
     // Fire keyspace notification for TS.INCRBY
@@ -694,7 +677,7 @@ pub fn cmdTsDecrby(
     db_index: u32,
 ) ![]const u8 {
     if (args.len < 4) {
-        return "ERR wrong number of arguments for 'TS.DECRBY' command\r\n";
+        return "-ERR wrong number of arguments for 'TS.DECRBY' command\r\n";
     }
 
     const key = args[1];
@@ -703,11 +686,11 @@ pub fn cmdTsDecrby(
 
     // Parse timestamp and delta
     const timestamp = parseTimestamp(storage, timestamp_arg) catch {
-        return "ERR invalid timestamp\r\n";
+        return "-ERR invalid timestamp\r\n";
     };
 
     const delta = parseValue(delta_arg) catch {
-        return "ERR invalid delta value\r\n";
+        return "-ERR invalid delta value\r\n";
     };
 
     // Parse optional arguments
@@ -729,32 +712,32 @@ pub fn cmdTsDecrby(
         if (std.ascii.eqlIgnoreCase(option, "RETENTION")) {
             is_creation = true;
             i += 1;
-            if (i >= args.len) return "ERR RETENTION requires a value\r\n";
-            retention_ms = std.fmt.parseInt(i64, args[i], 10) catch {
-                return "ERR invalid RETENTION value\r\n";
+            if (i >= args.len) return "-ERR RETENTION requires a value\r\n";
+            retention_ms = numbers.parseInt(i64, args[i]) catch {
+                return "-ERR invalid RETENTION value\r\n";
             };
-            if (retention_ms < 0) return "ERR RETENTION must be non-negative\r\n";
+            if (retention_ms < 0) return "-ERR RETENTION must be non-negative\r\n";
         } else if (std.ascii.eqlIgnoreCase(option, "ENCODING")) {
             is_creation = true;
             i += 1;
-            if (i >= args.len) return "ERR ENCODING requires a value\r\n";
+            if (i >= args.len) return "-ERR ENCODING requires a value\r\n";
             encoding = Encoding.fromString(args[i]) orelse {
-                return "ERR invalid ENCODING value (must be COMPRESSED or UNCOMPRESSED)\r\n";
+                return "-ERR invalid ENCODING value (must be COMPRESSED or UNCOMPRESSED)\r\n";
             };
         } else if (std.ascii.eqlIgnoreCase(option, "CHUNK_SIZE")) {
             is_creation = true;
             i += 1;
-            if (i >= args.len) return "ERR CHUNK_SIZE requires a value\r\n";
-            chunk_size = std.fmt.parseInt(u32, args[i], 10) catch {
-                return "ERR invalid CHUNK_SIZE value\r\n";
+            if (i >= args.len) return "-ERR CHUNK_SIZE requires a value\r\n";
+            chunk_size = numbers.parseInt(u32, args[i]) catch {
+                return "-ERR invalid CHUNK_SIZE value\r\n";
             };
-            if (chunk_size == 0) return "ERR CHUNK_SIZE must be positive\r\n";
+            if (chunk_size == 0) return "-ERR CHUNK_SIZE must be positive\r\n";
         } else if (std.ascii.eqlIgnoreCase(option, "DUPLICATE_POLICY")) {
             is_creation = true;
             i += 1;
-            if (i >= args.len) return "ERR DUPLICATE_POLICY requires a value\r\n";
+            if (i >= args.len) return "-ERR DUPLICATE_POLICY requires a value\r\n";
             duplicate_policy = DuplicatePolicy.fromString(args[i]) orelse {
-                return "ERR invalid DUPLICATE_POLICY value\r\n";
+                return "-ERR invalid DUPLICATE_POLICY value\r\n";
             };
         } else if (std.ascii.eqlIgnoreCase(option, "IGNORE")) {
             // Parse but don't use (stub for filtering based on duplicate policy)
@@ -777,33 +760,31 @@ pub fn cmdTsDecrby(
 
                 const label_key = args[i];
                 i += 1;
-                if (i >= args.len) return "ERR LABELS requires key-value pairs\r\n";
+                if (i >= args.len) return "-ERR LABELS requires key-value pairs\r\n";
                 const label_value = args[i];
                 try labels.append(arena, .{ .key = label_key, .value = label_value });
                 i += 1;
             }
             i -= 1;
         } else {
-            return "ERR unknown option for TS.DECRBY\r\n";
+            return "-ERR unknown option for TS.DECRBY\r\n";
         }
     }
 
     // Check if key exists
-    const entry = try storage.data.getOrPut(key);
-
-    if (entry.found_existing) {
+    if (storage.data.getPtr(key)) |value_ptr| {
         // Key exists - must be a time series
-        if (entry.value_ptr.* != .timeseries) {
+        if (value_ptr.* != .timeseries) {
             return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
         }
 
-        var ts = &entry.value_ptr.timeseries;
+        var ts = &value_ptr.timeseries;
 
         // Decrement the sample (negate delta)
         ts.decrementBy(timestamp, delta) catch |err| {
             switch (err) {
                 error.DuplicateTimestamp => return duplicate_blocked_message,
-                error.OutOfMemory => return "ERR failed to decrement sample\r\n",
+                error.OutOfMemory => return "-ERR failed to decrement sample\r\n",
             }
         };
     } else {
@@ -824,11 +805,7 @@ pub fn cmdTsDecrby(
         // Decrement the sample (negate delta)
         try ts.decrementBy(timestamp, delta);
 
-        // Store in database
-        const key_copy = try storage.allocator.dupe(u8, key);
-        errdefer storage.allocator.free(key_copy);
-        entry.key_ptr.* = key_copy;
-        entry.value_ptr.* = Value{ .timeseries = ts };
+        _ = try storage.data.add(key, .{ .timeseries = ts });
     }
 
     // Fire keyspace notification for TS.DECRBY
@@ -1048,7 +1025,7 @@ test "TS.ADD duplicate BLOCK error" {
     const result2 = try cmdTsAdd(&storage, &add_cmd2, allocator);
     defer allocator.free(result2);
 
-    try std.testing.expect(std.mem.startsWith(u8, result2, "ERR DUPLICATE_POLICY is BLOCK"));
+    try std.testing.expect(std.mem.startsWith(u8, result2, "-ERR DUPLICATE_POLICY is BLOCK"));
 }
 
 test "TS.ADD invalid timestamp" {
@@ -1062,7 +1039,7 @@ test "TS.ADD invalid timestamp" {
     const result = try cmdTsAdd(&storage, &add_cmd, allocator);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.startsWith(u8, result, "ERR invalid timestamp"));
+    try std.testing.expect(std.mem.startsWith(u8, result, "-ERR invalid timestamp"));
 }
 
 test "TS.ADD invalid value" {
@@ -1076,7 +1053,7 @@ test "TS.ADD invalid value" {
     const result = try cmdTsAdd(&storage, &add_cmd, allocator);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.startsWith(u8, result, "ERR invalid value"));
+    try std.testing.expect(std.mem.startsWith(u8, result, "-ERR invalid value"));
 }
 
 test "TS.ADD arity error" {
@@ -1090,7 +1067,7 @@ test "TS.ADD arity error" {
     const result = try cmdTsAdd(&storage, &add_cmd, allocator);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.startsWith(u8, result, "ERR wrong number"));
+    try std.testing.expect(std.mem.startsWith(u8, result, "-ERR wrong number"));
 }
 
 // ============================================================================
@@ -1188,7 +1165,7 @@ test "TS.MADD nonexistent key error" {
     const result = try cmdTsMadd(&storage, &madd_cmd, allocator);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.startsWith(u8, result, "ERR key does not exist"));
+    try std.testing.expect(std.mem.startsWith(u8, result, "-ERR key does not exist"));
 }
 
 test "TS.MADD WRONGTYPE error" {
@@ -1226,7 +1203,7 @@ test "TS.MADD arity error" {
     const result = try cmdTsMadd(&storage, &madd_cmd, allocator);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.startsWith(u8, result, "ERR wrong number"));
+    try std.testing.expect(std.mem.startsWith(u8, result, "-ERR wrong number"));
 }
 
 test "TS.MADD invalid timestamp in triplet" {
@@ -1246,7 +1223,7 @@ test "TS.MADD invalid timestamp in triplet" {
     const result = try cmdTsMadd(&storage, &madd_cmd, allocator);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.startsWith(u8, result, "ERR invalid timestamp"));
+    try std.testing.expect(std.mem.startsWith(u8, result, "-ERR invalid timestamp"));
 }
 
 test "TS.MADD duplicate BLOCK error" {
@@ -1271,7 +1248,7 @@ test "TS.MADD duplicate BLOCK error" {
     const result = try cmdTsMadd(&storage, &madd_cmd, allocator);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.startsWith(u8, result, "ERR DUPLICATE_POLICY is BLOCK"));
+    try std.testing.expect(std.mem.startsWith(u8, result, "-ERR DUPLICATE_POLICY is BLOCK"));
 }
 
 /// TS.DEL key fromTimestamp toTimestamp
@@ -1288,28 +1265,26 @@ pub fn cmdTsDel(
     ps: *PubSub,
     db_index: u32,
 ) ![]const u8 {
-    _ = arena; // Not needed for this command
-
     if (args.len != 4) {
-        return "ERR wrong number of arguments for 'TS.DEL' command\r\n";
+        return "-ERR wrong number of arguments for 'TS.DEL' command\r\n";
     }
 
     const key = args[1];
     const from_ts = parseTimestamp(storage, args[2]) catch {
-        return "ERR invalid fromTimestamp\r\n";
+        return "-ERR invalid fromTimestamp\r\n";
     };
     const to_ts = parseTimestamp(storage, args[3]) catch {
-        return "ERR invalid toTimestamp\r\n";
+        return "-ERR invalid toTimestamp\r\n";
     };
 
     // Validate range
     if (from_ts > to_ts) {
-        return "ERR fromTimestamp must be <= toTimestamp\r\n";
+        return "-ERR fromTimestamp must be <= toTimestamp\r\n";
     }
 
     // Get mutable pointer to the existing time series
     const val_ptr = storage.data.getPtr(key) orelse {
-        return "ERR key does not exist\r\n";
+        return "-ERR key does not exist\r\n";
     };
 
     if (val_ptr.* != .timeseries) {
@@ -1327,7 +1302,7 @@ pub fn cmdTsDel(
     // Return integer count
     var buf: [32]u8 = undefined;
     const num_str = try std.fmt.bufPrint(&buf, ":{d}\r\n", .{deleted_count});
-    return try storage.allocator.dupe(u8, num_str);
+    return try arena.dupe(u8, num_str);
 }
 
 /// TS.GET key [LATEST]
@@ -1344,10 +1319,8 @@ pub fn cmdTsGet(
     args: []const []const u8,
     arena: std.mem.Allocator,
 ) ![]const u8 {
-    _ = arena; // Not needed for this command
-
     if (args.len < 2 or args.len > 3) {
-        return "ERR wrong number of arguments for 'TS.GET' command\r\n";
+        return "-ERR wrong number of arguments for 'TS.GET' command\r\n";
     }
 
     const key = args[1];
@@ -1355,13 +1328,13 @@ pub fn cmdTsGet(
     // Parse optional LATEST flag (default is latest anyway)
     if (args.len == 3) {
         if (!std.ascii.eqlIgnoreCase(args[2], "LATEST")) {
-            return "ERR unknown option for TS.GET\r\n";
+            return "-ERR unknown option for TS.GET\r\n";
         }
     }
 
     // Get existing time series
     const val = storage.data.get(key) orelse {
-        return "ERR key does not exist\r\n";
+        return "-ERR key does not exist\r\n";
     };
 
     if (val != .timeseries) {
@@ -1380,7 +1353,7 @@ pub fn cmdTsGet(
     const sample = latest.?;
     var buf: [128]u8 = undefined;
     const result_str = try std.fmt.bufPrint(&buf, "*2\r\n:{d}\r\n+{d}\r\n", .{ sample.timestamp, sample.value });
-    return try storage.allocator.dupe(u8, result_str);
+    return try arena.dupe(u8, result_str);
 }
 
 /// TS.ALTER key [RETENTION ms] [CHUNK_SIZE size] [DUPLICATE_POLICY policy] [LABELS label value ...]
@@ -1400,14 +1373,14 @@ pub fn cmdTsAlter(
     db_index: u32,
 ) ![]const u8 {
     if (args.len < 2) {
-        return "ERR wrong number of arguments for 'TS.ALTER' command\r\n";
+        return "-ERR wrong number of arguments for 'TS.ALTER' command\r\n";
     }
 
     const key = args[1];
 
     // Get mutable pointer to existing time series
     const val_ptr = storage.data.getPtr(key) orelse {
-        return "ERR key does not exist\r\n";
+        return "-ERR key does not exist\r\n";
     };
 
     if (val_ptr.* != .timeseries) {
@@ -1430,26 +1403,26 @@ pub fn cmdTsAlter(
 
         if (std.ascii.eqlIgnoreCase(option, "RETENTION")) {
             i += 1;
-            if (i >= args.len) return "ERR RETENTION requires a value\r\n";
-            retention_ms = std.fmt.parseInt(i64, args[i], 10) catch {
-                return "ERR invalid RETENTION value\r\n";
+            if (i >= args.len) return "-ERR RETENTION requires a value\r\n";
+            retention_ms = numbers.parseInt(i64, args[i]) catch {
+                return "-ERR invalid RETENTION value\r\n";
             };
-            if (retention_ms.? < 0) return "ERR RETENTION must be non-negative\r\n";
+            if (retention_ms.? < 0) return "-ERR RETENTION must be non-negative\r\n";
         } else if (std.ascii.eqlIgnoreCase(option, "CHUNK_SIZE")) {
             i += 1;
-            if (i >= args.len) return "ERR CHUNK_SIZE requires a value\r\n";
-            chunk_size = std.fmt.parseInt(u32, args[i], 10) catch {
-                return "ERR invalid CHUNK_SIZE value\r\n";
+            if (i >= args.len) return "-ERR CHUNK_SIZE requires a value\r\n";
+            chunk_size = numbers.parseInt(u32, args[i]) catch {
+                return "-ERR invalid CHUNK_SIZE value\r\n";
             };
-            if (chunk_size.? == 0) return "ERR CHUNK_SIZE must be positive\r\n";
+            if (chunk_size.? == 0) return "-ERR CHUNK_SIZE must be positive\r\n";
         } else if (std.ascii.eqlIgnoreCase(option, "DUPLICATE_POLICY")) {
             i += 1;
-            if (i >= args.len) return "ERR DUPLICATE_POLICY requires a value\r\n";
+            if (i >= args.len) return "-ERR DUPLICATE_POLICY requires a value\r\n";
             duplicate_policy = DuplicatePolicy.fromString(args[i]) orelse {
-                return "ERR invalid DUPLICATE_POLICY value\r\n";
+                return "-ERR invalid DUPLICATE_POLICY value\r\n";
             };
         } else if (std.ascii.eqlIgnoreCase(option, "ENCODING")) {
-            return "ERR ENCODING cannot be altered after creation\r\n";
+            return "-ERR ENCODING cannot be altered after creation\r\n";
         } else if (std.ascii.eqlIgnoreCase(option, "LABELS")) {
             i += 1;
             // Parse label key-value pairs
@@ -1466,14 +1439,14 @@ pub fn cmdTsAlter(
 
                 const label_key = args[i];
                 i += 1;
-                if (i >= args.len) return "ERR LABELS requires key-value pairs\r\n";
+                if (i >= args.len) return "-ERR LABELS requires key-value pairs\r\n";
                 const label_value = args[i];
                 try labels.append(arena, .{ .key = label_key, .value = label_value });
                 i += 1;
             }
             i -= 1;
         } else {
-            return "ERR unknown option for TS.ALTER\r\n";
+            return "-ERR unknown option for TS.ALTER\r\n";
         }
     }
 
@@ -1518,7 +1491,7 @@ pub fn cmdTsMget(
     arena: std.mem.Allocator,
 ) ![]const u8 {
     if (args.len < 3) {
-        return "ERR wrong number of arguments for 'TS.MGET' command\r\n";
+        return "-ERR wrong number of arguments for 'TS.MGET' command\r\n";
     }
 
     const TimeSeriesFilter = timeseries_mod.TimeSeriesFilter;
@@ -1563,7 +1536,7 @@ pub fn cmdTsMget(
             }
         } else if (std.ascii.eqlIgnoreCase(arg, "FILTER")) {
             i += 1;
-            if (i >= args.len) return "ERR FILTER requires an expression\r\n";
+            if (i >= args.len) return "-ERR FILTER requires an expression\r\n";
 
             const filter_expr = args[i];
             const filter_opt = try TimeSeriesFilter.parse(filter_expr, arena);
@@ -1575,21 +1548,21 @@ pub fn cmdTsMget(
                 }
                 try filters.append(arena, filter);
             } else {
-                return "ERR invalid FILTER expression\r\n";
+                return "-ERR invalid FILTER expression\r\n";
             }
         } else {
-            return "ERR unknown option for TS.MGET\r\n";
+            return "-ERR unknown option for TS.MGET\r\n";
         }
     }
 
     // Validate: at least one positive filter is required
     if (!has_positive_filter) {
-        return "ERR MGET requires at least one positive filter (label=value or label=(v1,v2))\r\n";
+        return "-ERR MGET requires at least one positive filter (label=value or label=(v1,v2))\r\n";
     }
 
     // Validate: at least one filter is required
     if (filters.items.len == 0) {
-        return "ERR MGET requires at least one FILTER\r\n";
+        return "-ERR MGET requires at least one FILTER\r\n";
     }
 
     // Scan storage for all timeseries keys matching all filters
@@ -1707,14 +1680,14 @@ pub fn cmdTsRange(
     arena: std.mem.Allocator,
 ) ![]const u8 {
     if (args.len < 4) {
-        return "ERR wrong number of arguments for 'TS.RANGE' command\r\n";
+        return "-ERR wrong number of arguments for 'TS.RANGE' command\r\n";
     }
 
     const key = args[1];
 
     // Check if key exists
     const val_ptr = storage.data.getPtr(key) orelse {
-        return "ERR key does not exist\r\n";
+        return "-ERR key does not exist\r\n";
     };
 
     if (val_ptr.* != .timeseries) {
@@ -1728,7 +1701,7 @@ pub fn cmdTsRange(
         if (ts.info.first_timestamp) |ft| ft else std.math.minInt(i64)
     else
         parseTimestamp(storage, args[2]) catch {
-            return "ERR invalid fromTimestamp\r\n";
+            return "-ERR invalid fromTimestamp\r\n";
         };
 
     // Parse to_timestamp (support "+" for latest)
@@ -1736,12 +1709,12 @@ pub fn cmdTsRange(
         if (ts.info.last_timestamp) |lt| lt else std.math.maxInt(i64)
     else
         parseTimestamp(storage, args[3]) catch {
-            return "ERR invalid toTimestamp\r\n";
+            return "-ERR invalid toTimestamp\r\n";
         };
 
     // Validate timestamp range
     if (from_ts > to_ts) {
-        return "ERR fromTimestamp must be <= toTimestamp\r\n";
+        return "-ERR fromTimestamp must be <= toTimestamp\r\n";
     }
 
     // Parse optional arguments
@@ -1768,40 +1741,40 @@ pub fn cmdTsRange(
                 }
 
                 const ts_val = parseTimestamp(storage, next) catch {
-                    return "ERR invalid timestamp in FILTER_BY_TS\r\n";
+                    return "-ERR invalid timestamp in FILTER_BY_TS\r\n";
                 };
                 try filter_by_ts.append(arena, ts_val);
             }
         } else if (std.ascii.eqlIgnoreCase(option, "FILTER_BY_VALUE")) {
             i += 1;
             if (i + 1 >= args.len) {
-                return "ERR FILTER_BY_VALUE requires min and max values\r\n";
+                return "-ERR FILTER_BY_VALUE requires min and max values\r\n";
             }
 
             const min = parseValue(args[i]) catch {
-                return "ERR invalid min value for FILTER_BY_VALUE\r\n";
+                return "-ERR invalid min value for FILTER_BY_VALUE\r\n";
             };
             i += 1;
             const max = parseValue(args[i]) catch {
-                return "ERR invalid max value for FILTER_BY_VALUE\r\n";
+                return "-ERR invalid max value for FILTER_BY_VALUE\r\n";
             };
 
             if (min > max) {
-                return "ERR min must be <= max for FILTER_BY_VALUE\r\n";
+                return "-ERR min must be <= max for FILTER_BY_VALUE\r\n";
             }
 
             filter_by_value = .{ .min = min, .max = max };
         } else if (std.ascii.eqlIgnoreCase(option, "COUNT")) {
             i += 1;
             if (i >= args.len) {
-                return "ERR COUNT requires a value\r\n";
+                return "-ERR COUNT requires a value\r\n";
             }
 
-            count_limit = std.fmt.parseInt(usize, args[i], 10) catch {
-                return "ERR invalid COUNT value\r\n";
+            count_limit = numbers.parseCount(args[i]) catch {
+                return "-ERR invalid COUNT value\r\n";
             };
         } else {
-            return "ERR unknown option for TS.RANGE\r\n";
+            return "-ERR unknown option for TS.RANGE\r\n";
         }
     }
 
@@ -1901,7 +1874,7 @@ pub fn cmdTsRevrange(
     // Parse the array count from first line
     const first_crlf_pos = std.mem.find(u8, result, "\r\n") orelse return result;
     const count_str = result[1..first_crlf_pos];
-    const count = std.fmt.parseInt(usize, count_str, 10) catch return result;
+    const count = numbers.parseCount(count_str) catch return result;
 
     if (count == 0) {
         return result; // Empty array, nothing to reverse
@@ -1921,14 +1894,14 @@ pub fn cmdTsRevrange(
         const ts_line_start = line_start;
         while (line_start < result.len and result[line_start] != '\r') : (line_start += 1) {}
         const ts_str = result[ts_line_start + 1 .. line_start];
-        const timestamp = std.fmt.parseInt(i64, ts_str, 10) catch break;
+        const timestamp = numbers.parseInt(i64, ts_str) catch break;
         line_start += 2; // Skip "\r\n"
 
         // Parse value line "+VALUE\r\n"
         const val_line_start = line_start;
         while (line_start < result.len and result[line_start] != '\r') : (line_start += 1) {}
         const val_str = result[val_line_start + 1 .. line_start];
-        const value = std.fmt.parseFloat(f64, val_str) catch break;
+        const value = numbers.parseFloat(f64, val_str) catch break;
         line_start += 2; // Skip "\r\n"
 
         try data_points.append(arena, .{ .timestamp = timestamp, .value = value });
@@ -1968,7 +1941,7 @@ pub fn cmdTsMrange(
     arena: std.mem.Allocator,
 ) ![]const u8 {
     if (args.len < 5) {
-        return "ERR wrong number of arguments for 'TS.MRANGE' command\r\n";
+        return "-ERR wrong number of arguments for 'TS.MRANGE' command\r\n";
     }
 
     const TimeSeriesFilter = timeseries_mod.TimeSeriesFilter;
@@ -1978,7 +1951,7 @@ pub fn cmdTsMrange(
         std.math.minInt(i64)
     else
         parseTimestamp(storage, args[1]) catch {
-            return "ERR invalid fromTimestamp\r\n";
+            return "-ERR invalid fromTimestamp\r\n";
         };
 
     // Parse toTimestamp (support "+" for latest)
@@ -1986,12 +1959,12 @@ pub fn cmdTsMrange(
         std.math.maxInt(i64)
     else
         parseTimestamp(storage, args[2]) catch {
-            return "ERR invalid toTimestamp\r\n";
+            return "-ERR invalid toTimestamp\r\n";
         };
 
     // Validate timestamp range
     if (from_ts > to_ts) {
-        return "ERR fromTimestamp must be <= toTimestamp\r\n";
+        return "-ERR fromTimestamp must be <= toTimestamp\r\n";
     }
 
     // Parse optional arguments
@@ -2058,41 +2031,41 @@ pub fn cmdTsMrange(
                 }
 
                 const ts_val = parseTimestamp(storage, next) catch {
-                    return "ERR invalid timestamp in FILTER_BY_TS\r\n";
+                    return "-ERR invalid timestamp in FILTER_BY_TS\r\n";
                 };
                 try filter_by_ts.append(arena, ts_val);
             }
         } else if (std.ascii.eqlIgnoreCase(option, "FILTER_BY_VALUE")) {
             i += 1;
             if (i + 1 >= args.len) {
-                return "ERR FILTER_BY_VALUE requires min and max values\r\n";
+                return "-ERR FILTER_BY_VALUE requires min and max values\r\n";
             }
 
             const min = parseValue(args[i]) catch {
-                return "ERR invalid min value for FILTER_BY_VALUE\r\n";
+                return "-ERR invalid min value for FILTER_BY_VALUE\r\n";
             };
             i += 1;
             const max = parseValue(args[i]) catch {
-                return "ERR invalid max value for FILTER_BY_VALUE\r\n";
+                return "-ERR invalid max value for FILTER_BY_VALUE\r\n";
             };
 
             if (min > max) {
-                return "ERR min must be <= max for FILTER_BY_VALUE\r\n";
+                return "-ERR min must be <= max for FILTER_BY_VALUE\r\n";
             }
 
             filter_by_value = .{ .min = min, .max = max };
         } else if (std.ascii.eqlIgnoreCase(option, "COUNT")) {
             i += 1;
             if (i >= args.len) {
-                return "ERR COUNT requires a value\r\n";
+                return "-ERR COUNT requires a value\r\n";
             }
 
-            count_limit = std.fmt.parseInt(usize, args[i], 10) catch {
-                return "ERR invalid COUNT value\r\n";
+            count_limit = numbers.parseCount(args[i]) catch {
+                return "-ERR invalid COUNT value\r\n";
             };
         } else if (std.ascii.eqlIgnoreCase(option, "FILTER")) {
             i += 1;
-            if (i >= args.len) return "ERR FILTER requires an expression\r\n";
+            if (i >= args.len) return "-ERR FILTER requires an expression\r\n";
 
             const filter_expr = args[i];
             const filter_opt = try TimeSeriesFilter.parse(filter_expr, arena);
@@ -2104,21 +2077,21 @@ pub fn cmdTsMrange(
                 }
                 try filters.append(arena, filter);
             } else {
-                return "ERR invalid FILTER expression\r\n";
+                return "-ERR invalid FILTER expression\r\n";
             }
         } else {
-            return "ERR unknown option for TS.MRANGE\r\n";
+            return "-ERR unknown option for TS.MRANGE\r\n";
         }
     }
 
     // Validate: at least one positive filter is required
     if (!has_positive_filter) {
-        return "ERR MRANGE requires at least one positive filter (label=value or label=(v1,v2))\r\n";
+        return "-ERR MRANGE requires at least one positive filter (label=value or label=(v1,v2))\r\n";
     }
 
     // Validate: at least one filter is required
     if (filters.items.len == 0) {
-        return "ERR MRANGE requires at least one FILTER\r\n";
+        return "-ERR MRANGE requires at least one FILTER\r\n";
     }
 
     // Scan storage for all timeseries keys matching all filters
@@ -2286,7 +2259,7 @@ pub fn cmdTsMrevrange(
     // Parse the array count from first line
     const first_crlf_pos = std.mem.find(u8, result, "\r\n") orelse return result;
     const count_str = result[1..first_crlf_pos];
-    const num_series = std.fmt.parseInt(usize, count_str, 10) catch return result;
+    const num_series = numbers.parseCount(count_str) catch return result;
 
     if (num_series == 0) {
         return result; // Empty array, nothing to reverse
@@ -2322,7 +2295,7 @@ pub fn cmdTsMrevrange(
         const key_marker_pos = pos;
         while (pos < result.len and result[pos] != '\r') : (pos += 1) {}
         const key_len_str = result[key_marker_pos + 1 .. pos];
-        const key_len = std.fmt.parseInt(usize, key_len_str, 10) catch continue;
+        const key_len = numbers.parseCount(key_len_str) catch continue;
         pos += 2; // Skip "\r\n"
 
         // Copy key data
@@ -2335,7 +2308,7 @@ pub fn cmdTsMrevrange(
         const labels_array_start = pos;
         while (pos < result.len and result[pos] != '\r') : (pos += 1) {}
         const labels_count_str = result[labels_array_start + 1 .. pos];
-        const labels_count = std.fmt.parseInt(usize, labels_count_str, 10) catch continue;
+        const labels_count = numbers.parseCount(labels_count_str) catch continue;
         pos += 2;
 
         try writer.print("*{d}\r\n", .{labels_count});
@@ -2346,7 +2319,7 @@ pub fn cmdTsMrevrange(
             const label_marker_pos = pos;
             while (pos < result.len and result[pos] != '\r') : (pos += 1) {}
             const label_len_str = result[label_marker_pos + 1 .. pos];
-            const label_len = std.fmt.parseInt(usize, label_len_str, 10) catch continue;
+            const label_len = numbers.parseCount(label_len_str) catch continue;
             pos += 2;
 
             try writer.print("${d}\r\n", .{label_len});
@@ -2359,7 +2332,7 @@ pub fn cmdTsMrevrange(
         const samples_array_start = pos;
         while (pos < result.len and result[pos] != '\r') : (pos += 1) {}
         const samples_count_str = result[samples_array_start + 1 .. pos];
-        const samples_count = std.fmt.parseInt(usize, samples_count_str, 10) catch continue;
+        const samples_count = numbers.parseCount(samples_count_str) catch continue;
         pos += 2;
 
         // Store samples
@@ -2376,14 +2349,14 @@ pub fn cmdTsMrevrange(
             const ts_start = pos + 1;
             while (pos < result.len and result[pos] != '\r') : (pos += 1) {}
             const ts_str = result[ts_start..pos];
-            const timestamp = std.fmt.parseInt(i64, ts_str, 10) catch continue;
+            const timestamp = numbers.parseInt(i64, ts_str) catch continue;
             pos += 2;
 
             // Parse value "+VAL\r\n"
             const val_start = pos + 1;
             while (pos < result.len and result[pos] != '\r') : (pos += 1) {}
             const val_str = result[val_start..pos];
-            const value = std.fmt.parseFloat(f64, val_str) catch continue;
+            const value = numbers.parseFloat(f64, val_str) catch continue;
             pos += 2;
 
             try samples.append(arena, .{ .timestamp = timestamp, .value = value });
@@ -2423,7 +2396,7 @@ pub fn cmdTsQueryindex(
     arena: std.mem.Allocator,
 ) ![]const u8 {
     if (args.len < 2) {
-        return "ERR wrong number of arguments for 'TS.QUERYINDEX' command\r\n";
+        return "-ERR wrong number of arguments for 'TS.QUERYINDEX' command\r\n";
     }
 
     const TimeSeriesFilter = timeseries_mod.TimeSeriesFilter;
@@ -2449,18 +2422,18 @@ pub fn cmdTsQueryindex(
             }
             try filters.append(arena, filter);
         } else {
-            return "ERR invalid FILTER expression\r\n";
+            return "-ERR invalid FILTER expression\r\n";
         }
     }
 
     // Validate: at least one positive filter is required
     if (!has_positive_filter) {
-        return "ERR QUERYINDEX requires at least one positive filter (label=value or label=(v1,v2))\r\n";
+        return "-ERR QUERYINDEX requires at least one positive filter (label=value or label=(v1,v2))\r\n";
     }
 
     // Validate: at least one filter is required
     if (filters.items.len == 0) {
-        return "ERR QUERYINDEX requires at least one filter\r\n";
+        return "-ERR QUERYINDEX requires at least one filter\r\n";
     }
 
     // Scan storage for all timeseries keys matching all filters
@@ -2519,14 +2492,12 @@ pub fn cmdTsQueryindex(
 pub fn cmdTsCreaterule(
     storage: *Storage,
     args: []const []const u8,
-    arena: std.mem.Allocator,
+    _: std.mem.Allocator,
     ps: *PubSub,
     db_index: u32,
 ) ![]const u8 {
-    _ = arena; // Not needed for this command
-
     if (args.len != 6) {
-        return "ERR wrong number of arguments for 'TS.CREATERULE' command\r\n";
+        return "-ERR wrong number of arguments for 'TS.CREATERULE' command\r\n";
     }
 
     const source_key = args[1];
@@ -2534,44 +2505,44 @@ pub fn cmdTsCreaterule(
 
     // Validate AGGREGATION keyword
     if (!std.ascii.eqlIgnoreCase(args[3], "AGGREGATION")) {
-        return "ERR syntax error, expected AGGREGATION keyword\r\n";
+        return "-ERR syntax error, expected AGGREGATION keyword\r\n";
     }
 
     // Parse aggregation type
     const aggregator_str = args[4];
     const aggregation = AggregationType.fromString(aggregator_str) orelse {
-        return "ERR invalid aggregation type (must be AVG, SUM, MIN, MAX, RANGE, COUNT, FIRST, LAST, STD.P, STD.S, VAR.P, VAR.S, or TWA)\r\n";
+        return "-ERR invalid aggregation type (must be AVG, SUM, MIN, MAX, RANGE, COUNT, FIRST, LAST, STD.P, STD.S, VAR.P, VAR.S, or TWA)\r\n";
     };
 
     // Parse bucket duration
-    const bucket_duration_ms = std.fmt.parseInt(i64, args[5], 10) catch {
-        return "ERR invalid bucket duration (must be positive integer in milliseconds)\r\n";
+    const bucket_duration_ms = numbers.parseInt(i64, args[5]) catch {
+        return "-ERR invalid bucket duration (must be positive integer in milliseconds)\r\n";
     };
     if (bucket_duration_ms <= 0) {
-        return "ERR bucket duration must be positive\r\n";
+        return "-ERR bucket duration must be positive\r\n";
     }
 
     // Validate that source key exists and is a time series
     const source_entry = storage.data.getPtr(source_key) orelse {
-        return "ERR source key does not exist\r\n";
+        return "-ERR source key does not exist\r\n";
     };
     if (source_entry.* != .timeseries) {
-        return "ERR source key is not a time series\r\n";
+        return "-ERR source key is not a time series\r\n";
     }
 
     // Validate that destination key exists and is a time series
     const dest_entry = storage.data.getPtr(dest_key) orelse {
-        return "ERR destination key does not exist\r\n";
+        return "-ERR destination key does not exist\r\n";
     };
     if (dest_entry.* != .timeseries) {
-        return "ERR destination key is not a time series\r\n";
+        return "-ERR destination key is not a time series\r\n";
     }
 
     // Check if rule already exists
     var source_ts = &source_entry.timeseries;
     for (source_ts.info.rules.items) |*rule| {
         if (std.mem.eql(u8, rule.dest_key, dest_key)) {
-            return "ERR compaction rule already exists for this destination key\r\n";
+            return "-ERR compaction rule already exists for this destination key\r\n";
         }
     }
 
@@ -2598,14 +2569,12 @@ pub fn cmdTsCreaterule(
 pub fn cmdTsDeleterule(
     storage: *Storage,
     args: []const []const u8,
-    arena: std.mem.Allocator,
+    _: std.mem.Allocator,
     ps: *PubSub,
     db_index: u32,
 ) ![]const u8 {
-    _ = arena; // Not needed for this command
-
     if (args.len != 3) {
-        return "ERR wrong number of arguments for 'TS.DELETERULE' command\r\n";
+        return "-ERR wrong number of arguments for 'TS.DELETERULE' command\r\n";
     }
 
     const source_key = args[1];
@@ -2613,10 +2582,10 @@ pub fn cmdTsDeleterule(
 
     // Validate that source key exists and is a time series
     const source_entry = storage.data.getPtr(source_key) orelse {
-        return "ERR source key does not exist\r\n";
+        return "-ERR source key does not exist\r\n";
     };
     if (source_entry.* != .timeseries) {
-        return "ERR source key is not a time series\r\n";
+        return "-ERR source key is not a time series\r\n";
     }
 
     var source_ts = &source_entry.timeseries;
@@ -2631,7 +2600,7 @@ pub fn cmdTsDeleterule(
     }
 
     if (found_index == null) {
-        return "ERR compaction rule not found\r\n";
+        return "-ERR compaction rule not found\r\n";
     }
 
     // Remove the rule and clean up
@@ -2694,7 +2663,7 @@ test "TS.DEL nonexistent key error" {
     const result = try cmdTsDel(&storage, &del_cmd, allocator, &ps, 0);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.startsWith(u8, result, "ERR key does not exist"));
+    try std.testing.expect(std.mem.startsWith(u8, result, "-ERR key does not exist"));
 }
 
 test "TS.DEL WRONGTYPE error" {
@@ -2741,7 +2710,7 @@ test "TS.DEL invalid range error" {
     const result = try cmdTsDel(&storage, &del_cmd, allocator, &ps, 0);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.startsWith(u8, result, "ERR fromTimestamp must be"));
+    try std.testing.expect(std.mem.startsWith(u8, result, "-ERR fromTimestamp must be"));
 }
 
 test "TS.GET basic" {
@@ -2815,7 +2784,7 @@ test "TS.GET nonexistent key error" {
     const result = try cmdTsGet(&storage, &get_cmd, allocator);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.startsWith(u8, result, "ERR key does not exist"));
+    try std.testing.expect(std.mem.startsWith(u8, result, "-ERR key does not exist"));
 }
 
 test "TS.GET WRONGTYPE error" {
@@ -3064,7 +3033,7 @@ test "TS.QUERYINDEX invalid filter syntax error" {
     defer allocator.free(result);
 
     // Should return error
-    try std.testing.expect(std.mem.startsWith(u8, result, "ERR invalid FILTER"));
+    try std.testing.expect(std.mem.startsWith(u8, result, "-ERR invalid FILTER"));
 }
 
 test "TS.QUERYINDEX arity error" {
@@ -3080,7 +3049,7 @@ test "TS.QUERYINDEX arity error" {
     defer allocator.free(result);
 
     // Should return arity error
-    try std.testing.expect(std.mem.startsWith(u8, result, "ERR wrong number"));
+    try std.testing.expect(std.mem.startsWith(u8, result, "-ERR wrong number"));
 }
 
 test "TS.CREATERULE basic" {
@@ -3130,7 +3099,7 @@ test "TS.CREATERULE source key not exists" {
     var ps = PubSub.init(allocator);
     defer ps.deinit();
     const result = try cmdTsCreaterule(&storage, &args, arena, &ps, 0);
-    try std.testing.expect(std.mem.startsWith(u8, result, "ERR source key does not exist"));
+    try std.testing.expect(std.mem.startsWith(u8, result, "-ERR source key does not exist"));
 }
 
 test "TS.CREATERULE dest key not exists" {
@@ -3147,7 +3116,7 @@ test "TS.CREATERULE dest key not exists" {
     var ps = PubSub.init(allocator);
     defer ps.deinit();
     const result = try cmdTsCreaterule(&storage, &args, arena, &ps, 0);
-    try std.testing.expect(std.mem.startsWith(u8, result, "ERR destination key does not exist"));
+    try std.testing.expect(std.mem.startsWith(u8, result, "-ERR destination key does not exist"));
 }
 
 test "TS.CREATERULE source not time series" {
@@ -3166,7 +3135,7 @@ test "TS.CREATERULE source not time series" {
     var ps = PubSub.init(allocator);
     defer ps.deinit();
     const result = try cmdTsCreaterule(&storage, &args, arena, &ps, 0);
-    try std.testing.expect(std.mem.startsWith(u8, result, "ERR source key is not a time series"));
+    try std.testing.expect(std.mem.startsWith(u8, result, "-ERR source key is not a time series"));
 }
 
 test "TS.CREATERULE duplicate rule" {
@@ -3188,7 +3157,7 @@ test "TS.CREATERULE duplicate rule" {
     var ps = PubSub.init(allocator);
     defer ps.deinit();
     const result = try cmdTsCreaterule(&storage, &args, arena, &ps, 0);
-    try std.testing.expect(std.mem.startsWith(u8, result, "ERR compaction rule already exists"));
+    try std.testing.expect(std.mem.startsWith(u8, result, "-ERR compaction rule already exists"));
 }
 
 test "TS.DELETERULE basic" {
@@ -3228,7 +3197,7 @@ test "TS.DELETERULE source not exists" {
     var ps = PubSub.init(allocator);
     defer ps.deinit();
     const result = try cmdTsDeleterule(&storage, &args, arena, &ps, 0);
-    try std.testing.expect(std.mem.startsWith(u8, result, "ERR source key does not exist"));
+    try std.testing.expect(std.mem.startsWith(u8, result, "-ERR source key does not exist"));
 }
 
 test "TS.DELETERULE rule not found" {
@@ -3245,5 +3214,5 @@ test "TS.DELETERULE rule not found" {
     var ps = PubSub.init(allocator);
     defer ps.deinit();
     const result = try cmdTsDeleterule(&storage, &args, arena, &ps, 0);
-    try std.testing.expect(std.mem.startsWith(u8, result, "ERR compaction rule not found"));
+    try std.testing.expect(std.mem.startsWith(u8, result, "-ERR compaction rule not found"));
 }

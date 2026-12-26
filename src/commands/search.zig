@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const Allocator = std.mem.Allocator;
 const Storage = @import("../storage/memory.zig").Storage;
 const parser = @import("../protocol/parser.zig");
@@ -65,7 +66,7 @@ pub fn cmdFtCreate(storage: *Storage, _: std.mem.Allocator, args: []const []cons
                 return RespValue{ .error_string = "ERR PREFIX requires count argument" };
             }
 
-            const count = std.fmt.parseInt(usize, args[i], 10) catch {
+            const count = numbers.parseCount(args[i]) catch {
                 return RespValue{ .error_string = "ERR PREFIX count must be a valid integer" };
             };
 
@@ -523,7 +524,7 @@ pub fn cmdFtExplain(storage: *Storage, arena: std.mem.Allocator, args: []const [
                 return RespValue{ .error_string = "ERR DIALECT requires an integer argument" };
             }
 
-            dialect = std.fmt.parseInt(u32, args[i], 10) catch {
+            dialect = numbers.parseInt(u32, args[i]) catch {
                 return RespValue{ .error_string = "ERR DIALECT must be an integer" };
             };
 
@@ -602,7 +603,7 @@ pub fn cmdFtExplaincli(storage: *Storage, arena: std.mem.Allocator, args: []cons
                 return RespValue{ .error_string = "ERR DIALECT requires an integer argument" };
             }
 
-            dialect = std.fmt.parseInt(u32, args[i], 10) catch {
+            dialect = numbers.parseInt(u32, args[i]) catch {
                 return RespValue{ .error_string = "ERR DIALECT must be an integer" };
             };
 
@@ -696,12 +697,12 @@ pub fn cmdFtSearch(storage: *Storage, arena: std.mem.Allocator, args: []const []
                 return RespValue{ .error_string = "ERR LIMIT requires two integer arguments" };
             }
 
-            limit_offset = std.fmt.parseInt(usize, args[i], 10) catch {
+            limit_offset = numbers.parseCount(args[i]) catch {
                 return RespValue{ .error_string = "ERR LIMIT offset must be an integer" };
             };
             i += 1;
 
-            limit_count = std.fmt.parseInt(usize, args[i], 10) catch {
+            limit_count = numbers.parseCount(args[i]) catch {
                 return RespValue{ .error_string = "ERR LIMIT count must be an integer" };
             };
             i += 1;
@@ -711,7 +712,7 @@ pub fn cmdFtSearch(storage: *Storage, arena: std.mem.Allocator, args: []const []
                 return RespValue{ .error_string = "ERR RETURN requires count followed by field names" };
             }
 
-            const num_fields = std.fmt.parseInt(usize, args[i], 10) catch {
+            const num_fields = numbers.parseCount(args[i]) catch {
                 return RespValue{ .error_string = "ERR RETURN count must be an integer" };
             };
             i += 1;
@@ -1058,7 +1059,7 @@ pub fn cmdFtSpellcheck(storage: *Storage, arena: std.mem.Allocator, args: []cons
                 return RespValue{ .error_string = "ERR DISTANCE requires an integer argument" };
             }
 
-            distance = std.fmt.parseInt(u32, args[i], 10) catch {
+            distance = numbers.parseInt(u32, args[i]) catch {
                 return RespValue{ .error_string = "ERR DISTANCE must be an integer" };
             };
 
@@ -1113,7 +1114,7 @@ pub fn cmdFtSpellcheck(storage: *Storage, arena: std.mem.Allocator, args: []cons
                 return RespValue{ .error_string = "ERR DIALECT requires an integer argument" };
             }
 
-            dialect = std.fmt.parseInt(u32, args[i], 10) catch {
+            dialect = numbers.parseInt(u32, args[i]) catch {
                 return RespValue{ .error_string = "ERR DIALECT must be an integer" };
             };
 
@@ -1168,8 +1169,8 @@ pub fn cmdFtSpellcheck(storage: *Storage, arena: std.mem.Allocator, args: []cons
             errdefer suggestion_pair.deinit(arena);
 
             // Score as bulk string
-            var score_buf: [32]u8 = undefined;
-            const score_str = try std.fmt.bufPrint(&score_buf, "{d}", .{suggestion.score});
+            var score_buf: [numbers.double_text_max]u8 = undefined;
+            const score_str = numbers.formatDouble(&score_buf, suggestion.score);
             try suggestion_pair.append(arena, RespValue{ .bulk_string = try arena.dupe(u8, score_str) });
 
             // Suggestion term
@@ -1215,14 +1216,14 @@ pub fn cmdFtCursorRead(storage: *Storage, arena: std.mem.Allocator, args: []cons
     }
 
     const index_name = args[0];
-    const cursor_id = std.fmt.parseInt(u64, args[1], 10) catch {
+    const cursor_id = numbers.parseInt(u64, args[1]) catch {
         return RespValue{ .error_string = "ERR invalid cursor ID" };
     };
 
     // Parse optional COUNT parameter
     var read_count: ?usize = null;
     if (args.len >= 4 and std.mem.eql(u8, args[2], "COUNT")) {
-        read_count = std.fmt.parseInt(usize, args[3], 10) catch {
+        read_count = numbers.parseCount(args[3]) catch {
             return RespValue{ .error_string = "ERR invalid COUNT value" };
         };
     }
@@ -1331,7 +1332,7 @@ pub fn cmdFtCursorDel(storage: *Storage, _: std.mem.Allocator, args: []const []c
     }
 
     const index_name = args[0];
-    const cursor_id = std.fmt.parseInt(u64, args[1], 10) catch {
+    const cursor_id = numbers.parseInt(u64, args[1]) catch {
         return RespValue{ .error_string = "ERR invalid cursor ID" };
     };
 
@@ -1590,7 +1591,7 @@ pub fn cmdFtSynupdate(storage: *Storage, _: std.mem.Allocator, args: []const []c
     const group_id_str = args[1];
 
     // Parse group ID
-    const group_id = std.fmt.parseInt(u64, group_id_str, 10) catch {
+    const group_id = numbers.parseInt(u64, group_id_str) catch {
         return RespValue{ .error_string = "ERR invalid synonym group id" };
     };
 
@@ -1643,7 +1644,7 @@ pub fn cmdFtSugadd(storage: *Storage, _: std.mem.Allocator, args: []const []cons
     const score_str = args[2];
 
     // Parse score
-    const score = std.fmt.parseFloat(f64, score_str) catch {
+    const score = numbers.parseFloat(f64, score_str) catch {
         return RespValue{ .error_string = "ERR invalid score" };
     };
 
@@ -1722,7 +1723,7 @@ pub fn cmdFtSugget(storage: *Storage, arena: std.mem.Allocator, args: []const []
             if (i + 1 >= args.len) {
                 return RespValue{ .error_string = "ERR syntax error" };
             }
-            max = std.fmt.parseInt(usize, args[i + 1], 10) catch {
+            max = numbers.parseCount(args[i + 1]) catch {
                 return RespValue{ .error_string = "ERR invalid max value" };
             };
             if (max == 0) {
@@ -1771,7 +1772,7 @@ pub fn cmdFtSugget(storage: *Storage, arena: std.mem.Allocator, args: []const []
 
         // Score
         if (withscores) {
-            const score_str = try std.fmt.allocPrint(arena, "{d}", .{item.score});
+            const score_str = try numbers.allocDouble(arena, item.score);
             array[idx] = RespValue{ .bulk_string = score_str };
             idx += 1;
         }
@@ -2205,7 +2206,7 @@ pub fn cmdFtHybrid(storage: *Storage, allocator: Allocator, args: []const []cons
                 return RespValue{ .error_string = "ERR PARAMS requires nargs argument" };
             }
             i += 1;
-            const nargs = std.fmt.parseInt(usize, args[i], 10) catch {
+            const nargs = numbers.parseCount(args[i]) catch {
                 return RespValue{ .error_string = "ERR PARAMS nargs must be a valid integer" };
             };
 
@@ -2226,7 +2227,7 @@ pub fn cmdFtHybrid(storage: *Storage, allocator: Allocator, args: []const []cons
                 return RespValue{ .error_string = "ERR KNN requires count K k arguments" };
             }
             i += 1;
-            _ = std.fmt.parseInt(usize, args[i], 10) catch {
+            _ = numbers.parseCount(args[i]) catch {
                 return RespValue{ .error_string = "ERR KNN count must be a valid integer" };
             };
             i += 1;
@@ -2234,7 +2235,7 @@ pub fn cmdFtHybrid(storage: *Storage, allocator: Allocator, args: []const []cons
                 return RespValue{ .error_string = "ERR KNN requires K keyword" };
             }
             i += 1;
-            _ = std.fmt.parseInt(usize, args[i], 10) catch {
+            _ = numbers.parseCount(args[i]) catch {
                 return RespValue{ .error_string = "ERR KNN k must be a valid integer" };
             };
         } else if (std.mem.eql(u8, keyword, "RANGE")) {
@@ -2243,7 +2244,7 @@ pub fn cmdFtHybrid(storage: *Storage, allocator: Allocator, args: []const []cons
                 return RespValue{ .error_string = "ERR RANGE requires count RADIUS radius arguments" };
             }
             i += 1;
-            _ = std.fmt.parseInt(usize, args[i], 10) catch {
+            _ = numbers.parseCount(args[i]) catch {
                 return RespValue{ .error_string = "ERR RANGE count must be a valid integer" };
             };
             i += 1;
@@ -2251,7 +2252,7 @@ pub fn cmdFtHybrid(storage: *Storage, allocator: Allocator, args: []const []cons
                 return RespValue{ .error_string = "ERR RANGE requires RADIUS keyword" };
             }
             i += 1;
-            _ = std.fmt.parseFloat(f64, args[i]) catch {
+            _ = numbers.parseFloat(f64, args[i]) catch {
                 return RespValue{ .error_string = "ERR RANGE radius must be a valid float" };
             };
         } else if (std.mem.eql(u8, keyword, "SCORER") or

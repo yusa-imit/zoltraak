@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const Allocator = std.mem.Allocator;
 const Storage = @import("../storage/memory.zig").Storage;
 const writer_mod = @import("../protocol/writer.zig");
@@ -243,7 +244,7 @@ pub fn cmdBitfield(
                 return w.writeError("ERR Invalid bitfield type. Use something like i16 u8. Note that u64 and i64 are supported as well.");
             };
 
-            const offset = std.fmt.parseInt(usize, offset_str, 10) catch {
+            const offset = numbers.parseCount(offset_str) catch {
                 return w.writeError("ERR bit offset is not an integer or out of range");
             };
 
@@ -276,11 +277,11 @@ pub fn cmdBitfield(
                 return w.writeError("ERR Invalid bitfield type. Use something like i16 u8. Note that u64 and i64 are supported as well.");
             };
 
-            const offset = std.fmt.parseInt(usize, offset_str, 10) catch {
+            const offset = numbers.parseCount(offset_str) catch {
                 return w.writeError("ERR bit offset is not an integer or out of range");
             };
 
-            const value = std.fmt.parseInt(i64, value_str, 10) catch {
+            const value = numbers.parseInt(i64, value_str) catch {
                 return w.writeError("ERR bit value is not an integer or out of range");
             };
 
@@ -313,11 +314,11 @@ pub fn cmdBitfield(
                 return w.writeError("ERR Invalid bitfield type. Use something like i16 u8. Note that u64 and i64 are supported as well.");
             };
 
-            const offset = std.fmt.parseInt(usize, offset_str, 10) catch {
+            const offset = numbers.parseCount(offset_str) catch {
                 return w.writeError("ERR bit offset is not an integer or out of range");
             };
 
-            const increment = std.fmt.parseInt(i64, increment_str, 10) catch {
+            const increment = numbers.parseInt(i64, increment_str) catch {
                 return w.writeError("ERR bit increment is not an integer or out of range");
             };
 
@@ -477,7 +478,7 @@ pub fn cmdBitfieldRo(
                 return w.writeError("ERR Invalid bitfield type. Use something like i16 u8. Note that u64 and i64 are supported as well.");
             };
 
-            const offset = std.fmt.parseInt(usize, offset_str, 10) catch {
+            const offset = numbers.parseCount(offset_str) catch {
                 return w.writeError("ERR bit offset is not an integer or out of range");
             };
 

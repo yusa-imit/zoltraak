@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const storage_mod = @import("../storage/memory.zig");
 const writer_mod = @import("../protocol/writer.zig");
 const parser_mod = @import("../protocol/parser.zig");
@@ -189,14 +190,14 @@ pub fn cmdSentinelMonitor(
     const quorum_str = args[5];
 
     // Parse port
-    const port = std.fmt.parseInt(u16, port_str, 10) catch {
+    const port = numbers.parseInt(u16, port_str) catch {
         var w = Writer.init(allocator);
         defer w.deinit();
         return try w.writeError("ERR Invalid port number");
     };
 
     // Parse quorum
-    const quorum = std.fmt.parseInt(u8, quorum_str, 10) catch {
+    const quorum = numbers.parseInt(u8, quorum_str) catch {
         var w = Writer.init(allocator);
         defer w.deinit();
         return try w.writeError("ERR Invalid quorum value");
@@ -651,14 +652,14 @@ pub fn cmdSentinelIsMasterDownByAddr(
     const runid = args[5];
 
     // Parse port
-    const port = std.fmt.parseInt(u16, port_str, 10) catch {
+    const port = numbers.parseInt(u16, port_str) catch {
         var w = Writer.init(allocator);
         defer w.deinit();
         return try w.writeError("ERR Invalid port number");
     };
 
     // Parse requesting Sentinel's current epoch (used for leader election voting)
-    const epoch = std.fmt.parseInt(u64, epoch_str, 10) catch {
+    const epoch = numbers.parseInt(u64, epoch_str) catch {
         var w = Writer.init(allocator);
         defer w.deinit();
         return try w.writeError("ERR Invalid epoch");

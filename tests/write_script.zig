@@ -223,8 +223,8 @@ pub const script =
     \\TS.CREATERULE ts:1 ts:3 AGGREGATION avg 1000
     \\TS.ADD ts:1 5000 2.5
     \\TS.MADD ts:1 6000 1 ts:2 6000 2
-    \\TS.INCRBY ts:4 1 LABELS a b
-    \\TS.DECRBY ts:4 1
+    \\TS.INCRBY ts:4 10 1 LABELS a b
+    \\TS.DECRBY ts:4 20 1
     \\TS.DELETERULE ts:1 ts:3
     \\# Search
     \\FT.CREATE idx ON HASH PREFIX 1 doc: SCHEMA title TEXT SORTABLE tag TAG AS label
@@ -325,9 +325,6 @@ pub const DataLines = struct {
             if (std.mem.eql(u8, line, "# Strings and keys")) self.started = true;
             if (std.mem.eql(u8, line, "# Search")) return null;
             if (!self.started or line[0] == '#') continue;
-            // These two always fail, with a reply that is not RESP
-            if (std.mem.startsWith(u8, line, "TS.INCRBY ")) continue;
-            if (std.mem.startsWith(u8, line, "TS.DECRBY ")) continue;
             return line;
         }
         return null;

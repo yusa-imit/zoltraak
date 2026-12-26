@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const memory_mod = @import("../storage/memory.zig");
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 const Storage = memory_mod.Storage;
@@ -323,7 +324,7 @@ pub fn cmdMemory(
         // Parse optional SAMPLES parameter
         var samples: usize = 5; // default
         if (args.len >= 4 and std.ascii.eqlIgnoreCase(args[2], "samples")) {
-            samples = std.fmt.parseInt(usize, args[3], 10) catch {
+            samples = numbers.parseCount(args[3]) catch {
                 return std.fmt.allocPrint(allocator, "-ERR value is not an integer or out of range\r\n", .{});
             };
         }
@@ -455,7 +456,7 @@ pub fn cmdSlowlog(
     if (std.ascii.eqlIgnoreCase(subcommand, "get")) {
         var count: ?usize = null;
         if (args.len > 1) {
-            count = std.fmt.parseInt(usize, args[1], 10) catch {
+            count = numbers.parseCount(args[1]) catch {
                 return std.fmt.allocPrint(allocator, "-ERR value is not an integer or out of range\r\n", .{});
             };
         }

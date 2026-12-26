@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const protocol = @import("../protocol/parser.zig");
 const storage_mod = @import("../storage/memory.zig");
 const bloom_mod = @import("../storage/bloom.zig");
@@ -27,7 +28,7 @@ pub fn cmdBfReserve(allocator: std.mem.Allocator, storage: *Storage, args: []con
         .bulk_string => |s| s,
         else => return RespValue{ .error_string = "ERR invalid error rate" },
     };
-    const error_rate = std.fmt.parseFloat(f64, error_rate_str) catch {
+    const error_rate = numbers.parseFloat(f64, error_rate_str) catch {
         return RespValue{ .error_string = "ERR error rate must be a valid float" };
     };
 
@@ -36,7 +37,7 @@ pub fn cmdBfReserve(allocator: std.mem.Allocator, storage: *Storage, args: []con
         .bulk_string => |s| s,
         else => return RespValue{ .error_string = "ERR invalid capacity" },
     };
-    const capacity = std.fmt.parseInt(u64, capacity_str, 10) catch {
+    const capacity = numbers.parseInt(u64, capacity_str) catch {
         return RespValue{ .error_string = "ERR capacity must be a valid integer" };
     };
 
@@ -70,7 +71,7 @@ pub fn cmdBfReserve(allocator: std.mem.Allocator, storage: *Storage, args: []con
                 .bulk_string => |s| s,
                 else => return RespValue{ .error_string = "ERR invalid expansion value" },
             };
-            expansion = std.fmt.parseInt(u16, exp_str, 10) catch {
+            expansion = numbers.parseInt(u16, exp_str) catch {
                 return RespValue{ .error_string = "ERR expansion must be a valid integer" };
             };
         } else if (std.mem.eql(u8, arg_lower, "nonscaling")) {
@@ -403,7 +404,7 @@ pub fn cmdBfInsert(allocator: std.mem.Allocator, storage: *Storage, args: []cons
                 .bulk_string => |s| s,
                 else => return RespValue{ .error_string = "ERR invalid capacity" },
             };
-            capacity = std.fmt.parseInt(u64, cap_str, 10) catch {
+            capacity = numbers.parseInt(u64, cap_str) catch {
                 return RespValue{ .error_string = "ERR capacity must be a valid positive integer" };
             };
             if (capacity == 0) {
@@ -419,7 +420,7 @@ pub fn cmdBfInsert(allocator: std.mem.Allocator, storage: *Storage, args: []cons
                 .bulk_string => |s| s,
                 else => return RespValue{ .error_string = "ERR invalid error rate" },
             };
-            error_rate = std.fmt.parseFloat(f64, err_str) catch {
+            error_rate = numbers.parseFloat(f64, err_str) catch {
                 return RespValue{ .error_string = "ERR error rate must be a valid float" };
             };
             if (error_rate <= 0.0 or error_rate >= 1.0) {
@@ -434,7 +435,7 @@ pub fn cmdBfInsert(allocator: std.mem.Allocator, storage: *Storage, args: []cons
                 .bulk_string => |s| s,
                 else => return RespValue{ .error_string = "ERR invalid expansion" },
             };
-            const exp_val = std.fmt.parseInt(u16, exp_str, 10) catch {
+            const exp_val = numbers.parseInt(u16, exp_str) catch {
                 return RespValue{ .error_string = "ERR expansion must be a valid positive integer" };
             };
             if (exp_val == 0) {
@@ -701,7 +702,7 @@ pub fn cmdBfScandump(allocator: std.mem.Allocator, storage: *Storage, args: []co
         .bulk_string => |s| s,
         else => return RespValue{ .error_string = "ERR invalid iterator" },
     };
-    const iterator = std.fmt.parseInt(u64, iter_str, 10) catch {
+    const iterator = numbers.parseInt(u64, iter_str) catch {
         return RespValue{ .error_string = "ERR iterator must be a valid integer" };
     };
 
@@ -758,7 +759,7 @@ pub fn cmdBfLoadchunk(allocator: std.mem.Allocator, storage: *Storage, args: []c
         .bulk_string => |s| s,
         else => return RespValue{ .error_string = "ERR invalid iterator" },
     };
-    const iterator = std.fmt.parseInt(u64, iter_str, 10) catch {
+    const iterator = numbers.parseInt(u64, iter_str) catch {
         return RespValue{ .error_string = "ERR iterator must be a valid integer" };
     };
 
@@ -840,10 +841,7 @@ pub fn cmdBfLoadchunk(allocator: std.mem.Allocator, storage: *Storage, args: []c
     const complete = bf.loadChunk(storage.allocator, context, iterator, data) catch |err| {
         // Clean up newly created filter on error
         if (is_new) {
-            const key_in_map = storage.data.getKey(key).?;
-            _ = storage.data.remove(key);
-            storage.allocator.free(key_in_map);
-            bf.deinit();
+            storage.destroyKey(key);
         }
         if (storage.bloom_load_contexts.fetchRemove(key)) |kv| {
             storage.allocator.free(kv.key);

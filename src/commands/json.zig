@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const protocol = @import("../protocol/parser.zig");
 const storage_mod = @import("../storage/memory.zig");
 const json_value_mod = @import("../storage/json_value.zig");
@@ -834,7 +835,7 @@ pub fn cmdJsonNumincrby(
     };
 
     // Parse increment value
-    const increment = std.fmt.parseFloat(f64, increment_str) catch {
+    const increment = numbers.parseFloat(f64, increment_str) catch {
         return RespValue{ .error_string = "ERR increment value is not a number" };
     };
 
@@ -876,8 +877,8 @@ pub fn cmdJsonNumincrby(
     notifyJsonEvent(allocator, storage, ps, db_index, key, "json.numincrby");
 
     // Return the new value as a string
-    var buf: [32]u8 = undefined;
-    const result_str = try std.fmt.bufPrint(&buf, "{d}", .{target_node.number});
+    var buf: [numbers.double_text_max]u8 = undefined;
+    const result_str = numbers.formatDouble(&buf, target_node.number);
     const owned = try allocator.dupe(u8, result_str);
     return RespValue{ .bulk_string = owned };
 }
@@ -911,7 +912,7 @@ pub fn cmdJsonNummultby(
     };
 
     // Parse multiplier value
-    const multiplier = std.fmt.parseFloat(f64, multiplier_str) catch {
+    const multiplier = numbers.parseFloat(f64, multiplier_str) catch {
         return RespValue{ .error_string = "ERR multiplier value is not a number" };
     };
 
@@ -953,8 +954,8 @@ pub fn cmdJsonNummultby(
     notifyJsonEvent(allocator, storage, ps, db_index, key, "json.nummultby");
 
     // Return the new value as a string
-    var buf: [32]u8 = undefined;
-    const result_str = try std.fmt.bufPrint(&buf, "{d}", .{target_node.number});
+    var buf: [numbers.double_text_max]u8 = undefined;
+    const result_str = numbers.formatDouble(&buf, target_node.number);
     const owned = try allocator.dupe(u8, result_str);
     return RespValue{ .bulk_string = owned };
 }
@@ -1201,7 +1202,7 @@ test "JSON.NUMINCRBY increments numeric value" {
     defer allocator.free(result.bulk_string);
 
     // Result should be "15"
-    const new_val = try std.fmt.parseFloat(f64, result.bulk_string);
+    const new_val = try numbers.parseFloat(f64, result.bulk_string);
     try std.testing.expectEqual(@as(f64, 15.0), new_val);
 
     // Verify the value was updated in storage
@@ -1214,7 +1215,7 @@ test "JSON.NUMINCRBY increments numeric value" {
     const get_result = try cmdJsonGet(&storage, &get_args, allocator);
     defer allocator.free(get_result.bulk_string);
 
-    const stored_val = try std.fmt.parseFloat(f64, get_result.bulk_string);
+    const stored_val = try numbers.parseFloat(f64, get_result.bulk_string);
     try std.testing.expectEqual(@as(f64, 15.0), stored_val);
 }
 
@@ -1247,7 +1248,7 @@ test "JSON.NUMINCRBY with negative increment" {
     const result = try cmdJsonNumincrby(&storage, &incr_args, allocator, &ps, 0);
     defer allocator.free(result.bulk_string);
 
-    const new_val = try std.fmt.parseFloat(f64, result.bulk_string);
+    const new_val = try numbers.parseFloat(f64, result.bulk_string);
     try std.testing.expectEqual(@as(f64, 7.0), new_val);
 }
 
@@ -2652,7 +2653,7 @@ pub fn cmdJsonArrinsert(
     };
 
     // Parse index
-    const index = std.fmt.parseInt(i64, index_str, 10) catch {
+    const index = numbers.parseInt(i64, index_str) catch {
         return RespValue{ .error_string = "ERR index must be an integer" };
     };
 
@@ -2898,7 +2899,7 @@ pub fn cmdJsonArrpop(
             .bulk_string => |s| s,
             else => return RespValue{ .error_string = "ERR invalid index" },
         };
-        break :blk std.fmt.parseInt(i64, index_str, 10) catch {
+        break :blk numbers.parseInt(i64, index_str) catch {
             return RespValue{ .error_string = "ERR index must be an integer" };
         };
     } else -1;
@@ -2959,22 +2960,13 @@ pub fn cmdJsonArrpop(
 
                 const uindex = @as(usize, @intCast(normalized_idx));
 
-                // Clone the element before removal
-                const removed = try arr.items[uindex].clone(allocator);
-                errdefer {
-                    removed.deinit(allocator);
-                    allocator.destroy(removed);
+                const removed = arr.orderedRemove(uindex);
+                defer {
+                    removed.deinit(storage.allocator);
+                    storage.allocator.destroy(removed);
                 }
-
-                // Remove the element from array
-                _ = arr.orderedRemove(uindex);
-
-                // Stringify and return the removed element
                 const json_str = try removed.stringify(allocator);
                 defer allocator.free(json_str);
-
-                removed.deinit(allocator);
-                allocator.destroy(removed);
 
                 // Publish keyspace notification
                 notifyJsonEvent(allocator, storage, ps, db_index, key, "json.arrpop");
@@ -3029,22 +3021,13 @@ pub fn cmdJsonArrpop(
 
                     const uindex = @as(usize, @intCast(normalized_idx));
 
-                    // Clone the element before removal
-                    const removed = try arr.items[uindex].clone(allocator);
-                    errdefer {
-                        removed.deinit(allocator);
-                        allocator.destroy(removed);
+                    const removed = arr.orderedRemove(uindex);
+                    defer {
+                        removed.deinit(storage.allocator);
+                        storage.allocator.destroy(removed);
                     }
-
-                    // Remove from array
-                    _ = arr.orderedRemove(uindex);
-
-                    // Stringify
                     const json_str = try removed.stringify(allocator);
                     defer allocator.free(json_str);
-
-                    removed.deinit(allocator);
-                    allocator.destroy(removed);
 
                     // Add to result
                     const result_str = try allocator.dupe(u8, json_str);
@@ -3099,7 +3082,7 @@ pub fn cmdJsonArrtrim(
         .bulk_string => |s| s,
         else => return RespValue{ .error_string = "ERR invalid start index" },
     };
-    const start = std.fmt.parseInt(i64, start_str, 10) catch {
+    const start = numbers.parseInt(i64, start_str) catch {
         return RespValue{ .error_string = "ERR start index must be an integer" };
     };
 
@@ -3108,7 +3091,7 @@ pub fn cmdJsonArrtrim(
         .bulk_string => |s| s,
         else => return RespValue{ .error_string = "ERR invalid stop index" },
     };
-    const stop = std.fmt.parseInt(i64, stop_str, 10) catch {
+    const stop = numbers.parseInt(i64, stop_str) catch {
         return RespValue{ .error_string = "ERR stop index must be an integer" };
     };
 
@@ -3144,55 +3127,15 @@ pub fn cmdJsonArrtrim(
         fn trim(node: *JsonNode, start_idx: i64, stop_idx: i64, alloc: std.mem.Allocator) !i64 {
             switch (node.*) {
                 .array => |*arr| {
-                    const len = @as(i64, @intCast(arr.items.len));
-
-                    // Normalize negative indices
-                    var norm_start: i64 = if (start_idx < 0) @max(0, len + start_idx) else start_idx;
-                    var norm_stop: i64 = if (stop_idx < 0) @max(0, len + stop_idx) else stop_idx;
-
-                    // Clamp to array bounds
-                    norm_start = @min(norm_start, len);
-                    norm_stop = @min(norm_stop, len - 1);
-
-                    // Check for empty result (start > stop or start >= len)
-                    if (norm_start > norm_stop or norm_start >= len) {
-                        // Free all elements (NOTE: JsonNode.deinit() is infallible)
-                        for (arr.items) |item| {
-                            item.deinit(alloc);
-                            alloc.destroy(item);
-                        }
-                        arr.clearRetainingCapacity();
-                        return 0;
-                    }
-
-                    // Calculate new length and convert indices once
-                    const new_len = norm_stop - norm_start + 1;
-                    const unew_len = @as(usize, @intCast(new_len));
-                    const unorm_start = @as(usize, @intCast(norm_start));
-                    const unorm_stop = @as(usize, @intCast(norm_stop));
-
-                    // If trimming from start, shift elements left
-                    if (norm_start > 0) {
-                        // Free elements before start (NOTE: JsonNode.deinit() is infallible)
-                        for (arr.items[0..unorm_start]) |item| {
-                            item.deinit(alloc);
-                            alloc.destroy(item);
-                        }
-
-                        // Shift remaining elements to start
-                        std.mem.copyForwards(*JsonNode, arr.items[0..unew_len], arr.items[unorm_start .. unorm_stop + 1]);
-                    }
-
-                    // Free elements after stop (NOTE: JsonNode.deinit() is infallible)
-                    for (arr.items[unew_len..]) |item| {
+                    const range = numbers.indexRange(start_idx, stop_idx, arr.items.len);
+                    for (arr.items, 0..) |item, i| {
+                        if (i >= range.start and i < range.end) continue;
                         item.deinit(alloc);
                         alloc.destroy(item);
                     }
-
-                    // Resize array
-                    arr.shrinkRetainingCapacity(unew_len);
-
-                    return new_len;
+                    std.mem.copyForwards(*JsonNode, arr.items, arr.items[range.start..range.end]);
+                    arr.shrinkRetainingCapacity(range.end - range.start);
+                    return @intCast(arr.items.len);
                 },
                 else => {
                     // Non-array: return -1 as sentinel (caller will convert to null)
@@ -3204,7 +3147,7 @@ pub fn cmdJsonArrtrim(
 
     // Single result or multiple?
     if (results.items.len == 1) {
-        const new_len = try trimArray(results.items[0], start, stop, allocator);
+        const new_len = try trimArray(results.items[0], start, stop, storage.allocator);
         if (new_len < 0) {
             // Non-array
             return RespValue{ .null_bulk_string = {} };
@@ -3223,7 +3166,7 @@ pub fn cmdJsonArrtrim(
         }
 
         for (results.items) |node| {
-            const new_len = try trimArray(node, start, stop, allocator);
+            const new_len = try trimArray(node, start, stop, storage.allocator);
             if (new_len < 0) {
                 try result_array.append(allocator, RespValue{ .null_bulk_string = {} });
             } else {
@@ -3916,8 +3859,8 @@ fn nodeToResp(node: *const JsonNode, allocator: std.mem.Allocator) !RespValue {
                 return RespValue{ .integer = @as(i64, @intFromFloat(num)) };
             } else {
                 // Float → Bulk string with number representation
-                var buf: [64]u8 = undefined;
-                const num_str = try std.fmt.bufPrint(&buf, "{d}", .{num});
+                var buf: [numbers.double_text_max]u8 = undefined;
+                const num_str = numbers.formatDouble(&buf, num);
                 const owned_str = try allocator.dupe(u8, num_str);
                 return RespValue{ .bulk_string = owned_str };
             }

@@ -114,7 +114,7 @@ test "TS.DEL nonexistent key" {
         .{ .bulk_string = "2000" },
     }, 0, null, null, null);
     defer allocator.free(del_resp);
-    try std.testing.expect(std.mem.startsWith(u8, del_resp, "ERR key does not exist"));
+    try std.testing.expect(std.mem.startsWith(u8, del_resp, "-ERR key does not exist"));
 }
 
 test "TS.DEL WRONGTYPE" {
@@ -162,7 +162,7 @@ test "TS.DEL invalid range" {
         .{ .bulk_string = "3000" },
     }, 0, null, null, null);
     defer allocator.free(del_resp);
-    try std.testing.expect(std.mem.startsWith(u8, del_resp, "ERR fromTimestamp must be"));
+    try std.testing.expect(std.mem.startsWith(u8, del_resp, "-ERR fromTimestamp must be"));
 }
 
 test "TS.DEL arity error" {
@@ -178,7 +178,7 @@ test "TS.DEL arity error" {
         .{ .bulk_string = "1000" },
     }, 0, null, null, null);
     defer allocator.free(del_resp);
-    try std.testing.expect(std.mem.startsWith(u8, del_resp, "ERR wrong number"));
+    try std.testing.expect(std.mem.startsWith(u8, del_resp, "-ERR wrong number"));
 }
 
 test "TS.GET basic" {
@@ -277,7 +277,7 @@ test "TS.GET nonexistent key" {
         .{ .bulk_string = "nonexistent" },
     }, 0, null, null, null);
     defer allocator.free(get_resp);
-    try std.testing.expect(std.mem.startsWith(u8, get_resp, "ERR key does not exist"));
+    try std.testing.expect(std.mem.startsWith(u8, get_resp, "-ERR key does not exist"));
 }
 
 test "TS.GET WRONGTYPE" {
@@ -313,7 +313,7 @@ test "TS.GET arity error too few args" {
         .{ .bulk_string = "TS.GET" },
     }, 0, null, null, null);
     defer allocator.free(get_resp);
-    try std.testing.expect(std.mem.startsWith(u8, get_resp, "ERR wrong number"));
+    try std.testing.expect(std.mem.startsWith(u8, get_resp, "-ERR wrong number"));
 }
 
 test "TS.GET arity error too many args" {
@@ -330,7 +330,7 @@ test "TS.GET arity error too many args" {
         .{ .bulk_string = "extra" },
     }, 0, null, null, null);
     defer allocator.free(get_resp);
-    try std.testing.expect(std.mem.startsWith(u8, get_resp, "ERR wrong number"));
+    try std.testing.expect(std.mem.startsWith(u8, get_resp, "-ERR wrong number"));
 }
 
 test "TS.GET invalid option" {
@@ -352,5 +352,5 @@ test "TS.GET invalid option" {
         .{ .bulk_string = "INVALID" },
     }, 0, null, null, null);
     defer allocator.free(get_resp);
-    try std.testing.expect(std.mem.startsWith(u8, get_resp, "ERR unknown option"));
+    try std.testing.expect(std.mem.startsWith(u8, get_resp, "-ERR unknown option"));
 }

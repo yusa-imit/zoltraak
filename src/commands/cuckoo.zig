@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const protocol = @import("../protocol/parser.zig");
 const storage_mod = @import("../storage/memory.zig");
 const cuckoo_mod = @import("../storage/cuckoo.zig");
@@ -25,7 +26,7 @@ pub fn cmdCfReserve(allocator: std.mem.Allocator, storage: *Storage, args: []con
         .bulk_string => |s| s,
         else => return RespValue{ .error_string = "ERR invalid capacity" },
     };
-    const capacity = std.fmt.parseInt(u64, capacity_str, 10) catch {
+    const capacity = numbers.parseInt(u64, capacity_str) catch {
         return RespValue{ .error_string = "ERR capacity must be a valid integer" };
     };
 
@@ -61,7 +62,7 @@ pub fn cmdCfReserve(allocator: std.mem.Allocator, storage: *Storage, args: []con
                 .bulk_string => |s| s,
                 else => return RespValue{ .error_string = "ERR invalid bucketsize value" },
             };
-            bucketsize = std.fmt.parseInt(u32, bs_str, 10) catch {
+            bucketsize = numbers.parseInt(u32, bs_str) catch {
                 return RespValue{ .error_string = "ERR bucketsize must be a valid integer" };
             };
             if (bucketsize == 0 or bucketsize > 255) {
@@ -76,7 +77,7 @@ pub fn cmdCfReserve(allocator: std.mem.Allocator, storage: *Storage, args: []con
                 .bulk_string => |s| s,
                 else => return RespValue{ .error_string = "ERR invalid maxiterations value" },
             };
-            max_iterations = std.fmt.parseInt(u16, mi_str, 10) catch {
+            max_iterations = numbers.parseInt(u16, mi_str) catch {
                 return RespValue{ .error_string = "ERR maxiterations must be a valid integer" };
             };
             if (max_iterations == 0) {
@@ -91,7 +92,7 @@ pub fn cmdCfReserve(allocator: std.mem.Allocator, storage: *Storage, args: []con
                 .bulk_string => |s| s,
                 else => return RespValue{ .error_string = "ERR invalid expansion value" },
             };
-            expansion = std.fmt.parseInt(u16, exp_str, 10) catch {
+            expansion = numbers.parseInt(u16, exp_str) catch {
                 return RespValue{ .error_string = "ERR expansion must be a valid integer" };
             };
         } else {
@@ -577,7 +578,7 @@ pub fn cmdCfInsert(allocator: std.mem.Allocator, storage: *Storage, args: []cons
                 .bulk_string => |s| s,
                 else => return RespValue{ .error_string = "ERR invalid capacity value" },
             };
-            capacity_override = std.fmt.parseInt(u64, cap_str, 10) catch {
+            capacity_override = numbers.parseInt(u64, cap_str) catch {
                 return RespValue{ .error_string = "ERR capacity must be a valid integer" };
             };
             if (capacity_override.? == 0) {
@@ -735,7 +736,7 @@ pub fn cmdCfInsertnx(allocator: std.mem.Allocator, storage: *Storage, args: []co
                 .bulk_string => |s| s,
                 else => return RespValue{ .error_string = "ERR invalid capacity value" },
             };
-            capacity_override = std.fmt.parseInt(u64, cap_str, 10) catch {
+            capacity_override = numbers.parseInt(u64, cap_str) catch {
                 return RespValue{ .error_string = "ERR capacity must be a valid integer" };
             };
             if (capacity_override.? == 0) {
@@ -1833,7 +1834,7 @@ pub fn cmdCfScandump(allocator: std.mem.Allocator, storage: *Storage, args: []co
         .bulk_string => |s| s,
         else => return RespValue{ .error_string = "ERR invalid iterator" },
     };
-    const iterator = std.fmt.parseInt(u64, iter_str, 10) catch {
+    const iterator = numbers.parseInt(u64, iter_str) catch {
         return RespValue{ .error_string = "ERR iterator must be a valid integer" };
     };
 
@@ -1888,7 +1889,7 @@ pub fn cmdCfLoadchunk(_: std.mem.Allocator, storage: *Storage, args: []const Res
         .bulk_string => |s| s,
         else => return RespValue{ .error_string = "ERR invalid iterator" },
     };
-    const iterator = std.fmt.parseInt(u64, iter_str, 10) catch {
+    const iterator = numbers.parseInt(u64, iter_str) catch {
         return RespValue{ .error_string = "ERR iterator must be a valid integer" };
     };
 
@@ -1969,7 +1970,7 @@ pub fn cmdCfLoadchunk(_: std.mem.Allocator, storage: *Storage, args: []const Res
     const complete = cf.loadChunk(storage.allocator, context, iterator, data) catch |err| {
         // On error, clean up if this was a new filter
         if (is_new) {
-            _ = storage.data.remove(key);
+            storage.destroyKey(key);
         }
         if (storage.cuckoo_load_contexts.fetchRemove(key)) |kv| {
             storage.allocator.free(kv.key);

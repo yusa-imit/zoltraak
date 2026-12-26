@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const protocol = @import("../protocol/parser.zig");
 const Storage = @import("../storage/memory.zig").Storage;
 const Value = @import("../storage/memory.zig").Value;
@@ -62,7 +63,7 @@ pub fn cmdTdigestCreate(allocator: std.mem.Allocator, storage: *Storage, args: [
             else => return protocol.RespValue{ .error_string = "ERR invalid compression value" },
         };
 
-        compression = std.fmt.parseInt(u32, compression_str, 10) catch {
+        compression = numbers.parseInt(u32, compression_str) catch {
             return protocol.RespValue{ .error_string = "ERR compression must be an integer" };
         };
     }
@@ -123,7 +124,7 @@ pub fn cmdTdigestAdd(allocator: std.mem.Allocator, storage: *Storage, args: []pr
             else => return protocol.RespValue{ .error_string = "ERR value must be a number" },
         };
 
-        const value = std.fmt.parseFloat(f64, value_str) catch {
+        const value = numbers.parseFloat(f64, value_str) catch {
             return protocol.RespValue{ .error_string = "ERR value must be a valid float" };
         };
 
@@ -184,7 +185,7 @@ pub fn cmdTdigestMerge(allocator: std.mem.Allocator, storage: *Storage, args: []
         else => return protocol.RespValue{ .error_string = "ERR invalid numkeys" },
     };
 
-    const numkeys = std.fmt.parseInt(u32, numkeys_str, 10) catch {
+    const numkeys = numbers.parseInt(u32, numkeys_str) catch {
         return protocol.RespValue{ .error_string = "ERR numkeys must be an integer" };
     };
 
@@ -222,7 +223,7 @@ pub fn cmdTdigestMerge(allocator: std.mem.Allocator, storage: *Storage, args: []
                 else => return protocol.RespValue{ .error_string = "ERR invalid compression value" },
             };
 
-            const compression = std.fmt.parseInt(u32, compression_str, 10) catch {
+            const compression = numbers.parseInt(u32, compression_str) catch {
                 return protocol.RespValue{ .error_string = "ERR compression must be an integer" };
             };
 
@@ -356,7 +357,7 @@ pub fn cmdTdigestQuantile(allocator: std.mem.Allocator, storage: *Storage, args:
             },
         };
 
-        const q = std.fmt.parseFloat(f64, quantile_str) catch {
+        const q = numbers.parseFloat(f64, quantile_str) catch {
             for (results.items) |item| {
                 deinitRespValue(&item, allocator);
             }
@@ -435,7 +436,7 @@ pub fn cmdTdigestCdf(allocator: std.mem.Allocator, storage: *Storage, args: []pr
             },
         };
 
-        const value = std.fmt.parseFloat(f64, value_str) catch {
+        const value = numbers.parseFloat(f64, value_str) catch {
             for (results.items) |item| {
                 deinitRespValue(&item, allocator);
             }
@@ -499,8 +500,8 @@ pub fn cmdTdigestMin(allocator: std.mem.Allocator, storage: *Storage, args: []pr
     // Format min value as bulk string. Response buffers come from the
     // per-request arena (freed after the response is sent), not
     // storage.allocator — this used to leak into the long-lived allocator.
-    var buf: [32]u8 = undefined;
-    const formatted = try std.fmt.bufPrint(&buf, "{d}", .{td.min});
+    var buf: [numbers.double_text_max]u8 = undefined;
+    const formatted = numbers.formatDouble(&buf, td.min);
     const owned = try allocator.dupe(u8, formatted);
 
     return protocol.RespValue{ .bulk_string = owned };
@@ -538,8 +539,8 @@ pub fn cmdTdigestMax(allocator: std.mem.Allocator, storage: *Storage, args: []pr
     // Format max value as bulk string. Response buffers come from the
     // per-request arena (freed after the response is sent), not
     // storage.allocator — this used to leak into the long-lived allocator.
-    var buf: [32]u8 = undefined;
-    const formatted = try std.fmt.bufPrint(&buf, "{d}", .{td.max});
+    var buf: [numbers.double_text_max]u8 = undefined;
+    const formatted = numbers.formatDouble(&buf, td.max);
     const owned = try allocator.dupe(u8, formatted);
 
     return protocol.RespValue{ .bulk_string = owned };
@@ -592,7 +593,7 @@ pub fn cmdTdigestRank(allocator: std.mem.Allocator, storage: *Storage, args: []p
             },
         };
 
-        const value = std.fmt.parseFloat(f64, value_str) catch {
+        const value = numbers.parseFloat(f64, value_str) catch {
             for (results.items) |item| {
                 deinitRespValue(&item, allocator);
             }
@@ -668,7 +669,7 @@ pub fn cmdTdigestRevrank(allocator: std.mem.Allocator, storage: *Storage, args: 
             },
         };
 
-        const value = std.fmt.parseFloat(f64, value_str) catch {
+        const value = numbers.parseFloat(f64, value_str) catch {
             for (results.items) |item| {
                 deinitRespValue(&item, allocator);
             }
@@ -744,7 +745,7 @@ pub fn cmdTdigestByrank(allocator: std.mem.Allocator, storage: *Storage, args: [
             },
         };
 
-        const rank_pos = std.fmt.parseInt(i64, rank_str, 10) catch {
+        const rank_pos = numbers.parseInt(i64, rank_str) catch {
             for (results.items) |item| {
                 deinitRespValue(&item, allocator);
             }
@@ -765,8 +766,8 @@ pub fn cmdTdigestByrank(allocator: std.mem.Allocator, storage: *Storage, args: [
         };
 
         // Format as bulk string
-        var buf: [32]u8 = undefined;
-        const formatted = try std.fmt.bufPrint(&buf, "{d}", .{value});
+        var buf: [numbers.double_text_max]u8 = undefined;
+        const formatted = numbers.formatDouble(&buf, value);
         const owned = try allocator.dupe(u8, formatted);
         errdefer allocator.free(owned);
 
@@ -830,7 +831,7 @@ pub fn cmdTdigestByrevrank(allocator: std.mem.Allocator, storage: *Storage, args
             },
         };
 
-        const revrank_pos = std.fmt.parseInt(i64, revrank_str, 10) catch {
+        const revrank_pos = numbers.parseInt(i64, revrank_str) catch {
             for (results.items) |item| {
                 deinitRespValue(&item, allocator);
             }
@@ -851,8 +852,8 @@ pub fn cmdTdigestByrevrank(allocator: std.mem.Allocator, storage: *Storage, args
         };
 
         // Format as bulk string
-        var buf: [32]u8 = undefined;
-        const formatted = try std.fmt.bufPrint(&buf, "{d}", .{value});
+        var buf: [numbers.double_text_max]u8 = undefined;
+        const formatted = numbers.formatDouble(&buf, value);
         const owned = try allocator.dupe(u8, formatted);
         errdefer allocator.free(owned);
 
@@ -1880,7 +1881,7 @@ pub fn cmdTdigestTrimmedMean(allocator: std.mem.Allocator, storage: *Storage, ar
         else => return protocol.RespValue{ .error_string = "ERR invalid low_cut_quantile" },
     };
 
-    const low_cut = std.fmt.parseFloat(f64, low_cut_str) catch {
+    const low_cut = numbers.parseFloat(f64, low_cut_str) catch {
         return protocol.RespValue{ .error_string = "ERR low_cut_quantile must be a valid float" };
     };
 
@@ -1890,7 +1891,7 @@ pub fn cmdTdigestTrimmedMean(allocator: std.mem.Allocator, storage: *Storage, ar
         else => return protocol.RespValue{ .error_string = "ERR invalid high_cut_quantile" },
     };
 
-    const high_cut = std.fmt.parseFloat(f64, high_cut_str) catch {
+    const high_cut = numbers.parseFloat(f64, high_cut_str) catch {
         return protocol.RespValue{ .error_string = "ERR high_cut_quantile must be a valid float" };
     };
 
@@ -1910,7 +1911,7 @@ pub fn cmdTdigestTrimmedMean(allocator: std.mem.Allocator, storage: *Storage, ar
         return protocol.RespValue{ .bulk_string = try allocator.dupe(u8, "nan") };
     }
 
-    var buf: [64]u8 = undefined;
-    const mean_str = try std.fmt.bufPrint(&buf, "{d}", .{mean});
+    var buf: [numbers.double_text_max]u8 = undefined;
+    const mean_str = numbers.formatDouble(&buf, mean);
     return protocol.RespValue{ .bulk_string = try allocator.dupe(u8, mean_str) };
 }
