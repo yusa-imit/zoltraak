@@ -8,6 +8,7 @@ pub const BloomError = error{
     CapacityExceeded,
     InvalidExpansion,
     InvalidRdbData,
+    TooLarge,
 };
 
 /// MurmurHash3 128-bit hash for binary-safe string hashing
@@ -102,6 +103,32 @@ fn murmurHash3(data: []const u8) struct { h1: u64, h2: u64 } {
     return .{ .h1 = h1, .h2 = h2 };
 }
 
+/// m = -capacity * ln(error_rate) / (ln(2)^2)
+fn bitsFor(error_rate: f64, capacity: u64) f64 {
+    const ln_2 = @log(2.0);
+    return -@as(f64, @floatFromInt(capacity)) * @log(error_rate) / (ln_2 * ln_2);
+}
+
+/// A dump has the length of a filter in 4 bytes. Without a limit one command could take all the
+/// memory of the machine.
+const size_max = std.math.maxInt(u32);
+
+fn checkSettings(error_rate: f64, capacity: u64) BloomError!void {
+    if (!(error_rate > 0 and error_rate < 1)) return BloomError.InvalidErrorRate;
+    if (capacity == 0) return BloomError.InvalidCapacity;
+    // Replies have an i64
+    if (capacity > std.math.maxInt(i64)) return BloomError.TooLarge;
+}
+
+/// A filter with no bit set.
+fn makeBits(gpa: std.mem.Allocator, size_bits: u64) ![]u8 {
+    const size = std.math.divCeil(u64, size_bits, 8) catch unreachable; // 8 is not 0
+    if (size > size_max) return BloomError.TooLarge;
+    const bits = try gpa.alloc(u8, size);
+    @memset(bits, 0);
+    return bits;
+}
+
 /// Calculate optimal Bloom filter parameters
 /// k: number of hash functions
 /// m: size in bits
@@ -117,12 +144,8 @@ fn calculateOptimalParams(error_rate: f64, capacity: u64, nonscaling: bool) stru
         num_hashes -= 1;
     }
 
-    // m = ceil(-capacity * ln(error_rate) / (ln(2)^2))
-    const ln_2_sq = ln_2 * ln_2;
-    const capacity_f = @as(f64, @floatFromInt(capacity));
-    var m = -capacity_f * ln_e / ln_2_sq;
-    if (m < @floor(m)) m = @ceil(m);
-    const size_bits = @as(u64, @intCast(@max(8, @as(u64, @intFromFloat(m)))));
+    const m = bitsFor(error_rate, capacity);
+    const size_bits = @max(8, std.math.lossyCast(u64, m));
 
     return .{ .num_hashes = num_hashes, .size_bits = size_bits };
 }
@@ -180,8 +203,7 @@ pub const BloomFilterValue = struct {
         nonscaling: bool,
     ) !BloomFilterValue {
         // Validate parameters
-        if (error_rate <= 0.0 or error_rate >= 1.0) return BloomError.InvalidErrorRate;
-        if (capacity == 0) return BloomError.InvalidCapacity;
+        try checkSettings(error_rate, capacity);
 
         const params = calculateOptimalParams(error_rate, capacity, nonscaling);
 
@@ -189,11 +211,8 @@ pub const BloomFilterValue = struct {
         errdefer filters.deinit(allocator);
 
         // Create first sub-filter
-        const bits = try allocator.alloc(u8, (params.size_bits + 7) / 8);
+        const bits = try makeBits(allocator, params.size_bits);
         errdefer allocator.free(bits);
-
-        // Initialize all bits to 0
-        @memset(bits, 0);
 
         try filters.append(allocator, .{
             .bits = bits,
@@ -279,65 +298,69 @@ pub const BloomFilterValue = struct {
         return buf.toOwnedSlice(allocator);
     }
 
-    /// Reconstruct a Bloom filter from `rdbSerialize` output.
-    pub fn rdbDeserialize(allocator: std.mem.Allocator, data: []const u8, expires_at: ?i64) !BloomFilterValue {
-        var pos: usize = 0;
-        const header_size = 8 + 8 + 2 + 1 + 1 + 8 + 8;
-        if (data.len < header_size) return BloomError.InvalidRdbData;
+    /// More items than anyone adds, and still far from what a reply can hold.
+    const items_max = 1 << 62;
 
-        const error_rate: f64 = @bitCast(std.mem.readInt(u64, data[pos..][0..8], .little));
-        pos += 8;
-        const capacity = std.mem.readInt(u64, data[pos..][0..8], .little);
-        pos += 8;
-        const expansion = std.mem.readInt(u16, data[pos..][0..2], .little);
-        pos += 2;
-        const nonscaling = data[pos] != 0;
-        pos += 1;
-        const num_hashes = data[pos];
-        pos += 1;
-        const total_items_added = std.mem.readInt(u64, data[pos..][0..8], .little);
-        pos += 8;
-        const num_filters = std.mem.readInt(u64, data[pos..][0..8], .little);
-        pos += 8;
+    /// Read what `rdbSerialize` wrote.
+    pub fn rdbDeserialize(
+        allocator: std.mem.Allocator,
+        data: []const u8,
+        expires_at: ?i64,
+    ) !BloomFilterValue {
+        var reader: std.Io.Reader = .fixed(data);
+        var bloom = try readHeader(allocator, &reader);
+        errdefer bloom.deinit();
+        bloom.expires_at = expires_at;
+        bloom.total_items_added = try reader.takeInt(u64, .little);
+        if (bloom.total_items_added > items_max) return BloomError.InvalidRdbData;
 
-        var filters = try std.ArrayList(SubFilter).initCapacity(allocator, num_filters);
-        errdefer {
-            for (filters.items) |*filter| filter.deinit();
-            filters.deinit(allocator);
+        const count = try reader.takeInt(u64, .little);
+        if (count == 0) return BloomError.InvalidRdbData;
+        for (0..count) |_| {
+            const size_bits = try reader.takeInt(u64, .little);
+            const items = try reader.takeInt(u64, .little);
+            if (items > bloom.total_items_added) return BloomError.InvalidRdbData;
+            const size = try reader.takeInt(u32, .little);
+            try bloom.readBits(&reader, size_bits, size, items);
         }
+        return bloom;
+    }
 
-        for (0..num_filters) |_| {
-            if (pos + 8 + 8 + 4 > data.len) return BloomError.InvalidRdbData;
-            const size_bits = std.mem.readInt(u64, data[pos..][0..8], .little);
-            pos += 8;
-            const item_count = std.mem.readInt(u64, data[pos..][0..8], .little);
-            pos += 8;
-            const bits_len = std.mem.readInt(u32, data[pos..][0..4], .little);
-            pos += 4;
-            if (pos + bits_len > data.len) return BloomError.InvalidRdbData;
-
-            const bits = try allocator.dupe(u8, data[pos .. pos + bits_len]);
-            pos += bits_len;
-
-            filters.appendAssumeCapacity(.{
-                .bits = bits,
-                .size_bits = size_bits,
-                .item_count = item_count,
-                .allocator = allocator,
-            });
-        }
-
-        return .{
-            .error_rate = error_rate,
-            .capacity = capacity,
-            .expansion = expansion,
-            .nonscaling = nonscaling,
-            .num_hashes = num_hashes,
-            .filters = filters,
-            .total_items_added = total_items_added,
+    /// A filter with the settings that both kinds of dump start with, and nothing in it yet.
+    fn readHeader(allocator: std.mem.Allocator, reader: *std.Io.Reader) !BloomFilterValue {
+        const bloom: BloomFilterValue = .{
+            .error_rate = @bitCast(try reader.takeInt(u64, .little)),
+            .capacity = try reader.takeInt(u64, .little),
+            .expansion = try reader.takeInt(u16, .little),
+            .nonscaling = try reader.takeByte() != 0,
+            .num_hashes = try reader.takeByte(),
+            .filters = .empty,
+            .total_items_added = 0,
             .allocator = allocator,
-            .expires_at = expires_at,
+            .expires_at = null,
         };
+        try checkSettings(bloom.error_rate, bloom.capacity);
+        return bloom;
+    }
+
+    /// Add the filter whose bits come next.
+    fn readBits(
+        self: *BloomFilterValue,
+        reader: *std.Io.Reader,
+        size_bits: u64,
+        size: u64,
+        items: u64,
+    ) !void {
+        if (size_bits == 0) return error.InvalidData;
+        if (size != try std.math.divCeil(u64, size_bits, 8)) return error.InvalidData;
+        const bits = try reader.take(size);
+        try self.filters.ensureUnusedCapacity(self.allocator, 1);
+        self.filters.appendAssumeCapacity(.{
+            .bits = try self.allocator.dupe(u8, bits),
+            .size_bits = size_bits,
+            .item_count = items,
+            .allocator = self.allocator,
+        });
     }
 
     /// Add an item to the Bloom filter
@@ -369,10 +392,8 @@ pub const BloomFilterValue = struct {
             if (filter.item_count >= scale_threshold) {
                 // Create new sub-filter with same parameters
                 const params = calculateOptimalParams(self.error_rate, self.capacity, self.nonscaling);
-                const bits = try self.allocator.alloc(u8, (params.size_bits + 7) / 8);
+                const bits = try makeBits(self.allocator, params.size_bits);
                 errdefer self.allocator.free(bits);
-
-                @memset(bits, 0);
 
                 try self.filters.append(self.allocator, .{
                     .bits = bits,
@@ -543,41 +564,20 @@ pub const BloomFilterValue = struct {
     /// Become the filter in `dump`. If that holds none, this one stays as it is.
     fn readDump(self: *BloomFilterValue, gpa: std.mem.Allocator, dump: []const u8) !void {
         var reader: std.Io.Reader = .fixed(dump);
-        const error_rate: f64 = @bitCast(try reader.takeInt(u64, .little));
-        const capacity = try reader.takeInt(u64, .little);
-        const expansion = try reader.takeInt(u16, .little);
-        const nonscaling = try reader.takeByte() != 0;
-        const num_hashes = try reader.takeByte();
-        const filter_count = try reader.takeInt(u64, .little);
-        if (!(error_rate > 0 and error_rate < 1)) return error.InvalidData;
-        if (capacity == 0 or filter_count == 0) return error.InvalidData;
-
-        var filters: std.ArrayList(SubFilter) = .empty;
-        errdefer {
-            for (filters.items) |*filter| filter.deinit();
-            filters.deinit(gpa);
-        }
-        for (0..filter_count) |_| {
+        var bloom = try readHeader(gpa, &reader);
+        errdefer bloom.deinit();
+        const count = try reader.takeInt(u64, .little);
+        if (count == 0) return error.InvalidData;
+        for (0..count) |_| {
             const size_bits = try reader.takeInt(u64, .little);
-            if (size_bits == 0) return error.InvalidData;
-            const bits = try reader.take(try std.math.divCeil(u64, size_bits, 8));
-            try filters.ensureUnusedCapacity(gpa, 1);
-            filters.appendAssumeCapacity(.{
-                .bits = try gpa.dupe(u8, bits),
-                .size_bits = size_bits,
-                .item_count = 0, // Item count not serialized, will be inaccurate
-                .allocator = gpa,
-            });
+            // The dump does not say how many items there are, so that is not known afterwards
+            try bloom.readBits(&reader, size_bits, try std.math.divCeil(u64, size_bits, 8), 0);
         }
 
-        for (self.filters.items) |*filter| filter.deinit();
-        self.filters.deinit(self.allocator);
-        self.filters = filters;
-        self.error_rate = error_rate;
-        self.capacity = capacity;
-        self.expansion = expansion;
-        self.nonscaling = nonscaling;
-        self.num_hashes = num_hashes;
+        bloom.expires_at = self.expires_at;
+        bloom.total_items_added = self.total_items_added;
+        self.deinit();
+        self.* = bloom;
     }
 
     /// Load a chunk of Bloom filter data from BF.LOADCHUNK

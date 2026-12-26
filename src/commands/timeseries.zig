@@ -1342,9 +1342,11 @@ pub fn cmdTsGet(
 
     // Return [timestamp, value] array
     const sample = latest.?;
-    var buf: [128]u8 = undefined;
-    const result_str = try std.fmt.bufPrint(&buf, "*2\r\n:{d}\r\n+{d}\r\n", .{ sample.timestamp, sample.value });
-    return try arena.dupe(u8, result_str);
+    return std.fmt.allocPrint(
+        arena,
+        "*2\r\n:{d}\r\n+{d}\r\n",
+        .{ sample.timestamp, sample.value },
+    );
 }
 
 /// TS.ALTER key [RETENTION ms] [CHUNK_SIZE size] [DUPLICATE_POLICY policy] [LABELS label value ...]
@@ -1595,58 +1597,54 @@ pub fn cmdTsMget(
         const key = result.key;
         var ts = result.ts;
 
-        // Get latest sample
-        const latest = ts.getLatest();
+        // For each match, format: [key, labels, [timestamp, value]], or [] without a sample
+        try writer.writeAll("*3\r\n");
 
-        if (latest != null) {
-            const sample = latest.?;
+        // Key
+        try writer.print("${d}\r\n{s}\r\n", .{ key.len, key });
 
-            // For each match, format: [key, labels, [timestamp, value]]
-            try writer.writeAll("*3\r\n");
-
-            // Key
-            try writer.print("${d}\r\n{s}\r\n", .{ key.len, key });
-
-            // Labels array
-            if (with_labels or selected_labels.items.len > 0) {
-                if (selected_labels.items.len > 0) {
-                    // SELECTED_LABELS: return only specified labels
-                    var label_count: usize = 0;
-                    for (selected_labels.items) |label_name| {
-                        if (ts.info.labels.get(label_name)) |_| {
-                            label_count += 1;
-                        }
+        // Labels array
+        if (with_labels or selected_labels.items.len > 0) {
+            if (selected_labels.items.len > 0) {
+                // SELECTED_LABELS: return only specified labels
+                var label_count: usize = 0;
+                for (selected_labels.items) |label_name| {
+                    if (ts.info.labels.get(label_name)) |_| {
+                        label_count += 1;
                     }
+                }
 
-                    try writer.print("*{d}\r\n", .{label_count * 2});
+                try writer.print("*{d}\r\n", .{label_count * 2});
 
-                    for (selected_labels.items) |label_name| {
-                        if (ts.info.labels.get(label_name)) |label_value| {
-                            try writer.print("${d}\r\n{s}\r\n", .{ label_name.len, label_name });
-                            try writer.print("${d}\r\n{s}\r\n", .{ label_value.len, label_value });
-                        }
-                    }
-                } else {
-                    // WITHLABELS: return all labels
-                    const label_count = ts.info.labels.count();
-                    try writer.print("*{d}\r\n", .{label_count * 2});
-
-                    var label_iter = ts.info.labels.iterator();
-                    while (label_iter.next()) |entry| {
-                        const label_key = entry.key_ptr.*;
-                        const label_value = entry.value_ptr.*;
-
-                        try writer.print("${d}\r\n{s}\r\n", .{ label_key.len, label_key });
+                for (selected_labels.items) |label_name| {
+                    if (ts.info.labels.get(label_name)) |label_value| {
+                        try writer.print("${d}\r\n{s}\r\n", .{ label_name.len, label_name });
                         try writer.print("${d}\r\n{s}\r\n", .{ label_value.len, label_value });
                     }
                 }
             } else {
-                // No labels
-                try writer.writeAll("*0\r\n");
-            }
+                // WITHLABELS: return all labels
+                const label_count = ts.info.labels.count();
+                try writer.print("*{d}\r\n", .{label_count * 2});
 
-            // Sample [timestamp, value]
+                var label_iter = ts.info.labels.iterator();
+                while (label_iter.next()) |entry| {
+                    const label_key = entry.key_ptr.*;
+                    const label_value = entry.value_ptr.*;
+
+                    try writer.print("${d}\r\n{s}\r\n", .{ label_key.len, label_key });
+                    try writer.print("${d}\r\n{s}\r\n", .{ label_value.len, label_value });
+                }
+            }
+        } else {
+            // No labels
+            try writer.writeAll("*0\r\n");
+        }
+
+        if (ts.getLatest()) |sample| {
             try writer.print("*2\r\n:{d}\r\n+{d}\r\n", .{ sample.timestamp, sample.value });
+        } else {
+            try writer.writeAll("*0\r\n");
         }
     }
 

@@ -234,6 +234,14 @@ pub const JsonPath = struct {
         }
     }
 
+    /// Whether `value` below a place of this path would go deeper into the document than allowed.
+    pub fn isTooDeep(self: *const JsonPath, root: *const JsonNode, value: *const JsonNode) bool {
+        const level = for (self.segments.items) |segment| {
+            if (segment == .recursive) break root.depth();
+        } else self.segments.items.len;
+        return level + value.depth() > JsonNode.depth_max;
+    }
+
     /// Check if path can create new keys (only root paths $ or . can create)
     pub fn canCreate(self: *const JsonPath) bool {
         return self.segments.items.len == 1;

@@ -27,7 +27,7 @@ const values = [_][]const []const u8{
     },
     &.{"PFADD k a b c"},
     &.{"JSON.SET k $ {\"a\":[1,2.5,null,\"x\"]}"},
-    &.{ "TS.ADD k 1 2.5", "TS.ADD k 2 3.5" },
+    &.{ "TS.CREATE k LABELS a b", "TS.ADD k 1 2.5", "TS.ADD k 2 3.5" },
     &.{ "BF.ADD k a", "BF.ADD k b" },
     &.{"CF.ADD k a"},
     &.{ "CMS.INITBYDIM k 20 3", "CMS.INCRBY k a 3" },
@@ -36,8 +36,52 @@ const values = [_][]const []const u8{
     &.{"VADD k VALUES 3 1 2 3 a"},
 };
 
-/// The types that Redis has too, whose values are read without trust.
-const checked_count = 8;
+/// Commands that look at every part of a value `k` of some type, and add to it.
+const uses = [_][]const u8{
+    "DEBUG OBJECT k",
+    "MEMORY USAGE k",
+    "COPY k k3",
+    "XINFO STREAM k FULL",
+    "XPENDING k group - + 10",
+    "XREADGROUP GROUP group reader COUNT 1 STREAMS k >",
+    "XTRIM k MAXLEN 0",
+    "SPOP k 10",
+    "HGETALL k",
+    "ZPOPMIN k 10",
+    "PFCOUNT k",
+    "JSON.GET k",
+    "TS.INFO k",
+    "TS.MGET FILTER a=b",
+    "TS.RANGE k - + AGGREGATION avg 1000",
+    "TS.INCRBY k 5 1",
+    "TS.DEL k 0 9",
+    "BF.INFO k",
+    "BF.SCANDUMP k 0",
+    "BF.MADD k c d e",
+    "BF.EXISTS k a",
+    "CF.INFO k",
+    "CF.SCANDUMP k 0",
+    "CF.INSERT k ITEMS b c d",
+    "CF.DEL k a",
+    "CMS.INFO k",
+    "CMS.INCRBY k b 1",
+    "CMS.QUERY k a",
+    "TOPK.INFO k",
+    "TOPK.ADD k c d",
+    "TOPK.LIST k WITHCOUNT",
+    "TDIGEST.INFO k",
+    "TDIGEST.RANK k 2",
+    "TDIGEST.CDF k 2",
+    "TDIGEST.QUANTILE k 0 0.5 1",
+    "TDIGEST.TRIMMED_MEAN k 0.1 0.9",
+    "TDIGEST.ADD k 4",
+    "TDIGEST.MERGE k4 1 k",
+    "VINFO k",
+    "VSIM k VALUES 3 1 2 3 WITHSCORES",
+    "VADD k VALUES 3 1 1 1 b",
+    "VREM k a",
+    "RENAME k2 k",
+};
 
 const Client = struct {
     stream: std.Io.net.Stream,
@@ -82,6 +126,24 @@ const Client = struct {
     }
 };
 
+/// The test's allocator, but with no memory left for a large piece. A made-up filter may have a
+/// size of gigabytes.
+const small_pieces: std.mem.Allocator = .{ .ptr = undefined, .vtable = &.{
+    .alloc = struct {
+        fn alloc(_: *anyopaque, len: usize, alignment: std.mem.Alignment, address: usize) ?[*]u8 {
+            if (len > 64 * 1024 * 1024) return null;
+            return testing.allocator.rawAlloc(len, alignment, address);
+        }
+    }.alloc,
+    .resize = std.mem.Allocator.noResize,
+    .remap = std.mem.Allocator.noRemap,
+    .free = struct {
+        fn free(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, address: usize) void {
+            testing.allocator.rawFree(memory, alignment, address);
+        }
+    }.free,
+} };
+
 fn connect(running: *Running) !Client {
     return .{ .stream = try running.connect(), .arena_state = .init(testing.allocator) };
 }
@@ -118,47 +180,57 @@ test "nothing of a value gets lost on its way" {
     }
 }
 
+/// Change a few bytes, or a number of eight.
+fn changeBytes(random: std.Random, bytes: []u8) void {
+    for (0..random.intRangeAtMost(usize, 1, 3)) |_| {
+        const place = random.uintLessThan(usize, bytes.len);
+        switch (random.uintLessThan(u8, 5)) {
+            0 => bytes[place] = random.int(u8),
+            1 => bytes[place] = 0,
+            2 => bytes[place] = 0xFF,
+            3 => bytes[place] +%= 1,
+            else => {
+                const numbers = [_]u64{
+                    0,
+                    1 << 31,
+                    1 << 61,
+                    std.math.maxInt(i64),
+                    std.math.maxInt(u64),
+                    @bitCast(std.math.nan(f64)),
+                    @bitCast(-std.math.inf(f64)),
+                };
+                const number = numbers[random.uintLessThan(usize, numbers.len)];
+                const size = @min(8, bytes.len - place);
+                @memcpy(bytes[place..][0..size], std.mem.asBytes(&number)[0..size]);
+            },
+        }
+    }
+}
+
 test "a dump that someone has made up does no harm" {
     var running: Running = undefined;
-    try running.start();
+    try running.startWith(small_pieces);
     defer running.deinit();
     var client = try connect(&running);
     defer client.deinit();
     var random_state = std.Random.DefaultPrng.init(testing.random_seed);
     const random = random_state.random();
     const arena = client.arena_state.allocator();
-    for (values[0..checked_count]) |lines| {
-        for (0..300) |_| {
+    for (values) |lines| {
+        for (0..100) |_| {
             _ = client.arena_state.reset(.retain_capacity);
             const dump = try arena.dupe(u8, try client.make(lines));
-            var payload = dump[1 .. dump.len - 10];
-            for (0..random.intRangeAtMost(usize, 1, 3)) |_| {
-                const place = random.uintLessThan(usize, payload.len);
-                payload[place] = switch (random.uintLessThan(u8, 3)) {
-                    0 => random.int(u8),
-                    1 => 0xFF,
-                    else => payload[place] +% 1,
-                };
-            }
+            changeBytes(random, dump[1 .. dump.len - 10]);
             const checked = dump[0 .. dump.len - 8];
             std.mem.writeInt(u64, dump[checked.len..][0..8], Crc64.hash(checked), .little);
             if (!std.mem.eql(u8, "OK", try client.restore("k", dump))) continue;
             // What was taken is a value like any other
             const taken = try client.text("DUMP k");
             try testing.expectEqualStrings("OK", try client.restore("k2", taken));
-            for ([_][]const u8{
-                "DEBUG OBJECT k",
-                "COPY k k3",
-                "XINFO STREAM k FULL",
-                "XPENDING k group - + 10",
-                "XREADGROUP GROUP group reader COUNT 1 STREAMS k >",
-                "XTRIM k MAXLEN 0",
-                "SPOP k 10",
-                "HGETALL k",
-                "ZPOPMIN k 10",
-                "PFCOUNT k",
-                "RENAME k2 k",
-            }) |line| _ = try stored_data.send(client.stream, arena, line);
+            for (uses) |line| {
+                errdefer std.debug.print("{s} of {s}: {x}\n", .{ line, lines[0], dump });
+                _ = try stored_data.send(client.stream, arena, line);
+            }
         }
     }
 }

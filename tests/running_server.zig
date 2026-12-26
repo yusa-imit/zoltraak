@@ -29,9 +29,13 @@ pub const Running = struct {
 
     /// `self` must not move until `deinit`: the serving task keeps its address.
     pub fn start(self: *Running) !void {
+        return self.startWith(testing.allocator);
+    }
+
+    pub fn startWith(self: *Running, gpa: std.mem.Allocator) !void {
         for (0..start_count_max) |_| {
             const port = try free_port();
-            const server = try Server.init(testing.allocator, testing.io, .{ .port = port });
+            const server = try Server.init(gpa, testing.io, .{ .port = port });
             errdefer server.deinit();
             self.* = .{
                 .server = server,

@@ -137,6 +137,58 @@ test "commands of modules go on where they ended the server or never answered" {
         .{ "TDIGEST.ADD td 1 2 3", "OK" },
         .{ "TDIGEST.MERGE td 1 td OVERRIDE", "OK" },
         .{ "TDIGEST.MAX td", "3" },
+        // A series without a sample, and a number with 300 digits
+        .{ "TS.CREATE ts7 LABELS c d", "OK" },
+        .{ "TS.MGET FILTER c=d", "[[ts7 [] []]]" },
+        .{ "TS.ADD ts7 5 1e300", "5" },
+        .{ "TS.GET ts7", "[5 1000000" },
+        // Filters of many gigabytes
+        .{ "BF.RESERVE bf 0.01 18446744073709551615", "ERR" },
+        .{ "BF.RESERVE bf 0.01 4000000000", "ERR" },
+        .{ "BF.INSERT bf CAPACITY 18446744073709551615 ITEMS a", "ERR" },
+        .{ "CF.RESERVE cf 1000000000", "ERR" },
+        .{ "CMS.INITBYDIM cm 4294967295 100", "ERR" },
+        .{ "TOPK.RESERVE tk2 2 4294967295 100 0.9", "ERR" },
+        .{ "TOPK.RESERVE tk2 4294967295 8 2 0.9", "OK" },
+        .{ "MEMORY USAGE tk2", "593" },
+        .{ "TDIGEST.ADD td 1e300 1e300 1e300 1e300", "OK" },
+        .{ "TDIGEST.QUANTILE td 0.9", "[1000000" },
+    });
+}
+
+test "a document of JSON has a limited depth" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const open: [100_000]u8 = @splat('[');
+    const close: [100_000]u8 = @splat(']');
+    for ([_]usize{ 1000, 1001, open.len }) |levels| {
+        const text = try std.mem.concat(arena, u8, &.{ open[0..levels], close[0..levels] });
+        const words = [_][]const u8{ "JSON.SET", "j", "$", text };
+        const reply = try stored_data.sendWords(client, arena, &words);
+        try testing.expectEqual(levels > 1000, reply == .error_string);
+    }
+    try answers.expect(client, &.{
+        .{ "JSON.SET j $ {\"a\":[]}", "OK" },
+        .{ "JSON.ARRAPPEND j $..a [1]", "[1]" },
+        .{ "JSON.ARRINSERT j $..a 0 [2]", "[2]" },
+        .{ "JSON.GET j", "{\"a\":[[2],[1]]}" },
+    });
+
+    // With a list at level 999
+    const text = try std.mem.concat(arena, u8, &.{ open[0..997], "{\"a\":[]}", close[0..997] });
+    const words = [_][]const u8{ "JSON.SET", "j", "$", text };
+    try testing.expect(try stored_data.sendWords(client, arena, &words) != .error_string);
+    try answers.expect(client, &.{
+        .{ "JSON.ARRAPPEND j $..a [1]", "ERR the document would be too deep" },
+        .{ "JSON.ARRINSERT j $..a 0 [1]", "ERR the document would be too deep" },
+        .{ "JSON.MERGE j $..a {\"b\":1}", "ERR the document would be too deep" },
+        .{ "JSON.ARRAPPEND j $..a 1", "[1]" },
     });
 }
 

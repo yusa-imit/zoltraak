@@ -52,6 +52,7 @@ pub fn cmdCmsInitByDim(
     // Create Count-Min Sketch
     var cms = CountMinSketchValue.initByDim(storage.allocator, width, depth) catch |err| {
         return switch (err) {
+            error.DimensionTooLarge => .{ .error_string = "ERR width and depth are too large" },
             error.InvalidDimensions => RespValue{ .error_string = "ERR invalid dimensions" },
             error.OutOfMemory => error.OutOfMemory,
         };

@@ -7,6 +7,7 @@ pub const TopKError = error{
     InvalidWidth,
     InvalidDepth,
     InvalidDecay,
+    TooLarge,
 };
 
 /// Hash cell in the count-min structure
@@ -159,7 +160,10 @@ pub const TopKValue = struct {
         if (k == 0) return TopKError.InvalidK;
         if (width == 0) return TopKError.InvalidWidth;
         if (depth == 0) return TopKError.InvalidDepth;
-        if (decay <= 0.0 or decay >= 1.0) return TopKError.InvalidDecay;
+        if (!(decay > 0.0 and decay < 1.0)) return TopKError.InvalidDecay;
+        // Without a limit one command could take all the memory of the machine
+        const cells_max = std.math.maxInt(u32) / @sizeOf(HashCell);
+        if (@as(u64, width) * depth > cells_max) return TopKError.TooLarge;
 
         // Allocate hash table rows
         const hash_table = try allocator.alloc([]HashCell, depth);
@@ -283,78 +287,45 @@ pub const TopKValue = struct {
         return buf.toOwnedSlice(allocator);
     }
 
-    /// Reconstruct a Top-K structure from `rdbSerialize` output.
-    pub fn rdbDeserialize(allocator: std.mem.Allocator, data: []const u8, expires_at: ?i64) !TopKValue {
-        var pos: usize = 0;
-        const header_size = 4 + 4 + 4 + 8;
-        if (data.len < header_size) return TopKError.InvalidK;
-
-        const k = std.mem.readInt(u32, data[pos..][0..4], .little);
-        pos += 4;
-        const width = std.mem.readInt(u32, data[pos..][0..4], .little);
-        pos += 4;
-        const depth = std.mem.readInt(u32, data[pos..][0..4], .little);
-        pos += 4;
-        const decay: f64 = @bitCast(std.mem.readInt(u64, data[pos..][0..8], .little));
-        pos += 8;
-
-        const hash_table = try allocator.alloc([]HashCell, depth);
-        errdefer allocator.free(hash_table);
-        var rows_initialized: usize = 0;
-        errdefer {
-            for (hash_table[0..rows_initialized]) |row| allocator.free(row);
+    /// Read what `rdbSerialize` wrote.
+    pub fn rdbDeserialize(
+        allocator: std.mem.Allocator,
+        data: []const u8,
+        expires_at: ?i64,
+    ) !TopKValue {
+        var reader: std.Io.Reader = .fixed(data);
+        const k = try reader.takeInt(u32, .little);
+        const width = try reader.takeInt(u32, .little);
+        const depth = try reader.takeInt(u32, .little);
+        const decay: f64 = @bitCast(try reader.takeInt(u64, .little));
+        const cell_size = 1 + 8;
+        if (@as(u64, width) * depth > reader.bufferedLen() / cell_size) {
+            return TopKError.InvalidWidth;
         }
 
-        for (0..depth) |i| {
-            if (pos + @as(usize, width) * 9 > data.len) return TopKError.InvalidWidth;
-            const row = try allocator.alloc(HashCell, width);
+        var topk = try TopKValue.init(allocator, k, width, depth, decay);
+        errdefer topk.deinit();
+        topk.expires_at = expires_at;
+        for (topk.hash_table) |row| {
             for (row) |*cell| {
-                cell.fingerprint = data[pos];
-                pos += 1;
-                cell.counter = std.mem.readInt(u64, data[pos..][0..8], .little);
-                pos += 8;
+                cell.fingerprint = try reader.takeByte();
+                cell.counter = try reader.takeInt(u64, .little);
             }
-            hash_table[i] = row;
-            rows_initialized += 1;
         }
-
-        if (pos + 8 > data.len) return TopKError.InvalidK;
-        const heap_len = std.mem.readInt(u64, data[pos..][0..8], .little);
-        pos += 8;
-
-        var heap = try std.ArrayList(HeapItem).initCapacity(allocator, heap_len);
-        errdefer {
-            for (heap.items) |*item| item.deinit(allocator);
-            heap.deinit(allocator);
+        const items = try reader.takeInt(u64, .little);
+        if (items > k) return TopKError.InvalidK;
+        for (0..items) |_| {
+            const item = try reader.take(try reader.takeInt(u32, .little));
+            const item_count = try reader.takeInt(u64, .little);
+            const fingerprint = try reader.takeByte();
+            try topk.heap.ensureUnusedCapacity(allocator, 1);
+            topk.heap.appendAssumeCapacity(.{
+                .item = try allocator.dupe(u8, item),
+                .count = item_count,
+                .fingerprint = fingerprint,
+            });
         }
-
-        for (0..heap_len) |_| {
-            if (pos + 4 > data.len) return TopKError.InvalidK;
-            const item_len = std.mem.readInt(u32, data[pos..][0..4], .little);
-            pos += 4;
-            if (pos + item_len + 8 + 1 > data.len) return TopKError.InvalidK;
-
-            const item_bytes = try allocator.dupe(u8, data[pos .. pos + item_len]);
-            pos += item_len;
-            const item_count = std.mem.readInt(u64, data[pos..][0..8], .little);
-            pos += 8;
-            const fp = data[pos];
-            pos += 1;
-
-            heap.appendAssumeCapacity(.{ .item = item_bytes, .count = item_count, .fingerprint = fp });
-        }
-
-        return TopKValue{
-            .allocator = allocator,
-            .k = k,
-            .width = width,
-            .depth = depth,
-            .decay = decay,
-            .hash_table = hash_table,
-            .heap = heap,
-            .prng = std.Random.DefaultPrng.init(0),
-            .expires_at = expires_at,
-        };
+        return topk;
     }
 
     /// Add an item to the Top-K structure
@@ -409,7 +380,8 @@ pub const TopKValue = struct {
     }
 
     /// Update the min heap with the new item count
-    /// Returns expelled item if heap was full and minimum was replaced
+    /// Returns expelled item if heap was full and minimum was replaced. The caller frees it with
+    /// the allocator of this structure.
     fn updateHeap(self: *TopKValue, item: []const u8, item_count: u64, fingerprint: u8) !?[]const u8 {
         // Check if item already in heap
         for (self.heap.items) |*heap_item| {
@@ -436,12 +408,10 @@ pub const TopKValue = struct {
             // Heap full, check if should replace minimum
             if (item_count > self.heap.items[0].count) {
                 // Replace minimum
-                var old_item = self.heap.items[0];
-                const expelled = try self.allocator.dupe(u8, old_item.item);
-                old_item.deinit(self.allocator);
-
-                self.heap.items[0] = HeapItem{
-                    .item = try self.allocator.dupe(u8, item),
+                const new_item = try self.allocator.dupe(u8, item);
+                const expelled = self.heap.items[0].item;
+                self.heap.items[0] = .{
+                    .item = new_item,
                     .count = item_count,
                     .fingerprint = fingerprint,
                 };

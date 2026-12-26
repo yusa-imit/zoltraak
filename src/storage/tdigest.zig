@@ -98,44 +98,31 @@ pub const TDigestValue = struct {
         return buf.toOwnedSlice(allocator);
     }
 
-    /// Reconstruct a T-Digest from `rdbSerialize` output.
+    /// Read what `rdbSerialize` wrote. What follows from the values is counted again.
     pub fn rdbDeserialize(allocator: std.mem.Allocator, data: []const u8) !TDigestValue {
-        var pos: usize = 0;
-        const header_size = 4 + 8 + 8 + 8 + 8;
-        if (data.len < header_size) return TDigestError.InvalidValue;
+        var reader: std.Io.Reader = .fixed(data);
+        const compression = try reader.takeInt(u32, .little);
+        if (compression == 0) return TDigestError.InvalidCompression;
+        _ = try reader.take(8 + 8 + 8); // The least and the greatest value, and how many there are
+        const count = try reader.takeInt(u64, .little);
+        if (count != reader.bufferedLen() / @sizeOf(Centroid)) return TDigestError.InvalidValue;
 
-        const compression = std.mem.readInt(u32, data[pos..][0..4], .little);
-        pos += 4;
-        const min: f64 = @bitCast(std.mem.readInt(u64, data[pos..][0..8], .little));
-        pos += 8;
-        const max: f64 = @bitCast(std.mem.readInt(u64, data[pos..][0..8], .little));
-        pos += 8;
-        const total_count = std.mem.readInt(u64, data[pos..][0..8], .little);
-        pos += 8;
-        const num_centroids = std.mem.readInt(u64, data[pos..][0..8], .little);
-        pos += 8;
-
-        if (data.len - pos != num_centroids * 16) return TDigestError.InvalidValue;
-
-        var centroids = try std.ArrayList(Centroid).initCapacity(allocator, num_centroids);
-        errdefer centroids.deinit(allocator);
-
-        for (0..num_centroids) |_| {
-            const mean: f64 = @bitCast(std.mem.readInt(u64, data[pos..][0..8], .little));
-            pos += 8;
-            const count = std.mem.readInt(u64, data[pos..][0..8], .little);
-            pos += 8;
-            centroids.appendAssumeCapacity(.{ .mean = mean, .count = count });
-        }
-
-        return TDigestValue{
+        var digest: TDigestValue = .{
             .compression = compression,
-            .centroids = centroids,
-            .min = min,
-            .max = max,
-            .total_count = total_count,
+            .centroids = try .initCapacity(allocator, count),
+            .min = std.math.inf(f64),
+            .max = -std.math.inf(f64),
+            .total_count = 0,
             .allocator = allocator,
         };
+        errdefer digest.deinit();
+        for (0..count) |_| {
+            const mean: f64 = @bitCast(try reader.takeInt(u64, .little));
+            // Every value has a centroid of its own
+            if (try reader.takeInt(u64, .little) != 1) return TDigestError.InvalidValue;
+            try digest.add(mean);
+        }
+        return digest;
     }
 
     /// Add a single value to the T-Digest (simplified, no merging yet).

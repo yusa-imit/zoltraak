@@ -52,6 +52,16 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 
 ### Fixed
 
+- `RESTORE` with a value that someone has made up or damaged does no harm for any type. A Bloom or
+  cuckoo filter, a count-min sketch, a top-k, a t-digest, a vector set or a time series could end
+  the server, at once or with a later command.
+- JSON with more than 1,000 levels is an error. 10,000 ended the server, and take 20 KB.
+- `BF.RESERVE`, `CF.RESERVE`, `CMS.INITBYDIM` and `TOPK.RESERVE` make nothing larger than 4 GB, and
+  a cuckoo filter has at most 33 million buckets. One such command could take all the memory of the
+  machine, or end the server. `MEMORY USAGE` of a large top-k did so too.
+- `TS.MGET` answers for a series without samples too. The client waited for the rest of the reply.
+- `TS.GET` and `TDIGEST.QUANTILE` return numbers with many digits.
+- `TOPK.ADD` and `TOPK.INCRBY` keep no copy of an item that leaves the top-k.
 - The server reads a request however its bytes arrive. It took each read of up to 4,096 bytes for
   one command, so a pipeline got one reply, and a value of 5 KB or a command that came in two
   pieces was a protocol error. A command may also be a line of plain words, as from telnet. After

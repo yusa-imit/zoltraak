@@ -347,6 +347,22 @@ pub const TimeSeriesInfo = struct {
         };
     }
 
+    fn readRule(
+        self: *TimeSeriesInfo,
+        allocator: std.mem.Allocator,
+        reader: *std.Io.Reader,
+    ) !void {
+        const dest_key = try reader.take(try reader.takeInt(u32, .little));
+        const aggregation = std.enums.fromInt(AggregationType, try reader.takeByte()) orelse
+            return error.InvalidRdbFile;
+        const bucket_duration_ms = try reader.takeInt(i64, .little);
+        if (bucket_duration_ms <= 0) return error.InvalidRdbFile;
+        try self.rules.ensureUnusedCapacity(allocator, 1);
+        self.rules.appendAssumeCapacity(
+            try .init(allocator, dest_key, aggregation, bucket_duration_ms),
+        );
+    }
+
     /// Add or update a label
     pub fn setLabel(self: *TimeSeriesInfo, allocator: std.mem.Allocator, key: []const u8, value: []const u8) !void {
         const owned_key = try allocator.dupe(u8, key);
@@ -460,139 +476,55 @@ pub const TimeSeriesValue = struct {
         return buf.toOwnedSlice(allocator);
     }
 
-    /// Reconstruct a time series (metadata + samples) from `rdbSerialize` output.
-    /// `expires_at` comes from the RDB record header, mirroring bloom/cuckoo/top-k.
-    pub fn rdbDeserialize(allocator: std.mem.Allocator, data: []const u8, expires_at: ?i64) !TimeSeriesValue {
-        var pos: usize = 0;
-        const header_size = 1 + 1 + 8 + 4 + 8 + 8 + 1 + 1;
-        if (data.len < header_size) return error.InvalidRdbFile;
-
-        const duplicate_policy = std.enums.fromInt(DuplicatePolicy, data[pos]) orelse return error.InvalidRdbFile;
-        pos += 1;
-        const encoding = std.enums.fromInt(Encoding, data[pos]) orelse return error.InvalidRdbFile;
-        pos += 1;
-        const retention_ms = std.mem.readInt(i64, data[pos..][0..8], .little);
-        pos += 8;
-        const chunk_size = std.mem.readInt(u32, data[pos..][0..4], .little);
-        pos += 4;
-        const total_samples = std.mem.readInt(u64, data[pos..][0..8], .little);
-        pos += 8;
-        const memory_bytes = std.mem.readInt(u64, data[pos..][0..8], .little);
-        pos += 8;
-
-        var first_timestamp: ?i64 = null;
-        if (data[pos] == 1) {
-            pos += 1;
-            if (pos + 8 > data.len) return error.InvalidRdbFile;
-            first_timestamp = std.mem.readInt(i64, data[pos..][0..8], .little);
-            pos += 8;
-        } else {
-            pos += 1;
+    /// Read what `rdbSerialize` wrote. What follows from the samples is counted again.
+    pub fn rdbDeserialize(
+        allocator: std.mem.Allocator,
+        data: []const u8,
+        expires_at: ?i64,
+    ) !TimeSeriesValue {
+        var reader: std.Io.Reader = .fixed(data);
+        var series = try TimeSeriesValue.init(allocator);
+        errdefer series.deinit();
+        series.expires_at = expires_at;
+        const info = &series.info;
+        info.duplicate_policy = std.enums.fromInt(DuplicatePolicy, try reader.takeByte()) orelse
+            return error.InvalidRdbFile;
+        info.encoding = std.enums.fromInt(Encoding, try reader.takeByte()) orelse
+            return error.InvalidRdbFile;
+        info.retention_ms = try reader.takeInt(i64, .little);
+        if (info.retention_ms < 0) return error.InvalidRdbFile;
+        info.chunk_size = try reader.takeInt(u32, .little);
+        _ = try reader.take(8 + 8); // The count of the samples, and one that is always 0
+        for (0..2) |_| { // The first and the last time, if there are any
+            if (try reader.takeByte() == 1) _ = try reader.take(8);
         }
 
-        var last_timestamp: ?i64 = null;
-        if (pos >= data.len) return error.InvalidRdbFile;
-        if (data[pos] == 1) {
-            pos += 1;
-            if (pos + 8 > data.len) return error.InvalidRdbFile;
-            last_timestamp = std.mem.readInt(i64, data[pos..][0..8], .little);
-            pos += 8;
-        } else {
-            pos += 1;
+        for (0..try reader.takeInt(u32, .little)) |_| {
+            const label = try reader.take(try reader.takeInt(u32, .little));
+            const value = try reader.take(try reader.takeInt(u32, .little));
+            try info.setLabel(allocator, label, value);
         }
+        for (0..try reader.takeInt(u32, .little)) |_| try info.readRule(allocator, &reader);
+        try series.readSamples(&reader);
+        return series;
+    }
 
-        var labels = std.StringHashMap([]const u8).init(allocator);
-        errdefer {
-            var it = labels.iterator();
-            while (it.next()) |entry| {
-                allocator.free(entry.key_ptr.*);
-                allocator.free(entry.value_ptr.*);
-            }
-            labels.deinit();
+    fn readSamples(self: *TimeSeriesValue, reader: *std.Io.Reader) !void {
+        const count = try reader.takeInt(u64, .little);
+        if (count > reader.bufferedLen() / @sizeOf(DataPoint)) return error.InvalidRdbFile;
+        if (count == 0) return;
+        const samples = &self.samples;
+        try samples.ensureTotalCapacityPrecise(self.allocator, count);
+        for (0..count) |index| {
+            const timestamp = try reader.takeInt(i64, .little);
+            const value: f64 = @bitCast(try reader.takeInt(u64, .little));
+            const is_later = index == 0 or timestamp > samples.items[index - 1].timestamp;
+            if (!is_later) return error.InvalidRdbFile;
+            samples.appendAssumeCapacity(.init(timestamp, value));
         }
-
-        if (pos + 4 > data.len) return error.InvalidRdbFile;
-        const label_count = std.mem.readInt(u32, data[pos..][0..4], .little);
-        pos += 4;
-        for (0..label_count) |_| {
-            if (pos + 4 > data.len) return error.InvalidRdbFile;
-            const klen = std.mem.readInt(u32, data[pos..][0..4], .little);
-            pos += 4;
-            if (pos + klen > data.len) return error.InvalidRdbFile;
-            const key_copy = try allocator.dupe(u8, data[pos..][0..klen]);
-            errdefer allocator.free(key_copy);
-            pos += klen;
-
-            if (pos + 4 > data.len) return error.InvalidRdbFile;
-            const vlen = std.mem.readInt(u32, data[pos..][0..4], .little);
-            pos += 4;
-            if (pos + vlen > data.len) return error.InvalidRdbFile;
-            const value_copy = try allocator.dupe(u8, data[pos..][0..vlen]);
-            pos += vlen;
-
-            try labels.put(key_copy, value_copy);
-        }
-
-        var rules = try std.ArrayList(CompactionRule).initCapacity(allocator, 0);
-        errdefer {
-            for (rules.items) |*rule| rule.deinit();
-            rules.deinit(allocator);
-        }
-
-        if (pos + 4 > data.len) return error.InvalidRdbFile;
-        const rule_count = std.mem.readInt(u32, data[pos..][0..4], .little);
-        pos += 4;
-        for (0..rule_count) |_| {
-            if (pos + 4 > data.len) return error.InvalidRdbFile;
-            const dlen = std.mem.readInt(u32, data[pos..][0..4], .little);
-            pos += 4;
-            if (pos + dlen > data.len) return error.InvalidRdbFile;
-            const dest_key = data[pos..][0..dlen];
-            pos += dlen;
-
-            if (pos + 1 > data.len) return error.InvalidRdbFile;
-            const aggregation = std.enums.fromInt(AggregationType, data[pos]) orelse return error.InvalidRdbFile;
-            pos += 1;
-
-            if (pos + 8 > data.len) return error.InvalidRdbFile;
-            const bucket_duration_ms = std.mem.readInt(i64, data[pos..][0..8], .little);
-            pos += 8;
-
-            try rules.append(allocator, try CompactionRule.init(allocator, dest_key, aggregation, bucket_duration_ms));
-        }
-
-        if (pos + 8 > data.len) return error.InvalidRdbFile;
-        const sample_count = std.mem.readInt(u64, data[pos..][0..8], .little);
-        pos += 8;
-
-        var samples = try std.ArrayList(DataPoint).initCapacity(allocator, sample_count);
-        errdefer samples.deinit(allocator);
-        for (0..sample_count) |_| {
-            if (pos + 16 > data.len) return error.InvalidRdbFile;
-            const timestamp = std.mem.readInt(i64, data[pos..][0..8], .little);
-            pos += 8;
-            const value: f64 = @bitCast(std.mem.readInt(u64, data[pos..][0..8], .little));
-            pos += 8;
-            samples.appendAssumeCapacity(DataPoint.init(timestamp, value));
-        }
-
-        return TimeSeriesValue{
-            .info = TimeSeriesInfo{
-                .retention_ms = retention_ms,
-                .duplicate_policy = duplicate_policy,
-                .encoding = encoding,
-                .labels = labels,
-                .chunk_size = chunk_size,
-                .total_samples = total_samples,
-                .memory_bytes = memory_bytes,
-                .first_timestamp = first_timestamp,
-                .last_timestamp = last_timestamp,
-                .rules = rules,
-            },
-            .samples = samples,
-            .expires_at = expires_at,
-            .allocator = allocator,
-        };
+        self.info.total_samples = count;
+        self.info.first_timestamp = samples.items[0].timestamp;
+        self.info.last_timestamp = samples.items[count - 1].timestamp;
     }
 
     /// Add a data point with duplicate policy enforcement

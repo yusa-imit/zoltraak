@@ -16,6 +16,10 @@ pub const CountMinSketchValue = struct {
     /// - depth: Number of hash functions (must be > 0)
     pub fn initByDim(allocator: Allocator, width: u32, depth: u32) !CountMinSketchValue {
         if (width == 0 or depth == 0) return error.InvalidDimensions;
+        // A dump has the length of a sketch in 4 bytes. Without a limit one command could take
+        // all the memory of the machine
+        const cells_max = std.math.maxInt(u32) / @sizeOf(u64) - 1;
+        if (@as(u64, width) * depth > cells_max) return error.DimensionTooLarge;
 
         // Allocate 2D array: first allocate array of row pointers
         const counters = try allocator.alloc([]u64, depth);
@@ -99,26 +103,19 @@ pub const CountMinSketchValue = struct {
         return buf.toOwnedSlice(allocator);
     }
 
-    /// Reconstruct a Count-Min Sketch from `rdbSerialize` output.
+    /// Read what `rdbSerialize` wrote.
     pub fn rdbDeserialize(allocator: Allocator, data: []const u8) !CountMinSketchValue {
-        if (data.len < 8) return error.InvalidRdbData;
-        const width = std.mem.readInt(u32, data[0..4], .little);
-        const depth = std.mem.readInt(u32, data[4..8], .little);
-
-        const expected_len = 8 + @as(usize, width) * @as(usize, depth) * 8;
-        if (data.len != expected_len) return error.InvalidRdbData;
+        var reader: std.Io.Reader = .fixed(data);
+        const width = try reader.takeInt(u32, .little);
+        const depth = try reader.takeInt(u32, .little);
+        const cells = @as(u64, width) * depth;
+        if (cells != reader.bufferedLen() / @sizeOf(u64)) return error.InvalidRdbData;
 
         var cms = try initByDim(allocator, width, depth);
         errdefer cms.deinit();
-
-        var pos: usize = 8;
         for (cms.counters) |row| {
-            for (row) |*counter| {
-                counter.* = std.mem.readInt(u64, data[pos..][0..8], .little);
-                pos += 8;
-            }
+            for (row) |*counter| counter.* = try reader.takeInt(u64, .little);
         }
-
         return cms;
     }
 

@@ -350,12 +350,7 @@ pub fn cmdTdigestQuantile(allocator: std.mem.Allocator, storage: *Storage, args:
         };
 
         // Format as bulk string
-        const buf = try allocator.alloc(u8, 32);
-        errdefer allocator.free(buf);
-        const formatted = try std.fmt.bufPrint(buf, "{d}", .{result_value});
-        const owned = try allocator.dupe(u8, formatted);
-        allocator.free(buf);
-
+        const owned = try std.fmt.allocPrint(allocator, "{d}", .{result_value});
         try results.append(allocator, protocol.RespValue{ .bulk_string = owned });
     }
 
@@ -428,12 +423,7 @@ pub fn cmdTdigestCdf(allocator: std.mem.Allocator, storage: *Storage, args: []pr
         };
 
         // Format as bulk string
-        const buf = try allocator.alloc(u8, 32);
-        errdefer allocator.free(buf);
-        const formatted = try std.fmt.bufPrint(buf, "{d}", .{cdf_value});
-        const owned = try allocator.dupe(u8, formatted);
-        allocator.free(buf);
-
+        const owned = try std.fmt.allocPrint(allocator, "{d}", .{cdf_value});
         try results.append(allocator, protocol.RespValue{ .bulk_string = owned });
     }
 

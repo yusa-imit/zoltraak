@@ -152,9 +152,8 @@ pub fn cmdTopkAdd(allocator: std.mem.Allocator, storage: *Storage, args: []proto
 
         const expelled = try topk.add(item);
         if (expelled) |exp| {
-            // Caller owns expelled string, must free on error
-            errdefer allocator.free(exp);
-            try results.append(allocator, protocol.RespValue{ .bulk_string = exp });
+            defer topk.allocator.free(exp);
+            try results.append(allocator, .{ .bulk_string = try allocator.dupe(u8, exp) });
         } else {
             try results.append(allocator, protocol.RespValue{ .null_bulk_string = {} });
         }
@@ -351,9 +350,8 @@ pub fn cmdTopkIncrby(allocator: std.mem.Allocator, storage: *Storage, args: []pr
 
         const expelled = try topk.incrBy(item, increment);
         if (expelled) |exp| {
-            // Caller owns expelled string, must free on error
-            errdefer allocator.free(exp);
-            try results.append(allocator, protocol.RespValue{ .bulk_string = exp });
+            defer topk.allocator.free(exp);
+            try results.append(allocator, .{ .bulk_string = try allocator.dupe(u8, exp) });
         } else {
             try results.append(allocator, protocol.RespValue{ .null_bulk_string = {} });
         }
