@@ -646,28 +646,36 @@ const subcommand_lines =
     \\xinfo|stream -3 2 2 1 readonly @read @stream
 ;
 
-pub const all: []const Command = parsed: {
-    @setEvalBranchQuota(600_000);
-    const commands = parseAll(lines);
-    var with_subcommands = commands[0..commands.len].*;
-    for (&with_subcommands) |*command| {
-        const prefix = command.name ++ "|";
-        var start: usize = 0;
-        while (start < subcommands.len and
-            !std.mem.startsWith(u8, subcommands[start].name, prefix)) start += 1;
-        var end = start;
-        while (end < subcommands.len and
-            std.mem.startsWith(u8, subcommands[end].name, prefix)) end += 1;
-        command.subcommands = subcommands[start..end];
-    }
-    const parsed = with_subcommands;
-    break :parsed &parsed;
-};
+pub const all: []const Command = parseAll(lines, groups);
 
 /// Of all commands. Those of one command are next to each other.
-const subcommands: []const Command = parseAll(subcommand_lines);
+const subcommands: []const Command = parseAll(subcommand_lines, &.{});
 
-fn parseAll(comptime text: []const u8) []const Command {
+const Group = struct { name: []const u8, commands: []const Command };
+
+/// The subcommands by the command that they belong to. Every test program has to work this out
+/// while it is compiled, so nothing here looks at each command for each subcommand.
+const groups: []const Group = grouped: {
+    @setEvalBranchQuota(20_000);
+    var found: []const Group = &.{};
+    var start: usize = 0;
+    while (start < subcommands.len) {
+        const name = subcommands[start].name;
+        const prefix = name[0 .. std.mem.findScalar(u8, name, '|').? + 1];
+        var end = start + 1;
+        while (end < subcommands.len and
+            std.mem.startsWith(u8, subcommands[end].name, prefix)) end += 1;
+        const group: Group = .{
+            .name = prefix[0 .. prefix.len - 1],
+            .commands = subcommands[start..end],
+        };
+        found = found ++ .{group};
+        start = end;
+    }
+    break :grouped found;
+};
+
+fn parseAll(comptime text: []const u8, comptime with: []const Group) []const Command {
     @setEvalBranchQuota(400_000);
     var count: usize = 0;
     var counting = std.mem.tokenizeScalar(u8, text, '\n');
@@ -678,14 +686,14 @@ fn parseAll(comptime text: []const u8) []const Command {
     var it = std.mem.tokenizeScalar(u8, text, '\n');
     while (it.next()) |line| {
         if (line[0] == '#') continue;
-        commands[index] = parse(line);
+        commands[index] = parse(line, with);
         index += 1;
     }
     const parsed = commands;
     return &parsed;
 }
 
-fn parse(comptime line: []const u8) Command {
+fn parse(comptime line: []const u8, comptime with: []const Group) Command {
     var words = std.mem.tokenizeScalar(u8, line, ' ');
     var command: Command = .{
         .name = words.next().?,
@@ -706,6 +714,9 @@ fn parse(comptime line: []const u8) Command {
     if (command.hasFlag("no_mandatory_keys")) command.flags = command.flags ++ .{"movablekeys"};
     const speed = if (command.hasFlag("fast")) "@fast" else "@slow";
     command.categories = command.categories ++ .{speed};
+    for (with) |group| {
+        if (std.mem.eql(u8, group.name, command.name)) command.subcommands = group.commands;
+    }
     return command;
 }
 
