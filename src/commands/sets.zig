@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const protocol = @import("../protocol/parser.zig");
 const writer_mod = @import("../protocol/writer.zig");
 const storage_mod = @import("../storage/memory.zig");
@@ -547,7 +548,7 @@ pub fn cmdSpop(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
             .bulk_string => |s| s,
             else => return w.writeError("ERR value is not an integer or out of range"),
         };
-        const n = std.fmt.parseInt(i64, cs, 10) catch {
+        const n = numbers.parseInt(i64, cs) catch {
             return w.writeError("ERR value is not an integer or out of range");
         };
         if (n < 0) return w.writeError("ERR value is not an integer or out of range");
@@ -637,7 +638,7 @@ pub fn cmdSrandmember(allocator: std.mem.Allocator, storage: *Storage, args: []c
             .bulk_string => |s| s,
             else => return w.writeError("ERR value is not an integer or out of range"),
         };
-        break :blk std.fmt.parseInt(i64, cs, 10) catch {
+        break :blk numbers.parseInt(i64, cs) catch {
             return w.writeError("ERR value is not an integer or out of range");
         };
     } else 1;
@@ -780,7 +781,7 @@ pub fn cmdSintercard(allocator: std.mem.Allocator, storage: *Storage, args: []co
         .bulk_string => |s| s,
         else => return w.writeError("ERR value is not an integer or out of range"),
     };
-    const numkeys = std.fmt.parseInt(usize, numkeys_str, 10) catch {
+    const numkeys = numbers.parseCount(numkeys_str) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
     if (numkeys == 0) {
@@ -818,7 +819,7 @@ pub fn cmdSintercard(allocator: std.mem.Allocator, storage: *Storage, args: []co
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR syntax error"),
             };
-            limit = std.fmt.parseInt(usize, limit_str, 10) catch {
+            limit = numbers.parseCount(limit_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
         } else {

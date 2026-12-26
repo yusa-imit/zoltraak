@@ -23,7 +23,7 @@
     },
     .{
         .file = "scripting/lua_libraries.zig",
-        .long_lines = 25,
+        .long_lines = 24,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -133,7 +133,7 @@
     },
     .{
         .file = "storage/cuckoo.zig",
-        .long_lines = 10,
+        .long_lines = 8,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -375,10 +375,10 @@
     },
     .{
         .file = "storage/memory.zig",
-        .long_lines = 174,
+        .long_lines = 166,
         .debug_print = 0,
         .time_calls = 0,
-        .catch_unreachable = 2,
+        .catch_unreachable = 1,
         .else_unreachable = 0,
         .io_constructed = 0,
         .usize_wire = 0,
@@ -474,7 +474,7 @@
     },
     .{
         .file = "storage/bloom.zig",
-        .long_lines = 9,
+        .long_lines = 8,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -584,7 +584,7 @@
     },
     .{
         .file = "commands/keys.zig",
-        .long_lines = 95,
+        .long_lines = 92,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -606,7 +606,7 @@
     },
     .{
         .file = "commands/json.zig",
-        .long_lines = 60,
+        .long_lines = 58,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -716,7 +716,7 @@
     },
     .{
         .file = "commands/vectors.zig",
-        .long_lines = 62,
+        .long_lines = 61,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -749,7 +749,7 @@
     },
     .{
         .file = "commands/timeseries.zig",
-        .long_lines = 70,
+        .long_lines = 59,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -771,7 +771,7 @@
     },
     .{
         .file = "commands/hashes.zig",
-        .long_lines = 38,
+        .long_lines = 37,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -914,7 +914,7 @@
     },
     .{
         .file = "commands/hyperloglog.zig",
-        .long_lines = 6,
+        .long_lines = 5,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -925,7 +925,7 @@
     },
     .{
         .file = "commands/strings.zig",
-        .long_lines = 221,
+        .long_lines = 220,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -1304,7 +1304,7 @@
     .{
         .file = "commands/vectors.zig",
         .name = "cmdVadd",
-        .lines = 128,
+        .lines = 121,
     },
     .{
         .file = "commands/vectors.zig",
@@ -1334,12 +1334,12 @@
     .{
         .file = "commands/hashes.zig",
         .name = "cmdHgetex",
-        .lines = 154,
+        .lines = 150,
     },
     .{
         .file = "commands/hashes.zig",
         .name = "cmdHsetex",
-        .lines = 158,
+        .lines = 154,
     },
     .{
         .file = "commands/geo.zig",
@@ -1428,11 +1428,6 @@
     },
     .{
         .file = "commands/sorted_sets.zig",
-        .name = "cmdZmscore",
-        .lines = 75,
-    },
-    .{
-        .file = "commands/sorted_sets.zig",
         .name = "cmdZrevrange",
         .lines = 101,
     },
@@ -1449,12 +1444,12 @@
     .{
         .file = "commands/sorted_sets.zig",
         .name = "cmdZmpop",
-        .lines = 140,
+        .lines = 136,
     },
     .{
         .file = "commands/sorted_sets.zig",
         .name = "cmdBzmpop",
-        .lines = 161,
+        .lines = 157,
     },
     .{
         .file = "commands/sorted_sets.zig",
@@ -1519,7 +1514,7 @@
     .{
         .file = "commands/bloom.zig",
         .name = "cmdBfLoadchunk",
-        .lines = 128,
+        .lines = 125,
     },
     .{
         .file = "commands/command.zig",
@@ -1549,7 +1544,7 @@
     .{
         .file = "commands/strings.zig",
         .name = "cmdMsetex",
-        .lines = 150,
+        .lines = 126,
     },
     .{
         .file = "commands/strings.zig",

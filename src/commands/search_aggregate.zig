@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const Storage = @import("../storage/memory.zig").Storage;
 const parser = @import("../protocol/parser.zig");
 const RespValue = parser.RespValue;
@@ -56,7 +57,7 @@ pub fn cmdFtAggregate(storage: *Storage, arena: std.mem.Allocator, args: []const
                 return RespValue{ .error_string = "ERR LOAD requires count argument" };
             }
 
-            const count = std.fmt.parseInt(usize, args[i], 10) catch {
+            const count = numbers.parseCount(args[i]) catch {
                 return RespValue{ .error_string = "ERR LOAD count must be a valid integer" };
             };
             i += 1;
@@ -73,7 +74,7 @@ pub fn cmdFtAggregate(storage: *Storage, arena: std.mem.Allocator, args: []const
                 return RespValue{ .error_string = "ERR GROUPBY requires count argument" };
             }
 
-            const count = std.fmt.parseInt(usize, args[i], 10) catch {
+            const count = numbers.parseCount(args[i]) catch {
                 return RespValue{ .error_string = "ERR GROUPBY count must be a valid integer" };
             };
             i += 1;
@@ -95,7 +96,7 @@ pub fn cmdFtAggregate(storage: *Storage, arena: std.mem.Allocator, args: []const
                 const func_name = args[i];
                 i += 1;
 
-                const nargs = std.fmt.parseInt(usize, args[i], 10) catch {
+                const nargs = numbers.parseCount(args[i]) catch {
                     return RespValue{ .error_string = "ERR REDUCE nargs must be a valid integer" };
                 };
                 i += 1;
@@ -131,7 +132,7 @@ pub fn cmdFtAggregate(storage: *Storage, arena: std.mem.Allocator, args: []const
                 return RespValue{ .error_string = "ERR SORTBY requires count argument" };
             }
 
-            const count = std.fmt.parseInt(usize, args[i], 10) catch {
+            const count = numbers.parseCount(args[i]) catch {
                 return RespValue{ .error_string = "ERR SORTBY count must be a valid integer" };
             };
             i += 1;
@@ -170,12 +171,12 @@ pub fn cmdFtAggregate(storage: *Storage, arena: std.mem.Allocator, args: []const
                 return RespValue{ .error_string = "ERR LIMIT requires offset and count" };
             }
 
-            limit_offset = std.fmt.parseInt(usize, args[i], 10) catch {
+            limit_offset = numbers.parseCount(args[i]) catch {
                 return RespValue{ .error_string = "ERR LIMIT offset must be a valid integer" };
             };
             i += 1;
 
-            limit_count = std.fmt.parseInt(usize, args[i], 10) catch {
+            limit_count = numbers.parseCount(args[i]) catch {
                 return RespValue{ .error_string = "ERR LIMIT count must be a valid integer" };
             };
             i += 1;

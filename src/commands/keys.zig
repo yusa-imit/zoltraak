@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const protocol = @import("../protocol/parser.zig");
 const writer_mod = @import("../protocol/writer.zig");
 const storage_mod = @import("../storage/memory.zig");
@@ -148,25 +149,25 @@ pub fn cmdPexpiretime(allocator: std.mem.Allocator, storage: *Storage, args: []c
 /// EXPIRE key seconds [NX|XX|GT|LT]
 /// Set expiry in seconds. Returns 1 if set, 0 if key does not exist.
 pub fn cmdExpire(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    return cmdExpireImpl(allocator, storage, args, ps, db_index, false, "expire");
+    return expireKey(allocator, storage, args, ps, db_index, "expire", 1000, .now);
 }
 
 /// PEXPIRE key milliseconds [NX|XX|GT|LT]
 /// Set expiry in milliseconds. Returns 1 if set, 0 if key does not exist.
 pub fn cmdPexpire(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    return cmdExpireImpl(allocator, storage, args, ps, db_index, true, "pexpire");
+    return expireKey(allocator, storage, args, ps, db_index, "pexpire", 1, .now);
 }
 
 /// EXPIREAT key unix-time-seconds [NX|XX|GT|LT]
 /// Set expiry as absolute Unix timestamp in seconds.
 pub fn cmdExpireat(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    return cmdExpireatImpl(allocator, storage, args, ps, db_index, false, "expireat");
+    return expireKey(allocator, storage, args, ps, db_index, "expireat", 1000, .epoch);
 }
 
 /// PEXPIREAT key unix-time-milliseconds [NX|XX|GT|LT]
 /// Set expiry as absolute Unix timestamp in milliseconds.
 pub fn cmdPexpireat(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    return cmdExpireatImpl(allocator, storage, args, ps, db_index, true, "pexpireat");
+    return expireKey(allocator, storage, args, ps, db_index, "pexpireat", 1, .epoch);
 }
 
 /// PERSIST key
@@ -477,7 +478,7 @@ pub fn cmdRestore(allocator: std.mem.Allocator, storage: *Storage, args: []const
     };
 
     const ttl_ms = switch (args[2]) {
-        .bulk_string => |s| std.fmt.parseInt(i64, s, 10) catch {
+        .bulk_string => |s| numbers.parseInt(i64, s) catch {
             return w.writeError("ERR invalid TTL");
         },
         else => return w.writeError("ERR invalid TTL"),
@@ -564,7 +565,7 @@ pub fn cmdCopy(
             i += 1;
             if (i >= args.len) return w.writeError("ERR syntax error");
             const db_num = switch (args[i]) {
-                .bulk_string => |s| std.fmt.parseInt(i64, s, 10) catch {
+                .bulk_string => |s| numbers.parseInt(i64, s) catch {
                     return w.writeError("ERR invalid DB index");
                 },
                 else => return w.writeError("ERR invalid DB index"),
@@ -652,7 +653,7 @@ pub fn cmdMove(
     };
 
     const dest_db_index = switch (args[2]) {
-        .bulk_string => |s| std.fmt.parseInt(i64, s, 10) catch {
+        .bulk_string => |s| numbers.parseInt(i64, s) catch {
             return w.writeError("ERR invalid DB index");
         },
         else => return w.writeError("ERR invalid DB index"),
@@ -706,181 +707,61 @@ pub fn cmdMove(
 
 // ── Internal helpers ─────────────────────────────────────────────────────────
 
-/// Shared implementation for EXPIRE and PEXPIRE.
-/// is_ms: true for PEXPIRE (milliseconds), false for EXPIRE (seconds).
-fn cmdExpireImpl(
+/// What the time of EXPIRE and its relatives counts from.
+const ExpireBase = enum { now, epoch };
+
+fn expireKey(
     allocator: std.mem.Allocator,
     storage: *Storage,
     args: []const RespValue,
     ps: *PubSub,
     db_index: u32,
-    is_ms: bool,
-    cmd_name: []const u8,
+    comptime name: []const u8,
+    unit_ms: i64,
+    base: ExpireBase,
 ) ![]const u8 {
     var w = Writer.init(allocator);
     defer w.deinit();
-
     if (args.len < 3) {
-        var buf: [64]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "ERR wrong number of arguments for '{s}' command", .{cmd_name}) catch "ERR wrong number of arguments";
-        return w.writeError(msg);
+        return w.writeError("ERR wrong number of arguments for '" ++ name ++ "' command");
     }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const time_val = switch (args[2]) {
-        .bulk_string => |s| std.fmt.parseInt(i64, s, 10) catch {
-            return w.writeError("ERR value is not an integer or out of range");
-        },
-        else => return w.writeError("ERR value is not an integer or out of range"),
-    };
-
-    // Parse optional NX/XX/GT/LT flags (parsed before the 0/negative check so
-    // unknown options still return a syntax error even when time_val <= 0)
-    var options: u8 = 0;
-    var i: usize = 3;
-    while (i < args.len) : (i += 1) {
-        const opt = switch (args[i]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR syntax error"),
-        };
-        const opt_upper = try std.ascii.allocUpperString(allocator, opt);
-        defer allocator.free(opt_upper);
-
-        if (std.mem.eql(u8, opt_upper, "NX")) {
-            options |= 1;
-        } else if (std.mem.eql(u8, opt_upper, "XX")) {
-            options |= 2;
-        } else if (std.mem.eql(u8, opt_upper, "GT")) {
-            options |= 4;
-        } else if (std.mem.eql(u8, opt_upper, "LT")) {
-            options |= 8;
-        } else {
-            return w.writeError("ERR syntax error");
-        }
+    const options = parseExpireOptions(args[3..]) orelse return w.writeError("ERR syntax error");
+    // NX goes with none of the others, nor GT with LT
+    if (options & 1 != 0 and options != 1) {
+        return w.writeError(
+            "ERR NX and XX, GT or LT options at the same time are not compatible",
+        );
     }
-
-    // NX is mutually exclusive with XX/GT/LT; GT and LT are mutually exclusive.
-    if ((options & 1) != 0 and (options & (2 | 4 | 8)) != 0) {
-        return w.writeError("ERR NX and XX, GT or LT options at the same time are not compatible");
-    }
-    if ((options & 4) != 0 and (options & 8) != 0) {
+    if (options & 12 == 12) {
         return w.writeError("ERR GT and LT options at the same time are not compatible");
     }
+    const time = numbers.parseInt(i64, args[2].bulk_string) catch {
+        return w.writeError("ERR value is not an integer or out of range");
+    };
+    const base_ms = if (base == .now) storage.nowMs() else 0;
+    const expires_at_ms = numbers.expiryMs(base_ms, time, unit_ms) catch {
+        return w.writeError("ERR invalid expire time in '" ++ name ++ "' command");
+    };
 
-    // Redis 7.0+: 0 or negative timeout deletes the key immediately.
-    // NX/XX/GT/LT are ignored for past-timestamp deletes (matching Redis behaviour).
-    if (time_val <= 0) {
-        const key_slice = [_][]const u8{key};
-        const deleted = storage.del(&key_slice);
-        if (deleted > 0) {
-            notifyKeyspaceEvent(allocator, storage, ps, db_index, key, .generic, "expired");
-        }
-        return w.writeInteger(if (deleted > 0) 1 else 0);
-    }
-
-    const now_ms = storage.nowMs();
-    const expires_at_ms: i64 = if (is_ms)
-        now_ms + time_val
-    else
-        now_ms + (time_val * 1000);
-
-    const ok = storage.setExpiry(key, expires_at_ms, options);
-
-    // Publish "expire" or "pexpire" notification if successful
-    if (ok) {
-        notifyKeyspaceEvent(allocator, storage, ps, db_index, key, .generic, cmd_name);
-    }
-
-    return w.writeInteger(if (ok) 1 else 0);
+    const key = args[1].bulk_string;
+    const event = switch (storage.expireAt(key, expires_at_ms, options)) {
+        .refused => return w.writeInteger(0),
+        .set => "expire",
+        .deleted => "del",
+    };
+    notifyKeyspaceEvent(allocator, storage, ps, db_index, key, .generic, event);
+    return w.writeInteger(1);
 }
 
-/// Shared implementation for EXPIREAT and PEXPIREAT.
-/// is_ms: true for PEXPIREAT (milliseconds), false for EXPIREAT (seconds).
-fn cmdExpireatImpl(
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-    args: []const RespValue,
-    ps: *PubSub,
-    db_index: u32,
-    is_ms: bool,
-    cmd_name: []const u8,
-) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 3) {
-        var buf: [64]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "ERR wrong number of arguments for '{s}' command", .{cmd_name}) catch "ERR wrong number of arguments";
-        return w.writeError(msg);
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const unix_time = switch (args[2]) {
-        .bulk_string => |s| std.fmt.parseInt(i64, s, 10) catch {
-            return w.writeError("ERR value is not an integer or out of range");
-        },
-        else => return w.writeError("ERR value is not an integer or out of range"),
-    };
-
-    // Negative Unix timestamps are invalid; 0 and positive are accepted even if in the past
-    // (a past timestamp immediately expires the key, matching Redis behavior)
-    if (unix_time < 0) {
-        var buf: [64]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "ERR invalid expire time in '{s}' command", .{cmd_name}) catch "ERR invalid expire time";
-        return w.writeError(msg);
-    }
-
-    // Parse optional NX/XX/GT/LT flags
+/// The bits that `Storage.expireAt` takes, or null if a word is no option.
+fn parseExpireOptions(args: []const RespValue) ?u8 {
     var options: u8 = 0;
-    var i: usize = 3;
-    while (i < args.len) : (i += 1) {
-        const opt = switch (args[i]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR syntax error"),
-        };
-        const opt_upper = try std.ascii.allocUpperString(allocator, opt);
-        defer allocator.free(opt_upper);
-
-        if (std.mem.eql(u8, opt_upper, "NX")) {
-            options |= 1;
-        } else if (std.mem.eql(u8, opt_upper, "XX")) {
-            options |= 2;
-        } else if (std.mem.eql(u8, opt_upper, "GT")) {
-            options |= 4;
-        } else if (std.mem.eql(u8, opt_upper, "LT")) {
-            options |= 8;
-        } else {
-            return w.writeError("ERR syntax error");
-        }
+    for (args) |arg| {
+        options |= for ([_][]const u8{ "NX", "XX", "GT", "LT" }, 0..) |option, bit| {
+            if (std.ascii.eqlIgnoreCase(arg.bulk_string, option)) break @as(u8, 1) << @intCast(bit);
+        } else return null;
     }
-
-    // NX is mutually exclusive with XX/GT/LT; GT and LT are mutually exclusive.
-    if ((options & 1) != 0 and (options & (2 | 4 | 8)) != 0) {
-        return w.writeError("ERR NX and XX, GT or LT options at the same time are not compatible");
-    }
-    if ((options & 4) != 0 and (options & 8) != 0) {
-        return w.writeError("ERR GT and LT options at the same time are not compatible");
-    }
-
-    // Convert to milliseconds if input is seconds
-    const expires_at_ms: i64 = if (is_ms) unix_time else unix_time * 1000;
-
-    const ok = storage.setExpiry(key, expires_at_ms, options);
-
-    // Publish "expireat" or "pexpireat" notification if successful
-    if (ok) {
-        notifyKeyspaceEvent(allocator, storage, ps, db_index, key, .generic, cmd_name);
-    }
-
-    return w.writeInteger(if (ok) 1 else 0);
+    return options;
 }
 
 // ── SCAN family ──────────────────────────────────────────────────────────────
@@ -900,7 +781,7 @@ pub fn cmdScan(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
         .bulk_string => |s| s,
         else => return w.writeError("ERR value is not an integer or out of range"),
     };
-    const cursor = std.fmt.parseInt(usize, cursor_str, 10) catch {
+    const cursor = numbers.parseCount(cursor_str) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
 
@@ -931,7 +812,7 @@ pub fn cmdScan(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR syntax error"),
             };
-            count = std.fmt.parseInt(usize, cnt_str, 10) catch {
+            count = numbers.parseCount(cnt_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
         } else if (std.mem.eql(u8, opt_upper, "TYPE")) {
@@ -1045,7 +926,7 @@ pub fn cmdHscan(allocator: std.mem.Allocator, storage: *Storage, args: []const R
         .bulk_string => |s| s,
         else => return w.writeError("ERR value is not an integer or out of range"),
     };
-    const cursor = std.fmt.parseInt(usize, cursor_str, 10) catch {
+    const cursor = numbers.parseCount(cursor_str) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
 
@@ -1075,7 +956,7 @@ pub fn cmdHscan(allocator: std.mem.Allocator, storage: *Storage, args: []const R
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR syntax error"),
             };
-            count = std.fmt.parseInt(usize, cnt_str, 10) catch {
+            count = numbers.parseCount(cnt_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
         } else if (std.mem.eql(u8, opt_upper, "NOVALUES")) {
@@ -1197,7 +1078,7 @@ pub fn cmdSscan(allocator: std.mem.Allocator, storage: *Storage, args: []const R
         .bulk_string => |s| s,
         else => return w.writeError("ERR value is not an integer or out of range"),
     };
-    const cursor = std.fmt.parseInt(usize, cursor_str, 10) catch {
+    const cursor = numbers.parseCount(cursor_str) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
 
@@ -1226,7 +1107,7 @@ pub fn cmdSscan(allocator: std.mem.Allocator, storage: *Storage, args: []const R
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR syntax error"),
             };
-            count = std.fmt.parseInt(usize, cnt_str, 10) catch {
+            count = numbers.parseCount(cnt_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
         } else {
@@ -1308,7 +1189,7 @@ pub fn cmdZscan(allocator: std.mem.Allocator, storage: *Storage, args: []const R
         .bulk_string => |s| s,
         else => return w.writeError("ERR value is not an integer or out of range"),
     };
-    const cursor = std.fmt.parseInt(usize, cursor_str, 10) catch {
+    const cursor = numbers.parseCount(cursor_str) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
 
@@ -1337,7 +1218,7 @@ pub fn cmdZscan(allocator: std.mem.Allocator, storage: *Storage, args: []const R
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR syntax error"),
             };
-            count = std.fmt.parseInt(usize, cnt_str, 10) catch {
+            count = numbers.parseCount(cnt_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
         } else {
@@ -1489,11 +1370,11 @@ pub fn cmdSort(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR syntax error"),
             };
-            limit_offset = std.fmt.parseInt(usize, offset_str, 10) catch {
+            limit_offset = numbers.parseCount(offset_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
             // count can be -1 (or any negative) to mean "return all from offset"
-            const count_i64 = std.fmt.parseInt(i64, count_str, 10) catch {
+            const count_i64 = numbers.parseInt(i64, count_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
             limit_count = if (count_i64 < 0) null else @intCast(count_i64);
@@ -1581,7 +1462,7 @@ pub fn cmdSort(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
                     // Lexicographic sorting - assign arbitrary weight, will use actual value in comparison
                     weight = 0.0;
                 } else {
-                    weight = std.fmt.parseFloat(f64, elem) catch null;
+                    weight = numbers.parseFloat(f64, elem) catch null;
                 }
             }
             try weights.append(allocator, weight);
@@ -1689,7 +1570,7 @@ fn fetchWeight(allocator: std.mem.Allocator, storage: *Storage, lookup_key: []co
         const field = lookup_key[arrow_pos + 2 ..];
         const val = storage.hget(key, field);
         if (val) |v| {
-            return std.fmt.parseFloat(f64, v) catch null;
+            return numbers.parseFloat(f64, v) catch null;
         }
         return null;
     }
@@ -1697,7 +1578,7 @@ fn fetchWeight(allocator: std.mem.Allocator, storage: *Storage, lookup_key: []co
     // Regular key lookup
     const val = storage.get(lookup_key);
     if (val) |v| {
-        return std.fmt.parseFloat(f64, v) catch null;
+        return numbers.parseFloat(f64, v) catch null;
     }
     return null;
 }
@@ -1829,7 +1710,7 @@ pub fn cmdObject(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         // OBJECT IDLETIME is not available when maxmemory-policy is LFU-based
         const idletime_policy_is_lfu = blk: {
             var cv = storage.config.get("maxmemory-policy") catch break :blk false;
-            defer cv.deinit(allocator);
+            defer cv.deinit(storage.config.allocator);
             break :blk switch (cv) {
                 .string => |s| std.ascii.eqlIgnoreCase(s, "allkeys-lfu") or
                     std.ascii.eqlIgnoreCase(s, "volatile-lfu"),
@@ -1847,7 +1728,7 @@ pub fn cmdObject(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         // OBJECT FREQ requires LFU-based maxmemory-policy
         const freq_policy_is_lfu = blk: {
             var cv = storage.config.get("maxmemory-policy") catch break :blk false;
-            defer cv.deinit(allocator);
+            defer cv.deinit(storage.config.allocator);
             break :blk switch (cv) {
                 .string => |s| std.ascii.eqlIgnoreCase(s, "allkeys-lfu") or
                     std.ascii.eqlIgnoreCase(s, "volatile-lfu"),
@@ -1869,7 +1750,7 @@ pub fn cmdObject(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         // Read config thresholds (fall back to Redis 8.x defaults on error)
         const stream_node_max_entries: usize = blk: {
             var cv = storage.config.get("stream-node-max-entries") catch break :blk 100;
-            defer cv.deinit(allocator);
+            defer cv.deinit(storage.config.allocator);
             break :blk @intCast(@max(0, switch (cv) {
                 .int => |i| i,
                 else => 100,
@@ -1877,7 +1758,7 @@ pub fn cmdObject(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         };
         const stream_node_max_bytes: usize = blk: {
             var cv = storage.config.get("stream-node-max-bytes") catch break :blk 4096;
-            defer cv.deinit(allocator);
+            defer cv.deinit(storage.config.allocator);
             break :blk @intCast(@max(0, switch (cv) {
                 .int => |i| i,
                 else => 4096,
@@ -1885,7 +1766,7 @@ pub fn cmdObject(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         };
         const hash_max_entries: usize = blk: {
             var cv = storage.config.get("hash-max-listpack-entries") catch break :blk 128;
-            defer cv.deinit(allocator);
+            defer cv.deinit(storage.config.allocator);
             break :blk @intCast(@max(0, switch (cv) {
                 .int => |i| i,
                 else => 128,
@@ -1893,7 +1774,7 @@ pub fn cmdObject(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         };
         const hash_max_value: usize = blk: {
             var cv = storage.config.get("hash-max-listpack-value") catch break :blk 64;
-            defer cv.deinit(allocator);
+            defer cv.deinit(storage.config.allocator);
             break :blk @intCast(@max(0, switch (cv) {
                 .int => |i| i,
                 else => 64,
@@ -1903,7 +1784,7 @@ pub fn cmdObject(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         // -1=4096B, -2=8192B(default), -3=16384B, -4=32768B, -5=65536B.
         const list_size_mode: i64 = blk: {
             var cv = storage.config.get("list-max-listpack-size") catch break :blk @as(i64, -2);
-            defer cv.deinit(allocator);
+            defer cv.deinit(storage.config.allocator);
             break :blk switch (cv) {
                 .int => |i| i,
                 else => -2,
@@ -1911,7 +1792,7 @@ pub fn cmdObject(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         };
         const quicklist_packed_threshold: usize = blk: {
             var cv = storage.config.get("debug-quicklist-packed-threshold") catch break :blk 4096;
-            defer cv.deinit(allocator);
+            defer cv.deinit(storage.config.allocator);
             break :blk @intCast(@max(0, switch (cv) {
                 .int => |i| i,
                 else => 4096,
@@ -1919,7 +1800,7 @@ pub fn cmdObject(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         };
         const zset_max_entries: usize = blk: {
             var cv = storage.config.get("zset-max-listpack-entries") catch break :blk 128;
-            defer cv.deinit(allocator);
+            defer cv.deinit(storage.config.allocator);
             break :blk @intCast(@max(0, switch (cv) {
                 .int => |i| i,
                 else => 128,
@@ -1927,7 +1808,7 @@ pub fn cmdObject(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         };
         const zset_max_value: usize = blk: {
             var cv = storage.config.get("zset-max-listpack-value") catch break :blk 64;
-            defer cv.deinit(allocator);
+            defer cv.deinit(storage.config.allocator);
             break :blk @intCast(@max(0, switch (cv) {
                 .int => |i| i,
                 else => 64,
@@ -1935,7 +1816,7 @@ pub fn cmdObject(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         };
         const set_max_listpack: usize = blk: {
             var cv = storage.config.get("set-max-listpack-entries") catch break :blk 128;
-            defer cv.deinit(allocator);
+            defer cv.deinit(storage.config.allocator);
             break :blk @intCast(@max(0, switch (cv) {
                 .int => |i| i,
                 else => 128,
@@ -1943,7 +1824,7 @@ pub fn cmdObject(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         };
         const set_max_value: usize = blk: {
             var cv = storage.config.get("set-max-listpack-value") catch break :blk 64;
-            defer cv.deinit(allocator);
+            defer cv.deinit(storage.config.allocator);
             break :blk @intCast(@max(0, switch (cv) {
                 .int => |i| i,
                 else => 64,

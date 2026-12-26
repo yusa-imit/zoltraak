@@ -7,14 +7,9 @@ const PubSub = zoltraak.pubsub.PubSub;
 const RespProtocol = zoltraak.client.RespProtocol;
 const ss_cmds = zoltraak.sorted_sets;
 
-// Iteration 342: Sorted set +inf score formatting fix
-//
-// Redis returns "+inf" for positive infinity scores (not "inf").
-// Zig's {d} format produces "inf" for std.math.inf(f64), which does not match
-// Redis protocol expectations. All sorted set commands that return scores now
-// use a formatScore() helper that maps +inf → "+inf", -inf → "-inf".
+// Redis returns "inf" for positive infinity scores (not "+inf"), from every command.
 
-test "ZSCORE returns +inf for positive infinity score" {
+test "ZSCORE returns inf for positive infinity score" {
     const allocator = std.testing.allocator;
     const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
@@ -40,8 +35,8 @@ test "ZSCORE returns +inf for positive infinity score" {
     const result = try ss_cmds.cmdZscore(allocator, storage, &args_zscore, .RESP2);
     defer allocator.free(result);
 
-    // Redis returns "+inf" not "inf"
-    try std.testing.expectEqualStrings("$4\r\n+inf\r\n", result);
+    // Redis returns "inf" not "+inf"
+    try std.testing.expectEqualStrings("$3\r\ninf\r\n", result);
 }
 
 test "ZSCORE returns -inf for negative infinity score" {
@@ -72,7 +67,7 @@ test "ZSCORE returns -inf for negative infinity score" {
     try std.testing.expectEqualStrings("$4\r\n-inf\r\n", result);
 }
 
-test "ZINCRBY returns +inf when incrementing by +inf" {
+test "ZINCRBY returns inf when incrementing by +inf" {
     const allocator = std.testing.allocator;
     const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
@@ -90,7 +85,7 @@ test "ZINCRBY returns +inf when incrementing by +inf" {
     const r1 = try ss_cmds.cmdZadd(allocator, storage, &args_zadd, &pubsub, 0, .RESP2);
     defer allocator.free(r1);
 
-    // ZINCRBY zs +inf m → "+inf"
+    // ZINCRBY zs +inf m → "inf"
     const args = [_]RespValue{
         .{ .bulk_string = "ZINCRBY" },
         .{ .bulk_string = "zs" },
@@ -100,10 +95,10 @@ test "ZINCRBY returns +inf when incrementing by +inf" {
     const result = try ss_cmds.cmdZincrby(allocator, storage, &args, &pubsub, 0, .RESP2);
     defer allocator.free(result);
 
-    try std.testing.expectEqualStrings("$4\r\n+inf\r\n", result);
+    try std.testing.expectEqualStrings("$3\r\ninf\r\n", result);
 }
 
-test "ZPOPMIN returns +inf score formatted as +inf" {
+test "ZPOPMIN returns an infinite score as inf" {
     const allocator = std.testing.allocator;
     const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
@@ -127,12 +122,12 @@ test "ZPOPMIN returns +inf score formatted as +inf" {
     const result = try ss_cmds.cmdZpopmin(allocator, storage, &args, &pubsub, 0, .RESP2);
     defer allocator.free(result);
 
-    // Should contain "member1" and "+inf"
-    try std.testing.expect(std.mem.indexOf(u8, result, "+inf") != null);
+    // Should contain "member1" and "inf"
+    try std.testing.expect(std.mem.indexOf(u8, result, "\r\ninf\r\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, result, "member1") != null);
 }
 
-test "ZADD INCR with +inf returns +inf" {
+test "ZADD INCR with +inf returns inf" {
     const allocator = std.testing.allocator;
     const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
@@ -151,10 +146,10 @@ test "ZADD INCR with +inf returns +inf" {
     const result = try ss_cmds.cmdZadd(allocator, storage, &args, &pubsub, 0, .RESP2);
     defer allocator.free(result);
 
-    try std.testing.expectEqualStrings("$4\r\n+inf\r\n", result);
+    try std.testing.expectEqualStrings("$3\r\ninf\r\n", result);
 }
 
-test "ZRANGE WITHSCORES returns +inf for infinity scores" {
+test "ZRANGE WITHSCORES returns inf for infinity scores" {
     const allocator = std.testing.allocator;
     const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
@@ -184,11 +179,11 @@ test "ZRANGE WITHSCORES returns +inf for infinity scores" {
     const result = try ss_cmds.cmdZrange(allocator, storage, &args, RespProtocol.RESP2);
     defer allocator.free(result);
 
-    // Result should contain "+inf" (not "inf")
-    try std.testing.expect(std.mem.indexOf(u8, result, "+inf") != null);
+    // Result should contain "inf" (not "+inf")
+    try std.testing.expect(std.mem.indexOf(u8, result, "\r\ninf\r\n") != null);
 }
 
-test "ZRANGEBYSCORE WITHSCORES returns correct score for +inf member" {
+test "ZRANGEBYSCORE WITHSCORES returns correct score for a member at +inf" {
     const allocator = std.testing.allocator;
     const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
@@ -215,6 +210,6 @@ test "ZRANGEBYSCORE WITHSCORES returns correct score for +inf member" {
     const result = try ss_cmds.cmdZrangebyscore(allocator, storage, &args, .RESP2);
     defer allocator.free(result);
 
-    // Score should be "+inf" not "inf"
-    try std.testing.expect(std.mem.indexOf(u8, result, "+inf") != null);
+    // Score should be "inf" not "+inf"
+    try std.testing.expect(std.mem.indexOf(u8, result, "\r\ninf\r\n") != null);
 }

@@ -253,10 +253,9 @@ const OldKeys = struct {
     fn giveBack(self: *OldKeys) !void {
         var it = self.data.iterator();
         while (it.next()) |entry| {
-            const place = try self.storage.data.getOrPut(entry.key_ptr.*);
-            if (place.found_existing) {
+            if (self.storage.data.contains(entry.key_ptr.*)) {
                 self.free(entry.key_ptr.*, entry.value_ptr);
-            } else place.value_ptr.* = entry.value_ptr.*;
+            } else try self.storage.data.put(entry.key_ptr.*, entry.value_ptr.*);
         }
         self.data.deinit();
     }

@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const Allocator = std.mem.Allocator;
 const Storage = @import("../storage/memory.zig").Storage;
 const Value = @import("../storage/memory.zig").Value;
@@ -27,7 +28,7 @@ pub fn cmdVadd(allocator: Allocator, storage: *Storage, args: []const []const u8
     if (idx < args.len and std.ascii.eqlIgnoreCase(args[idx], "REDUCE")) {
         idx += 1;
         if (idx >= args.len) return RespValue{ .error_string = "ERR syntax error" };
-        _ = std.fmt.parseInt(usize, args[idx], 10) catch {
+        _ = numbers.parseCount(args[idx]) catch {
             return RespValue{ .error_string = "ERR invalid REDUCE dim value" };
         };
         idx += 1;
@@ -42,7 +43,7 @@ pub fn cmdVadd(allocator: Allocator, storage: *Storage, args: []const []const u8
     if (std.ascii.eqlIgnoreCase(args[idx], "VALUES")) {
         idx += 1;
         if (idx >= args.len) return RespValue{ .error_string = "ERR syntax error" };
-        const num = std.fmt.parseInt(usize, args[idx], 10) catch {
+        const num = numbers.parseCount(args[idx]) catch {
             return RespValue{ .error_string = "ERR invalid VALUES count" };
         };
         if (num == 0) return RespValue{ .error_string = "ERR VALUES count must be positive" };
@@ -52,7 +53,7 @@ pub fn cmdVadd(allocator: Allocator, storage: *Storage, args: []const []const u8
         embedding = try allocator.alloc(f32, num);
         embedding_allocated = true;
         for (0..num) |i| {
-            embedding[i] = std.fmt.parseFloat(f32, args[idx + i]) catch {
+            embedding[i] = numbers.parseFloat(f32, args[idx + i]) catch {
                 allocator.free(embedding);
                 return RespValue{ .error_string = "ERR invalid float value" };
             };
@@ -109,32 +110,25 @@ pub fn cmdVadd(allocator: Allocator, storage: *Storage, args: []const []const u8
     const effective_quant = requested_quant orelse .int8;
 
     // Get or create vector set
-    const gop = try storage.data.getOrPut(key);
-    if (!gop.found_existing) {
-        errdefer storage.data.removeByPtr(gop.key_ptr);
-        const key_copy = try storage.allocator.dupe(u8, key);
-        errdefer storage.allocator.free(key_copy);
+    const value = storage.data.getPtr(key) orelse new: {
         var new_vs = try VectorSetValue.init(storage.allocator, embedding.len, .cosine);
         errdefer new_vs.deinit();
         new_vs.quantization = effective_quant;
-
-        gop.key_ptr.* = key_copy;
-        gop.value_ptr.* = Value{ .vector_set = new_vs };
-    } else {
-        if (gop.value_ptr.* != .vector_set) {
-            return RespValue{ .error_string = "WRONGTYPE Operation against a key holding the wrong kind of value" };
-        }
-        if (gop.value_ptr.vector_set.dimensionality != embedding.len) {
-            return RespValue{ .error_string = "ERR dimensionality mismatch with existing vector set" };
-        }
-        if (requested_quant) |q| {
-            if (q != gop.value_ptr.vector_set.quantization) {
-                return RespValue{ .error_string = "ERR quantization type mismatch with existing vector set" };
-            }
+        break :new try storage.data.add(key, .{ .vector_set = new_vs });
+    };
+    if (value.* != .vector_set) {
+        return RespValue{ .error_string = "WRONGTYPE Operation against a key holding the wrong kind of value" };
+    }
+    if (value.vector_set.dimensionality != embedding.len) {
+        return RespValue{ .error_string = "ERR dimensionality mismatch with existing vector set" };
+    }
+    if (requested_quant) |q| {
+        if (q != value.vector_set.quantization) {
+            return RespValue{ .error_string = "ERR quantization type mismatch with existing vector set" };
         }
     }
 
-    const vs = &gop.value_ptr.vector_set;
+    const vs = &value.vector_set;
     const is_new = try vs.add(element_name, embedding);
 
     if (setattr_blob) |blob| {
@@ -178,8 +172,8 @@ pub fn cmdVemb(allocator: Allocator, storage: *Storage, args: []const []const u8
     var elements = try allocator.alloc(RespValue, entry.embedding.len);
     errdefer allocator.free(elements);
     for (entry.embedding, 0..) |val, i| {
-        var buf: [64]u8 = undefined;
-        const str = try std.fmt.bufPrint(&buf, "{d}", .{val});
+        var buf: [numbers.double_text_max]u8 = undefined;
+        const str = numbers.formatDouble(&buf, val);
         elements[i] = RespValue{ .bulk_string = try allocator.dupe(u8, str) };
     }
     return RespValue{ .array = elements };
@@ -227,7 +221,7 @@ pub fn cmdVrandmember(allocator: Allocator, storage: *Storage, args: []const []c
         return RespValue{ .bulk_string = try allocator.dupe(u8, id) };
     }
 
-    const count_signed = std.fmt.parseInt(i64, args[2], 10) catch {
+    const count_signed = numbers.parseInt(i64, args[2]) catch {
         return RespValue{ .error_string = "ERR value is not an integer or out of range" };
     };
     if (count_signed == 0) return RespValue{ .array = try allocator.alloc(RespValue, 0) };
@@ -348,7 +342,7 @@ pub fn cmdVsim(allocator: Allocator, storage: *Storage, args: []const []const u8
     } else if (std.ascii.eqlIgnoreCase(args[idx], "VALUES")) {
         idx += 1;
         if (idx >= args.len) return RespValue{ .error_string = "ERR VALUES requires count" };
-        const num = std.fmt.parseInt(usize, args[idx], 10) catch {
+        const num = numbers.parseCount(args[idx]) catch {
             return RespValue{ .error_string = "ERR invalid VALUES count" };
         };
         idx += 1;
@@ -356,7 +350,7 @@ pub fn cmdVsim(allocator: Allocator, storage: *Storage, args: []const []const u8
         const buf = try allocator.alloc(f32, num);
         query_buf = buf;
         for (0..num) |i| {
-            buf[i] = std.fmt.parseFloat(f32, args[idx + i]) catch {
+            buf[i] = numbers.parseFloat(f32, args[idx + i]) catch {
                 return RespValue{ .error_string = "ERR invalid float value" };
             };
         }
@@ -377,7 +371,7 @@ pub fn cmdVsim(allocator: Allocator, storage: *Storage, args: []const []const u8
         if (std.ascii.eqlIgnoreCase(opt, "COUNT")) {
             idx += 1;
             if (idx >= args.len) return RespValue{ .error_string = "ERR COUNT requires value" };
-            count = std.fmt.parseInt(usize, args[idx], 10) catch {
+            count = numbers.parseCount(args[idx]) catch {
                 return RespValue{ .error_string = "ERR value is not an integer or out of range" };
             };
             idx += 1;
@@ -469,7 +463,7 @@ pub fn cmdVsim(allocator: Allocator, storage: *Storage, args: []const []const u8
         arr[pos] = RespValue{ .bulk_string = try allocator.dupe(u8, item.id) };
         pos += 1;
         if (with_scores) {
-            const s = try std.fmt.allocPrint(allocator, "{d}", .{item.score});
+            const s = try numbers.allocDouble(allocator, item.score);
             arr[pos] = RespValue{ .bulk_string = s };
             pos += 1;
         }
@@ -509,8 +503,8 @@ pub fn cmdVrange(allocator: Allocator, storage: *Storage, args: []const []const 
     const cnt = vs.cardinality();
     if (cnt == 0) return RespValue{ .array = try allocator.alloc(RespValue, 0) };
 
-    var start = std.fmt.parseInt(i64, args[2], 10) catch return RespValue{ .error_string = "ERR invalid start index" };
-    var stop = std.fmt.parseInt(i64, args[3], 10) catch return RespValue{ .error_string = "ERR invalid stop index" };
+    var start = numbers.parseInt(i64, args[2]) catch return RespValue{ .error_string = "ERR invalid start index" };
+    var stop = numbers.parseInt(i64, args[3]) catch return RespValue{ .error_string = "ERR invalid stop index" };
     const cnt_i64 = @as(i64, @intCast(cnt));
     if (start < 0) start = cnt_i64 + start;
     if (stop < 0) stop = cnt_i64 + stop;

@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const writer_mod = @import("../protocol/writer.zig");
 const clock = @import("../utils/clock.zig");
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
@@ -311,7 +312,7 @@ pub fn cmdSelect(
     }
 
     // Parse database index
-    const db_index = std.fmt.parseInt(i64, args[1], 10) catch {
+    const db_index = numbers.parseInt(i64, args[1]) catch {
         return try w.writeError("ERR invalid DB index");
     };
 
@@ -324,7 +325,7 @@ pub fn cmdSelect(
     // TODO: Once storage refactoring is complete in Iteration 126, use storage.num_databases
     const num_databases = if (storage.config.getAsString("databases") catch null) |val_str| blk: {
         defer storage.config.allocator.free(val_str);
-        const db_count = std.fmt.parseInt(i64, val_str, 10) catch 16;
+        const db_count = numbers.parseInt(i64, val_str) catch 16;
         break :blk @as(u16, @intCast(@max(1, @min(16384, db_count))));
     } else 16;
 
@@ -432,7 +433,7 @@ pub fn cmdDebug(
             return try w.writeError("ERR wrong number of arguments for 'debug set-active-expire' command");
         }
 
-        const value = std.fmt.parseInt(i64, args[2], 10) catch {
+        const value = numbers.parseInt(i64, args[2]) catch {
             return try w.writeError("ERR value must be 0 or 1");
         };
 
@@ -451,15 +452,15 @@ pub fn cmdDebug(
             return try w.writeError("ERR wrong number of arguments for 'debug sleep' command");
         }
 
-        const seconds = std.fmt.parseFloat(f64, args[2]) catch {
+        const seconds = numbers.parseFloat(f64, args[2]) catch {
             return try w.writeError("ERR value is not a float or out of range");
         };
 
-        if (seconds < 0) {
+        if (seconds < 0 or !std.math.isFinite(seconds)) {
             return try w.writeError("ERR sleep time must be non-negative");
         }
 
-        const nanoseconds = @as(u64, @intFromFloat(seconds * 1_000_000_000));
+        const nanoseconds = std.math.lossyCast(u64, seconds * 1_000_000_000);
         try storage.io.sleep(.fromNanoseconds(nanoseconds), .awake);
 
         return try w.writeSimpleString("OK");
@@ -494,13 +495,13 @@ pub fn cmdDebug(
             return try w.writeError("ERR wrong number of arguments for 'debug populate' command");
         }
 
-        const count = std.fmt.parseInt(u64, args[2], 10) catch {
+        const count = numbers.parseInt(u64, args[2]) catch {
             return try w.writeError("ERR value is not an integer or out of range");
         };
 
         const prefix = if (args.len >= 4) args[3] else "key:";
         const size = if (args.len >= 5) blk: {
-            break :blk std.fmt.parseInt(u64, args[4], 10) catch {
+            break :blk numbers.parseInt(u64, args[4]) catch {
                 return try w.writeError("ERR value is not an integer or out of range");
             };
         } else 64;
@@ -533,7 +534,7 @@ pub fn cmdDebug(
         if (args.len != 3) {
             return try w.writeError("ERR wrong number of arguments for 'debug quicklist-packed-threshold' command");
         }
-        const threshold = std.fmt.parseInt(i64, args[2], 10) catch {
+        const threshold = numbers.parseInt(i64, args[2]) catch {
             return try w.writeError("ERR value is not an integer or out of range");
         };
         if (threshold < 0) {
@@ -611,11 +612,11 @@ pub fn cmdSwapdb(
     }
 
     // Parse database indices
-    const index1 = std.fmt.parseInt(i64, args[1], 10) catch {
+    const index1 = numbers.parseInt(i64, args[1]) catch {
         return try w.writeError("ERR invalid first DB index");
     };
 
-    const index2 = std.fmt.parseInt(i64, args[2], 10) catch {
+    const index2 = numbers.parseInt(i64, args[2]) catch {
         return try w.writeError("ERR invalid second DB index");
     };
 
@@ -1523,7 +1524,7 @@ pub fn cmdLolwut(
 
         const version_str = args[2];
 
-        version = std.fmt.parseInt(u32, version_str, 10) catch {
+        version = numbers.parseInt(u32, version_str) catch {
             return try w.writeError("ERR invalid version number");
         };
     }

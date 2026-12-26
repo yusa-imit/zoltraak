@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const Writer = @import("../protocol/writer.zig").Writer;
 const Storage = @import("../storage/memory.zig").Storage;
 const RespValue = @import("../protocol/parser.zig").RespValue;
@@ -580,7 +581,7 @@ pub fn cmdClusterAddSlots(
     defer seen_slots.deinit();
 
     for (args[2..]) |slot_str| {
-        const slot = std.fmt.parseInt(i64, slot_str, 10) catch {
+        const slot = numbers.parseInt(i64, slot_str) catch {
             return w.writeError("ERR invalid slot");
         };
 
@@ -636,10 +637,10 @@ pub fn cmdClusterAddSlotsRange(
 
     var i: usize = 2;
     while (i < args.len) : (i += 2) {
-        const start = std.fmt.parseInt(i64, args[i], 10) catch {
+        const start = numbers.parseInt(i64, args[i]) catch {
             return w.writeError("ERR invalid slot");
         };
-        const end = std.fmt.parseInt(i64, args[i + 1], 10) catch {
+        const end = numbers.parseInt(i64, args[i + 1]) catch {
             return w.writeError("ERR invalid slot");
         };
 
@@ -695,7 +696,7 @@ pub fn cmdClusterDelSlots(
     defer seen_slots.deinit();
 
     for (args[2..]) |slot_str| {
-        const slot = std.fmt.parseInt(i64, slot_str, 10) catch {
+        const slot = numbers.parseInt(i64, slot_str) catch {
             return w.writeError("ERR invalid slot");
         };
 
@@ -750,10 +751,10 @@ pub fn cmdClusterDelSlotsRange(
 
     var i: usize = 2;
     while (i < args.len) : (i += 2) {
-        const start = std.fmt.parseInt(i64, args[i], 10) catch {
+        const start = numbers.parseInt(i64, args[i]) catch {
             return w.writeError("ERR invalid slot");
         };
-        const end = std.fmt.parseInt(i64, args[i + 1], 10) catch {
+        const end = numbers.parseInt(i64, args[i + 1]) catch {
             return w.writeError("ERR invalid slot");
         };
 
@@ -828,7 +829,7 @@ pub fn cmdClusterMeet(
     }
 
     const port_str = args[3];
-    const port = std.fmt.parseInt(i64, port_str, 10) catch {
+    const port = numbers.parseInt(i64, port_str) catch {
         return w.writeError("ERR Invalid port");
     };
 
@@ -837,7 +838,7 @@ pub fn cmdClusterMeet(
     }
 
     const cluster_port = if (args.len > 4)
-        std.fmt.parseInt(i64, args[4], 10) catch {
+        numbers.parseInt(i64, args[4]) catch {
             return w.writeError("ERR Invalid cluster bus port");
         }
     else
@@ -944,7 +945,7 @@ pub fn cmdClusterSetslot(
     const subcommand = args[3];
 
     // Parse slot number
-    const slot = std.fmt.parseInt(u16, slot_str, 10) catch {
+    const slot = numbers.parseInt(u16, slot_str) catch {
         return w.writeError("ERR invalid slot");
     };
 
@@ -1132,17 +1133,17 @@ pub fn cmdMigrate(
     const timeout_str = args[5];
 
     // Validate port
-    const port = std.fmt.parseInt(u16, port_str, 10) catch {
+    const port = numbers.parseInt(u16, port_str) catch {
         return w.writeError("ERR invalid port");
     };
 
     // Validate destination db
-    const dest_db = std.fmt.parseInt(u16, dest_db_str, 10) catch {
+    const dest_db = numbers.parseInt(u16, dest_db_str) catch {
         return w.writeError("ERR invalid destination database");
     };
 
     // Validate timeout
-    const timeout_ms = std.fmt.parseInt(u32, timeout_str, 10) catch {
+    const timeout_ms = numbers.parseInt(u32, timeout_str) catch {
         return w.writeError("ERR timeout is not an integer or out of range");
     };
 
@@ -1678,7 +1679,7 @@ pub fn cmdClusterSetConfigEpoch(
     }
 
     // Parse epoch argument (unsigned 64-bit integer)
-    const epoch = std.fmt.parseUnsigned(u64, args[2], 10) catch {
+    const epoch = numbers.parseInt(u64, args[2]) catch {
         return w.writeError("ERR Invalid epoch");
     };
 
@@ -1748,11 +1749,11 @@ pub fn cmdClusterSlotStats(
             return w.writeError("ERR wrong number of arguments for 'cluster|slot-stats|slotsrange' command");
         }
 
-        const start_slot = std.fmt.parseUnsigned(u16, args[3], 10) catch {
+        const start_slot = numbers.parseInt(u16, args[3]) catch {
             return w.writeError("ERR invalid start slot");
         };
 
-        const end_slot = std.fmt.parseUnsigned(u16, args[4], 10) catch {
+        const end_slot = numbers.parseInt(u16, args[4]) catch {
             return w.writeError("ERR invalid end slot");
         };
 
@@ -1811,7 +1812,7 @@ pub fn cmdClusterSlotStats(
                     return w.writeError("ERR syntax error");
                 }
                 arg_idx += 1;
-                limit = std.fmt.parseUnsigned(usize, args[arg_idx], 10) catch {
+                limit = numbers.parseInt(usize, args[arg_idx]) catch {
                     return w.writeError("ERR invalid limit value");
                 };
                 arg_idx += 1;
@@ -3166,7 +3167,7 @@ pub fn cmdClusterCountkeysInSlot(
     }
 
     // Parse slot argument
-    const slot = std.fmt.parseInt(u16, args[2], 10) catch {
+    const slot = numbers.parseInt(u16, args[2]) catch {
         return w.writeError("ERR Invalid slot");
     };
 
@@ -3202,7 +3203,7 @@ pub fn cmdClusterGetKeysInSlot(
     }
 
     // Parse slot argument
-    const slot = std.fmt.parseInt(u16, args[2], 10) catch {
+    const slot = numbers.parseInt(u16, args[2]) catch {
         return w.writeError("ERR Invalid slot");
     };
 
@@ -3211,7 +3212,7 @@ pub fn cmdClusterGetKeysInSlot(
     }
 
     // Parse count argument
-    const count = std.fmt.parseInt(usize, args[3], 10) catch {
+    const count = numbers.parseCount(args[3]) catch {
         return w.writeError("ERR Invalid count");
     };
 
@@ -4297,13 +4298,13 @@ fn cmdClusterMigrationImport(
 
     var i: usize = 0;
     while (i < args.len) : (i += 2) {
-        const start = std.fmt.parseInt(u16, args[i], 10) catch {
+        const start = numbers.parseInt(u16, args[i]) catch {
             var buf: [256]u8 = undefined;
             const err_msg = try std.fmt.bufPrint(&buf, "ERR Invalid slot value '{s}'", .{args[i]});
             return w.writeError(err_msg);
         };
 
-        const end = std.fmt.parseInt(u16, args[i + 1], 10) catch {
+        const end = numbers.parseInt(u16, args[i + 1]) catch {
             var buf: [256]u8 = undefined;
             const err_msg = try std.fmt.bufPrint(&buf, "ERR Invalid slot value '{s}'", .{args[i + 1]});
             return w.writeError(err_msg);

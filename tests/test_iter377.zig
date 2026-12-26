@@ -78,7 +78,7 @@ test "iter377 - INCRBYFLOAT RESP2 returns bulk string" {
     try testing.expectEqualStrings("$4\r\n10.6\r\n", result);
 }
 
-test "iter377 - INCRBYFLOAT RESP3 returns double type" {
+test "iter377 - INCRBYFLOAT RESP3 returns bulk string" {
     const allocator = testing.allocator;
     var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
@@ -94,8 +94,8 @@ test "iter377 - INCRBYFLOAT RESP3 returns double type" {
     const result = try execCmd(allocator, storage, &registry, client_id, &ps, &.{ "INCRBYFLOAT", "ibf377b", "0.1" });
     defer allocator.free(result);
 
-    // RESP3: double ",10.6\r\n"
-    try testing.expectEqualStrings(",10.6\r\n", result);
+    // RESP3: a string too, "$4\r\n10.6\r\n"
+    try testing.expectEqualStrings("$4\r\n10.6\r\n", result);
 }
 
 test "iter377 - INCRBYFLOAT RESP3 whole number result" {
@@ -114,8 +114,8 @@ test "iter377 - INCRBYFLOAT RESP3 whole number result" {
     const result = try execCmd(allocator, storage, &registry, client_id, &ps, &.{ "INCRBYFLOAT", "ibf377c", "5" });
     defer allocator.free(result);
 
-    // RESP3: double ",15\r\n"
-    try testing.expectEqualStrings(",15\r\n", result);
+    // RESP3: a string too, "$2\r\n15\r\n"
+    try testing.expectEqualStrings("$2\r\n15\r\n", result);
 }
 
 test "iter377 - INCRBYFLOAT RESP3 new key starts at increment" {
@@ -132,8 +132,8 @@ test "iter377 - INCRBYFLOAT RESP3 new key starts at increment" {
     const result = try execCmd(allocator, storage, &registry, client_id, &ps, &.{ "INCRBYFLOAT", "ibf377d_new", "3.14" });
     defer allocator.free(result);
 
-    // RESP3: double ",3.14\r\n"
-    try testing.expectEqualStrings(",3.14\r\n", result);
+    // RESP3: a string too, "$4\r\n3.14\r\n"
+    try testing.expectEqualStrings("$4\r\n3.14\r\n", result);
 }
 
 test "iter377 - INCRBYFLOAT RESP3 negative increment" {
@@ -152,8 +152,8 @@ test "iter377 - INCRBYFLOAT RESP3 negative increment" {
     const result = try execCmd(allocator, storage, &registry, client_id, &ps, &.{ "INCRBYFLOAT", "ibf377e", "-1.5" });
     defer allocator.free(result);
 
-    // RESP3: double ",3.5\r\n"
-    try testing.expectEqualStrings(",3.5\r\n", result);
+    // RESP3: a string too, "$3\r\n3.5\r\n"
+    try testing.expectEqualStrings("$3\r\n3.5\r\n", result);
 }
 
 test "iter377 - INCRBYFLOAT RESP2 error still returns error string" {

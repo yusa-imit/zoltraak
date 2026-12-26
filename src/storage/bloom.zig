@@ -540,6 +540,46 @@ pub const BloomFilterValue = struct {
         }
     };
 
+    /// Become the filter in `dump`. If that holds none, this one stays as it is.
+    fn readDump(self: *BloomFilterValue, gpa: std.mem.Allocator, dump: []const u8) !void {
+        var reader: std.Io.Reader = .fixed(dump);
+        const error_rate: f64 = @bitCast(try reader.takeInt(u64, .little));
+        const capacity = try reader.takeInt(u64, .little);
+        const expansion = try reader.takeInt(u16, .little);
+        const nonscaling = try reader.takeByte() != 0;
+        const num_hashes = try reader.takeByte();
+        const filter_count = try reader.takeInt(u64, .little);
+        if (!(error_rate > 0 and error_rate < 1)) return error.InvalidData;
+        if (capacity == 0 or filter_count == 0) return error.InvalidData;
+
+        var filters: std.ArrayList(SubFilter) = .empty;
+        errdefer {
+            for (filters.items) |*filter| filter.deinit();
+            filters.deinit(gpa);
+        }
+        for (0..filter_count) |_| {
+            const size_bits = try reader.takeInt(u64, .little);
+            if (size_bits == 0) return error.InvalidData;
+            const bits = try reader.take(try std.math.divCeil(u64, size_bits, 8));
+            try filters.ensureUnusedCapacity(gpa, 1);
+            filters.appendAssumeCapacity(.{
+                .bits = try gpa.dupe(u8, bits),
+                .size_bits = size_bits,
+                .item_count = 0, // Item count not serialized, will be inaccurate
+                .allocator = gpa,
+            });
+        }
+
+        for (self.filters.items) |*filter| filter.deinit();
+        self.filters.deinit(self.allocator);
+        self.filters = filters;
+        self.error_rate = error_rate;
+        self.capacity = capacity;
+        self.expansion = expansion;
+        self.nonscaling = nonscaling;
+        self.num_hashes = num_hashes;
+    }
+
     /// Load a chunk of Bloom filter data from BF.LOADCHUNK
     /// Must be called with sequential iterators (0, N, 2N, ..., 0)
     /// Returns true if loading is complete, false if more chunks expected
@@ -560,63 +600,11 @@ pub const BloomFilterValue = struct {
 
         // If iterator is 0, this is the last chunk - deserialize
         if (iterator == 0) {
-            const buffer = context.buffer.items;
-            var offset: usize = 0;
-
-            // Read metadata
-            const metadata_size = @sizeOf(f64) + @sizeOf(u64) + @sizeOf(u16) + @sizeOf(u8) + @sizeOf(u8) + @sizeOf(u64);
-            if (buffer.len < metadata_size) return error.InvalidData;
-
-            const error_rate: f64 = @bitCast(std.mem.readInt(u64, buffer[offset..][0..8], .little));
-            offset += 8;
-            const capacity = std.mem.readInt(u64, buffer[offset..][0..8], .little);
-            offset += 8;
-            const expansion = std.mem.readInt(u16, buffer[offset..][0..2], .little);
-            offset += 2;
-            const nonscaling = buffer[offset] != 0;
-            offset += 1;
-            const num_hashes = buffer[offset];
-            offset += 1;
-            const num_filters = std.mem.readInt(u64, buffer[offset..][0..8], .little);
-            offset += 8;
-
-            // Clear existing filters
-            for (self.filters.items) |*filter| {
-                filter.deinit();
-            }
-            self.filters.clearRetainingCapacity();
-
-            // Read filters
-            for (0..num_filters) |_| {
-                if (offset + 8 > buffer.len) return error.InvalidData;
-                const size_bits = std.mem.readInt(u64, buffer[offset..][0..8], .little);
-                offset += 8;
-
-                const bits_len = (size_bits + 7) / 8;
-                if (offset + bits_len > buffer.len) return error.InvalidData;
-
-                const bits = try allocator.alloc(u8, bits_len);
-                errdefer allocator.free(bits);
-
-                @memcpy(bits, buffer[offset .. offset + bits_len]);
-                offset += bits_len;
-
-                try self.filters.append(allocator, .{
-                    .bits = bits,
-                    .size_bits = size_bits,
-                    .item_count = 0, // Item count not serialized, will be inaccurate
-                    .allocator = allocator,
-                });
-            }
-
-            // Update metadata
-            self.error_rate = error_rate;
-            self.capacity = capacity;
-            self.expansion = expansion;
-            self.nonscaling = nonscaling;
-            self.num_hashes = num_hashes;
-
-            return true; // Loading complete
+            self.readDump(allocator, context.buffer.items) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return error.InvalidData,
+            };
+            return true;
         }
 
         // More chunks expected - update expected iterator

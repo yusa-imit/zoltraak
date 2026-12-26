@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const writer_mod = @import("../protocol/writer.zig");
 const storage_mod = @import("../storage/memory.zig");
 const repl_mod = @import("../storage/replication.zig");
@@ -51,7 +52,7 @@ pub fn cmdReplicaof(
     }
 
     // REPLICAOF host port
-    const port = std.fmt.parseInt(u16, port_arg, 10) catch {
+    const port = numbers.parseInt(u16, port_arg) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
 
@@ -141,7 +142,7 @@ pub fn cmdReplconf(
     if (std.mem.eql(u8, sub_upper, "LISTENING-PORT")) {
         // Replica is telling us its client port during handshake
         if (args.len >= 3) {
-            const port = std.fmt.parseInt(u16, args[2], 10) catch 0;
+            const port = numbers.parseInt(u16, args[2]) catch 0;
             if (replica_idx) |idx| {
                 if (idx < repl.replicas.items.len) {
                     repl.replicas.items[idx].port = port;
@@ -172,7 +173,7 @@ pub fn cmdReplconf(
     } else if (std.mem.eql(u8, sub_upper, "ACK")) {
         // Replica is confirming it received bytes up to <offset>
         if (args.len >= 3 and replica_idx != null) {
-            const offset = std.fmt.parseInt(i64, args[2], 10) catch repl.repl_offset;
+            const offset = numbers.parseInt(i64, args[2]) catch repl.repl_offset;
             const idx = replica_idx.?;
             if (idx < repl.replicas.items.len) {
                 repl.replicas.items[idx].repl_offset = offset;
@@ -247,10 +248,10 @@ pub fn cmdWait(
         return w.writeError("ERR wrong number of arguments for 'wait' command");
     }
 
-    const num_replicas = std.fmt.parseInt(u32, args[1], 10) catch {
+    const num_replicas = numbers.parseInt(u32, args[1]) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
-    const timeout_ms = std.fmt.parseInt(u64, args[2], 10) catch {
+    const timeout_ms = numbers.parseInt(u64, args[2]) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
 
@@ -313,15 +314,15 @@ pub fn cmdWaitaof(
         return w.writeError("ERR wrong number of arguments for 'waitaof' command");
     }
 
-    const numlocal = std.fmt.parseInt(u32, args[1], 10) catch {
+    const numlocal = numbers.parseInt(u32, args[1]) catch {
         return w.writeError("ERR numlocal is not an integer or out of range");
     };
 
-    const numreplicas = std.fmt.parseInt(u32, args[2], 10) catch {
+    const numreplicas = numbers.parseInt(u32, args[2]) catch {
         return w.writeError("ERR numreplicas is not an integer or out of range");
     };
 
-    const timeout_ms = std.fmt.parseInt(u64, args[3], 10) catch {
+    const timeout_ms = numbers.parseInt(u64, args[3]) catch {
         return w.writeError("ERR timeout is not an integer or out of range");
     };
 
@@ -433,7 +434,7 @@ pub fn cmdFailover(
                 return w.writeError("ERR syntax error");
             }
             i += 1;
-            timeout_ms = std.fmt.parseInt(u64, args[i], 10) catch {
+            timeout_ms = numbers.parseInt(u64, args[i]) catch {
                 return w.writeError("ERR timeout is not an integer or out of range");
             };
         } else if (std.mem.eql(u8, arg_upper, "TO")) {
@@ -443,7 +444,7 @@ pub fn cmdFailover(
             i += 1;
             target_host = args[i];
             i += 1;
-            target_port = std.fmt.parseInt(u16, args[i], 10) catch {
+            target_port = numbers.parseInt(u16, args[i]) catch {
                 return w.writeError("ERR invalid port");
             };
         } else if (std.mem.eql(u8, arg_upper, "FORCE")) {

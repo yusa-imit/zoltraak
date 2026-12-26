@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const assert = std.debug.assert;
 const parser = @import("parser.zig");
 const RespValue = parser.RespValue;
@@ -209,16 +210,9 @@ pub const Writer = struct {
         var buffer = std.ArrayList(u8).empty;
         errdefer buffer.deinit(self.allocator);
 
+        var text: [numbers.double_text_max]u8 = undefined;
         try buffer.append(self.allocator, ',');
-        if (std.math.isInf(value)) {
-            if (std.math.isPositiveInf(value)) {
-                try buffer.appendSlice(self.allocator, "inf");
-            } else {
-                try buffer.appendSlice(self.allocator, "-inf");
-            }
-        } else {
-            try buffer.print(self.allocator, "{d}", .{value});
-        }
+        try buffer.appendSlice(self.allocator, numbers.formatDouble(&text, value));
         try buffer.appendSlice(self.allocator, "\r\n");
         assert(buffer.items.len >= 4); // ',' + >=1 digit + "\r\n".
         const written_len = buffer.items.len;

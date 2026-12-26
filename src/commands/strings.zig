@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const assert = std.debug.assert;
 const protocol = @import("../protocol/parser.zig");
 const writer_mod = @import("../protocol/writer.zig");
@@ -335,7 +336,7 @@ fn getCommandKeyPositions(cmd_upper: []const u8, args: []const RespValue) []cons
         if (args.len > 2) {
             // Skip command name and numkeys
             const numkeys_arg = switch (args[1]) {
-                .bulk_string => |s| std.fmt.parseInt(usize, s, 10) catch 0,
+                .bulk_string => |s| numbers.parseCount(s) catch 0,
                 else => 0,
             };
             for (2..@min(2 + numkeys_arg, args.len)) |i| {
@@ -876,8 +877,7 @@ pub fn executeCommand(
             const selected_db = client_registry.getSelectedDb(client_id);
             break :blk try cmdDecrby(allocator, storage, array, ps, selected_db);
         } else if (std.mem.eql(u8, cmd_upper, "INCRBYFLOAT")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try cmdIncrbyfloat(allocator, storage, array, protocol_version);
+            break :blk try cmdIncrbyfloat(allocator, storage, array);
         }
         // String utility commands
         else if (std.mem.eql(u8, cmd_upper, "APPEND")) {
@@ -1104,8 +1104,7 @@ pub fn executeCommand(
             break :blk try hashes.cmdHincrby(allocator, storage, array, ps, selected_db);
         } else if (std.mem.eql(u8, cmd_upper, "HINCRBYFLOAT")) {
             const selected_db = client_registry.getSelectedDb(client_id);
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try hashes.cmdHincrbyfloat(allocator, storage, array, ps, selected_db, protocol_version);
+            break :blk try hashes.cmdHincrbyfloat(allocator, storage, array, ps, selected_db);
         } else if (std.mem.eql(u8, cmd_upper, "HSETNX")) {
             const selected_db = client_registry.getSelectedDb(client_id);
             break :blk try hashes.cmdHsetnx(allocator, storage, array, ps, selected_db);
@@ -2353,7 +2352,7 @@ pub fn executeCommand(
                 break :blk try w.writeRespValue(result);
             } else if (std.mem.eql(u8, cmd_upper, "FT.CURSOR")) {
                 if (args.len == 0) {
-                    return "ERR wrong number of arguments for 'FT.CURSOR' command\r\n";
+                    return "-ERR wrong number of arguments for 'FT.CURSOR' command\r\n";
                 }
                 const subcmd_upper = try std.ascii.allocUpperString(allocator, args[0]);
                 defer allocator.free(subcmd_upper);
@@ -3502,8 +3501,8 @@ fn cmdSet(allocator: std.mem.Allocator, storage: *Storage, args: []const RespVal
             const unix_sec = parseInteger(args[i]) catch return w.writeError(
                 "ERR value is not an integer or out of range",
             );
-            if (unix_sec < 0) return w.writeError("ERR invalid expire time in 'set' command");
-            expires_at = unix_sec * 1000; // convert seconds to milliseconds
+            expires_at = absoluteExpiryMs(unix_sec, 1000) catch
+                return w.writeError("ERR invalid expire time in 'set' command");
         } else if (std.mem.eql(u8, opt_upper, "PXAT")) {
             if (expires_at != null or keepttl) return w.writeError("ERR syntax error");
             i += 1;
@@ -3511,8 +3510,8 @@ fn cmdSet(allocator: std.mem.Allocator, storage: *Storage, args: []const RespVal
             const unix_ms = parseInteger(args[i]) catch return w.writeError(
                 "ERR value is not an integer or out of range",
             );
-            if (unix_ms < 0) return w.writeError("ERR invalid expire time in 'set' command");
-            expires_at = unix_ms;
+            expires_at = absoluteExpiryMs(unix_ms, 1) catch
+                return w.writeError("ERR invalid expire time in 'set' command");
         } else if (std.mem.eql(u8, opt_upper, "KEEPTTL")) {
             if (expires_at != null) {
                 return w.writeError("ERR syntax error");
@@ -3853,7 +3852,7 @@ fn parseInteger(value: RespValue) !i64 {
         .bulk_string => |s| s,
         else => return error.InvalidInteger,
     };
-    return std.fmt.parseInt(i64, str, 10);
+    return numbers.parseInt(i64, str);
 }
 
 /// Computes the millisecond-absolute expiry for a relative SET/MSETEX-style EX (seconds,
@@ -3864,9 +3863,12 @@ fn relativeExpiryMs(now_ms: i64, value: i64, scale_ms: i64) error{InvalidExpire}
     assert(now_ms >= 0);
     assert(scale_ms == 1 or scale_ms == 1000);
     if (value <= 0) return error.InvalidExpire;
-    const expires_at = now_ms + value * scale_ms;
-    assert(expires_at > now_ms); // Postcondition: a positive delta always moves time forward.
-    return expires_at;
+    return numbers.expiryMs(now_ms, value, scale_ms);
+}
+
+/// The same for EXAT and PXAT, whose `value` is a Unix time.
+fn absoluteExpiryMs(value: i64, scale_ms: i64) error{InvalidExpire}!i64 {
+    return relativeExpiryMs(0, value, scale_ms);
 }
 
 test "relativeExpiryMs accepts a positive duration and rejects zero or negative" {
@@ -4013,7 +4015,7 @@ fn cmdDecrby(allocator: std.mem.Allocator, storage: *Storage, args: []const Resp
 
 /// INCRBYFLOAT key increment
 /// Increment the float value of key by increment.
-fn cmdIncrbyfloat(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, protocol_version: RespProtocol) ![]const u8 {
+fn cmdIncrbyfloat(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue) ![]const u8 {
     var w = Writer.init(allocator);
     defer w.deinit();
 
@@ -4031,42 +4033,17 @@ fn cmdIncrbyfloat(allocator: std.mem.Allocator, storage: *Storage, args: []const
         else => return w.writeError("ERR value is not a valid float"),
     };
 
-    const delta = std.fmt.parseFloat(f64, delta_str) catch {
+    const delta = numbers.parseFloat(numbers.LongFloat, delta_str) catch {
         return w.writeError("ERR value is not a valid float");
     };
-
-    // Reject NaN and infinity before calling storage (gives better error message)
-    if (std.math.isNan(delta) or std.math.isInf(delta)) {
-        return w.writeError("ERR increment would produce NaN or Infinity");
-    }
-
-    const new_val = storage.incrbyfloat(key, delta) catch |err| switch (err) {
+    const sum = storage.incrbyfloat(key, delta) catch |err| switch (err) {
         error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
         error.NotFloat => return w.writeError("ERR value is not a valid float"),
         error.NanOrInfinity => return w.writeError("ERR increment would produce NaN or Infinity"),
         else => return err,
     };
-    // Our pre-check above and storage's own internal check are two independent guards
-    // against the same NaN/Infinity postcondition.
-    assert(!std.math.isNan(new_val));
-    assert(!std.math.isInf(new_val));
-
-    // RESP3: return native double type
-    if (protocol_version == .RESP3) {
-        return w.writeDouble(new_val);
-    }
-
-    // Format matching storage's formatFloat (decimal, no trailing zeros)
-    var buf: [64]u8 = undefined;
-    const raw = std.fmt.bufPrint(&buf, "{d}", .{new_val}) catch return error.OutOfMemory;
-    const formatted = blk: {
-        if (std.mem.find(u8, raw, ".") == null) break :blk raw;
-        var end = raw.len;
-        while (end > 0 and raw[end - 1] == '0') end -= 1;
-        if (end > 0 and raw[end - 1] == '.') end -= 1;
-        break :blk raw[0..end];
-    };
-    return w.writeBulkString(formatted);
+    // A string also in RESP3, as in Redis
+    return w.writeBulkString(sum);
 }
 
 // ── String utility commands ───────────────────────────────────────────────────
@@ -4249,23 +4226,23 @@ fn cmdGetex(allocator: std.mem.Allocator, storage: *Storage, args: []const RespV
         } else if (std.mem.eql(u8, opt_upper, "EX")) {
             if (args.len < 4) return w.writeError("ERR syntax error");
             const secs = parseInteger(args[3]) catch return w.writeError("ERR value is not an integer or out of range");
-            if (secs <= 0) return w.writeError("ERR invalid expire time in 'getex' command");
-            expires_at = storage.nowMs() + (secs * 1000);
+            expires_at = relativeExpiryMs(storage.nowMs(), secs, 1000) catch
+                return w.writeError("ERR invalid expire time in 'getex' command");
         } else if (std.mem.eql(u8, opt_upper, "PX")) {
             if (args.len < 4) return w.writeError("ERR syntax error");
             const ms = parseInteger(args[3]) catch return w.writeError("ERR value is not an integer or out of range");
-            if (ms <= 0) return w.writeError("ERR invalid expire time in 'getex' command");
-            expires_at = storage.nowMs() + ms;
+            expires_at = relativeExpiryMs(storage.nowMs(), ms, 1) catch
+                return w.writeError("ERR invalid expire time in 'getex' command");
         } else if (std.mem.eql(u8, opt_upper, "EXAT")) {
             if (args.len < 4) return w.writeError("ERR syntax error");
             const ts = parseInteger(args[3]) catch return w.writeError("ERR value is not an integer or out of range");
-            if (ts < 0) return w.writeError("ERR invalid expire time in 'getex' command");
-            expires_at = ts * 1000;
+            expires_at = absoluteExpiryMs(ts, 1000) catch
+                return w.writeError("ERR invalid expire time in 'getex' command");
         } else if (std.mem.eql(u8, opt_upper, "PXAT")) {
             if (args.len < 4) return w.writeError("ERR syntax error");
             const ts = parseInteger(args[3]) catch return w.writeError("ERR value is not an integer or out of range");
-            if (ts < 0) return w.writeError("ERR invalid expire time in 'getex' command");
-            expires_at = ts;
+            expires_at = absoluteExpiryMs(ts, 1) catch
+                return w.writeError("ERR invalid expire time in 'getex' command");
         } else {
             return w.writeError("ERR syntax error");
         }
@@ -4567,7 +4544,7 @@ fn cmdMsetex(allocator: std.mem.Allocator, storage: *Storage, args: []const Resp
         .bulk_string => |s| s,
         else => return w.writeError("ERR numkeys must be a number"),
     };
-    const numkeys = std.fmt.parseInt(usize, numkeys_str, 10) catch {
+    const numkeys = numbers.parseCount(numkeys_str) catch {
         return w.writeError("ERR numkeys must be a valid integer");
     };
 
@@ -4645,43 +4622,19 @@ fn cmdMsetex(allocator: std.mem.Allocator, storage: *Storage, args: []const Resp
             }
             keepttl_flag = true;
             i += 1;
-        } else if (std.mem.eql(u8, opt_upper, "EX")) {
+        } else if (std.mem.eql(u8, opt_upper, "EX") or std.mem.eql(u8, opt_upper, "PX") or
+            std.mem.eql(u8, opt_upper, "EXAT") or std.mem.eql(u8, opt_upper, "PXAT"))
+        {
             if (keepttl_flag or expires_at != null) return w.writeError("ERR syntax error");
             i += 1;
             if (i >= args.len) return w.writeError("ERR syntax error");
-            const seconds = parseInteger(args[i]) catch return w.writeError(
+            const time = parseInteger(args[i]) catch return w.writeError(
                 "ERR value is not an integer or out of range",
             );
-            expires_at = relativeExpiryMs(storage.nowMs(), seconds, 1000) catch
+            const base_ms = if (opt_upper.len == 2) storage.nowMs() else 0;
+            const unit_ms: i64 = if (opt_upper[0] == 'E') 1000 else 1;
+            expires_at = relativeExpiryMs(base_ms, time, unit_ms) catch
                 return w.writeError("ERR invalid expire time in 'msetex' command");
-            i += 1;
-        } else if (std.mem.eql(u8, opt_upper, "PX")) {
-            if (keepttl_flag or expires_at != null) return w.writeError("ERR syntax error");
-            i += 1;
-            if (i >= args.len) return w.writeError("ERR syntax error");
-            const millis = parseInteger(args[i]) catch return w.writeError(
-                "ERR value is not an integer or out of range",
-            );
-            expires_at = relativeExpiryMs(storage.nowMs(), millis, 1) catch
-                return w.writeError("ERR invalid expire time in 'msetex' command");
-            i += 1;
-        } else if (std.mem.eql(u8, opt_upper, "EXAT")) {
-            if (keepttl_flag or expires_at != null) return w.writeError("ERR syntax error");
-            i += 1;
-            if (i >= args.len) return w.writeError("ERR syntax error");
-            const timestamp = parseInteger(args[i]) catch return w.writeError(
-                "ERR value is not an integer or out of range",
-            );
-            expires_at = timestamp * 1000;
-            i += 1;
-        } else if (std.mem.eql(u8, opt_upper, "PXAT")) {
-            if (keepttl_flag or expires_at != null) return w.writeError("ERR syntax error");
-            i += 1;
-            if (i >= args.len) return w.writeError("ERR syntax error");
-            const timestamp = parseInteger(args[i]) catch return w.writeError(
-                "ERR value is not an integer or out of range",
-            );
-            expires_at = timestamp;
             i += 1;
         } else {
             return w.writeError("ERR syntax error");
@@ -4760,7 +4713,7 @@ fn cmdLcs(allocator: std.mem.Allocator, storage: *Storage, args: []const RespVal
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR syntax error"),
             };
-            min_match_len = std.fmt.parseInt(usize, val_str, 10) catch {
+            min_match_len = numbers.parseCount(val_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
         } else if (std.mem.eql(u8, opt_upper, "WITHMATCHLEN")) {
@@ -5985,10 +5938,10 @@ pub fn cmdGetrange(allocator: std.mem.Allocator, storage: *Storage, args: []cons
         else => return w.writeError("ERR value is not an integer or out of range"),
     };
 
-    const start = std.fmt.parseInt(i64, start_str, 10) catch {
+    const start = numbers.parseInt(i64, start_str) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
-    const end = std.fmt.parseInt(i64, end_str, 10) catch {
+    const end = numbers.parseInt(i64, end_str) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
 
@@ -6044,7 +5997,7 @@ pub fn cmdSetrange(allocator: std.mem.Allocator, storage: *Storage, args: []cons
         else => return w.writeError("ERR invalid value"),
     };
 
-    const offset = std.fmt.parseInt(i64, offset_str, 10) catch {
+    const offset = numbers.parseInt(i64, offset_str) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
     if (offset < 0) {
@@ -6055,6 +6008,8 @@ pub fn cmdSetrange(allocator: std.mem.Allocator, storage: *Storage, args: []cons
     // Redis enforces a 512MB maximum string size
     const MAX_STRING_BYTES: usize = 512 * 1024 * 1024;
     const required_len = @as(usize, @intCast(offset)) + value.len;
+    // An empty value changes nothing, and makes no key
+    if (value.len == 0) return cmdStrlen(allocator, storage, args[0..2]);
     if (required_len > MAX_STRING_BYTES) {
         return w.writeError("ERR string exceeds maximum allowed size (512mb)");
     }
@@ -6115,11 +6070,11 @@ pub fn cmdSetbit(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         else => return w.writeError("ERR bit is not an integer or out of range"),
     };
 
-    const offset = std.fmt.parseInt(usize, offset_str, 10) catch {
+    const offset = numbers.parseInt(u32, offset_str) catch { // A string has at most 512 MB
         return w.writeError("ERR bit offset is not an integer or out of range");
     };
 
-    const value_int = std.fmt.parseInt(u8, value_str, 10) catch {
+    const value_int = numbers.parseInt(u8, value_str) catch {
         return w.writeError("ERR bit is not an integer or out of range");
     };
 
@@ -6159,7 +6114,7 @@ pub fn cmdGetbit(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         else => return w.writeError("ERR bit offset is not an integer or out of range"),
     };
 
-    const offset = std.fmt.parseInt(usize, offset_str, 10) catch {
+    const offset = numbers.parseInt(u32, offset_str) catch {
         return w.writeError("ERR bit offset is not an integer or out of range");
     };
 
@@ -6189,7 +6144,7 @@ pub fn cmdBitcount(allocator: std.mem.Allocator, storage: *Storage, args: []cons
             .bulk_string => |s| s,
             else => return w.writeError("ERR value is not an integer or out of range"),
         };
-        break :blk std.fmt.parseInt(i64, start_str, 10) catch {
+        break :blk numbers.parseInt(i64, start_str) catch {
             return w.writeError("ERR value is not an integer or out of range");
         };
     } else null;
@@ -6199,7 +6154,7 @@ pub fn cmdBitcount(allocator: std.mem.Allocator, storage: *Storage, args: []cons
             .bulk_string => |s| s,
             else => return w.writeError("ERR value is not an integer or out of range"),
         };
-        break :blk std.fmt.parseInt(i64, end_str, 10) catch {
+        break :blk numbers.parseInt(i64, end_str) catch {
             return w.writeError("ERR value is not an integer or out of range");
         };
     } else null;
@@ -6306,7 +6261,7 @@ pub fn cmdBitpos(allocator: std.mem.Allocator, storage: *Storage, args: []const 
     };
 
     const bit_int = switch (args[2]) {
-        .bulk_string => |s| std.fmt.parseInt(u8, s, 10) catch {
+        .bulk_string => |s| numbers.parseInt(u8, s) catch {
             return w.writeError("ERR bit must be 0 or 1");
         },
         else => return w.writeError("ERR bit must be 0 or 1"),
@@ -6320,7 +6275,7 @@ pub fn cmdBitpos(allocator: std.mem.Allocator, storage: *Storage, args: []const 
 
     const start: ?i64 = if (args.len >= 4) blk: {
         break :blk switch (args[3]) {
-            .bulk_string => |s| std.fmt.parseInt(i64, s, 10) catch {
+            .bulk_string => |s| numbers.parseInt(i64, s) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             },
             else => return w.writeError("ERR value is not an integer or out of range"),
@@ -6329,7 +6284,7 @@ pub fn cmdBitpos(allocator: std.mem.Allocator, storage: *Storage, args: []const 
 
     const end: ?i64 = if (args.len >= 5) blk: {
         break :blk switch (args[4]) {
-            .bulk_string => |s| std.fmt.parseInt(i64, s, 10) catch {
+            .bulk_string => |s| numbers.parseInt(i64, s) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             },
             else => return w.writeError("ERR value is not an integer or out of range"),
@@ -6453,7 +6408,7 @@ test "commands - INCRBYFLOAT basic" {
         RespValue{ .bulk_string = "key" },
         RespValue{ .bulk_string = "0.1" },
     };
-    const result = try cmdIncrbyfloat(allocator, storage, &args, .RESP2);
+    const result = try cmdIncrbyfloat(allocator, storage, &args);
     defer allocator.free(result);
     // Result should be a bulk string starting with $
     try std.testing.expect(result[0] == '$');
@@ -6469,7 +6424,7 @@ test "commands - INCRBYFLOAT non-float error" {
         RespValue{ .bulk_string = "key" },
         RespValue{ .bulk_string = "notafloat" },
     };
-    const result = try cmdIncrbyfloat(allocator, storage, &args, .RESP2);
+    const result = try cmdIncrbyfloat(allocator, storage, &args);
     defer allocator.free(result);
     try std.testing.expect(result[0] == '-');
 }

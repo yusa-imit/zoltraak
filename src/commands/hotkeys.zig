@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const protocol = @import("../protocol/parser.zig");
 const writer_mod = @import("../protocol/writer.zig");
 const storage_mod = @import("../storage/memory.zig");
@@ -54,7 +55,7 @@ pub fn cmdHotkeysStart(allocator: std.mem.Allocator, storage: *Storage, args: []
         },
     };
 
-    const count = std.fmt.parseInt(u32, count_str, 10) catch {
+    const count = numbers.parseInt(u32, count_str) catch {
         var w = Writer.init(allocator);
         defer w.deinit();
         return w.writeError("ERR value is not an integer or out of range");
@@ -112,7 +113,7 @@ pub fn cmdHotkeysStart(allocator: std.mem.Allocator, storage: *Storage, args: []
                     return w.writeError("ERR value is not an integer or out of range");
                 },
             };
-            top_k = std.fmt.parseInt(u32, k_str, 10) catch {
+            top_k = numbers.parseInt(u32, k_str) catch {
                 var w = Writer.init(allocator);
                 defer w.deinit();
                 return w.writeError("ERR value is not an integer or out of range");
@@ -132,7 +133,7 @@ pub fn cmdHotkeysStart(allocator: std.mem.Allocator, storage: *Storage, args: []
                     return w.writeError("ERR value is not an integer or out of range");
                 },
             };
-            duration = std.fmt.parseInt(u32, dur_str, 10) catch {
+            duration = numbers.parseInt(u32, dur_str) catch {
                 var w = Writer.init(allocator);
                 defer w.deinit();
                 return w.writeError("ERR value is not an integer or out of range");
@@ -152,7 +153,7 @@ pub fn cmdHotkeysStart(allocator: std.mem.Allocator, storage: *Storage, args: []
                     return w.writeError("ERR value is not an integer or out of range");
                 },
             };
-            sample_ratio = std.fmt.parseInt(u32, sample_str, 10) catch {
+            sample_ratio = numbers.parseInt(u32, sample_str) catch {
                 var w = Writer.init(allocator);
                 defer w.deinit();
                 return w.writeError("ERR value is not an integer or out of range");

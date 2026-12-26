@@ -2,6 +2,7 @@
 // Provides bridge between Lua scripts and Redis command execution
 
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const lua = @import("lua_ffi.zig");
 const protocol = @import("../protocol/parser.zig");
 const writer_mod = @import("../protocol/writer.zig");
@@ -152,7 +153,7 @@ fn redis_call_or_pcall(L: *lua.lua_State) !c_int {
             },
             lua.LUA_TNUMBER => blk: {
                 const num = lua.lua_tonumber(L, i);
-                const str = try std.fmt.allocPrint(ctx.allocator, "{d}", .{num});
+                const str = try numbers.allocDouble(ctx.allocator, num);
                 break :blk RespValue{ .bulk_string = str };
             },
             else => return pushErrTable(L, "ERR redis.call arguments must be strings or numbers"),
@@ -310,7 +311,7 @@ export fn redis_log_impl(L: *lua.lua_State) callconv(.c) c_int {
         return 0;
     }
     const level = lua.lua_tonumber(L, 1);
-    const level_int: i32 = @intFromFloat(level);
+    const level_int: i32 = std.math.lossyCast(i32, level);
 
     var msg_len: usize = 0;
     const msg_ptr = lua.lua_tolstring(L, 2, &msg_len);
@@ -345,7 +346,7 @@ export fn redis_setresp_impl(L: *lua.lua_State) callconv(.c) c_int {
         return pushErrTable(L, "ERR redis.setresp requires a numeric argument (2 or 3)");
     }
     const version = lua.lua_tonumber(L, 1);
-    const ver_int: i32 = @intFromFloat(version);
+    const ver_int: i32 = std.math.lossyCast(i32, version);
     if (ver_int != 2 and ver_int != 3) {
         return pushErrTable(L, "ERR RESP version must be 2 or 3.");
     }

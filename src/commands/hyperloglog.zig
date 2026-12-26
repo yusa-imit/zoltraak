@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const Storage = @import("../storage/memory.zig").Storage;
 const Value = @import("../storage/memory.zig").Value;
 const Writer = @import("../protocol/writer.zig").Writer;
@@ -57,24 +58,12 @@ pub fn cmdPfadd(
     var updated = false;
 
     // Get or create HyperLogLog
-    var hll_value: *Value.HyperLogLogValue = undefined;
-    const entry = try storage.data.getOrPut(key);
-
-    if (entry.found_existing) {
-        // Key exists, verify it's a HyperLogLog
-        if (entry.value_ptr.* != .hyperloglog) {
-            return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value");
-        }
-        hll_value = &entry.value_ptr.hyperloglog;
-    } else {
-        // Create new HyperLogLog
-        const key_copy = try storage.allocator.dupe(u8, key);
-        errdefer storage.allocator.free(key_copy);
-
-        entry.key_ptr.* = key_copy;
-        entry.value_ptr.* = Value{ .hyperloglog = Value.HyperLogLogValue.init() };
-        hll_value = &entry.value_ptr.hyperloglog;
+    const value = storage.data.getPtr(key) orelse
+        try storage.data.add(key, .{ .hyperloglog = .init() });
+    if (value.* != .hyperloglog) {
+        return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value");
     }
+    const hll_value = &value.hyperloglog;
 
     // Add all elements
     for (elements) |elem_resp| {
@@ -204,19 +193,10 @@ pub fn cmdPfmerge(
     }
 
     // Store the merged result at destkey
-    const dest_entry = try storage.data.getOrPut(destkey);
-
-    if (dest_entry.found_existing) {
-        // Free old value if exists
-        dest_entry.value_ptr.deinit(storage.allocator);
-    } else {
-        // Allocate key
-        const key_copy = try storage.allocator.dupe(u8, destkey);
-        errdefer storage.allocator.free(key_copy);
-        dest_entry.key_ptr.* = key_copy;
-    }
-
-    dest_entry.value_ptr.* = Value{ .hyperloglog = merged };
+    if (storage.data.getPtr(destkey)) |dest| {
+        dest.deinit(storage.allocator);
+        dest.* = .{ .hyperloglog = merged };
+    } else _ = try storage.data.add(destkey, .{ .hyperloglog = merged });
 
     // Fire notification after successful merge
     notifyHyperLogLogEvent(allocator, storage, ps, db_index, destkey, "pfadd");
@@ -300,7 +280,7 @@ test "HyperLogLog: PFCOUNT returns approximate cardinality" {
     try std.testing.expect(std.mem.startsWith(u8, result, ":"));
     const colon_idx = std.mem.find(u8, result, ":").?;
     const num_str = result[colon_idx + 1 .. result.len - 2]; // strip leading ':' and trailing '\r\n'
-    const count = try std.fmt.parseInt(i64, num_str, 10);
+    const count = try numbers.parseInt(i64, num_str);
     try std.testing.expect(count > 0);
 }
 
@@ -358,7 +338,7 @@ test "HyperLogLog: PFMERGE merges two HLLs" {
     defer allocator.free(cr);
     try std.testing.expect(std.mem.startsWith(u8, cr, ":"));
     const num_str = cr[1 .. cr.len - 2];
-    const count = try std.fmt.parseInt(i64, num_str, 10);
+    const count = try numbers.parseInt(i64, num_str);
     try std.testing.expect(count >= 3); // at least 3 of the 4 unique elements
 }
 

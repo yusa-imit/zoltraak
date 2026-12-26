@@ -140,10 +140,8 @@ pub const Dictionary = struct {
     /// Returns true if the term existed and was removed, false otherwise
     pub fn removeTerm(self: *Dictionary, term: []const u8) bool {
         if (self.terms.fetchRemove(term)) |kv| {
-            // Free the removed term string
-            self.allocator.free(kv.key);
-
-            // Remove from order list
+            // The order list has the same string
+            defer self.allocator.free(kv.key);
             for (self.order.items, 0..) |item, i| {
                 if (std.mem.eql(u8, item, term)) {
                     _ = self.order.orderedRemove(i);

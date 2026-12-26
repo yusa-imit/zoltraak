@@ -767,7 +767,10 @@ pub const TimeSeriesValue = struct {
 
         // Find the indices for the range
         const start_idx = self.findTimestampIndex(from_ts);
-        const end_idx = self.findTimestampIndex(to_ts + 1); // Exclusive upper bound
+        const end_idx = if (to_ts == std.math.maxInt(i64))
+            self.samples.items.len
+        else
+            self.findTimestampIndex(to_ts + 1); // Exclusive upper bound
 
         if (start_idx >= self.samples.items.len) return 0;
         if (start_idx >= end_idx) return 0;

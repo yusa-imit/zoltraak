@@ -6,6 +6,7 @@
 //! Allocation: a reply is made with the allocator that the caller gives, and is for it to free.
 
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const hashes = @import("hashes.zig");
 const PubSub = @import("../storage/pubsub.zig").PubSub;
 const RespValue = @import("../protocol/parser.zig").RespValue;
@@ -86,7 +87,7 @@ fn setExpiry(
     if (args.len < 6) return w.writeError(wrongArity(name));
 
     const key = args[1].bulk_string;
-    const time = std.fmt.parseInt(i64, args[2].bulk_string, 10) catch {
+    const time = numbers.parseInt(i64, args[2].bulk_string) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
     if (time < 0) return w.writeError("ERR invalid expire time, must be >= 0");
@@ -228,7 +229,7 @@ fn parseFields(
 ) (FieldsError || Allocator.Error)![]const []const u8 {
     if (args.len < 2) return error.FieldsMissing;
     if (!std.ascii.eqlIgnoreCase(args[0].bulk_string, "FIELDS")) return error.FieldsMissing;
-    const count = std.fmt.parseInt(usize, args[1].bulk_string, 10) catch return error.InvalidCount;
+    const count = numbers.parseCount(args[1].bulk_string) catch return error.InvalidCount;
     if (count == 0) return error.InvalidCount;
     if (count != args.len - 2) return error.WrongCount;
     const names = try allocator.alloc([]const u8, count);

@@ -253,7 +253,7 @@ pub const LuaEngine = struct {
             },
             lua.LUA_TNUMBER => {
                 const num = lua.lua_tonumber(self.L, abs_idx);
-                const int_val: i64 = @intFromFloat(num);
+                const int_val = std.math.lossyCast(i64, num);
                 try buf.print(self.allocator, ":{d}\r\n", .{int_val});
             },
             lua.LUA_TSTRING => {

@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const protocol = @import("../protocol/parser.zig");
 const writer_mod = @import("../protocol/writer.zig");
 const storage_mod = @import("../storage/memory.zig");
@@ -171,7 +172,7 @@ pub fn cmdLpop(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
             .bulk_string => |s| s,
             else => return w.writeError("ERR invalid count"),
         };
-        const count_i64 = std.fmt.parseInt(i64, count_str, 10) catch {
+        const count_i64 = numbers.parseInt(i64, count_str) catch {
             return w.writeError("ERR value is not an integer or out of range");
         };
         if (count_i64 < 0) {
@@ -253,7 +254,7 @@ pub fn cmdRpop(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
             .bulk_string => |s| s,
             else => return w.writeError("ERR invalid count"),
         };
-        const count_i64 = std.fmt.parseInt(i64, count_str, 10) catch {
+        const count_i64 = numbers.parseInt(i64, count_str) catch {
             return w.writeError("ERR value is not an integer or out of range");
         };
         if (count_i64 < 0) {
@@ -335,11 +336,11 @@ pub fn cmdLrange(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         else => return w.writeError("ERR invalid stop index"),
     };
 
-    const start = std.fmt.parseInt(i64, start_str, 10) catch {
+    const start = numbers.parseInt(i64, start_str) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
 
-    const stop = std.fmt.parseInt(i64, stop_str, 10) catch {
+    const stop = numbers.parseInt(i64, stop_str) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
 
@@ -866,7 +867,7 @@ pub fn cmdLindex(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         else => return w.writeError("ERR value is not an integer or out of range"),
     };
 
-    const index = std.fmt.parseInt(i64, index_str, 10) catch {
+    const index = numbers.parseInt(i64, index_str) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
 
@@ -908,7 +909,7 @@ pub fn cmdLset(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
         else => return w.writeError("ERR invalid element"),
     };
 
-    const index = std.fmt.parseInt(i64, index_str, 10) catch {
+    const index = numbers.parseInt(i64, index_str) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
 
@@ -951,11 +952,11 @@ pub fn cmdLtrim(allocator: std.mem.Allocator, storage: *Storage, args: []const R
         else => return w.writeError("ERR value is not an integer or out of range"),
     };
 
-    const start = std.fmt.parseInt(i64, start_str, 10) catch {
+    const start = numbers.parseInt(i64, start_str) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
 
-    const stop = std.fmt.parseInt(i64, stop_str, 10) catch {
+    const stop = numbers.parseInt(i64, stop_str) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
 
@@ -1001,7 +1002,7 @@ pub fn cmdLrem(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
         else => return w.writeError("ERR invalid element"),
     };
 
-    const count = std.fmt.parseInt(i64, count_str, 10) catch {
+    const count = numbers.parseInt(i64, count_str) catch {
         return w.writeError("ERR value is not an integer or out of range");
     };
 
@@ -1201,7 +1202,7 @@ pub fn cmdLpos(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR value is not an integer or out of range"),
             };
-            rank = std.fmt.parseInt(i64, val_str, 10) catch {
+            rank = numbers.parseInt(i64, val_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
             if (rank == 0) return w.writeError("ERR RANK can't be zero: use 1 to start from the first match, 2 from the second ... or use negative to start from the end of the list");
@@ -1212,7 +1213,7 @@ pub fn cmdLpos(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR value is not an integer or out of range"),
             };
-            const n = std.fmt.parseInt(i64, val_str, 10) catch {
+            const n = numbers.parseInt(i64, val_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
             if (n < 0) return w.writeError("ERR COUNT can't be negative");
@@ -1224,7 +1225,7 @@ pub fn cmdLpos(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
                 .bulk_string => |s| s,
                 else => return w.writeError("ERR value is not an integer or out of range"),
             };
-            const n = std.fmt.parseInt(i64, val_str, 10) catch {
+            const n = numbers.parseInt(i64, val_str) catch {
                 return w.writeError("ERR value is not an integer or out of range");
             };
             if (n < 0) return w.writeError("ERR MAXLEN can't be negative");
@@ -2188,7 +2189,7 @@ pub fn cmdLmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const R
         .bulk_string => |s| s,
         else => return w.writeError("ERR numkeys is not an integer or out of range"),
     };
-    const numkeys = std.fmt.parseInt(i64, numkeys_str, 10) catch {
+    const numkeys = numbers.parseInt(i64, numkeys_str) catch {
         return w.writeError("ERR numkeys is not an integer or out of range");
     };
     if (numkeys <= 0) {
@@ -2231,7 +2232,7 @@ pub fn cmdLmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const R
             .bulk_string => |s| s,
             else => return w.writeError("ERR count is not an integer or out of range"),
         };
-        const count_i64 = std.fmt.parseInt(i64, count_str, 10) catch {
+        const count_i64 = numbers.parseInt(i64, count_str) catch {
             return w.writeError("ERR count is not an integer or out of range");
         };
         if (count_i64 <= 0) {
@@ -2332,7 +2333,7 @@ pub fn cmdBlmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const 
         .bulk_string => |s| s,
         else => return w.writeError("ERR numkeys is not an integer or out of range"),
     };
-    const numkeys = std.fmt.parseInt(i64, numkeys_str, 10) catch {
+    const numkeys = numbers.parseInt(i64, numkeys_str) catch {
         return w.writeError("ERR numkeys is not an integer or out of range");
     };
     if (numkeys <= 0) {
@@ -2375,7 +2376,7 @@ pub fn cmdBlmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const 
             .bulk_string => |s| s,
             else => return w.writeError("ERR count is not an integer or out of range"),
         };
-        const count_i64 = std.fmt.parseInt(i64, count_str, 10) catch {
+        const count_i64 = numbers.parseInt(i64, count_str) catch {
             return w.writeError("ERR count is not an integer or out of range");
         };
         if (count_i64 <= 0) {

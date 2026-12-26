@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const protocol = @import("../protocol/parser.zig");
 const writer_mod = @import("../protocol/writer.zig");
 const client_mod = @import("client.zig");
@@ -40,7 +41,7 @@ pub fn cmdHello(
             else => return w.writeError("ERR Protocol version is not an integer or out of range"),
         };
 
-        protocol_version = std.fmt.parseInt(u8, proto_str, 10) catch {
+        protocol_version = numbers.parseInt(u8, proto_str) catch {
             return w.writeError("ERR Protocol version is not an integer or out of range");
         };
 

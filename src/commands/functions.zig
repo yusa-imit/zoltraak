@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const Storage = @import("../storage/memory.zig").Storage;
 const RespValue = @import("../protocol/parser.zig").RespValue;
 const functions_mod = @import("../storage/functions.zig");
@@ -141,7 +142,7 @@ pub fn cmdFcall(
     const numkeys_str = args[1];
 
     // Parse numkeys
-    const numkeys = std.fmt.parseInt(usize, numkeys_str, 10) catch {
+    const numkeys = numbers.parseCount(numkeys_str) catch {
         return try allocator.dupe(u8, "-ERR value is not an integer or out of range\r\n");
     };
 
@@ -239,7 +240,7 @@ pub fn cmdFcallRo(
     const numkeys_str = args[1];
 
     // Parse numkeys
-    const numkeys = std.fmt.parseInt(usize, numkeys_str, 10) catch {
+    const numkeys = numbers.parseCount(numkeys_str) catch {
         return try allocator.dupe(u8, "-ERR value is not an integer or out of range\r\n");
     };
 

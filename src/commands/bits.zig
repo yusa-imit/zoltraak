@@ -1,4 +1,5 @@
 const std = @import("std");
+const numbers = @import("../utils/numbers.zig");
 const memory = @import("../storage/memory.zig");
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 const Storage = memory.Storage;
@@ -43,12 +44,12 @@ pub fn cmdSetbit(
     }
 
     const key = args[1];
-    const offset = std.fmt.parseInt(usize, args[2], 10) catch {
+    const offset = numbers.parseCount(args[2]) catch {
         try RespWriter.writeError(writer, "ERR bit offset is not an integer or out of range");
         return;
     };
 
-    const value_int = std.fmt.parseInt(u8, args[3], 10) catch {
+    const value_int = numbers.parseInt(u8, args[3]) catch {
         try RespWriter.writeError(writer, "ERR bit is not an integer or out of range");
         return;
     };
@@ -93,7 +94,7 @@ pub fn cmdGetbit(
     }
 
     const key = args[1];
-    const offset = std.fmt.parseInt(usize, args[2], 10) catch {
+    const offset = numbers.parseCount(args[2]) catch {
         try RespWriter.writeError(writer, "ERR bit offset is not an integer or out of range");
         return;
     };
@@ -124,14 +125,14 @@ pub fn cmdBitcount(
     const key = args[1];
 
     const start: ?i64 = if (args.len >= 4) blk: {
-        break :blk std.fmt.parseInt(i64, args[2], 10) catch {
+        break :blk numbers.parseInt(i64, args[2]) catch {
             try RespWriter.writeError(writer, "ERR value is not an integer or out of range");
             return;
         };
     } else null;
 
     const end: ?i64 = if (args.len >= 4) blk: {
-        break :blk std.fmt.parseInt(i64, args[3], 10) catch {
+        break :blk numbers.parseInt(i64, args[3]) catch {
             try RespWriter.writeError(writer, "ERR value is not an integer or out of range");
             return;
         };
@@ -254,7 +255,7 @@ pub fn cmdBitpos(
 
     const key = args[1];
 
-    const bit_int = std.fmt.parseInt(u8, args[2], 10) catch {
+    const bit_int = numbers.parseInt(u8, args[2]) catch {
         try RespWriter.writeError(writer, "ERR bit must be 0 or 1");
         return;
     };
@@ -267,14 +268,14 @@ pub fn cmdBitpos(
     const bit: u1 = @intCast(bit_int);
 
     const start: ?i64 = if (args.len >= 4) blk: {
-        break :blk std.fmt.parseInt(i64, args[3], 10) catch {
+        break :blk numbers.parseInt(i64, args[3]) catch {
             try RespWriter.writeError(writer, "ERR value is not an integer or out of range");
             return;
         };
     } else null;
 
     const end: ?i64 = if (args.len >= 5) blk: {
-        break :blk std.fmt.parseInt(i64, args[4], 10) catch {
+        break :blk numbers.parseInt(i64, args[4]) catch {
             try RespWriter.writeError(writer, "ERR value is not an integer or out of range");
             return;
         };

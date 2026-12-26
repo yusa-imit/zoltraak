@@ -161,7 +161,7 @@ fn encodeValueToBuffer(L: *lua.lua_State, idx: c_int, buf: *std.ArrayList(u8), a
                         }
                     } else if (ktype == lua.LUA_TNUMBER) {
                         const knum = lua.lua_tonumber(L, -2);
-                        const kn: i64 = @intFromFloat(knum);
+                        const kn = std.math.lossyCast(i64, knum);
                         try buf.print(alloc, "\"{d}\"", .{kn});
                     } else {
                         try buf.appendSlice(alloc, "\"?\"");
@@ -697,13 +697,6 @@ fn registerStruct(L: *lua.lua_State) !void {
 
 const STRUCT_MAX_PACK = 4096;
 
-// Safe f64 → i64 conversion (clamps instead of panicking on out-of-range)
-fn f64ToI64Safe(n: f64) i64 {
-    if (std.math.isNan(n) or n >= @as(f64, @floatFromInt(std.math.maxInt(i64)))) return std.math.maxInt(i64);
-    if (n <= @as(f64, @floatFromInt(std.math.minInt(i64)))) return std.math.minInt(i64);
-    return @intFromFloat(@trunc(n));
-}
-
 // Compute the byte size of each format specifier (advances fi past any digit suffix)
 fn structSpecSize(fmt: []const u8, fi: *usize) usize {
     const fc = fmt[fi.*];
@@ -759,42 +752,42 @@ export fn structPack(L: ?*lua.lua_State) callconv(.c) c_int {
             '!' => big_endian = true,
             'b' => {
                 if (pos + 1 > STRUCT_MAX_PACK) break;
-                const n: i8 = @truncate(f64ToI64Safe(lua.lua_tonumber(state, arg_idx)));
+                const n: i8 = @truncate(std.math.lossyCast(i64, lua.lua_tonumber(state, arg_idx)));
                 buf[pos] = @bitCast(n);
                 pos += 1;
                 arg_idx += 1;
             },
             'B' => {
                 if (pos + 1 > STRUCT_MAX_PACK) break;
-                const n: u8 = @truncate(@as(u64, @bitCast(f64ToI64Safe(lua.lua_tonumber(state, arg_idx)))));
+                const n: u8 = @truncate(@as(u64, @bitCast(std.math.lossyCast(i64, lua.lua_tonumber(state, arg_idx)))));
                 buf[pos] = n;
                 pos += 1;
                 arg_idx += 1;
             },
             'h' => {
                 if (pos + 2 > STRUCT_MAX_PACK) break;
-                const n: i16 = @truncate(f64ToI64Safe(lua.lua_tonumber(state, arg_idx)));
+                const n: i16 = @truncate(std.math.lossyCast(i64, lua.lua_tonumber(state, arg_idx)));
                 std.mem.writeInt(i16, buf[pos..][0..2], n, if (big_endian) .big else .little);
                 pos += 2;
                 arg_idx += 1;
             },
             'H' => {
                 if (pos + 2 > STRUCT_MAX_PACK) break;
-                const n: u16 = @truncate(@as(u64, @bitCast(f64ToI64Safe(lua.lua_tonumber(state, arg_idx)))));
+                const n: u16 = @truncate(@as(u64, @bitCast(std.math.lossyCast(i64, lua.lua_tonumber(state, arg_idx)))));
                 std.mem.writeInt(u16, buf[pos..][0..2], n, if (big_endian) .big else .little);
                 pos += 2;
                 arg_idx += 1;
             },
             'i', 'l' => {
                 if (pos + 4 > STRUCT_MAX_PACK) break;
-                const n: i32 = @truncate(f64ToI64Safe(lua.lua_tonumber(state, arg_idx)));
+                const n: i32 = @truncate(std.math.lossyCast(i64, lua.lua_tonumber(state, arg_idx)));
                 std.mem.writeInt(i32, buf[pos..][0..4], n, if (big_endian) .big else .little);
                 pos += 4;
                 arg_idx += 1;
             },
             'I', 'L' => {
                 if (pos + 4 > STRUCT_MAX_PACK) break;
-                const n: u32 = @truncate(@as(u64, @bitCast(f64ToI64Safe(lua.lua_tonumber(state, arg_idx)))));
+                const n: u32 = @truncate(@as(u64, @bitCast(std.math.lossyCast(i64, lua.lua_tonumber(state, arg_idx)))));
                 std.mem.writeInt(u32, buf[pos..][0..4], n, if (big_endian) .big else .little);
                 pos += 4;
                 arg_idx += 1;
@@ -815,14 +808,14 @@ export fn structPack(L: ?*lua.lua_State) callconv(.c) c_int {
             },
             'q' => {
                 if (pos + 8 > STRUCT_MAX_PACK) break;
-                const n: i64 = f64ToI64Safe(lua.lua_tonumber(state, arg_idx));
+                const n: i64 = std.math.lossyCast(i64, lua.lua_tonumber(state, arg_idx));
                 std.mem.writeInt(i64, buf[pos..][0..8], n, if (big_endian) .big else .little);
                 pos += 8;
                 arg_idx += 1;
             },
             'Q' => {
                 if (pos + 8 > STRUCT_MAX_PACK) break;
-                const n: u64 = @bitCast(f64ToI64Safe(lua.lua_tonumber(state, arg_idx)));
+                const n: u64 = @bitCast(std.math.lossyCast(i64, lua.lua_tonumber(state, arg_idx)));
                 std.mem.writeInt(u64, buf[pos..][0..8], n, if (big_endian) .big else .little);
                 pos += 8;
                 arg_idx += 1;

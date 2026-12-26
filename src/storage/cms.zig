@@ -19,22 +19,10 @@ pub const CountMinSketchValue = struct {
         // Allocate 2D array: first allocate array of row pointers
         const counters = try allocator.alloc([]u64, depth);
         errdefer allocator.free(counters);
-
-        // Allocate each row and zero-initialize
-        var i: u32 = 0;
-        errdefer {
-            // Cleanup already-allocated rows on error
-            var j: u32 = 0;
-            while (j < i) : (j += 1) {
-                allocator.free(counters[j]);
-            }
-            allocator.free(counters);
-        }
-
-        while (i < depth) : (i += 1) {
-            const row = try allocator.alloc(u64, width);
-            @memset(row, 0);
-            counters[i] = row;
+        for (counters, 0..) |*row, done| {
+            errdefer for (counters[0..done]) |other| allocator.free(other);
+            row.* = try allocator.alloc(u64, width);
+            @memset(row.*, 0);
         }
 
         return CountMinSketchValue{
