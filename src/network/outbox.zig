@@ -65,6 +65,8 @@ pub const Outbox = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         if (self.broken) return;
+        // The peer has read what was too much. Nobody may have looked since.
+        if (self.backlog() <= limit.soft) self.over_since_ms = null;
         if (!limit.isNone() and self.exceeds(limit, self.backlog() + bytes.len)) {
             return self.breakOff();
         }
@@ -287,13 +289,17 @@ test "a peer that has much to read for too long is disconnected" {
     const bytes = try testing.allocator.alloc(u8, 32 * 1024 * 1024);
     defer testing.allocator.free(bytes);
     @memset(bytes, 'x');
+
+    // The peer reads late, but it reads everything
     pair.near.append(bytes, limit);
-    try testing.expect(!pair.near.isBroken());
+    pair.near.flush();
+    try io.sleep(.fromMilliseconds(1100), .awake);
     var reading = try io.concurrent(skip, .{ pair.far, bytes.len });
     try pair.near.finish();
     try reading.await(io);
+    try testing.expect(!pair.near.isBroken());
 
-    // The time counts from now on, as nothing was waiting
+    // So the time counts anew
     const start_ms = clock.awake_ms(io);
     pair.near.append(bytes, limit);
     while (!pair.near.isBroken()) {
