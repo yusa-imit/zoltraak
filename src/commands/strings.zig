@@ -2448,7 +2448,7 @@ fn cmdBgrewriteaof(allocator: std.mem.Allocator, databases: []Storage, aof: ?*Ao
 
 fn rewriteAof(gpa: std.mem.Allocator, databases: []Storage, aof: ?*Aof) !void {
     if (aof) |a| return a.rewrite(databases);
-    const created = try Aof.create(gpa, databases[0].io, aof_mod.default_path, databases);
+    const created = try Aof.create(gpa, databases[0].io, aof_mod.default_path, databases, .{});
     created.close();
 }
 

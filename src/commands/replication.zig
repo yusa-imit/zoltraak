@@ -305,8 +305,8 @@ pub fn cmdWaitaof(
             "since they do not say what is on their disk");
     }
     if (local_count == 1) if (aof) |log| {
-        // If this fails, the reply only goes out once a new file is on the disk
-        log.syncTo(log.written_count.load(.monotonic)) catch log.invalidate();
+        // If this fails, the reply only goes out once a new snapshot is on the disk
+        log.syncTo(log.end()) catch log.invalidate();
     };
     return std.fmt.allocPrint(gpa, "*2\r\n:{d}\r\n:0\r\n", .{local_count});
 }

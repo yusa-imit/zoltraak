@@ -123,7 +123,7 @@ pub const TestServer = struct {
     pub fn start(allocator: std.mem.Allocator) !TestServer {
         // Clean up persistence files so each test starts with fresh state
         std.Io.Dir.cwd().deleteFile(std.testing.io, "dump.rdb") catch {};
-        std.Io.Dir.cwd().deleteFile(std.testing.io, "appendonly.aof") catch {};
+        std.Io.Dir.cwd().deleteTree(std.testing.io, "appendonlydir") catch {};
 
         const process = try std.process.spawn(std.testing.io, .{
             .argv = &.{"./zig-out/bin/zoltraak"},
@@ -144,7 +144,7 @@ pub const TestServer = struct {
         self.process.kill(std.testing.io);
         // Clean up persistence files after test
         std.Io.Dir.cwd().deleteFile(std.testing.io, "dump.rdb") catch {};
-        std.Io.Dir.cwd().deleteFile(std.testing.io, "appendonly.aof") catch {};
+        std.Io.Dir.cwd().deleteTree(std.testing.io, "appendonlydir") catch {};
     }
 };
 

@@ -567,8 +567,8 @@ pub const Server = struct {
         active_ms: std.atomic.Value(i64),
         /// Bytes of replies since the last time that they were sent
         unsent_len: usize = 0,
-        /// What has to be on the disk before these replies go, see `Aof.written_count`
-        sync_count: u64 = 0,
+        /// What has to be on the disk before these replies go, see `Aof.end`
+        sync_end: u64 = 0,
         /// For one command at a time
         arena: std.heap.ArenaAllocator,
 
@@ -723,9 +723,9 @@ pub const Server = struct {
     /// Send what is ready for the client. This does not wait for a client that reads slowly.
     fn sendReplies(self: *Server, connection: *Connection) void {
         const outbox = connection.outbox;
-        if (connection.sync_count > 0) {
-            const is_synced = self.syncChanges(connection.sync_count);
-            connection.sync_count = 0;
+        if (connection.sync_end > 0) {
+            const is_synced = self.syncChanges(connection.sync_end);
+            connection.sync_end = 0;
             // The client must not take for safe what is not
             if (!is_synced) return outbox.disconnect();
             outbox.release();
@@ -738,13 +738,13 @@ pub const Server = struct {
 
     /// Bring changes to the disk. Returns whether they are there. Whoever calls this must not have
     /// the turn: others go on meanwhile.
-    fn syncChanges(self: *Server, count: u64) bool {
+    fn syncChanges(self: *Server, end: u64) bool {
         const aof = self.aof orelse return true;
-        aof.syncTo(count) catch {
-            // The databases still have what the file has lost, so a new file can have it as well
+        aof.syncTo(end) catch {
+            // The databases still have what the log has lost, so a snapshot can have it as well
             self.turn.takeUncancelable();
             defer self.turn.pass();
-            if (aof.synced_count.load(.acquire) >= count) return true;
+            if (aof.isSynced(end)) return true;
             aof.invalidate();
             aof.commit(self.databases) catch return false;
         };
@@ -757,8 +757,7 @@ pub const Server = struct {
         while (true) {
             self.io.sleep(.fromSeconds(1), .awake) catch return;
             if (self.state.config.sync_mode == .no) continue;
-            const count = aof.written_count.load(.acquire);
-            _ = self.syncChanges(count); // It logs a failure, and nothing more is changed then
+            _ = self.syncChanges(aof.end()); // It logs a failure, and nothing more is changed then
         }
     }
 
@@ -767,9 +766,9 @@ pub const Server = struct {
     fn holdReplies(self: *Server, connection: *Connection) void {
         if (self.state.config.sync_mode != .always) return;
         const aof = self.aof orelse return;
-        const count = aof.written_count.load(.monotonic);
-        if (aof.synced_count.load(.acquire) >= count) return;
-        connection.sync_count = count;
+        const end = aof.end();
+        if (aof.isSynced(end)) return;
+        connection.sync_end = end;
         connection.outbox.hold();
     }
 
@@ -996,7 +995,7 @@ pub const Server = struct {
         // A script that lends the turn is not done yet: all that concerns the data waits for it
         const is_lent = self.turn.isLent();
         if (!is_lent) {
-            // If the file could not be written before, it may be possible now
+            // If the log could not be written before, it may be possible now
             if (self.aof) |aof| if (aof.failing) aof.commit(self.databases) catch {};
             self.turn.startCommand(.{ .id = source.id, .stream = source.stream });
             const is_replica = self.repl.role == .replica;

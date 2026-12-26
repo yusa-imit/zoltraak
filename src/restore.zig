@@ -1,16 +1,19 @@
-//! Brings the data back when the server starts, and opens the append-only file for what follows.
+//! Brings the data back when the server starts, and opens the append-only log for what follows.
 //!
-//! `appendonly.aof` leads to all the data by itself, so `dump.rdb` only counts while there is no
-//! such file. The server does not start if it cannot read one of them: it would seem to work, with
-//! data missing, and write over what might still be saved.
+//! The log leads to all the data by itself, so other files only count while there is none: the
+//! `appendonly.aof` of an older version, or else `dump.rdb`. The server does not start if it cannot
+//! read one of them: it would seem to work, with data missing, and write over what might still be
+//! saved.
 //!
 //! The users come from a file of their own, which ACL SAVE writes.
 //!
-//! Allocation: a file is read into memory as a whole.
+//! Allocation: a snapshot or an older file is read into memory as a whole, the log is not.
 
 const std = @import("std");
 const acl = @import("commands/acl.zig");
 const aof = @import("storage/aof.zig");
+const aof_directory = @import("storage/aof_directory.zig");
+const aof_file = @import("storage/aof_file.zig");
 const command_keys = @import("commands/command_keys.zig");
 const persistence = @import("storage/persistence.zig");
 const Map = @import("storage/key_map.zig").Map;
@@ -18,12 +21,12 @@ const RespValue = @import("protocol/parser.zig").RespValue;
 const Server = @import("server.zig").Server;
 const Storage = @import("storage/memory.zig").Storage;
 const TxState = @import("commands/strings.zig").TxState;
+const wal = @import("strata").wal;
 
+const Aof = aof.Aof;
+const Directory = aof_directory.Directory;
 const Persistence = persistence.Persistence;
 const Value = @import("storage/memory.zig").Value;
-
-/// Appended to the names of the files of an older version, which are kept.
-const old_suffix = ".v1";
 
 /// Take the users from the file that the server was started with, if there is one. Logs the reason
 /// if it fails: a server without its users would let in everybody.
@@ -49,37 +52,156 @@ pub fn restoreUsers(server: *Server) !void {
 /// Fill the empty databases of `server` from the files in the current directory. Logs the reason
 /// if it fails.
 pub fn restore(server: *Server) !void {
-    const io = server.io;
-    const file = aof.openFile(io, aof.default_path) catch |err| {
+    const path = aof.default_path;
+    const directory = Directory.open(server.io, path, .{}) catch |err| {
         switch (err) {
             error.WouldBlock => std.log.err(
                 "{s} is in use by another server. Start each one in its own directory.",
-                .{aof.default_path},
+                .{path},
             ),
-            else => std.log.err("could not open {s}: {t}", .{ aof.default_path, err }),
+            else => std.log.err("could not open {s}: {t}", .{ path, err }),
         }
         return err;
-    } orelse return startFile(server);
-    var file_kept = false;
-    defer if (!file_kept) file.close(io);
+    };
+    const is_new = fillFrom(server, directory) catch |err| {
+        directory.close(server.io);
+        return err;
+    };
+    if (!is_new) return checkOldFile(server);
+    // From now on the log has the data. The copy of the old file is only for the user.
+    if (aof_file.exists(server.io)) try aof_file.remove(server.io);
+}
+
+/// Open the log in `directory`, which belongs to `server` after that, and stays the caller's if it
+/// fails. Returns whether the log is new, with the data of older files.
+fn fillFrom(server: *Server, directory: Directory) !bool {
+    const io = server.io;
+    const path = aof.default_path;
+    var problem: std.Io.Writer.Allocating = .init(server.allocator);
+    defer problem.deinit();
+    const is_restored = restoreLog(server, io, directory, &problem.writer) catch |err| {
+        std.log.err("{s}{s}: {t}", .{ path, problem.written(), err });
+        return err;
+    };
+    if (is_restored) return false;
+    try restoreFiles(server);
+    server.aof = Aof.begin(server.allocator, io, directory, server.databases) catch |err| {
+        std.log.err("could not write {s}: {t}", .{ path, err });
+        return err;
+    };
+    return true;
+}
+
+/// Load the snapshot of the log, run the commands after it and keep the log open. Returns false
+/// if no server has ever been ready with this directory, which then stays the caller's, as it does
+/// after an error. Then `problem` has the rest of a sentence that begins with the name of the
+/// directory. `io` is for the log only.
+pub fn restoreLog(
+    server: *Server,
+    io: std.Io,
+    directory: Directory,
+    problem: *std.Io.Writer,
+) !bool {
+    const gpa = server.allocator;
+    var place: ?aof_directory.Place = null;
+    const overview = directory.look(io, gpa, &place) catch |err| {
+        try tellDamage(place, problem);
+        return err;
+    };
+    const start = overview.start orelse return false;
+    const snapshot = directory.readSnapshot(io, gpa, start.lsn) catch |err| {
+        if (!overview.was_ready) return false;
+        try problem.writeAll(" has a snapshot that cannot be read");
+        return err;
+    };
+    defer gpa.free(snapshot);
+    if (!overview.was_ready) Persistence.check(snapshot) catch return false;
+
+    // Keys that have expired since are still needed: a command may have used one before
+    server.turn.clock.stopped_ms = start.time_ms;
+    defer server.turn.clock.go();
+    const key_count = Persistence.loadFromBytes(server.databases, snapshot) catch |err| {
+        try problem.writeAll(" has a damaged snapshot");
+        return err;
+    };
+    var replay: Replay = undefined;
+    try replay.init(server, null);
+    defer replay.deinit();
+    try directory.replay(io, gpa, start.lsn, replay.target());
+    replay.logFailures(aof.default_path);
+    std.log.info("restored {d} keys and {d} commands from {s}", .{
+        key_count, replay.count, aof.default_path,
+    });
+    if (overview.torn) |torn| std.log.warn(
+        "the log in {s} ended in the middle of a write: removed the last {d} bytes of {s}",
+        .{ aof.default_path, overview.torn_len, &segmentName(torn) },
+    );
+    server.aof = Aof.resumeLog(gpa, io, directory, start, server.databases) catch |err| {
+        try problem.writeAll(" cannot be written to");
+        return err;
+    };
+    return true;
+}
+
+fn segmentName(place: aof_directory.Place) [wal.segment.name_size]u8 {
+    var name: [wal.segment.name_size]u8 = undefined;
+    wal.segment.format_name(place.segment_index, &name);
+    return name;
+}
+
+fn tellDamage(place: ?aof_directory.Place, problem: *std.Io.Writer) !void {
+    const found = place orelse return problem.writeAll(" is damaged, so the server does not start");
+    if (found.segment_index == 0) {
+        return problem.writeAll(" is damaged, so the server does not start");
+    }
+    try problem.print("/{s} is damaged after byte {d}, so the server does not start. " ++
+        "To keep what comes before, cut the file there and delete the wal files after it", .{
+        &segmentName(found), found.offset,
+    });
+}
+
+/// The log has the data, so there should be no file of an older version. If a server has stopped
+/// just before it deleted the one that it had taken over, do it now. Any other file may be newer
+/// than the log, and only the user can tell which one counts.
+fn checkOldFile(server: *Server) !void {
+    if (!aof_file.exists(server.io)) return;
+    if (try aof_file.isCopied(server.io, server.allocator)) return aof_file.remove(server.io);
+    std.log.err("{s} and {s} both have data, so the server does not start. " ++
+        "Move the one away that has not the newest.", .{
+        aof_file.default_path, aof.default_path,
+    });
+    return error.TwoLogs;
+}
+
+/// There is no log yet. Take the data from the files that an older version has left, if there are
+/// any.
+fn restoreFiles(server: *Server) !void {
+    const io = server.io;
+    const path = aof_file.default_path;
+    const file = aof_file.openFile(io, path) catch |err| {
+        switch (err) {
+            error.WouldBlock => std.log.err(
+                "{s} is in use by another server. Start each one in its own directory.",
+                .{path},
+            ),
+            else => std.log.err("could not open {s}: {t}", .{ path, err }),
+        }
+        return err;
+    } orelse return loadSnapshot(server);
+    defer file.close(io);
 
     const data = readAll(server, file) catch |err| {
-        std.log.err("could not read {s}: {t}", .{ aof.default_path, err });
+        std.log.err("could not read {s}: {t}", .{ path, err });
         return err;
     };
     defer server.allocator.free(data);
-    if (data.len == 0) return startFile(server);
+    if (data.len == 0) return loadSnapshot(server);
 
-    var reader = aof.Reader{ .data = data };
+    var reader = aof_file.Reader{ .data = data };
     const base = reader.base() catch |err| return failDamaged(err, 0);
-    if (base) |found| {
-        try restoreFile(server, reader, found, file);
-        file_kept = true;
-    } else {
-        const stat = try file.stat(io);
-        try restoreOldFiles(server, data, stat.mtime.nanoseconds);
-        try createFile(server);
-    }
+    if (base) |found| return restoreFile(server, reader, found);
+    const stat = try file.stat(io);
+    try restoreOldFiles(server, data, stat.mtime.nanoseconds);
 }
 
 fn readAll(server: *Server, file: std.Io.File) ![]u8 {
@@ -92,14 +214,8 @@ fn readAll(server: *Server, file: std.Io.File) ![]u8 {
 
 fn failDamaged(err: anyerror, offset: usize) anyerror {
     std.log.err("{s} is damaged after byte {d}, so the server does not start. " ++
-        "Cut the file there to keep what comes before.", .{ aof.default_path, offset });
+        "Cut the file there to keep what comes before.", .{ aof_file.default_path, offset });
     return err;
-}
-
-/// There is no append-only file yet: begin one with the data of `dump.rdb`, if there is any.
-fn startFile(server: *Server) !void {
-    try loadSnapshot(server);
-    try createFile(server);
 }
 
 fn loadSnapshot(server: *Server) !void {
@@ -111,94 +227,118 @@ fn loadSnapshot(server: *Server) !void {
     if (count > 0) std.log.info("loaded {d} keys from {s}", .{ count, path });
 }
 
-fn createFile(server: *Server) !void {
-    const path = aof.default_path;
-    server.aof = aof.Aof.create(server.allocator, server.io, path, server.databases) catch |err| {
-        std.log.err("could not write {s}: {t}", .{ path, err });
-        return err;
-    };
-}
-
-/// Load the snapshot that `file` starts with, run the commands after it and keep the file open.
-fn restoreFile(server: *Server, reader: aof.Reader, base: aof.Base, file: std.Io.File) !void {
-    const extent = aof.extent(reader);
+/// Load the snapshot that the file starts with and run the commands after it.
+fn restoreFile(server: *Server, reader: aof_file.Reader, base: aof_file.Base) !void {
+    const path = aof_file.default_path;
+    const extent = aof_file.extent(reader);
     if (extent.reason == .damaged) return failDamaged(error.InvalidAof, extent.end);
+    std.log.info("{s} is from an older version: converting it", .{path});
+    try persistence.replaceFile(server.io, aof_file.copy_path, reader.data);
 
-    // Keys that have expired since are still needed: a command may have used one before
     server.turn.clock.stopped_ms = base.time_ms;
     defer server.turn.clock.go();
-    const path = aof.default_path;
     const key_count = Persistence.loadFromBytes(server.databases, base.snapshot) catch |err|
         return failDamaged(err, 0);
-    const command_count = try replay(server, .{
-        .data = reader.data[0..extent.end],
-        .pos = reader.pos,
-    }, null);
+    var replay: Replay = undefined;
+    try replay.init(server, null);
+    defer replay.deinit();
+    try replay.run(.{ .data = reader.data[0..extent.end], .pos = reader.pos });
+    replay.logFailures(path);
     std.log.info("restored {d} keys and {d} commands from {s}", .{
-        key_count, command_count, path,
+        key_count, replay.count, path,
     });
-
-    if (extent.reason == .cut) {
-        std.log.warn("{s} ended in the middle of a write: removed the last {d} bytes", .{
-            path, reader.data.len - extent.end,
-        });
-    }
-    const gpa = server.allocator;
-    server.aof = aof.Aof.resumeFile(gpa, server.io, path, file, extent.end) catch |err| {
-        std.log.err("could not go on with {s}: {t}", .{ path, err });
-        return err;
-    };
+    if (extent.reason == .cut) std.log.warn(
+        "{s} ended in the middle of a write: left out the last {d} bytes",
+        .{ path, reader.data.len - extent.end },
+    );
 }
 
-/// Run the commands that `reader_start` finds and return how many there were.
-fn replay(server: *Server, reader_start: aof.Reader, old_keys: ?*OldKeys) !u64 {
-    const gpa = server.allocator;
-    const client_id = try server.client_registry.registerPrimaryLink(aof.default_path, -1, "");
-    defer server.client_registry.unregisterClient(client_id);
-    var tx = TxState.init(gpa);
-    defer tx.deinit();
-    var arena_state = std.heap.ArenaAllocator.init(gpa);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
+/// Runs commands that have already run once.
+const Replay = struct {
+    server: *Server,
+    client_id: u64,
+    tx: TxState,
+    /// For one command at a time.
+    arena_state: std.heap.ArenaAllocator,
+    /// The time of the next command, if it is known.
+    time_ms: ?i64 = null,
+    /// See `restoreOldFiles`.
+    old_keys: ?*OldKeys,
+    count: u64 = 0,
+    failed_count: u64 = 0,
 
-    var reader = reader_start;
-    var time_ms: ?i64 = null;
-    var count: u64 = 0;
-    var failed_count: u64 = 0;
-    while (try reader.next()) |record| {
-        const word_count = switch (record) {
-            .time_ms => |value| {
-                time_ms = value;
-                continue;
-            },
-            .command => |word_count| word_count,
+    fn init(self: *Replay, server: *Server, old_keys: ?*OldKeys) !void {
+        const gpa = server.allocator;
+        const name = aof.default_path;
+        self.* = .{
+            .server = server,
+            .client_id = try server.client_registry.registerPrimaryLink(name, -1, ""),
+            .tx = .init(gpa),
+            .arena_state = .init(gpa),
+            .old_keys = old_keys,
         };
-        defer _ = arena_state.reset(.retain_capacity);
-        const words = try arena.alloc(RespValue, word_count);
-        for (words) |*word| word.* = .{ .bulk_string = try reader.word() };
-        const name = words[0].bulk_string;
-        // `extent` has checked that each transaction is there as a whole
-        if (std.mem.eql(u8, name, "MULTI") or std.mem.eql(u8, name, "EXEC")) continue;
+    }
 
-        if (old_keys != null and std.ascii.eqlIgnoreCase(name, "FLUSHALL")) {
+    fn deinit(self: *Replay) void {
+        self.server.client_registry.unregisterClient(self.client_id);
+        self.tx.deinit();
+        self.arena_state.deinit();
+    }
+
+    fn target(self: *Replay) aof_directory.Target {
+        return .{ .context = self, .run = runRecord };
+    }
+
+    fn runRecord(context: *anyopaque, commands: []const u8) anyerror!void {
+        const self: *Replay = @ptrCast(@alignCast(context));
+        return self.run(.{ .data = commands });
+    }
+
+    fn run(self: *Replay, reader_start: aof_file.Reader) !void {
+        const arena = self.arena_state.allocator();
+        var reader = reader_start;
+        while (try reader.next()) |record| {
+            const word_count = switch (record) {
+                .time_ms => |value| {
+                    self.time_ms = value;
+                    continue;
+                },
+                .command => |word_count| word_count,
+            };
+            defer _ = self.arena_state.reset(.retain_capacity);
+            const words = try arena.alloc(RespValue, word_count);
+            for (words) |*word| word.* = .{ .bulk_string = try reader.word() };
+            const name = words[0].bulk_string;
+            // `extent` has checked that each transaction is there as a whole
+            if (std.mem.eql(u8, name, "MULTI") or std.mem.eql(u8, name, "EXEC")) continue;
+            try self.runCommand(arena, words);
+        }
+    }
+
+    fn runCommand(self: *Replay, arena: std.mem.Allocator, words: []RespValue) !void {
+        const name = words[0].bulk_string;
+        if (self.old_keys != null and std.ascii.eqlIgnoreCase(name, "FLUSHALL")) {
             // It left the other databases alone then
             words[0].bulk_string = "FLUSHDB";
         }
-        const reply = try server.applyCommand(arena, .{ .array = words }, &tx, client_id, time_ms);
+        const command: RespValue = .{ .array = words };
+        const reply =
+            try self.server.applyCommand(arena, command, &self.tx, self.client_id, self.time_ms);
         if (std.mem.startsWith(u8, reply, "-")) {
-            if (failed_count == 0) std.log.warn("{s} from {s} failed: {s}", .{
-                name, aof.default_path, std.mem.trimEnd(u8, reply, "\r\n"),
+            if (self.failed_count == 0) std.log.warn("a restored {s} failed: {s}", .{
+                name, std.mem.trimEnd(u8, reply, "\r\n"),
             });
-            failed_count += 1;
+            self.failed_count += 1;
         }
-        if (old_keys) |keys| try keys.drop(arena, words);
-        if (!std.mem.eql(u8, name, "SELECT")) count += 1;
+        if (self.old_keys) |keys| try keys.drop(arena, words);
+        if (!std.mem.eql(u8, name, "SELECT")) self.count += 1;
     }
-    if (failed_count > 0) std.log.warn("{d} commands from {s} failed", .{
-        failed_count, aof.default_path,
-    });
-    return count;
-}
+
+    fn logFailures(self: *const Replay, path: []const u8) void {
+        if (self.failed_count == 0) return;
+        std.log.warn("{d} commands from {s} failed", .{ self.failed_count, path });
+    }
+};
 
 /// Files of version 0.2.14 and before. That append-only file was not started again when a snapshot
 /// was saved, so the commands of both are partly the same. It has no database numbers, no times,
@@ -207,13 +347,13 @@ fn replay(server: *Server, reader_start: aof.Reader, old_keys: ?*OldKeys) !u64 {
 /// So take each key from the newer file that has it, and the commands for database 0.
 fn restoreOldFiles(server: *Server, data: []const u8, aof_time_ns: i96) !void {
     const io = server.io;
-    std.log.info("{s} is from an older version: converting it", .{aof.default_path});
-    try persistence.replaceFile(io, aof.default_path ++ old_suffix, data);
-    const found = aof.extent(.{ .data = data });
-    const reader = aof.Reader{ .data = data[0..found.end] };
+    const path = aof_file.default_path;
+    std.log.info("{s} is from an older version: converting it", .{path});
+    try persistence.replaceFile(io, aof_file.copy_path, data);
+    const found = aof_file.extent(.{ .data = data });
     if (found.reason != .complete) std.log.warn(
         "{s} is damaged after byte {d} of {d}: only what comes before is restored",
-        .{ aof.default_path, found.end, data.len },
+        .{ path, found.end, data.len },
     );
 
     const snapshot_time_ns = try keepOldSnapshot(server);
@@ -223,8 +363,12 @@ fn restoreOldFiles(server: *Server, data: []const u8, aof_time_ns: i96) !void {
         try loadSnapshot(server);
         std.mem.swap(Map, &old_keys.data, &database.data.map);
     }
-    const count = try replay(server, reader, &old_keys);
-    std.log.info("restored {d} commands from {s}", .{ count, aof.default_path });
+    var replay: Replay = undefined;
+    try replay.init(server, &old_keys);
+    defer replay.deinit();
+    try replay.run(.{ .data = data[0..found.end] });
+    replay.logFailures(path);
+    std.log.info("restored {d} commands from {s}", .{ replay.count, path });
     try old_keys.giveBack();
     if (snapshot_time_ns >= aof_time_ns) try loadSnapshot(server);
 }
@@ -241,7 +385,7 @@ fn keepOldSnapshot(server: *Server) !i96 {
     defer file.close(server.io);
     const data = try readAll(server, file);
     defer server.allocator.free(data);
-    try persistence.replaceFile(server.io, path ++ old_suffix, data);
+    try persistence.replaceFile(server.io, path ++ ".v1", data);
     return (try file.stat(server.io)).mtime.nanoseconds;
 }
 

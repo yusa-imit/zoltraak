@@ -11,6 +11,10 @@ const write_script = @import("write_script.zig");
 
 const Io = std.Io;
 
+const log_dir_path = "appendonlydir";
+/// The log of a server that has not started it again.
+const log_path = log_dir_path ++ "/wal-00000001.log";
+/// What older versions had instead.
 const aof_path = "appendonly.aof";
 const rdb_path = "dump.rdb";
 
@@ -34,10 +38,10 @@ test "every write command survives a crash, in every database" {
         while (lines.next()) |line| try server.run(line);
     }
     try server.expectSameAfter(.kill);
-    // Reading a file that starts with all of this is another way than running the commands
+    // Reading a snapshot that has all of this is another way than running the commands
     try server.run("BGREWRITEAOF");
     try server.expectSameAfter(.kill);
-    // The file goes on where the restart found its end
+    // The log goes on where the restart found its end
     try server.run("SELECT 3");
     try server.run("APPEND s:5 more");
     try server.expectSameAfter(.kill);
@@ -111,7 +115,7 @@ test "data is the same after each way to stop, also next to SAVE and BGREWRITEAO
                 try testing.io.sleep(.fromMilliseconds(20), .awake);
             }
         }
-        // Twice, as reading the file must not change it
+        // Twice, as reading the log must not change it
         try server.expectSameAfter(case.stop);
         try server.expectSameAfter(.kill);
     }
@@ -202,22 +206,23 @@ test "a key that MIGRATE has moved to another server does not come back" {
 }
 
 test "a server that was killed while it wrote loses that command and nothing else" {
-    const tails = [_][]const u8{
-        "*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$100\r\nonly the start",
-        "*1\r\n$5\r\nMULTI\r\n*2\r\n$4\r\nINCR\r\n$1\r\nn\r\n",
-        "#TS:17",
-    };
     var server: Process = undefined;
     try server.init();
     defer server.deinit();
     try server.run("INCR n");
-    for (tails) |tail| {
+    // A transaction is one frame, of which any part may be there
+    for ([_]usize{ 1, 16, 17, 40, 100 }) |kept_len| {
         const before = try stored_data.read(server.client);
         defer testing.allocator.free(before);
+        const len_before = (try server.dir.dir.statFile(testing.io, log_path, .{})).size;
+        for ([_][]const u8{ "MULTI", "INCR n", "RPUSH l a b c d e f", "EXEC" }) |line| {
+            try server.run(line);
+        }
         try server.stop(.kill);
-        const data = try server.read(aof_path);
+        const data = try server.read(log_path);
         defer testing.allocator.free(data);
-        try server.write(aof_path, &.{ data, tail });
+        try testing.expect(data.len > len_before + kept_len);
+        try server.write(log_path, &.{data[0 .. len_before + kept_len]});
         try server.start();
         try server.expectState(before);
         // What follows does not end up behind the part that was cut
@@ -226,27 +231,78 @@ test "a server that was killed while it wrote loses that command and nothing els
     }
 }
 
-test "a damaged file stops the server and stays as it is" {
+test "damaged files stop the server and stay as they are" {
     var server: Process = undefined;
     try server.init();
     defer server.deinit();
+    // The log notes first how far it is on the disk, in 25 bytes
+    const start = (try server.dir.dir.statFile(testing.io, log_path, .{})).size + 25;
     try server.run("SET before v");
+    // What has come to the disk must be there. Anything later may only be half written
+    try server.run("WAITAOF 1 0 0");
     try server.run("SET after v");
     try server.stop(.kill);
 
-    const data = try server.read(aof_path);
+    const data = try server.read(log_path);
     defer testing.allocator.free(data);
-    data[std.mem.find(u8, data, "before").? - 5] = 'x';
-    try server.write(aof_path, &.{data});
-    try server.expectNoStart("is damaged after byte");
-    const data_after = try server.read(aof_path);
-    defer testing.allocator.free(data_after);
-    try testing.expectEqualSlices(u8, data, data_after);
+    data[std.mem.find(u8, data, "before").?] = 'x';
+    try server.write(log_path, &.{data});
+    var message_buf: [100]u8 = undefined;
+    try server.expectNoStart(try std.fmt.bufPrint(&message_buf, "{s} is damaged after byte {d},", .{
+        log_path, start,
+    }));
+    try server.expectFile(log_path, data);
+    // The way out that the message tells of
+    try server.write(log_path, &.{data[0..@intCast(start)]});
+    try server.start();
+    try server.expectState("");
+    try server.run("SET k v");
+    try server.expectSameAfter(.kill);
+    try server.stop(.kill);
 
     // Nor does it start without data that it cannot read
-    try server.dir.dir.deleteFile(testing.io, aof_path);
+    const snapshot_path = log_dir_path ++ "/snapshot-0000000000000001.rdb";
+    const snapshot = try server.read(snapshot_path);
+    defer testing.allocator.free(snapshot);
+    try server.write(snapshot_path, &.{snapshot[0 .. snapshot.len - 1]});
+    try server.expectNoStart("appendonlydir has a damaged snapshot");
+    try server.dir.dir.deleteFile(testing.io, snapshot_path);
+    try server.expectNoStart("appendonlydir has a snapshot that cannot be read");
+    try server.dir.dir.deleteTree(testing.io, log_dir_path);
     try server.write(rdb_path, &.{"ZOLTRAAK"});
     try server.expectNoStart("could not load dump.rdb");
+}
+
+test "a server that ended before its new directory was done begins again" {
+    var server: Process = undefined;
+    try server.init();
+    defer server.deinit();
+    try server.run("SET k v");
+    try server.stop(.shutdown_save);
+    const snapshot_path = log_dir_path ++ "/snapshot-0000000000000001.rdb";
+    const log = try server.read(log_path);
+    defer testing.allocator.free(log);
+    // A frame has 17 bytes before what is in it, and the file 24 before the first one
+    const start_len = 24 + 17 + std.mem.readInt(u32, log[24..28], .little);
+    for (0..start_len + 1) |len| {
+        for ([_]?[]const u8{ null, "", "ZOLTRAAK" }) |snapshot| {
+            // Each start of a server takes a while, so not every length has every snapshot
+            if (snapshot != null and len % 7 != 0 and len != start_len) continue;
+            if (snapshot == null and len % 3 != 0) continue;
+            try server.write(log_path, &.{log[0..len]});
+            server.dir.dir.deleteFile(testing.io, snapshot_path) catch |err| switch (err) {
+                error.FileNotFound => {},
+                else => return err,
+            };
+            if (snapshot) |bytes| try server.write(snapshot_path, &.{bytes});
+            errdefer std.debug.print("{d} bytes of log, snapshot {?s}\n", .{ len, snapshot });
+            try server.start();
+            try server.expectState("0 k -1 string v\n");
+            try server.stop(.kill);
+        }
+    }
+    try server.start();
+    try server.expectState("0 k -1 string v\n");
 }
 
 test "users come from their file, and none is let in when it is wrong" {
@@ -418,6 +474,7 @@ test "files of an older version are converted" {
         defer server.deinit();
         for (case.snapshot) |line| try server.run(line);
         try server.stop(if (case.snapshot.len > 0) .shutdown_save else .kill);
+        try server.dir.dir.deleteTree(testing.io, log_dir_path);
 
         if (case.aof_first) try server.write(aof_path, &.{old_aof});
         try testing.io.sleep(.fromMilliseconds(20), .awake);
@@ -431,12 +488,52 @@ test "files of an older version are converted" {
 
         try server.start();
         try server.expectState(case.state);
-        const kept = try server.read(aof_path ++ ".v1");
-        defer testing.allocator.free(kept);
-        try testing.expectEqualStrings(old_aof, kept);
+        try server.expectFile(aof_path ++ ".v1", old_aof);
+        try testing.expectError(error.FileNotFound, server.read(aof_path));
         try server.run("RPUSH l d");
         try server.expectSameAfter(.kill);
     }
+}
+
+test "a file from before the log is converted, once" {
+    var server: Process = undefined;
+    try server.init();
+    defer server.deinit();
+    for ([_][]const u8{ "SELECT 3", "RPUSH l a", "SET n 5" }) |line| try server.run(line);
+    try server.stop(.shutdown_save);
+    const snapshot = try server.read(rdb_path);
+    defer testing.allocator.free(snapshot);
+    try server.dir.dir.deleteTree(testing.io, log_dir_path);
+    try server.dir.dir.deleteFile(testing.io, rdb_path);
+
+    var head_buf: [100]u8 = undefined;
+    const head = try std.fmt.bufPrint(&head_buf, "#ZOLTRAAK-AOF:2\r\n#TS:1\r\n#BASE:{d}\r\n", .{
+        snapshot.len,
+    });
+    const commands = "\r\n#TS:2\r\n*2\r\n$6\r\nSELECT\r\n$1\r\n3\r\n" ++
+        "*1\r\n$5\r\nMULTI\r\n*2\r\n$4\r\nINCR\r\n$1\r\nn\r\n*1\r\n$4\r\nEXEC\r\n";
+    const cut = "*1\r\n$5\r\nMULTI\r\n*2\r\n$4\r\nINCR\r\n$1\r\nn\r\n";
+    try server.write(aof_path, &.{ head, snapshot, commands, cut });
+    const old = try server.read(aof_path);
+    defer testing.allocator.free(old);
+    try server.start();
+    try server.expectState("3 l -1 list (a)\n3 n -1 string 6\n");
+    try testing.expectError(error.FileNotFound, server.read(aof_path));
+    try server.expectFile(aof_path ++ ".v1", old);
+    try server.run("SET k v");
+    const after = try stored_data.read(server.client);
+    defer testing.allocator.free(after);
+    try server.stop(.kill);
+
+    // As if the server had stopped before it could delete the file
+    try server.write(aof_path, &.{old});
+    try server.start();
+    try server.expectState(after);
+    try testing.expectError(error.FileNotFound, server.read(aof_path));
+    // An older version has run here since then
+    try server.stop(.kill);
+    try server.write(aof_path, &.{ old, "#TS:3\r\n" });
+    try server.expectNoStart("appendonly.aof and appendonlydir both have data");
 }
 
 /// The server program, and one connection to it.

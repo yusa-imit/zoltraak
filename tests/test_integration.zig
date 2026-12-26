@@ -57,7 +57,7 @@ pub const TestServer = struct {
     pub fn start(allocator: std.mem.Allocator) !TestServer {
         // Clean up persistence files so each test starts with fresh state
         std.Io.Dir.cwd().deleteFile(std.testing.io, "dump.rdb") catch {};
-        std.Io.Dir.cwd().deleteFile(std.testing.io, "appendonly.aof") catch {};
+        std.Io.Dir.cwd().deleteTree(std.testing.io, "appendonlydir") catch {};
 
         const process = try std.process.spawn(std.testing.io, .{
             .argv = &.{"./zig-out/bin/zoltraak"},
@@ -78,7 +78,7 @@ pub const TestServer = struct {
         self.process.kill(std.testing.io);
         // Clean up persistence files after test
         std.Io.Dir.cwd().deleteFile(std.testing.io, "dump.rdb") catch {};
-        std.Io.Dir.cwd().deleteFile(std.testing.io, "appendonly.aof") catch {};
+        std.Io.Dir.cwd().deleteTree(std.testing.io, "appendonlydir") catch {};
     }
 };
 
@@ -3107,7 +3107,7 @@ test "Hash - HGETALL returns all fields and values" {
     {
         const response = try client.sendCommand(&[_][]const u8{ "HGETALL", "myhash" });
         defer testing.allocator.free(response);
-        
+
         // Response should be array with 4 elements (field1, value1, field2, value2)
         try testing.expect(std.mem.startsWith(u8, response, "*4\r\n"));
     }
@@ -3143,7 +3143,7 @@ test "Hash - HKEYS returns all field names" {
     {
         const response = try client.sendCommand(&[_][]const u8{ "HKEYS", "myhash" });
         defer testing.allocator.free(response);
-        
+
         // Response should be array with 2 elements
         try testing.expect(std.mem.startsWith(u8, response, "*2\r\n"));
     }
@@ -3166,7 +3166,7 @@ test "Hash - HVALS returns all values" {
     {
         const response = try client.sendCommand(&[_][]const u8{ "HVALS", "myhash" });
         defer testing.allocator.free(response);
-        
+
         // Response should be array with 2 elements
         try testing.expect(std.mem.startsWith(u8, response, "*2\r\n"));
     }
@@ -4527,7 +4527,7 @@ test "AOF - BGREWRITEAOF command responds with simple string" {
     }
 }
 
-test "AOF - write commands are logged to appendonly.aof file" {
+test "AOF - write commands are logged to appendonlydir" {
     var server = try TestServer.start(testing.allocator);
     defer server.stop();
 
@@ -4559,15 +4559,14 @@ test "AOF - write commands are logged to appendonly.aof file" {
     // Give time for AOF to flush
     try std.testing.io.sleep(.fromMilliseconds(100), .awake);
 
-    // Verify appendonly.aof was created and is non-empty
-    const aof_file = std.Io.Dir.cwd().openFile(std.testing.io, "appendonly.aof", .{}) catch |err| {
-        std.debug.print("AOF file not found: {any}\n", .{err});
-        return error.AofFileNotFound;
-    };
-    defer aof_file.close(testing.io);
-
-    const stat = try aof_file.stat(testing.io);
-    try testing.expect(stat.size > 0);
+    // Verify that the log was created and has the commands
+    const path = "appendonlydir/wal-00000001.log";
+    const cwd = std.Io.Dir.cwd();
+    const log = try cwd.readFileAlloc(testing.io, path, testing.allocator, .unlimited);
+    defer testing.allocator.free(log);
+    for ([_][]const u8{ "log_val", "log_list", "log_set", "field1" }) |word| {
+        try testing.expect(std.mem.find(u8, log, word) != null);
+    }
 }
 
 test "AOF - FLUSHALL is logged to AOF" {

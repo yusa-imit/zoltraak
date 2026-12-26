@@ -13,6 +13,11 @@
             .url = "https://github.com/yusa-imit/sigil/archive/b4ca0e94f4e7980ef853cbe460c9db9e7cebe343.tar.gz",
             .hash = "sigil-0.6.0-sG1-Gp9RGQDS-589PFY7h9USur4P3mDPmOcatN9C64wO",
         },
+        .strata = .{
+            // Nor has strata released what a log without pages needs
+            .url = "https://github.com/yusa-imit/strata/archive/a81c1a34b58e3bf253723e47f75aeeb7415770a3.tar.gz",
+            .hash = "strata-0.6.0-eginAdbcGwCEiE5FBbbiCy-BXyMuXEnTZQ3UT9HeD0bq",
+        },
         .zuda = .{
             .url = "https://github.com/yusa-imit/zuda/archive/refs/tags/v3.0.0.tar.gz",
             .hash = "zuda-3.0.0-ih6_-IH_7gA5ftCT_qUbUANpGG2cwK_KBx2S-FXg4Hao",

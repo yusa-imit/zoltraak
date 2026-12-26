@@ -169,7 +169,7 @@ const at_start = [_]Entry{
 const immutable = [_]Entry{
     .{ "always-show-logo", .flag, "no" },
     .{ "aof_rewrite_cpulist", .text, "" },
-    .{ "appenddirname", .text, "" },
+    .{ "appenddirname", .text, "appendonlydir" },
     .{ "appendfilename", .text, "appendonly.aof" },
     .{ "bgsave_cpulist", .text, "" },
     .{ "bio_cpulist", .text, "" },

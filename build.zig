@@ -25,6 +25,12 @@ pub fn build(b: *std.Build) void {
     });
     const sigil_mod = sigil_dep.module("sigil");
 
+    const strata_dep = b.dependency("strata", .{
+        .target = target,
+        .optimize = optimize,
+    });
+    const strata_mod = strata_dep.module("strata");
+
     // Create main module for sharing across tests
     const zoltraak_mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
@@ -34,6 +40,7 @@ pub fn build(b: *std.Build) void {
     zoltraak_mod.addImport("sailor", sailor_mod);
     zoltraak_mod.addImport("zuda", zuda_mod);
     zoltraak_mod.addImport("sigil", sigil_mod);
+    zoltraak_mod.addImport("strata", strata_mod);
 
     // Force async unwind tables on Linux: LuaJIT's lua_error() performs a
     // longjmp/unwind that must cross our Zig-compiled C callback frames
@@ -103,6 +110,7 @@ pub fn build(b: *std.Build) void {
     unit_tests.root_module.addImport("sailor", sailor_mod);
     unit_tests.root_module.addImport("zuda", zuda_mod);
     unit_tests.root_module.addImport("sigil", sigil_mod);
+    unit_tests.root_module.addImport("strata", strata_mod);
     if (target.result.os.tag == .linux) {
         unit_tests.root_module.unwind_tables = .async;
     }
@@ -2163,6 +2171,24 @@ pub fn build(b: *std.Build) void {
 
     const run_sync_tests = b.addRunArtifact(sync_tests);
     test_step.dependOn(&run_sync_tests.step);
+
+    // What is left when the power goes off
+    const power_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_power.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+                .{ .name = "strata", .module = strata_mod },
+            },
+        }),
+    });
+    link_luajit(power_tests, target);
+
+    const run_power_tests = b.addRunArtifact(power_tests);
+    test_step.dependOn(&run_power_tests.step);
 
     // Module hooks unit tests
     const module_hooks_tests = b.addTest(.{
