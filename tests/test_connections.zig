@@ -202,7 +202,7 @@ test "a transaction and a script do not wait" {
     defer running.deinit();
     const client = try running.connect();
     defer client.close(testing.io);
-    try exchange(client, "MULTI\r\nBLPOP queue 0\r\nSET a 1\r\nEXEC\r\n", "+OK\r\n+QUEUED\r\n+QUEUED\r\n*2\r\n$-1\r\n+OK\r\n");
+    try exchange(client, "MULTI\r\nBLPOP queue 0\r\nSET a 1\r\nEXEC\r\n", "+OK\r\n+QUEUED\r\n+QUEUED\r\n*2\r\n*-1\r\n+OK\r\n");
     try exchange(client, "EVAL \"return redis.call('BLPOP', 'queue', 0)\" 0\r\n", "$-1\r\n");
 }
 
@@ -240,7 +240,7 @@ test "CLIENT UNBLOCK and CLIENT KILL reach a client that waits, and one that is 
     try write_all(other, "BLPOP queue 0\r\n");
     try wait_until_blocked(&running, 1);
     try exchange(client, "CLIENT UNBLOCK 2\r\n", ":1\r\n");
-    try expect_reply(other, "$-1\r\n");
+    try expect_reply(other, "*-1\r\n");
     try write_all(other, "BLPOP queue 0\r\n");
     try wait_until_blocked(&running, 1);
     try exchange(client, "CLIENT UNBLOCK 2 ERROR\r\n", ":1\r\n");

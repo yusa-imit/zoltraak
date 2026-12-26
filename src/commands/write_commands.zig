@@ -55,6 +55,9 @@ const zero_says_unchanged = nameSet(
     \\ZREMRANGEBYRANK ZREMRANGEBYSCORE
 );
 
+/// The commands that pop from the first of their keys that has something, and reply with its name.
+const pops_from_one = nameSet("BLMPOP BLPOP BRPOP BZMPOP BZPOPMAX BZPOPMIN LMPOP ZMPOP");
+
 fn nameSet(comptime text: []const u8) std.StaticStringMap(void) {
     return .initComptime(keys: {
         @setEvalBranchQuota(10_000);
@@ -98,6 +101,8 @@ pub fn record(
     if (std.mem.startsWith(u8, reply, "-")) return null;
     if (isNull(reply) and !repliesWithOldValue(name, command)) return null;
     if (std.mem.eql(u8, reply, ":0\r\n") and zero_says_unchanged.has(name)) return null;
+    // LINSERT has not found the element
+    if (std.mem.eql(u8, reply, ":-1\r\n") and std.mem.eql(u8, name, "LINSERT")) return null;
 
     if (std.mem.eql(u8, name, "SPOP")) return recordSpop(arena, words[1], reply);
     if (std.mem.eql(u8, name, "SORT")) {
@@ -110,6 +115,17 @@ pub fn record(
         return try std.mem.concat(arena, []const u8, &.{ words[0..index], words[index + 2 ..] });
     }
     return words;
+}
+
+/// The key that a command of `pops_from_one` has popped from, or null for every other command.
+/// `reply` is an array that starts with the key.
+pub fn poppedKey(name: []const u8, reply: []const u8) ?[]const u8 {
+    if (!pops_from_one.has(name)) return null;
+    const header_end = std.mem.indexOf(u8, reply, "\r\n$") orelse return null;
+    const length = reply[header_end + 3 ..];
+    const length_end = std.mem.indexOf(u8, length, "\r\n") orelse return null;
+    const count = std.fmt.parseInt(usize, length[0..length_end], 10) catch return null;
+    return length[length_end + 2 ..][0..count];
 }
 
 /// Null says that there was nothing to do, such as for LPOP with an empty list and for SET NX with

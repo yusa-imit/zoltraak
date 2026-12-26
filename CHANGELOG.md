@@ -141,6 +141,21 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - `CONFIG GET` and keyspace events no longer leak memory.
 - `PING` needs `AUTH` like any other command, if there is a password.
 - `ACL GETUSER` gave a wrong length, after which a client could not read any reply.
+- `LMOVE`, `RPOPLPUSH`, `BLMOVE` and `BRPOPLPUSH` leave the element where it is if the destination
+  has another type. It was gone.
+- `SINTERSTORE`, `SUNIONSTORE` and `SDIFFSTORE` with an empty result delete the destination. They
+  left what was there, or an empty key.
+- All commands of lists and sets but `SSCAN` answer what Redis does, errors and keyspace events
+  included: `LMPOP` with `COUNT` twice, `LPOS` with `MAXLEN`, `SMOVE` inside one key and many more.
+- `EXEC` runs nothing if a command before it was refused, because of its name or the number of its
+  words. It ran the others.
+- `CLIENT TRACKING` notes the keys of every command that reads, and tells about them when any
+  command changes them. Only `SET`, `DEL`, `LPUSH` and `SADD` did, so a client kept old values.
+- `WATCH` and blocked clients go by the keys of a command and no longer by its other words.
+  `SET a b` counted as a change of `b`.
+- `COMMAND`, `COMMAND INFO`, `COMMAND GETKEYS` and `COMMAND GETKEYSANDFLAGS` say of all commands
+  what Redis says. A cluster client asks them where to send a command.
+- An unknown command, or one with too few or too many words, gets the error text of Redis.
 
 ### Changed
 

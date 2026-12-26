@@ -1,503 +1,20 @@
 const std = @import("std");
 const client_mod = @import("./client.zig");
+const command_keys = @import("command_keys.zig");
+const command_table = @import("command_table.zig");
 const RespProtocol = client_mod.RespProtocol;
 
-/// Redis command metadata for introspection
-pub const CommandInfo = struct {
-    name: []const u8,
-    arity: i32, // negative = minimum args, positive = exact count
-    flags: []const []const u8,
-    first_key: i32,
-    last_key: i32,
-    step: i32,
-    acl_categories: []const []const u8 = &.{},
-};
-
-/// All supported commands with their metadata
-pub const ALL_COMMANDS = [_]CommandInfo{
-    // String commands
-    .{ .name = "ping", .arity = -1, .flags = &.{ "fast", "stale" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "set", .arity = -3, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "get", .arity = 2, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "mget", .arity = -2, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = -1, .step = 1 },
-    .{ .name = "mset", .arity = -3, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = -1, .step = 2 },
-    .{ .name = "msetnx", .arity = -3, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = -1, .step = 2 },
-    .{ .name = "append", .arity = 3, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "incr", .arity = 2, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "decr", .arity = 2, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "incrby", .arity = 3, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "decrby", .arity = 3, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "incrbyfloat", .arity = 3, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "setnx", .arity = 3, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "setex", .arity = 4, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "psetex", .arity = 4, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "getset", .arity = 3, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "getdel", .arity = 2, .flags = &.{ "write", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "getex", .arity = -2, .flags = &.{ "write", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "strlen", .arity = 2, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "del", .arity = -2, .flags = &.{"write"}, .first_key = 1, .last_key = -1, .step = 1 },
-    .{ .name = "unlink", .arity = -2, .flags = &.{ "write", "fast" }, .first_key = 1, .last_key = -1, .step = 1 },
-    .{ .name = "exists", .arity = -2, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = -1, .step = 1 },
-    .{ .name = "getrange", .arity = 4, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "setrange", .arity = 4, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-
-    // Bit operations
-    .{ .name = "setbit", .arity = 4, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "getbit", .arity = 3, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "bitcount", .arity = -2, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "bitop", .arity = -4, .flags = &.{ "write", "denyoom" }, .first_key = 3, .last_key = -1, .step = 1 },
-    .{ .name = "bitpos", .arity = -3, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "bitfield", .arity = -2, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "bitfield_ro", .arity = -2, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-
-    // List commands
-    .{ .name = "lpush", .arity = -3, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "rpush", .arity = -3, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "lpop", .arity = -2, .flags = &.{ "write", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "rpop", .arity = -2, .flags = &.{ "write", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "lrange", .arity = 4, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "llen", .arity = 2, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "lindex", .arity = 3, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "lset", .arity = 4, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "ltrim", .arity = 4, .flags = &.{"write"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "lrem", .arity = 4, .flags = &.{"write"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "lpushx", .arity = -3, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "rpushx", .arity = -3, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "linsert", .arity = 5, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "lpos", .arity = -3, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "lmove", .arity = 5, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 2, .step = 1 },
-    .{ .name = "rpoplpush", .arity = 3, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 2, .step = 1 },
-    .{ .name = "blpop", .arity = -3, .flags = &.{ "write", "noscript" }, .first_key = 1, .last_key = -2, .step = 1 },
-    .{ .name = "brpop", .arity = -3, .flags = &.{ "write", "noscript" }, .first_key = 1, .last_key = -2, .step = 1 },
-    .{ .name = "blmove", .arity = 6, .flags = &.{ "write", "denyoom", "noscript" }, .first_key = 1, .last_key = 2, .step = 1 },
-
-    // Set commands
-    .{ .name = "sadd", .arity = -3, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "srem", .arity = -3, .flags = &.{ "write", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "sismember", .arity = 3, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "smismember", .arity = -3, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "smembers", .arity = 2, .flags = &.{ "readonly", "sort_for_script" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "scard", .arity = 2, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "spop", .arity = -2, .flags = &.{ "write", "fast", "random" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "srandmember", .arity = -2, .flags = &.{ "readonly", "random" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "smove", .arity = 4, .flags = &.{ "write", "fast" }, .first_key = 1, .last_key = 2, .step = 1 },
-    .{ .name = "sintercard", .arity = -3, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = -1, .step = 1 },
-    .{ .name = "sunion", .arity = -2, .flags = &.{ "readonly", "sort_for_script" }, .first_key = 1, .last_key = -1, .step = 1 },
-    .{ .name = "sinter", .arity = -2, .flags = &.{ "readonly", "sort_for_script" }, .first_key = 1, .last_key = -1, .step = 1 },
-    .{ .name = "sdiff", .arity = -2, .flags = &.{ "readonly", "sort_for_script" }, .first_key = 1, .last_key = -1, .step = 1 },
-    .{ .name = "sunionstore", .arity = -3, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = -1, .step = 1 },
-    .{ .name = "sinterstore", .arity = -3, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = -1, .step = 1 },
-    .{ .name = "sdiffstore", .arity = -3, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = -1, .step = 1 },
-    .{ .name = "sscan", .arity = -3, .flags = &.{ "readonly", "random" }, .first_key = 1, .last_key = 1, .step = 1 },
-
-    // Hash commands
-    .{ .name = "hset", .arity = -4, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "hget", .arity = 3, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "hdel", .arity = -3, .flags = &.{ "write", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "hgetall", .arity = 2, .flags = &.{ "readonly", "random" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "hkeys", .arity = 2, .flags = &.{ "readonly", "sort_for_script" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "hvals", .arity = 2, .flags = &.{ "readonly", "sort_for_script" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "hexists", .arity = 3, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "hlen", .arity = 2, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "hmget", .arity = -3, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "hincrby", .arity = 4, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "hincrbyfloat", .arity = 4, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "hsetnx", .arity = 4, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "hscan", .arity = -3, .flags = &.{ "readonly", "random" }, .first_key = 1, .last_key = 1, .step = 1 },
-
-    // Sorted set commands
-    .{ .name = "zadd", .arity = -4, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "zrem", .arity = -3, .flags = &.{ "write", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "zrange", .arity = -4, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "zrevrange", .arity = -4, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "zrangebyscore", .arity = -4, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "zrevrangebyscore", .arity = -4, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "zscore", .arity = 3, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "zmscore", .arity = -3, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "zcard", .arity = 2, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "zrank", .arity = 3, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "zrevrank", .arity = 3, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "zcount", .arity = 4, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "zincrby", .arity = 4, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "zpopmin", .arity = -2, .flags = &.{ "write", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "zpopmax", .arity = -2, .flags = &.{ "write", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "zrandmember", .arity = -2, .flags = &.{ "readonly", "random" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "zscan", .arity = -3, .flags = &.{ "readonly", "random" }, .first_key = 1, .last_key = 1, .step = 1 },
-
-    // Persistence commands
-    .{ .name = "save", .arity = 1, .flags = &.{ "admin", "noscript" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "bgsave", .arity = 1, .flags = &.{ "admin", "noscript" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "bgrewriteaof", .arity = 1, .flags = &.{ "admin", "noscript" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "dbsize", .arity = 1, .flags = &.{ "readonly", "fast" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "flushdb", .arity = 1, .flags = &.{ "write", "admin" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "flushall", .arity = 1, .flags = &.{ "write", "admin" }, .first_key = 0, .last_key = 0, .step = 0 },
-
-    // Pub/Sub commands
-    .{ .name = "subscribe", .arity = -2, .flags = &.{ "pubsub", "noscript", "loading", "stale" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "unsubscribe", .arity = -1, .flags = &.{ "pubsub", "noscript", "loading", "stale" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "publish", .arity = 3, .flags = &.{ "pubsub", "loading", "stale", "fast" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "pubsub", .arity = -2, .flags = &.{ "pubsub", "random", "loading", "stale" }, .first_key = 0, .last_key = 0, .step = 0 },
-
-    // Transaction commands
-    .{ .name = "multi", .arity = 1, .flags = &.{ "noscript", "loading", "stale", "fast" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "exec", .arity = 1, .flags = &.{ "noscript", "loading", "stale", "skip_monitor", "no_multi" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "discard", .arity = 1, .flags = &.{ "noscript", "loading", "stale", "fast", "no_multi" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "watch", .arity = -2, .flags = &.{ "noscript", "loading", "stale", "fast", "no_multi" }, .first_key = 1, .last_key = -1, .step = 1 },
-    .{ .name = "unwatch", .arity = 1, .flags = &.{ "noscript", "loading", "stale", "fast", "no_multi" }, .first_key = 0, .last_key = 0, .step = 0 },
-
-    // Replication commands
-    .{ .name = "replicaof", .arity = 3, .flags = &.{ "admin", "noscript", "stale" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "replconf", .arity = -3, .flags = &.{ "admin", "noscript", "loading", "stale" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "psync", .arity = 3, .flags = &.{ "admin", "noscript", "loading", "stale" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "wait", .arity = 3, .flags = &.{ "noscript", "loading", "stale" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "waitaof", .arity = 4, .flags = &.{ "noscript", "loading", "stale" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "info", .arity = -1, .flags = &.{ "loading", "stale" }, .first_key = 0, .last_key = 0, .step = 0 },
-
-    // Scan commands
-    .{ .name = "scan", .arity = -2, .flags = &.{ "readonly", "random" }, .first_key = 0, .last_key = 0, .step = 0 },
-
-    // Sort command
-    .{ .name = "sort", .arity = -2, .flags = &.{ "readonly", "movablekeys" }, .first_key = 1, .last_key = 1, .step = 1 },
-
-    // Object commands
-    .{ .name = "object", .arity = -2, .flags = &.{ "readonly", "random" }, .first_key = 2, .last_key = 2, .step = 1 },
-
-    // Client commands
-    .{ .name = "client", .arity = -2, .flags = &.{ "admin", "noscript", "loading", "stale" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "reset", .arity = 1, .flags = &.{ "noscript", "loading", "stale", "fast" }, .first_key = 0, .last_key = 0, .step = 0 },
-
-    // Config commands
-    .{ .name = "config", .arity = -2, .flags = &.{ "admin", "noscript", "loading", "stale" }, .first_key = 0, .last_key = 0, .step = 0 },
-
-    // Command introspection
-    .{ .name = "command", .arity = -1, .flags = &.{ "loading", "stale" }, .first_key = 0, .last_key = 0, .step = 0 },
-
-    // Connection commands
-    .{ .name = "hello", .arity = -1, .flags = &.{ "noscript", "loading", "stale", "fast", "no_auth", "allow_busy" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "auth", .arity = -2, .flags = &.{ "noscript", "loading", "stale", "fast", "no_auth", "allow_busy" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "echo", .arity = 2, .flags = &.{ "loading", "stale", "fast" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "quit", .arity = -1, .flags = &.{ "loading", "stale", "fast", "allow_busy" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "select", .arity = 2, .flags = &.{ "loading", "stale", "fast" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "time", .arity = 1, .flags = &.{ "random", "loading", "stale", "fast" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "lolwut", .arity = -1, .flags = &.{"fast"}, .first_key = 0, .last_key = 0, .step = 0 },
-
-    // Generic key commands
-    .{ .name = "type", .arity = 2, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "ttl", .arity = 2, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "pttl", .arity = 2, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "persist", .arity = 2, .flags = &.{ "write", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "expire", .arity = -3, .flags = &.{ "write", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "expireat", .arity = -3, .flags = &.{ "write", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "pexpire", .arity = -3, .flags = &.{ "write", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "pexpireat", .arity = -3, .flags = &.{ "write", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "expiretime", .arity = 2, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "pexpiretime", .arity = 2, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "keys", .arity = 2, .flags = &.{ "readonly", "sort_for_script" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "rename", .arity = 3, .flags = &.{"write"}, .first_key = 1, .last_key = 2, .step = 1 },
-    .{ .name = "renamenx", .arity = 3, .flags = &.{ "write", "fast" }, .first_key = 1, .last_key = 2, .step = 1 },
-    .{ .name = "randomkey", .arity = 1, .flags = &.{ "readonly", "random" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "touch", .arity = -2, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = -1, .step = 1 },
-    .{ .name = "dump", .arity = 2, .flags = &.{ "readonly", "random" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "restore", .arity = -4, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "copy", .arity = -3, .flags = &.{"write"}, .first_key = 1, .last_key = 2, .step = 1 },
-    .{ .name = "move", .arity = 3, .flags = &.{"write"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "swapdb", .arity = 3, .flags = &.{ "write", "fast" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "sort_ro", .arity = -2, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "lastsave", .arity = 1, .flags = &.{ "random", "loading", "stale", "fast" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "substr", .arity = 4, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "lcs", .arity = -3, .flags = &.{"readonly"}, .first_key = 1, .last_key = 2, .step = 1 },
-
-    // List commands (additional)
-    .{ .name = "lmpop", .arity = -4, .flags = &.{"write"}, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "blmpop", .arity = -5, .flags = &.{ "write", "noscript" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "brpoplpush", .arity = 4, .flags = &.{ "write", "denyoom", "noscript" }, .first_key = 1, .last_key = 2, .step = 1 },
-
-    // Hash commands (additional)
-    .{ .name = "hmset", .arity = -4, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "hrandfield", .arity = -2, .flags = &.{ "readonly", "random" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "hgetdel", .arity = -4, .flags = &.{ "write", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "hgetex", .arity = -4, .flags = &.{ "write", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "hsetex", .arity = -4, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "hstrlen", .arity = 3, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "hexpire", .arity = -6, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "hpexpire", .arity = -6, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "hexpireat", .arity = -6, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "hpexpireat", .arity = -6, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "hpersist", .arity = -5, .flags = &.{ "write", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "httl", .arity = -5, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "hpttl", .arity = -5, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "hexpiretime", .arity = -5, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "hpexpiretime", .arity = -5, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-
-    // Sorted set commands (additional)
-    .{ .name = "zmpop", .arity = -4, .flags = &.{"write"}, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "bzmpop", .arity = -5, .flags = &.{ "write", "noscript" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "bzpopmin", .arity = -3, .flags = &.{ "write", "noscript" }, .first_key = 1, .last_key = -2, .step = 1 },
-    .{ .name = "bzpopmax", .arity = -3, .flags = &.{ "write", "noscript" }, .first_key = 1, .last_key = -2, .step = 1 },
-    .{ .name = "zdiff", .arity = -3, .flags = &.{"readonly"}, .first_key = 2, .last_key = 0, .step = 0 },
-    .{ .name = "zdiffstore", .arity = -4, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 0, .step = 0 },
-    .{ .name = "zinter", .arity = -3, .flags = &.{"readonly"}, .first_key = 2, .last_key = 0, .step = 0 },
-    .{ .name = "zintercard", .arity = -3, .flags = &.{"readonly"}, .first_key = 2, .last_key = 0, .step = 0 },
-    .{ .name = "zinterstore", .arity = -4, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 0, .step = 0 },
-    .{ .name = "zunion", .arity = -3, .flags = &.{"readonly"}, .first_key = 2, .last_key = 0, .step = 0 },
-    .{ .name = "zunionstore", .arity = -4, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 0, .step = 0 },
-    .{ .name = "zlexcount", .arity = 4, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "zrangebylex", .arity = -4, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "zrevrangebylex", .arity = -4, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "zrangestore", .arity = -5, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 2, .step = 1 },
-    .{ .name = "zremrangebyrank", .arity = 4, .flags = &.{"write"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "zremrangebyscore", .arity = 4, .flags = &.{"write"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "zremrangebylex", .arity = 4, .flags = &.{"write"}, .first_key = 1, .last_key = 1, .step = 1 },
-
-    // HyperLogLog commands
-    .{ .name = "pfadd", .arity = -2, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "pfcount", .arity = -2, .flags = &.{"readonly"}, .first_key = 1, .last_key = -1, .step = 1 },
-    .{ .name = "pfmerge", .arity = -2, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = -1, .step = 1 },
-
-    // Geo commands
-    .{ .name = "geoadd", .arity = -5, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "geodist", .arity = -4, .flags = &.{"readonly"}, .first_key = 1, .last_key = 2, .step = 1 },
-    .{ .name = "geohash", .arity = -3, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "geopos", .arity = -2, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "georadius", .arity = -6, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "georadiusbymember", .arity = -5, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "geosearch", .arity = -7, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "geosearchstore", .arity = -8, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 2, .step = 1 },
-    .{ .name = "georadius_ro", .arity = -6, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "georadiusbymember_ro", .arity = -5, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-
-    // Pub/Sub commands (additional)
-    .{ .name = "psubscribe", .arity = -2, .flags = &.{ "pubsub", "noscript", "loading", "stale" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "punsubscribe", .arity = -1, .flags = &.{ "pubsub", "noscript", "loading", "stale" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "ssubscribe", .arity = -2, .flags = &.{ "pubsub", "noscript", "fast" }, .first_key = 1, .last_key = -1, .step = 1 },
-    .{ .name = "sunsubscribe", .arity = -1, .flags = &.{ "pubsub", "noscript", "fast" }, .first_key = 1, .last_key = -1, .step = 1 },
-    .{ .name = "spublish", .arity = 3, .flags = &.{ "pubsub", "fast", "loading", "stale" }, .first_key = 1, .last_key = 1, .step = 1 },
-
-    // Stream commands
-    .{ .name = "xadd", .arity = -5, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "xdel", .arity = -3, .flags = &.{ "write", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "xlen", .arity = 2, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "xrange", .arity = -4, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "xrevrange", .arity = -4, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "xtrim", .arity = -4, .flags = &.{"write"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "xread", .arity = -4, .flags = &.{"readonly"}, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "xreadgroup", .arity = -7, .flags = &.{"write"}, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "xack", .arity = -4, .flags = &.{ "write", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "xclaim", .arity = -6, .flags = &.{ "write", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "xautoclaim", .arity = -7, .flags = &.{ "write", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "xinfo", .arity = -2, .flags = &.{"readonly"}, .first_key = 2, .last_key = 2, .step = 1 },
-    .{ .name = "xgroup", .arity = -2, .flags = &.{"write"}, .first_key = 2, .last_key = 2, .step = 1 },
-    .{ .name = "xpending", .arity = -3, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "xsetid", .arity = -3, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-
-    // ACL/admin commands
-    .{ .name = "acl", .arity = -2, .flags = &.{ "admin", "noscript", "loading", "stale" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "debug", .arity = -2, .flags = &.{ "admin", "noscript", "loading", "stale" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "slowlog", .arity = -2, .flags = &.{ "admin", "loading", "stale" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "latency", .arity = -2, .flags = &.{ "admin", "fast", "loading", "stale" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "memory", .arity = -2, .flags = &.{"readonly"}, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "monitor", .arity = 1, .flags = &.{ "admin", "noscript", "loading", "stale" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "role", .arity = 1, .flags = &.{ "noscript", "loading", "stale", "fast" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "failover", .arity = -1, .flags = &.{ "admin", "noscript" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "shutdown", .arity = -1, .flags = &.{ "admin", "noscript", "loading", "stale", "allow_busy" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "slaveof", .arity = 3, .flags = &.{ "admin", "noscript", "stale" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "cluster", .arity = -2, .flags = &.{"admin"}, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "sentinel", .arity = -2, .flags = &.{ "admin", "loading", "stale" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "module", .arity = -2, .flags = &.{"admin"}, .first_key = 0, .last_key = 0, .step = 0 },
-
-    // Scripting commands
-    .{ .name = "eval", .arity = -3, .flags = &.{"noscript"}, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "evalsha", .arity = -3, .flags = &.{"noscript"}, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "eval_ro", .arity = -3, .flags = &.{ "noscript", "readonly" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "evalsha_ro", .arity = -3, .flags = &.{ "noscript", "readonly" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "script", .arity = -2, .flags = &.{ "noscript", "loading", "stale" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "fcall", .arity = -3, .flags = &.{"noscript"}, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "fcall_ro", .arity = -3, .flags = &.{ "noscript", "readonly" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "function", .arity = -2, .flags = &.{"noscript"}, .first_key = 0, .last_key = 0, .step = 0 },
-
-    // Cluster commands (additional)
-    .{ .name = "asking", .arity = 1, .flags = &.{ "fast", "allow_busy" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "migrate", .arity = -6, .flags = &.{ "write", "admin" }, .first_key = 3, .last_key = 3, .step = 1 },
-    .{ .name = "readonly", .arity = 1, .flags = &.{"fast"}, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "readwrite", .arity = 1, .flags = &.{"fast"}, .first_key = 0, .last_key = 0, .step = 0 },
-
-    // Generic key commands (Redis 8.x extensions)
-    .{ .name = "delex", .arity = -2, .flags = &.{ "write", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "digest", .arity = 2, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "hotkeys", .arity = -2, .flags = &.{ "admin", "loading", "stale" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "msetex", .arity = -4, .flags = &.{ "write", "denyoom" }, .first_key = 2, .last_key = -1, .step = 2 },
-
-    // Vector Set commands (Redis 8.0+)
-    // VADD key [REDUCE dim] (VALUES num | FP32) values... element [opts] — min 6 tokens
-    .{ .name = "vadd", .arity = -6, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "vcard", .arity = 2, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "vdim", .arity = 2, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "vemb", .arity = 3, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    // VGETATTR key member — Redis 8.0: 3 tokens total
-    .{ .name = "vgetattr", .arity = 3, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "vinfo", .arity = 2, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "vismember", .arity = 3, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "vlinks", .arity = 3, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "vrandmember", .arity = -2, .flags = &.{ "readonly", "random" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "vrange", .arity = -4, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "vrem", .arity = -3, .flags = &.{ "write", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    // VSETATTR key member blob — 4 tokens total
-    .{ .name = "vsetattr", .arity = 4, .flags = &.{ "write", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    // VSIM key (ELE element | VALUES num vals...) [opts] — min 4 tokens
-    .{ .name = "vsim", .arity = -4, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-
-    // Stream commands (Redis 8.x)
-    .{ .name = "xackdel", .arity = -5, .flags = &.{ "write", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "xcfgset", .arity = -3, .flags = &.{"write"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "xdelex", .arity = -4, .flags = &.{ "write", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-
-    // Bloom Filter commands (RedisBloom module)
-    .{ .name = "bf.reserve", .arity = -4, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "bf.add", .arity = 3, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "bf.madd", .arity = -3, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "bf.exists", .arity = 3, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "bf.mexists", .arity = -3, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "bf.insert", .arity = -3, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "bf.info", .arity = -2, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "bf.card", .arity = 2, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "bf.scandump", .arity = 3, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "bf.loadchunk", .arity = 4, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-
-    // Cuckoo Filter commands (RedisBloom module)
-    .{ .name = "cf.reserve", .arity = -3, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "cf.add", .arity = 3, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "cf.addnx", .arity = 3, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "cf.exists", .arity = 3, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "cf.mexists", .arity = -3, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "cf.del", .arity = 3, .flags = &.{ "write", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "cf.count", .arity = 3, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "cf.insert", .arity = -4, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "cf.insertnx", .arity = -4, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "cf.info", .arity = 2, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "cf.scandump", .arity = 3, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "cf.loadchunk", .arity = 4, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-
-    // Count-Min Sketch commands (RedisBloom module)
-    .{ .name = "cms.initbydim", .arity = 4, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "cms.initbyprob", .arity = 4, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "cms.incrby", .arity = -4, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "cms.query", .arity = -3, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "cms.merge", .arity = -4, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "cms.info", .arity = 2, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-
-    // TopK commands (RedisBloom module)
-    .{ .name = "topk.reserve", .arity = -3, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "topk.add", .arity = -3, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "topk.incrby", .arity = -4, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "topk.query", .arity = -3, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "topk.count", .arity = -3, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "topk.list", .arity = -2, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "topk.info", .arity = 2, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-
-    // T-Digest commands (RedisBloom module)
-    .{ .name = "tdigest.create", .arity = -2, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "tdigest.add", .arity = -3, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "tdigest.reset", .arity = 2, .flags = &.{"write"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "tdigest.merge", .arity = -4, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "tdigest.quantile", .arity = -3, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "tdigest.cdf", .arity = -3, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "tdigest.min", .arity = 2, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "tdigest.max", .arity = 2, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "tdigest.rank", .arity = -3, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "tdigest.revrank", .arity = -3, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "tdigest.byrank", .arity = -3, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "tdigest.byrevrank", .arity = -3, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "tdigest.info", .arity = 2, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "tdigest.trimmed_mean", .arity = 4, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-
-    // JSON commands (RedisJSON module)
-    .{ .name = "json.set", .arity = -4, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "json.get", .arity = -2, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "json.del", .arity = -2, .flags = &.{"write"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "json.forget", .arity = -2, .flags = &.{"write"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "json.type", .arity = -2, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "json.mget", .arity = -3, .flags = &.{"readonly"}, .first_key = 1, .last_key = -2, .step = 1 },
-    .{ .name = "json.mset", .arity = -4, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = -3, .step = 3 },
-    .{ .name = "json.numincrby", .arity = 4, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "json.nummultby", .arity = 4, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "json.strappend", .arity = -3, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "json.strlen", .arity = -2, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "json.toggle", .arity = -2, .flags = &.{ "write", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "json.clear", .arity = -2, .flags = &.{"write"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "json.arrappend", .arity = -4, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "json.arrindex", .arity = -4, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "json.arrinsert", .arity = -5, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "json.arrlen", .arity = -2, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "json.arrpop", .arity = -2, .flags = &.{"write"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "json.arrtrim", .arity = 5, .flags = &.{"write"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "json.objkeys", .arity = -2, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "json.objlen", .arity = -2, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "json.resp", .arity = -2, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "json.merge", .arity = 4, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "json.debug", .arity = -2, .flags = &.{"readonly"}, .first_key = 2, .last_key = 2, .step = 1 },
-
-    // Search commands (RediSearch module)
-    .{ .name = "ft.create", .arity = -2, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "ft._list", .arity = 1, .flags = &.{"readonly"}, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "ft.dropindex", .arity = -2, .flags = &.{"write"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "ft.info", .arity = 2, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "ft.alter", .arity = -3, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "ft.search", .arity = -3, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "ft.aggregate", .arity = -3, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "ft.explain", .arity = -3, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "ft.explaincli", .arity = -3, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "ft.profile", .arity = -4, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "ft.spellcheck", .arity = -3, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "ft.cursor", .arity = -3, .flags = &.{"readonly"}, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "ft.aliasadd", .arity = 3, .flags = &.{ "write", "denyoom" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "ft.aliasdel", .arity = 2, .flags = &.{"write"}, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "ft.aliasupdate", .arity = 3, .flags = &.{ "write", "denyoom" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "ft.dictadd", .arity = -3, .flags = &.{ "write", "denyoom" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "ft.dictdel", .arity = -3, .flags = &.{"write"}, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "ft.dictdump", .arity = 2, .flags = &.{"readonly"}, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "ft.syndump", .arity = 2, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "ft.synupdate", .arity = -4, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "ft.sugadd", .arity = -4, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "ft.sugget", .arity = -3, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "ft.suglen", .arity = 2, .flags = &.{ "readonly", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "ft.sugdel", .arity = 3, .flags = &.{ "write", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "ft.tagvals", .arity = 3, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "ft.config", .arity = -2, .flags = &.{ "admin", "loading", "stale" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "ft.hybrid", .arity = -4, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-
-    // Time Series commands (RedisTimeSeries module)
-    .{ .name = "ts.create", .arity = -2, .flags = &.{ "write", "denyoom" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "ts.alter", .arity = -2, .flags = &.{"write"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "ts.add", .arity = -4, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "ts.madd", .arity = -4, .flags = &.{ "write", "denyoom" }, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "ts.incrby", .arity = -3, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "ts.decrby", .arity = -3, .flags = &.{ "write", "denyoom", "fast" }, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "ts.del", .arity = 4, .flags = &.{"write"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "ts.get", .arity = -2, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "ts.info", .arity = -2, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "ts.mget", .arity = -2, .flags = &.{"readonly"}, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "ts.range", .arity = -4, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "ts.revrange", .arity = -4, .flags = &.{"readonly"}, .first_key = 1, .last_key = 1, .step = 1 },
-    .{ .name = "ts.mrange", .arity = -4, .flags = &.{"readonly"}, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "ts.mrevrange", .arity = -4, .flags = &.{"readonly"}, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "ts.queryindex", .arity = -2, .flags = &.{"readonly"}, .first_key = 0, .last_key = 0, .step = 0 },
-    .{ .name = "ts.createrule", .arity = -4, .flags = &.{"write"}, .first_key = 1, .last_key = 2, .step = 1 },
-    .{ .name = "ts.deleterule", .arity = 3, .flags = &.{"write"}, .first_key = 1, .last_key = 2, .step = 1 },
-};
-
 /// COMMAND - Return all commands
-/// RESP3: each entry is a map instead of an array
 pub fn cmdCommand(allocator: std.mem.Allocator, protocol_version: RespProtocol) ![]const u8 {
     var buf = std.ArrayList(u8).empty;
     errdefer buf.deinit(allocator);
 
-    // Write array header (outer array is always array, not map)
     try buf.append(allocator, '*');
-    try buf.print(allocator, "{d}", .{ALL_COMMANDS.len});
+    try buf.print(allocator, "{d}", .{command_table.all.len});
     try buf.appendSlice(allocator, "\r\n");
 
-    for (ALL_COMMANDS) |cmd| {
-        try writeCommandInfo(allocator, &buf, cmd, protocol_version == .RESP3);
+    for (command_table.all) |cmd| {
+        try writeCommandInfo(allocator, &buf, &cmd, protocol_version);
     }
 
     return buf.toOwnedSlice(allocator);
@@ -509,14 +26,13 @@ pub fn cmdCommandCount(allocator: std.mem.Allocator) ![]const u8 {
     errdefer buf.deinit(allocator);
 
     try buf.append(allocator, ':');
-    try buf.print(allocator, "{d}", .{ALL_COMMANDS.len});
+    try buf.print(allocator, "{d}", .{command_table.all.len});
     try buf.appendSlice(allocator, "\r\n");
 
     return buf.toOwnedSlice(allocator);
 }
 
 /// COMMAND INFO - Return specific command info
-/// RESP3: each entry is a map with flags/acl-categories as sets
 pub fn cmdCommandInfo(allocator: std.mem.Allocator, args: []const []const u8, protocol_version: RespProtocol) ![]const u8 {
     var buf = std.ArrayList(u8).empty;
     errdefer buf.deinit(allocator);
@@ -526,15 +42,9 @@ pub fn cmdCommandInfo(allocator: std.mem.Allocator, args: []const []const u8, pr
     try buf.appendSlice(allocator, "\r\n");
 
     for (args) |name| {
-        var found = false;
-        for (ALL_COMMANDS) |cmd| {
-            if (std.ascii.eqlIgnoreCase(cmd.name, name)) {
-                try writeCommandInfo(allocator, &buf, cmd, protocol_version == .RESP3);
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
+        if (command_table.find(name)) |command| {
+            try writeCommandInfo(allocator, &buf, command, protocol_version);
+        } else {
             try buf.appendSlice(allocator, "$-1\r\n");
         }
     }
@@ -542,121 +52,68 @@ pub fn cmdCommandInfo(allocator: std.mem.Allocator, args: []const []const u8, pr
     return buf.toOwnedSlice(allocator);
 }
 
-/// COMMAND GETKEYS - Extract key positions from command
-/// Look up the argument index of a command's first key, using the same
-/// `first_key` metadata COMMAND GETKEYS relies on (see `cmdCommandGetKeys`).
-/// Returns null for commands with no keys (`first_key == 0`) or unknown
-/// command names. The returned index is relative to the full command array
-/// (index 0 is the command name itself), matching Redis's COMMAND INFO
-/// convention.
-pub fn firstKeyIndexForCommand(cmd_name: []const u8) ?i32 {
-    for (ALL_COMMANDS) |cmd| {
-        if (std.ascii.eqlIgnoreCase(cmd.name, cmd_name)) {
-            if (cmd.first_key == 0) return null;
-            return cmd.first_key;
-        }
-    }
-    return null;
+/// COMMAND GETKEYS command [arg ...]
+pub fn cmdCommandGetKeys(gpa: std.mem.Allocator, args: []const []const u8) ![]const u8 {
+    return replyKeys(gpa, "getkeys", args);
 }
 
-pub fn cmdCommandGetKeys(allocator: std.mem.Allocator, args: []const []const u8) ![]const u8 {
-    var buf = std.ArrayList(u8).empty;
-    errdefer buf.deinit(allocator);
-
-    if (args.len == 0) {
-        try buf.append(allocator, '-');
-        try buf.appendSlice(allocator, "ERR wrong number of arguments for 'command|getkeys' command");
-        try buf.appendSlice(allocator, "\r\n");
-        return buf.toOwnedSlice(allocator);
-    }
-
-    const cmd_name = args[0];
-    for (ALL_COMMANDS) |cmd| {
-        if (std.ascii.eqlIgnoreCase(cmd.name, cmd_name)) {
-            // Calculate number of keys
-            if (cmd.first_key == 0) {
-                // No keys
-                try buf.appendSlice(allocator, "*0\r\n");
-                return buf.toOwnedSlice(allocator);
-            }
-
-            var key_count: usize = 0;
-            var i: i32 = cmd.first_key;
-            while (i <= cmd.last_key or cmd.last_key == -1) : (i += cmd.step) {
-                const idx: usize = @intCast(i);
-                if (idx >= args.len) break;
-                key_count += 1;
-                if (cmd.last_key != -1 and i >= cmd.last_key) break;
-            }
-
-            try buf.append(allocator, '*');
-            try buf.print(allocator, "{d}", .{key_count});
-            try buf.appendSlice(allocator, "\r\n");
-
-            i = cmd.first_key;
-            while (i <= cmd.last_key or cmd.last_key == -1) : (i += cmd.step) {
-                const idx: usize = @intCast(i);
-                if (idx >= args.len) break;
-                try writeBulkString(allocator, &buf, args[idx]);
-                if (cmd.last_key != -1 and i >= cmd.last_key) break;
-            }
-            return buf.toOwnedSlice(allocator);
-        }
-    }
-
-    try buf.append(allocator, '-');
-    try buf.appendSlice(allocator, "ERR Invalid command specified");
-    try buf.appendSlice(allocator, "\r\n");
-    return buf.toOwnedSlice(allocator);
+/// COMMAND GETKEYSANDFLAGS command [arg ...]
+pub fn cmdCommandGetKeysAndFlags(gpa: std.mem.Allocator, args: []const []const u8) ![]const u8 {
+    return replyKeys(gpa, "getkeysandflags", args);
 }
 
-/// Returns true if the given command group matches the requested ACL category.
-/// Handles Redis-canonical ACL category names (with or without leading @).
-fn groupMatchesAclCat(group: []const u8, cat: []const u8) bool {
-    // Strip leading @ from category if present
-    const cat_name = if (cat.len > 0 and cat[0] == '@') cat[1..] else cat;
-
-    // @all matches every command
-    if (std.ascii.eqlIgnoreCase(cat_name, "all")) return true;
-
-    // Direct group → category mapping
-    if (std.ascii.eqlIgnoreCase(cat_name, "string")) return std.mem.eql(u8, group, "string");
-    if (std.ascii.eqlIgnoreCase(cat_name, "list")) return std.mem.eql(u8, group, "list");
-    if (std.ascii.eqlIgnoreCase(cat_name, "set")) return std.mem.eql(u8, group, "set");
-    if (std.ascii.eqlIgnoreCase(cat_name, "sortedset") or std.ascii.eqlIgnoreCase(cat_name, "sorted_set")) return std.mem.eql(u8, group, "sorted_set");
-    if (std.ascii.eqlIgnoreCase(cat_name, "hash")) return std.mem.eql(u8, group, "hash");
-    if (std.ascii.eqlIgnoreCase(cat_name, "bitmap")) return std.mem.eql(u8, group, "bitmap");
-    if (std.ascii.eqlIgnoreCase(cat_name, "hyperloglog")) return std.mem.eql(u8, group, "hyperloglog");
-    if (std.ascii.eqlIgnoreCase(cat_name, "geo")) return std.mem.eql(u8, group, "geo");
-    if (std.ascii.eqlIgnoreCase(cat_name, "stream")) return std.mem.eql(u8, group, "stream");
-    if (std.ascii.eqlIgnoreCase(cat_name, "pubsub")) return std.mem.eql(u8, group, "pubsub");
-    if (std.ascii.eqlIgnoreCase(cat_name, "transaction") or std.ascii.eqlIgnoreCase(cat_name, "transactions")) return std.mem.eql(u8, group, "transactions");
-    if (std.ascii.eqlIgnoreCase(cat_name, "scripting")) return std.mem.eql(u8, group, "scripting");
-    if (std.ascii.eqlIgnoreCase(cat_name, "connection")) return std.mem.eql(u8, group, "connection");
-    if (std.ascii.eqlIgnoreCase(cat_name, "keyspace") or std.ascii.eqlIgnoreCase(cat_name, "generic")) return std.mem.eql(u8, group, "generic");
-    // @server and @admin cover server-management and cluster commands
-    if (std.ascii.eqlIgnoreCase(cat_name, "server") or std.ascii.eqlIgnoreCase(cat_name, "admin") or std.ascii.eqlIgnoreCase(cat_name, "dangerous")) {
-        return std.mem.eql(u8, group, "server") or std.mem.eql(u8, group, "cluster");
+fn replyKeys(gpa: std.mem.Allocator, subcommand: []const u8, args: []const []const u8) ![]const u8 {
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    if (args.len < 2) {
+        const message = "-ERR wrong number of arguments for 'command|{s}' command\r\n";
+        return std.fmt.allocPrint(gpa, message, .{subcommand});
     }
-    if (std.ascii.eqlIgnoreCase(cat_name, "cluster")) return std.mem.eql(u8, group, "cluster");
+    const info = command_table.find(args[0]) orelse
+        return gpa.dupe(u8, "-ERR Invalid command specified\r\n");
+    if (!info.takes(args.len)) {
+        return gpa.dupe(u8, "-ERR Invalid number of arguments specified for command\r\n");
+    }
+    const keys = try command_keys.find(arena, args);
+    if (keys.len == 0 and !info.hasFlag("no_mandatory_keys")) {
+        return gpa.dupe(u8, if (info.first_key == 0 and !info.hasFlag("movablekeys"))
+            "-ERR The command has no key arguments\r\n"
+        else
+            "-ERR Invalid arguments specified for command\r\n");
+    }
 
-    return false;
+    var reply = std.ArrayList(u8).empty;
+    try reply.print(arena, "*{d}\r\n", .{keys.len});
+    const with_flags = std.mem.eql(u8, subcommand, "getkeysandflags");
+    for (keys) |key| {
+        if (with_flags) try reply.appendSlice(arena, "*2\r\n");
+        try writeBulkString(arena, &reply, args[key.index]);
+        if (!with_flags) continue;
+        try reply.print(arena, "*{d}\r\n", .{std.mem.countScalar(u8, key.flags, ' ') + 1});
+        var it = std.mem.splitScalar(u8, key.flags, ' ');
+        while (it.next()) |flag| try reply.print(arena, "+{s}\r\n", .{flag});
+    }
+    return gpa.dupe(u8, reply.items);
 }
 
-/// Return the group string for a command by looking it up in COMMAND_DOCS.
-/// Returns null if not found.
-fn getCommandGroup(name: []const u8) ?[]const u8 {
-    for (COMMAND_DOCS) |doc| {
-        if (std.ascii.eqlIgnoreCase(doc.name, name)) return doc.group;
+/// `category` is with or without the `@` in front.
+fn isInCategory(command: *const command_table.Command, category: []const u8) bool {
+    const name = std.mem.cutPrefix(u8, category, "@") orelse category;
+    for (command.categories) |candidate| {
+        if (std.ascii.eqlIgnoreCase(candidate[1..], name)) return true;
     }
-    return null;
+    return std.ascii.eqlIgnoreCase(name, "all");
 }
 
 /// COMMAND LIST [FILTERBY (ACLCAT category | PATTERN pattern | MODULE module)] (Redis 7.0+)
 /// filter_type: "ACLCAT", "PATTERN", or "MODULE" (case-insensitive, null = no filter)
 /// filter_value: the category name, glob pattern, or module name
-/// RESP3: returns a set (~) since command names are unique
-pub fn cmdCommandList(allocator: std.mem.Allocator, filter_type: ?[]const u8, filter_value: ?[]const u8, protocol_version: RespProtocol) ![]const u8 {
+pub fn cmdCommandList(
+    allocator: std.mem.Allocator,
+    filter_type: ?[]const u8,
+    filter_value: ?[]const u8,
+) ![]const u8 {
     var buf = std.ArrayList(u8).empty;
     errdefer buf.deinit(allocator);
 
@@ -664,11 +121,7 @@ pub fn cmdCommandList(allocator: std.mem.Allocator, filter_type: ?[]const u8, fi
 
     // MODULE filter: built-in commands don't belong to any module → return empty list
     if (ft != null and std.ascii.eqlIgnoreCase(ft.?, "MODULE")) {
-        if (protocol_version == .RESP3) {
-            try buf.appendSlice(allocator, "~0\r\n");
-        } else {
-            try buf.appendSlice(allocator, "*0\r\n");
-        }
+        try buf.appendSlice(allocator, "*0\r\n");
         return buf.toOwnedSlice(allocator);
     }
 
@@ -676,40 +129,20 @@ pub fn cmdCommandList(allocator: std.mem.Allocator, filter_type: ?[]const u8, fi
     var matching = std.ArrayList([]const u8).empty;
     defer matching.deinit(allocator);
 
-    for (ALL_COMMANDS) |cmd| {
+    for (command_table.all) |cmd| {
         if (ft != null) {
             if (std.ascii.eqlIgnoreCase(ft.?, "PATTERN")) {
                 const pat = filter_value orelse "*";
                 if (!matchesPattern(cmd.name, pat)) continue;
             } else if (std.ascii.eqlIgnoreCase(ft.?, "ACLCAT")) {
                 const cat = filter_value orelse "";
-                const group = getCommandGroup(cmd.name) orelse "";
-                // Also check @read/@write/@fast/@slow/@all derived from flags
-                const is_readonly = blk: {
-                    for (cmd.flags) |f| {
-                        if (std.mem.eql(u8, f, "readonly")) break :blk true;
-                    }
-                    break :blk false;
-                };
-                const cat_name = if (cat.len > 0 and cat[0] == '@') cat[1..] else cat;
-                const matches_group = groupMatchesAclCat(group, cat);
-                const matches_readwrite = (std.ascii.eqlIgnoreCase(cat_name, "read") and is_readonly) or
-                    (std.ascii.eqlIgnoreCase(cat_name, "write") and !is_readonly and group.len > 0) or
-                    std.ascii.eqlIgnoreCase(cat_name, "all") or
-                    std.ascii.eqlIgnoreCase(cat_name, "fast") or
-                    std.ascii.eqlIgnoreCase(cat_name, "slow");
-                if (!matches_group and !matches_readwrite) continue;
+                if (!isInCategory(&cmd, cat)) continue;
             }
         }
         try matching.append(allocator, cmd.name);
     }
 
-    // RESP3: return as set (~), RESP2: return as array (*)
-    if (protocol_version == .RESP3) {
-        try buf.print(allocator, "~{d}\r\n", .{matching.items.len});
-    } else {
-        try buf.print(allocator, "*{d}\r\n", .{matching.items.len});
-    }
+    try buf.print(allocator, "*{d}\r\n", .{matching.items.len});
     for (matching.items) |name| {
         try writeBulkString(allocator, &buf, name);
     }
@@ -1234,97 +667,6 @@ fn writeDocEntry(allocator: std.mem.Allocator, buf: *std.ArrayList(u8), doc: Com
     try buf.appendSlice(allocator, "*0\r\n");
 }
 
-/// COMMAND GETKEYSANDFLAGS command [arg [arg ...]] — Extract keys and per-key flags (Redis 7.0+)
-/// Returns an array where each element is [key, [flags...]] for each key in the command.
-/// Key flags: "read", "write", "delete", "not_key", "incomplete", "channel".
-pub fn cmdCommandGetKeysAndFlags(allocator: std.mem.Allocator, args: []const []const u8) ![]const u8 {
-    var buf = std.ArrayList(u8).empty;
-    errdefer buf.deinit(allocator);
-
-    if (args.len == 0) {
-        try buf.appendSlice(allocator, "-ERR wrong number of arguments for 'command|getkeysandflags' command\r\n");
-        return buf.toOwnedSlice(allocator);
-    }
-
-    const cmd_name = args[0];
-    for (ALL_COMMANDS) |cmd| {
-        if (std.ascii.eqlIgnoreCase(cmd.name, cmd_name)) {
-            if (cmd.first_key == 0) {
-                try buf.appendSlice(allocator, "*0\r\n");
-                return buf.toOwnedSlice(allocator);
-            }
-
-            // Derive key-level flags from command-level flags
-            var is_read = false;
-            var is_write = false;
-            var is_delete = false;
-            for (cmd.flags) |flag| {
-                if (std.mem.eql(u8, flag, "readonly")) is_read = true;
-                if (std.mem.eql(u8, flag, "write")) is_write = true;
-                if (std.mem.eql(u8, flag, "write") and
-                    (std.ascii.eqlIgnoreCase(cmd.name, "del") or
-                        std.ascii.eqlIgnoreCase(cmd.name, "unlink") or
-                        std.ascii.eqlIgnoreCase(cmd.name, "getdel"))) is_delete = true;
-            }
-
-            // Build key-level flags array
-            var key_flags = std.ArrayList([]const u8).empty;
-            defer key_flags.deinit(allocator);
-            if (is_read) try key_flags.append(allocator, "read");
-            if (is_write and !is_delete) try key_flags.append(allocator, "write");
-            if (is_delete) {
-                try key_flags.append(allocator, "write");
-                try key_flags.append(allocator, "delete");
-            }
-            if (!is_read and !is_write) {
-                try key_flags.append(allocator, "read");
-                try key_flags.append(allocator, "write");
-            }
-
-            // Count keys
-            var key_count: usize = 0;
-            var i: i32 = cmd.first_key;
-            while (i <= cmd.last_key or cmd.last_key == -1) : (i += cmd.step) {
-                const idx: usize = @intCast(i);
-                if (idx >= args.len) break;
-                key_count += 1;
-                if (cmd.last_key != -1 and i >= cmd.last_key) break;
-            }
-
-            // Outer array: N keys
-            try buf.append(allocator, '*');
-            try buf.print(allocator, "{d}", .{key_count});
-            try buf.appendSlice(allocator, "\r\n");
-
-            // Each key: [key, [flags...]]
-            i = cmd.first_key;
-            while (i <= cmd.last_key or cmd.last_key == -1) : (i += cmd.step) {
-                const idx: usize = @intCast(i);
-                if (idx >= args.len) break;
-
-                // Two-element array: [key, flags]
-                try buf.appendSlice(allocator, "*2\r\n");
-                try writeBulkString(allocator, &buf, args[idx]);
-
-                // Flags array
-                try buf.append(allocator, '*');
-                try buf.print(allocator, "{d}", .{key_flags.items.len});
-                try buf.appendSlice(allocator, "\r\n");
-                for (key_flags.items) |flag| {
-                    try writeBulkString(allocator, &buf, flag);
-                }
-
-                if (cmd.last_key != -1 and i >= cmd.last_key) break;
-            }
-
-            return buf.toOwnedSlice(allocator);
-        }
-    }
-
-    try buf.appendSlice(allocator, "-ERR Invalid command specified\r\n");
-    return buf.toOwnedSlice(allocator);
-}
-
 /// COMMAND HELP - Show help for COMMAND
 pub fn cmdCommandHelp(allocator: std.mem.Allocator) ![]const u8 {
     var buf = std.ArrayList(u8).empty;
@@ -1352,262 +694,34 @@ pub fn cmdCommandHelp(allocator: std.mem.Allocator) ![]const u8 {
     return buf.toOwnedSlice(allocator);
 }
 
-/// Derive ACL categories from command flags and name for Redis 7.0+ format.
-/// Returns a stack-allocated slice of category strings.
-fn deriveAclCategories(allocator: std.mem.Allocator, cmd: CommandInfo) ![]const []const u8 {
-    var cats = std.ArrayList([]const u8).empty;
-    errdefer cats.deinit(allocator);
-
-    // Access direction from flags
-    var has_read = false;
-    var has_write = false;
-    var has_admin = false;
-    var has_fast = false;
-    var has_pubsub = false;
-    var has_scripting = false;
-    var has_sortedset = false;
-    var has_string = false;
-    var has_list = false;
-    var has_set = false;
-    var has_hash = false;
-    var has_hyperloglog = false;
-    var has_geo = false;
-    const has_bitmap = false;
-    var has_stream = false;
-    var has_cluster = false;
-    var has_server = false;
-    var has_transactions = false;
-    var has_connection = false;
-    var has_generic = false;
-    var has_dangerous = false;
-
-    for (cmd.flags) |flag| {
-        if (std.mem.eql(u8, flag, "readonly")) has_read = true;
-        if (std.mem.eql(u8, flag, "write")) has_write = true;
-        if (std.mem.eql(u8, flag, "admin")) has_admin = true;
-        if (std.mem.eql(u8, flag, "fast")) has_fast = true;
-        if (std.mem.eql(u8, flag, "pubsub")) has_pubsub = true;
-        if (std.mem.eql(u8, flag, "scripting")) has_scripting = true;
-        if (std.mem.eql(u8, flag, "dangerous")) has_dangerous = true;
+/// The description that COMMAND INFO gives: name, arity, flags, places of the keys, categories, and
+/// then tips, key specifications and subcommands, which this server does not tell.
+fn writeCommandInfo(
+    gpa: std.mem.Allocator,
+    reply: *std.ArrayList(u8),
+    command: *const command_table.Command,
+    protocol: RespProtocol,
+) !void {
+    try reply.appendSlice(gpa, "*10\r\n");
+    try writeBulkString(gpa, reply, command.name);
+    try reply.print(gpa, ":{d}\r\n", .{command.arity});
+    try writeWords(gpa, reply, command.flags, protocol);
+    for ([_]i32{ command.first_key, command.last_key, command.step }) |place| {
+        try reply.print(gpa, ":{d}\r\n", .{place});
     }
-
-    // If explicit acl_categories are provided, use those instead
-    if (cmd.acl_categories.len > 0) {
-        for (cmd.acl_categories) |cat| {
-            try cats.append(allocator, cat);
-        }
-        return cats.toOwnedSlice(allocator);
-    }
-
-    // Derive data type category from command name prefix
-    const name_lower = try std.ascii.allocLowerString(allocator, cmd.name);
-    defer allocator.free(name_lower);
-
-    if (std.mem.startsWith(u8, name_lower, "z") or
-        std.mem.eql(u8, name_lower, "zadd") or
-        std.mem.eql(u8, name_lower, "zrem"))
-    {
-        has_sortedset = true;
-    } else if (std.mem.startsWith(u8, name_lower, "h") and !std.mem.eql(u8, name_lower, "hello")) {
-        has_hash = true;
-    } else if (std.mem.startsWith(u8, name_lower, "s") and !std.mem.eql(u8, name_lower, "set") and
-        !std.mem.eql(u8, name_lower, "setex") and !std.mem.eql(u8, name_lower, "setnx") and
-        !std.mem.eql(u8, name_lower, "setrange") and !std.mem.eql(u8, name_lower, "subscribe") and
-        !std.mem.eql(u8, name_lower, "ssubscribe") and !std.mem.eql(u8, name_lower, "sunsubscribe") and
-        !std.mem.startsWith(u8, name_lower, "sort") and !std.mem.eql(u8, name_lower, "spublish"))
-    {
-        has_set = true;
-    } else if (std.mem.startsWith(u8, name_lower, "l") and !std.mem.eql(u8, name_lower, "lolwut")) {
-        has_list = true;
-    } else if (std.mem.startsWith(u8, name_lower, "geo")) {
-        has_geo = true;
-    } else if (std.mem.startsWith(u8, name_lower, "pfadd") or
-        std.mem.startsWith(u8, name_lower, "pfcount") or
-        std.mem.startsWith(u8, name_lower, "pfmerge"))
-    {
-        has_hyperloglog = true;
-    } else if (std.mem.startsWith(u8, name_lower, "x")) {
-        has_stream = true;
-    } else if (std.mem.startsWith(u8, name_lower, "cluster")) {
-        has_cluster = true;
-    } else if (std.mem.eql(u8, name_lower, "multi") or std.mem.eql(u8, name_lower, "exec") or
-        std.mem.eql(u8, name_lower, "discard") or std.mem.eql(u8, name_lower, "watch") or
-        std.mem.eql(u8, name_lower, "unwatch"))
-    {
-        has_transactions = true;
-    } else if (std.mem.eql(u8, name_lower, "publish") or std.mem.eql(u8, name_lower, "subscribe") or
-        std.mem.eql(u8, name_lower, "unsubscribe") or std.mem.eql(u8, name_lower, "psubscribe") or
-        std.mem.eql(u8, name_lower, "punsubscribe") or std.mem.eql(u8, name_lower, "spublish") or
-        std.mem.eql(u8, name_lower, "ssubscribe") or std.mem.eql(u8, name_lower, "sunsubscribe"))
-    {
-        has_pubsub = true;
-    } else if (std.mem.eql(u8, name_lower, "select") or std.mem.eql(u8, name_lower, "ping") or
-        std.mem.eql(u8, name_lower, "quit") or std.mem.eql(u8, name_lower, "auth") or
-        std.mem.eql(u8, name_lower, "hello") or std.mem.eql(u8, name_lower, "reset"))
-    {
-        has_connection = true;
-    } else if (std.mem.startsWith(u8, name_lower, "client") or std.mem.startsWith(u8, name_lower, "acl") or
-        std.mem.startsWith(u8, name_lower, "config") or std.mem.startsWith(u8, name_lower, "info") or
-        std.mem.startsWith(u8, name_lower, "debug") or std.mem.startsWith(u8, name_lower, "slowlog") or
-        std.mem.startsWith(u8, name_lower, "command") or std.mem.startsWith(u8, name_lower, "latency") or
-        std.mem.eql(u8, name_lower, "save") or std.mem.eql(u8, name_lower, "bgsave") or
-        std.mem.eql(u8, name_lower, "bgrewriteaof") or std.mem.eql(u8, name_lower, "flushdb") or
-        std.mem.eql(u8, name_lower, "flushall") or std.mem.eql(u8, name_lower, "dbsize") or
-        std.mem.eql(u8, name_lower, "lastsave") or std.mem.eql(u8, name_lower, "replicaof") or
-        std.mem.eql(u8, name_lower, "slaveof") or std.mem.eql(u8, name_lower, "role") or
-        std.mem.eql(u8, name_lower, "shutdown") or std.mem.eql(u8, name_lower, "time") or
-        std.mem.eql(u8, name_lower, "lolwut") or std.mem.eql(u8, name_lower, "failover") or
-        std.mem.eql(u8, name_lower, "wait") or std.mem.eql(u8, name_lower, "waitaof") or
-        std.mem.eql(u8, name_lower, "swapdb") or std.mem.eql(u8, name_lower, "monitor"))
-    {
-        has_server = true;
-    } else if (std.mem.startsWith(u8, name_lower, "set") or std.mem.eql(u8, name_lower, "get") or
-        std.mem.eql(u8, name_lower, "getset") or std.mem.eql(u8, name_lower, "getdel") or
-        std.mem.eql(u8, name_lower, "getex") or std.mem.eql(u8, name_lower, "mset") or
-        std.mem.eql(u8, name_lower, "mget") or std.mem.eql(u8, name_lower, "msetnx") or
-        std.mem.eql(u8, name_lower, "strlen") or std.mem.startsWith(u8, name_lower, "incr") or
-        std.mem.startsWith(u8, name_lower, "decr") or std.mem.eql(u8, name_lower, "append") or
-        std.mem.eql(u8, name_lower, "getrange") or std.mem.eql(u8, name_lower, "substr") or
-        std.mem.startsWith(u8, name_lower, "bit") or std.mem.eql(u8, name_lower, "lcs"))
-    {
-        has_string = true;
-    } else {
-        has_generic = true;
-    }
-
-    // Add access direction category
-    if (has_read) try cats.append(allocator, "@read");
-    if (has_write) try cats.append(allocator, "@write");
-    if (has_admin) try cats.append(allocator, "@admin");
-    if (has_dangerous) try cats.append(allocator, "@dangerous");
-
-    // Add speed category
-    if (has_fast) {
-        try cats.append(allocator, "@fast");
-    } else if (has_read or has_write) {
-        try cats.append(allocator, "@slow");
-    }
-
-    // Add data type category
-    if (has_string) try cats.append(allocator, "@string");
-    if (has_list) try cats.append(allocator, "@list");
-    if (has_set) try cats.append(allocator, "@set");
-    if (has_sortedset) try cats.append(allocator, "@sortedset");
-    if (has_hash) try cats.append(allocator, "@hash");
-    if (has_hyperloglog) try cats.append(allocator, "@hyperloglog");
-    if (has_geo) try cats.append(allocator, "@geo");
-    if (has_stream) try cats.append(allocator, "@stream");
-    if (has_bitmap and !has_string) try cats.append(allocator, "@bitmap");
-    if (has_pubsub) try cats.append(allocator, "@pubsub");
-    if (has_scripting) try cats.append(allocator, "@scripting");
-    if (has_transactions) try cats.append(allocator, "@transactions");
-    if (has_cluster) try cats.append(allocator, "@cluster");
-    if (has_server) try cats.append(allocator, "@server");
-    if (has_connection) try cats.append(allocator, "@connection");
-    if (has_generic) try cats.append(allocator, "@keyspace");
-
-    return cats.toOwnedSlice(allocator);
+    try writeWords(gpa, reply, command.categories, protocol);
+    for (0..3) |_| try reply.appendSlice(gpa, "*0\r\n");
 }
 
-/// Write command info in Redis 7.0+ 10-element format
-fn writeCommandInfo(allocator: std.mem.Allocator, buf: *std.ArrayList(u8), cmd: CommandInfo, resp3: bool) !void {
-    // Redis 7.0+ format: 10 elements (RESP2: array, RESP3: map)
-    // 1/name, 2/arity, 3/flags, 4/first-key, 5/last-key, 6/step,
-    // 7/acl-categories, 8/tips, 9/key-specifications, 10/subcommands
-
-    const acl_cats = try deriveAclCategories(allocator, cmd);
-    defer allocator.free(acl_cats);
-
-    if (resp3) {
-        // RESP3: map with 10 key-value pairs
-        try buf.appendSlice(allocator, "%10\r\n");
-
-        // name
-        try buf.appendSlice(allocator, "$4\r\nname\r\n");
-        try writeBulkString(allocator, buf, cmd.name);
-
-        // arity
-        try buf.appendSlice(allocator, "$5\r\narity\r\n");
-        try buf.print(allocator, ":{d}\r\n", .{cmd.arity});
-
-        // flags → set type (~)
-        try buf.appendSlice(allocator, "$5\r\nflags\r\n");
-        try buf.print(allocator, "~{d}\r\n", .{cmd.flags.len});
-        for (cmd.flags) |flag| {
-            try buf.append(allocator, '+');
-            try buf.appendSlice(allocator, flag);
-            try buf.appendSlice(allocator, "\r\n");
-        }
-
-        // first-key (hyphenated in RESP3 map)
-        try buf.appendSlice(allocator, "$9\r\nfirst-key\r\n");
-        try buf.print(allocator, ":{d}\r\n", .{cmd.first_key});
-
-        // last-key
-        try buf.appendSlice(allocator, "$8\r\nlast-key\r\n");
-        try buf.print(allocator, ":{d}\r\n", .{cmd.last_key});
-
-        // step
-        try buf.appendSlice(allocator, "$4\r\nstep\r\n");
-        try buf.print(allocator, ":{d}\r\n", .{cmd.step});
-
-        // acl-categories → set type (~)
-        try buf.appendSlice(allocator, "$14\r\nacl-categories\r\n");
-        try buf.print(allocator, "~{d}\r\n", .{acl_cats.len});
-        for (acl_cats) |cat| {
-            try buf.append(allocator, '+');
-            try buf.appendSlice(allocator, cat);
-            try buf.appendSlice(allocator, "\r\n");
-        }
-
-        // tips, key-specifications, subcommands → empty arrays
-        try buf.appendSlice(allocator, "$4\r\ntips\r\n*0\r\n");
-        try buf.appendSlice(allocator, "$18\r\nkey-specifications\r\n*0\r\n");
-        try buf.appendSlice(allocator, "$11\r\nsubcommands\r\n*0\r\n");
-    } else {
-        // RESP2: array with 10 elements
-        try buf.appendSlice(allocator, "*10\r\n");
-
-        // 1. Command name (bulk string)
-        try writeBulkString(allocator, buf, cmd.name);
-
-        // 2. Arity
-        try buf.print(allocator, ":{d}\r\n", .{cmd.arity});
-
-        // 3. Flags (array of simple strings)
-        try buf.print(allocator, "*{d}\r\n", .{cmd.flags.len});
-        for (cmd.flags) |flag| {
-            try buf.append(allocator, '+');
-            try buf.appendSlice(allocator, flag);
-            try buf.appendSlice(allocator, "\r\n");
-        }
-
-        // 4. First key position
-        try buf.print(allocator, ":{d}\r\n", .{cmd.first_key});
-
-        // 5. Last key position
-        try buf.print(allocator, ":{d}\r\n", .{cmd.last_key});
-
-        // 6. Step
-        try buf.print(allocator, ":{d}\r\n", .{cmd.step});
-
-        // 7. ACL categories (array of simple strings)
-        try buf.print(allocator, "*{d}\r\n", .{acl_cats.len});
-        for (acl_cats) |cat| {
-            try buf.append(allocator, '+');
-            try buf.appendSlice(allocator, cat);
-            try buf.appendSlice(allocator, "\r\n");
-        }
-
-        // 8. Tips (empty array)
-        try buf.appendSlice(allocator, "*0\r\n");
-
-        // 9. Key specifications (empty array)
-        try buf.appendSlice(allocator, "*0\r\n");
-
-        // 10. Subcommands (empty array)
-        try buf.appendSlice(allocator, "*0\r\n");
-    }
+fn writeWords(
+    gpa: std.mem.Allocator,
+    reply: *std.ArrayList(u8),
+    words: []const []const u8,
+    protocol: RespProtocol,
+) !void {
+    const kind: u8 = if (protocol == .RESP3) '~' else '*';
+    try reply.print(gpa, "{c}{d}\r\n", .{ kind, words.len });
+    for (words) |word| try reply.print(gpa, "+{s}\r\n", .{word});
 }
 
 /// Write a bulk string to buffer
@@ -1653,30 +767,10 @@ test "command metadata" {
     const expect = std.testing.expect;
 
     // Verify all commands have valid metadata
-    for (ALL_COMMANDS) |cmd| {
+    for (command_table.all) |cmd| {
         try expect(cmd.name.len > 0);
         try expect(cmd.arity != 0);
     }
-}
-
-test "firstKeyIndexForCommand - single-key command returns index 1" {
-    try std.testing.expectEqual(@as(?i32, 1), firstKeyIndexForCommand("get"));
-    try std.testing.expectEqual(@as(?i32, 1), firstKeyIndexForCommand("SET"));
-    // Case-insensitive, matching COMMAND GETKEYS lookup behavior.
-    try std.testing.expectEqual(@as(?i32, 1), firstKeyIndexForCommand("GeT"));
-}
-
-test "firstKeyIndexForCommand - multi-key command returns first key index" {
-    // MGET's keys start at index 1 and continue to the last argument.
-    try std.testing.expectEqual(@as(?i32, 1), firstKeyIndexForCommand("mget"));
-}
-
-test "firstKeyIndexForCommand - keyless command returns null" {
-    try std.testing.expectEqual(@as(?i32, null), firstKeyIndexForCommand("ping"));
-}
-
-test "firstKeyIndexForCommand - unknown command returns null" {
-    try std.testing.expectEqual(@as(?i32, null), firstKeyIndexForCommand("notacommand"));
 }
 
 test "COMMAND INFO - returns 10-element format for Redis 7.0+" {
@@ -1766,18 +860,6 @@ test "COMMAND INFO - list commands returns multiple 10-element entries" {
     try std.testing.expect(count == 2);
 }
 
-test "COMMAND - deriveAclCategories for server commands" {
-    const allocator = std.testing.allocator;
-
-    const args = [_][]const u8{"flushdb"};
-    const result = try cmdCommandInfo(allocator, &args, .RESP2);
-    defer allocator.free(result);
-
-    // FLUSHDB should have @write and @server categories
-    try std.testing.expect(std.mem.find(u8, result, "@write") != null);
-    try std.testing.expect(std.mem.find(u8, result, "@server") != null);
-}
-
 test "pattern matching" {
     const expect = std.testing.expect;
 
@@ -1859,99 +941,6 @@ test "COMMAND DOCS - multiple commands" {
     try std.testing.expect(std.mem.find(u8, result, "hash") != null);
 }
 
-test "COMMAND GETKEYSANDFLAGS - readonly command returns read flag" {
-    const allocator = std.testing.allocator;
-
-    // GET key: readonly → key gets "read" flag
-    const args = [_][]const u8{ "get", "mykey" };
-    const result = try cmdCommandGetKeysAndFlags(allocator, &args);
-    defer allocator.free(result);
-
-    // Outer array has 1 entry
-    try std.testing.expect(std.mem.startsWith(u8, result, "*1\r\n"));
-    // Contains the key name
-    try std.testing.expect(std.mem.find(u8, result, "mykey") != null);
-    // Contains "read" flag
-    try std.testing.expect(std.mem.find(u8, result, "read") != null);
-    // Does NOT contain "write" flag for GET
-    try std.testing.expect(std.mem.find(u8, result, "write") == null);
-}
-
-test "COMMAND GETKEYSANDFLAGS - write command returns write flag" {
-    const allocator = std.testing.allocator;
-
-    // SET key value: write → key gets "write" flag
-    const args = [_][]const u8{ "set", "mykey", "myvalue" };
-    const result = try cmdCommandGetKeysAndFlags(allocator, &args);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.startsWith(u8, result, "*1\r\n"));
-    try std.testing.expect(std.mem.find(u8, result, "mykey") != null);
-    try std.testing.expect(std.mem.find(u8, result, "write") != null);
-    // Should not contain "read" flag for SET
-    try std.testing.expect(std.mem.find(u8, result, "read") == null);
-}
-
-test "COMMAND GETKEYSANDFLAGS - delete command returns write and delete flags" {
-    const allocator = std.testing.allocator;
-
-    // DEL key: write + delete flag
-    const args = [_][]const u8{ "del", "mykey" };
-    const result = try cmdCommandGetKeysAndFlags(allocator, &args);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.startsWith(u8, result, "*1\r\n"));
-    try std.testing.expect(std.mem.find(u8, result, "mykey") != null);
-    try std.testing.expect(std.mem.find(u8, result, "write") != null);
-    try std.testing.expect(std.mem.find(u8, result, "delete") != null);
-}
-
-test "COMMAND GETKEYSANDFLAGS - multi-key command returns all keys with flags" {
-    const allocator = std.testing.allocator;
-
-    // MGET key1 key2 key3
-    const args = [_][]const u8{ "mget", "k1", "k2", "k3" };
-    const result = try cmdCommandGetKeysAndFlags(allocator, &args);
-    defer allocator.free(result);
-
-    // 3 keys
-    try std.testing.expect(std.mem.startsWith(u8, result, "*3\r\n"));
-    try std.testing.expect(std.mem.find(u8, result, "k1") != null);
-    try std.testing.expect(std.mem.find(u8, result, "k2") != null);
-    try std.testing.expect(std.mem.find(u8, result, "k3") != null);
-    try std.testing.expect(std.mem.find(u8, result, "read") != null);
-}
-
-test "COMMAND GETKEYSANDFLAGS - no-key command returns empty array" {
-    const allocator = std.testing.allocator;
-
-    // PING has no keys
-    const args = [_][]const u8{"ping"};
-    const result = try cmdCommandGetKeysAndFlags(allocator, &args);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.startsWith(u8, result, "*0\r\n"));
-}
-
-test "COMMAND GETKEYSANDFLAGS - unknown command returns error" {
-    const allocator = std.testing.allocator;
-
-    const args = [_][]const u8{"nonexistent_cmd_xyz"};
-    const result = try cmdCommandGetKeysAndFlags(allocator, &args);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.startsWith(u8, result, "-ERR"));
-}
-
-test "COMMAND GETKEYSANDFLAGS - no args returns error" {
-    const allocator = std.testing.allocator;
-
-    const result = try cmdCommandGetKeysAndFlags(allocator, &.{});
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.startsWith(u8, result, "-ERR"));
-}
-
 test "COMMAND HELP - includes GETKEYSANDFLAGS" {
     const allocator = std.testing.allocator;
 
@@ -1963,7 +952,7 @@ test "COMMAND HELP - includes GETKEYSANDFLAGS" {
 
 test "COMMAND LIST - no filter returns all commands" {
     const allocator = std.testing.allocator;
-    const result = try cmdCommandList(allocator, null, null, .RESP2);
+    const result = try cmdCommandList(allocator, null, null);
     defer allocator.free(result);
     // Should start with a large array
     try std.testing.expect(std.mem.startsWith(u8, result, "*"));
@@ -1974,7 +963,7 @@ test "COMMAND LIST - no filter returns all commands" {
 
 test "COMMAND LIST FILTERBY ACLCAT string - returns string commands" {
     const allocator = std.testing.allocator;
-    const result = try cmdCommandList(allocator, "ACLCAT", "string", .RESP2);
+    const result = try cmdCommandList(allocator, "ACLCAT", "string");
     defer allocator.free(result);
     // Should contain string commands like "get", "set"
     try std.testing.expect(std.mem.find(u8, result, "get") != null);
@@ -1985,7 +974,7 @@ test "COMMAND LIST FILTERBY ACLCAT string - returns string commands" {
 
 test "COMMAND LIST FILTERBY ACLCAT list - returns list commands" {
     const allocator = std.testing.allocator;
-    const result = try cmdCommandList(allocator, "ACLCAT", "list", .RESP2);
+    const result = try cmdCommandList(allocator, "ACLCAT", "list");
     defer allocator.free(result);
     // Should contain list commands
     try std.testing.expect(std.mem.find(u8, result, "lpush") != null);
@@ -1996,7 +985,7 @@ test "COMMAND LIST FILTERBY ACLCAT list - returns list commands" {
 
 test "COMMAND LIST FILTERBY ACLCAT hash - returns hash commands" {
     const allocator = std.testing.allocator;
-    const result = try cmdCommandList(allocator, "ACLCAT", "hash", .RESP2);
+    const result = try cmdCommandList(allocator, "ACLCAT", "hash");
     defer allocator.free(result);
     try std.testing.expect(std.mem.find(u8, result, "hset") != null);
     try std.testing.expect(std.mem.find(u8, result, "hget") != null);
@@ -2004,7 +993,7 @@ test "COMMAND LIST FILTERBY ACLCAT hash - returns hash commands" {
 
 test "COMMAND LIST FILTERBY ACLCAT @sortedset - returns zset commands (with @ prefix)" {
     const allocator = std.testing.allocator;
-    const result = try cmdCommandList(allocator, "ACLCAT", "@sortedset", .RESP2);
+    const result = try cmdCommandList(allocator, "ACLCAT", "@sortedset");
     defer allocator.free(result);
     try std.testing.expect(std.mem.find(u8, result, "zadd") != null);
     try std.testing.expect(std.mem.find(u8, result, "zrange") != null);
@@ -2012,7 +1001,7 @@ test "COMMAND LIST FILTERBY ACLCAT @sortedset - returns zset commands (with @ pr
 
 test "COMMAND LIST FILTERBY PATTERN z* - returns commands starting with z" {
     const allocator = std.testing.allocator;
-    const result = try cmdCommandList(allocator, "PATTERN", "z*", .RESP2);
+    const result = try cmdCommandList(allocator, "PATTERN", "z*");
     defer allocator.free(result);
     // Should contain zadd, zrange, etc.
     try std.testing.expect(std.mem.find(u8, result, "zadd") != null);
@@ -2022,7 +1011,7 @@ test "COMMAND LIST FILTERBY PATTERN z* - returns commands starting with z" {
 
 test "COMMAND LIST FILTERBY PATTERN *get* - returns commands with 'get' substring" {
     const allocator = std.testing.allocator;
-    const result = try cmdCommandList(allocator, "PATTERN", "*get*", .RESP2);
+    const result = try cmdCommandList(allocator, "PATTERN", "*get*");
     defer allocator.free(result);
     // "get", "getset", "getdel", "getex" should all match
     try std.testing.expect(std.mem.find(u8, result, "getset") != null or std.mem.find(u8, result, "get") != null);
@@ -2030,114 +1019,7 @@ test "COMMAND LIST FILTERBY PATTERN *get* - returns commands with 'get' substrin
 
 test "COMMAND LIST FILTERBY MODULE - returns empty (built-in commands have no module)" {
     const allocator = std.testing.allocator;
-    const result = try cmdCommandList(allocator, "MODULE", "any_module", .RESP2);
+    const result = try cmdCommandList(allocator, "MODULE", "any_module");
     defer allocator.free(result);
     try std.testing.expectEqualStrings("*0\r\n", result);
-}
-
-test "groupMatchesAclCat - mapping correctness" {
-    // Direct group matches
-    try std.testing.expect(groupMatchesAclCat("string", "string"));
-    try std.testing.expect(groupMatchesAclCat("list", "list"));
-    try std.testing.expect(groupMatchesAclCat("sorted_set", "sortedset"));
-    try std.testing.expect(groupMatchesAclCat("sorted_set", "sorted_set"));
-    try std.testing.expect(groupMatchesAclCat("generic", "keyspace"));
-    try std.testing.expect(groupMatchesAclCat("server", "admin"));
-    try std.testing.expect(groupMatchesAclCat("server", "dangerous"));
-    try std.testing.expect(groupMatchesAclCat("cluster", "server"));
-    // @all matches everything
-    try std.testing.expect(groupMatchesAclCat("string", "all"));
-    try std.testing.expect(groupMatchesAclCat("string", "@all"));
-    // Non-matches
-    try std.testing.expect(!groupMatchesAclCat("string", "list"));
-    try std.testing.expect(!groupMatchesAclCat("list", "hash"));
-}
-
-test "COMMAND INFO RESP3 - returns map per entry" {
-    const allocator = std.testing.allocator;
-
-    const args = [_][]const u8{"get"};
-    const result = try cmdCommandInfo(allocator, &args, .RESP3);
-    defer allocator.free(result);
-
-    // Outer: *1\r\n (array of 1)
-    try std.testing.expect(std.mem.startsWith(u8, result, "*1\r\n"));
-    // Each entry: %10\r\n (map with 10 pairs)
-    try std.testing.expect(std.mem.find(u8, result, "%10\r\n") != null);
-    // name key: $4\r\nname\r\n
-    try std.testing.expect(std.mem.find(u8, result, "$4\r\nname\r\n") != null);
-    // flags key: $5\r\nflags\r\n
-    try std.testing.expect(std.mem.find(u8, result, "$5\r\nflags\r\n") != null);
-    // flags value: set type ~
-    try std.testing.expect(std.mem.find(u8, result, "~2\r\n") != null);
-    // first-key with hyphen: $9\r\nfirst-key\r\n
-    try std.testing.expect(std.mem.find(u8, result, "$9\r\nfirst-key\r\n") != null);
-    // last-key with hyphen: $8\r\nlast-key\r\n
-    try std.testing.expect(std.mem.find(u8, result, "$8\r\nlast-key\r\n") != null);
-    // acl-categories with hyphen: $14\r\nacl-categories\r\n
-    try std.testing.expect(std.mem.find(u8, result, "$14\r\nacl-categories\r\n") != null);
-    // acl-categories value: set type ~
-    try std.testing.expect(std.mem.find(u8, result, "$14\r\nacl-categories\r\n~") != null);
-}
-
-test "COMMAND INFO RESP3 - multiple commands return map per entry" {
-    const allocator = std.testing.allocator;
-
-    const args = [_][]const u8{ "get", "set" };
-    const result = try cmdCommandInfo(allocator, &args, .RESP3);
-    defer allocator.free(result);
-
-    // Outer: *2\r\n
-    try std.testing.expect(std.mem.startsWith(u8, result, "*2\r\n"));
-    // Both entries use %10\r\n map format
-    var count: usize = 0;
-    var remaining = result;
-    while (std.mem.find(u8, remaining, "%10\r\n")) |pos| {
-        count += 1;
-        remaining = remaining[pos + 5 ..];
-    }
-    try std.testing.expectEqual(@as(usize, 2), count);
-}
-
-test "COMMAND INFO RESP3 - unknown command still returns nil" {
-    const allocator = std.testing.allocator;
-
-    const args = [_][]const u8{"no_such_cmd"};
-    const result = try cmdCommandInfo(allocator, &args, .RESP3);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "$-1\r\n") != null);
-}
-
-test "COMMAND LIST RESP3 - returns set type" {
-    const allocator = std.testing.allocator;
-
-    const result = try cmdCommandList(allocator, null, null, .RESP3);
-    defer allocator.free(result);
-
-    // RESP3: starts with ~ (set type)
-    try std.testing.expect(std.mem.startsWith(u8, result, "~"));
-    // Should include "get" and "set" as bulk strings
-    try std.testing.expect(std.mem.find(u8, result, "get") != null);
-    try std.testing.expect(std.mem.find(u8, result, "set") != null);
-}
-
-test "COMMAND LIST RESP3 - MODULE filter returns empty set" {
-    const allocator = std.testing.allocator;
-
-    const result = try cmdCommandList(allocator, "MODULE", "any_module", .RESP3);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("~0\r\n", result);
-}
-
-test "COMMAND LIST RESP3 - PATTERN filter returns set" {
-    const allocator = std.testing.allocator;
-
-    const result = try cmdCommandList(allocator, "PATTERN", "z*", .RESP3);
-    defer allocator.free(result);
-
-    // Should be set type (~) containing zadd
-    try std.testing.expect(std.mem.startsWith(u8, result, "~"));
-    try std.testing.expect(std.mem.find(u8, result, "zadd") != null);
 }

@@ -375,7 +375,7 @@
     },
     .{
         .file = "storage/memory.zig",
-        .long_lines = 162,
+        .long_lines = 141,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 1,
@@ -584,7 +584,7 @@
     },
     .{
         .file = "commands/keys.zig",
-        .long_lines = 92,
+        .long_lines = 91,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -662,17 +662,6 @@
     .{
         .file = "commands/bits.zig",
         .long_lines = 24,
-        .debug_print = 0,
-        .time_calls = 0,
-        .catch_unreachable = 0,
-        .else_unreachable = 0,
-        .io_constructed = 0,
-        .usize_wire = 0,
-        .header_missing = true,
-    },
-    .{
-        .file = "commands/sets.zig",
-        .long_lines = 34,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -825,17 +814,6 @@
         .header_missing = true,
     },
     .{
-        .file = "commands/lists.zig",
-        .long_lines = 41,
-        .debug_print = 0,
-        .time_calls = 0,
-        .catch_unreachable = 0,
-        .else_unreachable = 0,
-        .io_constructed = 0,
-        .usize_wire = 0,
-        .header_missing = true,
-    },
-    .{
         .file = "commands/sorted_sets.zig",
         .long_lines = 54,
         .debug_print = 0,
@@ -903,7 +881,7 @@
     },
     .{
         .file = "commands/command.zig",
-        .long_lines = 794,
+        .long_lines = 391,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -925,7 +903,7 @@
     },
     .{
         .file = "commands/strings.zig",
-        .long_lines = 219,
+        .long_lines = 210,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -1074,12 +1052,12 @@
     .{
         .file = "storage/memory.zig",
         .name = "dumpValueLocked",
-        .lines = 157,
+        .lines = 139,
     },
     .{
         .file = "storage/memory.zig",
         .name = "restoreValue",
-        .lines = 275,
+        .lines = 269,
     },
     .{
         .file = "storage/acl.zig",
@@ -1214,7 +1192,7 @@
     .{
         .file = "commands/keys.zig",
         .name = "cmdSscan",
-        .lines = 108,
+        .lines = 107,
     },
     .{
         .file = "commands/keys.zig",
@@ -1224,12 +1202,12 @@
     .{
         .file = "commands/keys.zig",
         .name = "cmdSort",
-        .lines = 238,
+        .lines = 235,
     },
     .{
         .file = "commands/keys.zig",
         .name = "cmdObject",
-        .lines = 270,
+        .lines = 252,
     },
     .{
         .file = "commands/tdigest.zig",
@@ -1269,7 +1247,7 @@
     .{
         .file = "commands/streams_advanced.zig",
         .name = "cmdXread",
-        .lines = 170,
+        .lines = 169,
     },
     .{
         .file = "commands/streams_advanced.zig",
@@ -1295,11 +1273,6 @@
         .file = "commands/streams_advanced.zig",
         .name = "cmdXdelex",
         .lines = 102,
-    },
-    .{
-        .file = "commands/sets.zig",
-        .name = "cmdSpop",
-        .lines = 83,
     },
     .{
         .file = "commands/vectors.zig",
@@ -1380,36 +1353,6 @@
         .file = "commands/acl.zig",
         .name = "formatLogEntry",
         .lines = 76,
-    },
-    .{
-        .file = "commands/lists.zig",
-        .name = "cmdLpop",
-        .lines = 77,
-    },
-    .{
-        .file = "commands/lists.zig",
-        .name = "cmdRpop",
-        .lines = 77,
-    },
-    .{
-        .file = "commands/lists.zig",
-        .name = "cmdLpos",
-        .lines = 99,
-    },
-    .{
-        .file = "commands/lists.zig",
-        .name = "cmdBlmove",
-        .lines = 85,
-    },
-    .{
-        .file = "commands/lists.zig",
-        .name = "cmdLmpop",
-        .lines = 133,
-    },
-    .{
-        .file = "commands/lists.zig",
-        .name = "cmdBlmpop",
-        .lines = 148,
     },
     .{
         .file = "commands/sorted_sets.zig",
@@ -1517,21 +1460,6 @@
         .lines = 125,
     },
     .{
-        .file = "commands/command.zig",
-        .name = "cmdCommandGetKeysAndFlags",
-        .lines = 87,
-    },
-    .{
-        .file = "commands/command.zig",
-        .name = "deriveAclCategories",
-        .lines = 154,
-    },
-    .{
-        .file = "commands/command.zig",
-        .name = "writeCommandInfo",
-        .lines = 99,
-    },
-    .{
         .file = "commands/strings.zig",
         .name = "getCommandKeyPositions",
         .lines = 136,
@@ -1539,7 +1467,7 @@
     .{
         .file = "commands/strings.zig",
         .name = "cmdSet",
-        .lines = 151,
+        .lines = 146,
     },
     .{
         .file = "commands/strings.zig",

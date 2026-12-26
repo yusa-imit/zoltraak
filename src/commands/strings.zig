@@ -23,6 +23,9 @@ pub const keys_cmds = @import("keys.zig");
 const client_cmds = @import("client.zig");
 const config_cmds = @import("config.zig");
 const command_cmds = @import("command.zig");
+const command_keys = @import("command_keys.zig");
+const command_table = @import("command_table.zig");
+const call_mod = @import("call.zig");
 const bits_cmds = @import("bits.zig");
 const bitfield_cmds = @import("bitfield.zig");
 const geo_cmds = @import("geo.zig");
@@ -82,6 +85,11 @@ const MonitorMessage = client_cmds.MonitorMessage;
 /// The reply to a write command that would be lost if the server stopped.
 pub const aof_failing_message =
     "MISCONF Errors writing to the append-only file. No data can be changed until that works.";
+
+/// The commands that take a `Call`. The others get their arguments one by one.
+const calls: std.StaticStringMap(call_mod.Command) = .initComptime(
+    sets.commands ++ lists.commands,
+);
 
 /// Get the RESP protocol version for a client (defaults to RESP2 if not found)
 fn getClientProtocol(client_registry: *ClientRegistry, client_id: u64) RespProtocol {
@@ -450,6 +458,24 @@ pub fn executeCommand(
     // Command dispatch (case-insensitive)
     const cmd_upper = try std.ascii.allocUpperString(allocator, cmd_name);
     defer allocator.free(cmd_upper);
+    const words = try protocol.texts(allocator, array);
+    defer allocator.free(words);
+
+    // A command that is not queued in a MULTI block has been refused, and EXEC must run none
+    const queued_count = tx.queue.items.len;
+    const should_queue = tx.active and !runsInBlock(cmd_upper);
+    defer if (should_queue and tx.queue.items.len == queued_count) {
+        tx.has_refused = true;
+    };
+
+    if (command_table.find(cmd_name)) |info| {
+        if (!info.takes(words.len)) {
+            const message = "-ERR wrong number of arguments for '{s}' command\r\n";
+            return std.fmt.allocPrint(allocator, message, .{info.name});
+        }
+    } else if (storage.server.modules.getCommand(cmd_upper) == null) {
+        return replyUnknownCommand(allocator, words);
+    }
 
     // ── NOAUTH / ACL Permission Check ────────────────────────────────────────
     // Commands always allowed before authentication
@@ -766,6 +792,10 @@ pub fn executeCommand(
             // Module command found - execute via module handler
             break :blk try module_cmd.cmdfunc(allocator, storage, array);
         }
+        if (calls.get(cmd_upper)) |command| {
+            const is_resp3 = client_registry.getProtocol(client_id) == .RESP3;
+            break :blk try call_mod.run(allocator, command, storage, words, is_resp3);
+        }
 
         // Server & Auth commands
         if (std.mem.eql(u8, cmd_upper, "AUTH")) {
@@ -835,12 +865,12 @@ pub fn executeCommand(
             break :blk try cmdPing(allocator, array);
         } else if (std.mem.eql(u8, cmd_upper, "SET")) {
             const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try cmdSet(allocator, storage, array, ps, selected_db, client_registry, client_id);
+            break :blk try cmdSet(allocator, storage, array, ps, selected_db);
         } else if (std.mem.eql(u8, cmd_upper, "GET")) {
-            break :blk try cmdGet(allocator, storage, array, client_registry, client_id);
+            break :blk try cmdGet(allocator, storage, array);
         } else if (std.mem.eql(u8, cmd_upper, "DEL")) {
             const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try cmdDel(allocator, storage, array, ps, selected_db, client_registry, client_id);
+            break :blk try cmdDel(allocator, storage, array, ps, selected_db);
         } else if (std.mem.eql(u8, cmd_upper, "EXISTS")) {
             break :blk try cmdExists(allocator, storage, array);
         }
@@ -887,7 +917,7 @@ pub fn executeCommand(
         }
         // Multi-key string commands
         else if (std.mem.eql(u8, cmd_upper, "MGET")) {
-            break :blk try cmdMget(allocator, storage, array, client_registry, client_id);
+            break :blk try cmdMget(allocator, storage, array);
         } else if (std.mem.eql(u8, cmd_upper, "MSET")) {
             break :blk try cmdMset(allocator, storage, array);
         } else if (std.mem.eql(u8, cmd_upper, "MSETNX")) {
@@ -954,104 +984,6 @@ pub fn executeCommand(
         } else if (std.mem.eql(u8, cmd_upper, "MOVE")) {
             const selected_db = client_registry.getSelectedDb(client_id);
             break :blk try keys_cmds.cmdMove(allocator, storage, array, databases, num_databases, selected_db);
-        }
-        // List commands
-        else if (std.mem.eql(u8, cmd_upper, "LPUSH")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try lists.cmdLpush(allocator, storage, array, ps, selected_db, client_registry, client_id);
-        } else if (std.mem.eql(u8, cmd_upper, "RPUSH")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try lists.cmdRpush(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "LPOP")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try lists.cmdLpop(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "RPOP")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try lists.cmdRpop(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "LRANGE")) {
-            break :blk try lists.cmdLrange(allocator, storage, array, client_registry, client_id);
-        } else if (std.mem.eql(u8, cmd_upper, "LLEN")) {
-            break :blk try lists.cmdLlen(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "LINDEX")) {
-            break :blk try lists.cmdLindex(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "LSET")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try lists.cmdLset(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "LTRIM")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try lists.cmdLtrim(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "LREM")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try lists.cmdLrem(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "LPUSHX")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try lists.cmdLpushx(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "RPUSHX")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try lists.cmdRpushx(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "LINSERT")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try lists.cmdLinsert(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "LPOS")) {
-            break :blk try lists.cmdLpos(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "LMOVE")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try lists.cmdLmove(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "RPOPLPUSH")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try lists.cmdRpoplpush(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "BLPOP")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try lists.cmdBlpop(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "BRPOP")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try lists.cmdBrpop(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "BLMOVE")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try lists.cmdBlmove(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "BRPOPLPUSH")) {
-            // BRPOPLPUSH is a deprecated alias for BLMOVE source dest RIGHT LEFT timeout
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try lists.cmdBrpoplpush(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "LMPOP")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try lists.cmdLmpop(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "BLMPOP")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try lists.cmdBlmpop(allocator, storage, array, ps, selected_db);
-        }
-        // Set commands
-        else if (std.mem.eql(u8, cmd_upper, "SADD")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try sets.cmdSadd(allocator, storage, array, ps, selected_db, client_registry, client_id);
-        } else if (std.mem.eql(u8, cmd_upper, "SREM")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try sets.cmdSrem(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "SISMEMBER")) {
-            break :blk try sets.cmdSismember(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "SMEMBERS")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try sets.cmdSmembers(allocator, storage, array, protocol_version, client_registry, client_id);
-        } else if (std.mem.eql(u8, cmd_upper, "SCARD")) {
-            break :blk try sets.cmdScard(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "SUNION")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try sets.cmdSunion(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "SINTER")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try sets.cmdSinter(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "SDIFF")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try sets.cmdSdiff(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "SUNIONSTORE")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try sets.cmdSunionstore(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "SINTERSTORE")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try sets.cmdSinterstore(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "SDIFFSTORE")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try sets.cmdSdiffstore(allocator, storage, array, ps, selected_db);
         }
         // Hash commands
         else if (std.mem.eql(u8, cmd_upper, "HSET")) {
@@ -1178,22 +1110,6 @@ pub fn executeCommand(
             break :blk try keys_cmds.cmdSortRo(allocator, storage, array);
         } else if (std.mem.eql(u8, cmd_upper, "OBJECT")) {
             break :blk try keys_cmds.cmdObject(allocator, storage, array);
-        }
-        // Set commands (new)
-        else if (std.mem.eql(u8, cmd_upper, "SPOP")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try sets.cmdSpop(allocator, storage, array, ps, selected_db, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "SRANDMEMBER")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try sets.cmdSrandmember(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "SMOVE")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try sets.cmdSmove(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "SMISMEMBER")) {
-            break :blk try sets.cmdSmismember(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "SINTERCARD")) {
-            break :blk try sets.cmdSintercard(allocator, storage, array);
         }
         // Sorted set commands (new)
         else if (std.mem.eql(u8, cmd_upper, "ZPOPMIN")) {
@@ -1576,8 +1492,7 @@ pub fn executeCommand(
                             };
                         }
                     }
-                    const list_proto = getClientProtocol(client_registry, client_id);
-                    break :blk try command_cmds.cmdCommandList(allocator, filter_type, filter_value, list_proto);
+                    break :blk try command_cmds.cmdCommandList(allocator, filter_type, filter_value);
                 } else if (std.mem.eql(u8, subcmd_upper, "HELP")) {
                     break :blk try command_cmds.cmdCommandHelp(allocator);
                 } else if (std.mem.eql(u8, subcmd_upper, "DOCS")) {
@@ -3213,15 +3128,68 @@ pub fn executeCommand(
     }
 
     if (is_write_cmd) {
-        try recordWrite(allocator, cmd_upper, array, response, storage, databases, tx, aof, repl);
+        try recordWrite(allocator, cmd_upper, array, response, storage, databases, tx, aof, repl, .{
+            .registry = client_registry,
+            .id = client_id,
+        });
         if (repl) |r| {
             // WAIT goes by the offset after the last write of its client
             if (r.role == .primary) client_registry.updateClientReplOffset(client_id, r.repl_offset);
         }
+    } else if (client_registry.isActivelyTracking(client_id)) {
+        try recordRead(allocator, words, response, client_registry, client_id);
     }
 
     return response;
 }
+
+/// These run at once in a MULTI block too. A wrong use of them does not spoil the block.
+fn runsInBlock(name: []const u8) bool {
+    for ([_][]const u8{ "MULTI", "EXEC", "DISCARD", "WATCH" }) |candidate| {
+        if (std.mem.eql(u8, name, candidate)) return true;
+    }
+    return false;
+}
+
+fn replyUnknownCommand(gpa: std.mem.Allocator, words: []const []const u8) ![]const u8 {
+    const shown_max = 128; // Bytes of the name, and of all arguments together
+    var message = std.ArrayList(u8).empty;
+    errdefer message.deinit(gpa);
+    const name = words[0][0..@min(words[0].len, shown_max)];
+    try message.print(gpa, "ERR unknown command '{s}', with args beginning with: ", .{name});
+    const start = message.items.len;
+    for (words[1..]) |word| {
+        const used = message.items.len - start;
+        if (used >= shown_max) break;
+        try message.print(gpa, "'{s}' ", .{word[0..@min(word.len, shown_max - used)]});
+    }
+    // An error is one line
+    for (message.items) |*byte| if (byte.* == '\r' or byte.* == '\n') {
+        byte.* = ' ';
+    };
+    try message.insert(gpa, 0, '-');
+    try message.appendSlice(gpa, "\r\n");
+    return message.toOwnedSlice(gpa);
+}
+
+/// Note what a client that keeps copies of values has read, to tell it when that changes.
+fn recordRead(
+    gpa: std.mem.Allocator,
+    words: []const []const u8,
+    reply: []const u8,
+    registry: *ClientRegistry,
+    client_id: u64,
+) !void {
+    const info = command_table.find(words[0]) orelse return;
+    if (!info.hasFlag("readonly") or std.mem.startsWith(u8, reply, "-")) return;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    for (try command_keys.find(arena_state.allocator(), words)) |key| {
+        try registry.trackKeyAccess(client_id, words[key.index]);
+    }
+}
+
+const Client = struct { registry: *ClientRegistry, id: u64 };
 
 /// Pass a write command that has just run on to the append-only file and to the replicas, and tell
 /// whoever waits for or watches the keys that it has changed.
@@ -3235,18 +3203,20 @@ fn recordWrite(
     tx: *TxState,
     aof: ?*Aof,
     repl: ?*ReplicationState,
+    client: Client,
 ) !void {
     const replicas = if (repl) |r| r.role == .primary and r.replicas.items.len > 0 else false;
     const watched = tx.watched_keys.items.len > 0;
     const observed = if (storage.turn) |turn| turn.hasObservers() else watched;
-    if (aof == null and !replicas and !observed) return;
+    const cached = client.registry.hasTrackedKeys();
+    if (aof == null and !replicas and !observed and !cached) return;
 
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const words = try write_cmds.record(arena, storage, name, command, reply) orelse return;
 
-    if (observed) announceChange(storage, tx, name, words);
+    if (observed or cached) try announceChange(arena, storage, tx, name, words, reply, client);
     if (aof == null and !replicas) return;
     // Not the database that the client has selected: a transaction or script stays in the one
     // where it started
@@ -3262,22 +3232,34 @@ fn recordWrite(
 }
 
 fn announceChange(
+    arena: std.mem.Allocator,
     storage: *Storage,
     tx: *TxState,
     name: []const u8,
     words: []const []const u8,
-) void {
+    reply: []const u8,
+    client: Client,
+) !void {
     for ([_][]const u8{ "FLUSHALL", "FLUSHDB", "SWAPDB" }) |without_keys| {
         if (!std.mem.eql(u8, name, without_keys)) continue;
         return if (storage.turn) |turn| turn.everythingChanged() else tx.everythingChanged();
+    }
+    var changed = std.ArrayList([]const u8).empty;
+    if (write_cmds.poppedKey(name, reply)) |key| {
+        try changed.append(arena, key);
+    } else for (try command_keys.find(arena, words)) |key| {
+        if (key.isChanged()) try changed.append(arena, words[key.index]);
     }
     // These may change a key in another database
     const elsewhere = std.mem.eql(u8, name, "COPY") or std.mem.eql(u8, name, "MOVE");
     const database = if (elsewhere) null else storage;
     if (storage.turn) |turn| {
-        turn.keysChanged(database, words[1..]);
+        turn.keysChanged(database, changed.items);
     } else {
-        tx.keysChanged(database, words[1..]);
+        tx.keysChanged(database, changed.items);
+    }
+    for (changed.items) |key| {
+        try client_cmds.notifyInvalidation(client.registry, key, client.id, arena);
     }
 }
 
@@ -3305,6 +3287,11 @@ fn cmdExec(
 
     if (!tx.active) {
         return w.writeError("ERR EXEC without MULTI");
+    }
+
+    if (tx.has_refused) {
+        tx.reset();
+        return w.writeError("EXECABORT Transaction discarded because of previous errors.");
     }
 
     // If a watched key was modified, abort the transaction.
@@ -3422,7 +3409,7 @@ fn cmdPing(allocator: std.mem.Allocator, args: []const RespValue) ![]const u8 {
 
 /// SET key value [EX seconds] [PX milliseconds] [NX|XX]
 /// Returns +OK or $-1 if condition not met
-fn cmdSet(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32, client_registry: *ClientRegistry, client_id: u64) ![]const u8 {
+fn cmdSet(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
     var w = Writer.init(allocator);
     defer w.deinit();
 
@@ -3560,11 +3547,6 @@ fn cmdSet(allocator: std.mem.Allocator, storage: *Storage, args: []const RespVal
     try storage.set(key, value, final_expires_at);
     if (final_expires_at == null) assert(storage.exists(key)); // Else it may be gone at once.
 
-    // Notify clients about key invalidation (generate messages and cleanup tracking)
-    client_cmds.notifyInvalidation(client_registry, key, client_id, allocator) catch |err| {
-        std.log.warn("SET: failed to notify invalidation for key '{s}': {}", .{ key, err });
-    };
-
     // Publish keyspace notification
     notifyKeyspaceEvent(allocator, storage, ps, db_index, key, .string, "set");
     if (was_new) {
@@ -3576,7 +3558,7 @@ fn cmdSet(allocator: std.mem.Allocator, storage: *Storage, args: []const RespVal
 
 /// GET key
 /// Returns bulk string value or null
-fn cmdGet(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, client_registry: *ClientRegistry, client_id: u64) ![]const u8 {
+fn cmdGet(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue) ![]const u8 {
     var w = Writer.init(allocator);
     defer w.deinit();
 
@@ -3595,17 +3577,12 @@ fn cmdGet(allocator: std.mem.Allocator, storage: *Storage, args: []const RespVal
     if (value != null) assert(storage.exists(key));
     if (!storage.exists(key)) assert(value == null);
 
-    // Track key access for client-side caching
-    client_registry.trackKeyAccess(client_id, key) catch |err| {
-        std.log.warn("GET: failed to track key '{s}': {}", .{ key, err });
-    };
-
     return w.writeBulkString(value);
 }
 
 /// DEL key [key ...]
 /// Returns integer count of deleted keys
-fn cmdDel(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32, client_registry: *ClientRegistry, client_id: u64) ![]const u8 {
+fn cmdDel(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
     var w = Writer.init(allocator);
     defer w.deinit();
 
@@ -3639,11 +3616,6 @@ fn cmdDel(allocator: std.mem.Allocator, storage: *Storage, args: []const RespVal
         try storage.unlinkAsync(keys.items)
     else
         storage.del(keys.items);
-
-    // Notify clients about deleted keys (generate messages and cleanup tracking)
-    client_cmds.notifyInvalidationBatch(client_registry, keys.items, client_id, allocator) catch |err| {
-        std.log.warn("DEL: failed to notify invalidation: {}", .{err});
-    };
 
     return w.writeInteger(@intCast(deleted_count));
 }
@@ -4380,7 +4352,7 @@ fn cmdPsetex(allocator: std.mem.Allocator, storage: *Storage, args: []const Resp
 
 /// MGET key [key ...]
 /// Returns values for each key (null bulk string for missing/wrong-type keys).
-fn cmdMget(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, client_registry: *ClientRegistry, client_id: u64) ![]const u8 {
+fn cmdMget(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue) ![]const u8 {
     var w = Writer.init(allocator);
     defer w.deinit();
 
@@ -4421,9 +4393,6 @@ fn cmdMget(allocator: std.mem.Allocator, storage: *Storage, args: []const RespVa
         } else {
             try buf.appendSlice(allocator, "$-1\r\n");
         }
-
-        // Track key access for client-side caching
-        client_registry.trackKeyAccess(client_id, key) catch {};
     }
     assert(buf.items.len >= header.len); // Postcondition: at least the array header was written.
 

@@ -98,6 +98,20 @@ pub fn exchange(client: Io.net.Stream, request: []const u8, reply_expected: []co
     try expect_reply(client, reply_expected);
 }
 
+/// Go over to RESP3.
+pub fn speak_resp3(client: Io.net.Stream) !void {
+    return run_unread(client, "HELLO 3");
+}
+
+/// Run a command whose reply is not what the test is about.
+pub fn run_unread(client: Io.net.Stream, line: []const u8) !void {
+    try write_all(client, line);
+    try write_all(client, "\r\nPING ready\r\n");
+    var buffer: [256]u8 = undefined;
+    var reader = client.reader(testing.io, &buffer);
+    while (!std.mem.eql(u8, try reader.interface.takeDelimiterInclusive('\n'), "ready\r\n")) {}
+}
+
 /// Read as many bytes as `reply_expected` has, which have to be the same.
 pub fn expect_reply(client: Io.net.Stream, reply_expected: []const u8) !void {
     const reply = try testing.allocator.alloc(u8, reply_expected.len);

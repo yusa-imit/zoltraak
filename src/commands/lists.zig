@@ -1,2888 +1,410 @@
-const std = @import("std");
-const numbers = @import("../utils/numbers.zig");
-const protocol = @import("../protocol/parser.zig");
-const writer_mod = @import("../protocol/writer.zig");
-const storage_mod = @import("../storage/memory.zig");
-const client_mod = @import("client.zig");
-const notifications_mod = @import("../storage/notifications.zig");
-const pubsub_mod = @import("../storage/pubsub.zig");
-const command_turn = @import("../storage/command_turn.zig");
-const ListWriter = @import("../utils/list_writer.zig").ListWriter;
+//! The commands for lists.
+//!
+//! A list that is a value of a database has an element: a command that takes the last one away
+//! removes the key. Every key that a command names has to be a list or not there. Only a command
+//! that has waited goes on waiting for a key that became something else.
 
-const RespValue = protocol.RespValue;
-const Writer = writer_mod.Writer;
-const Storage = storage_mod.Storage;
-const ClientRegistry = client_mod.ClientRegistry;
-const PubSub = pubsub_mod.PubSub;
+const std = @import("std");
+const command_turn = @import("../storage/command_turn.zig");
+const memory = @import("../storage/memory.zig");
+const numbers = @import("../utils/numbers.zig");
+const Call = @import("call.zig").Call;
+const Command = @import("call.zig").Command;
+const End = @import("../storage/list_elements.zig").End;
+
+const Value = memory.Value;
 const Wait = command_turn.Wait;
 
-const wrongtype =
-    "WRONGTYPE Operation against a key holding the wrong kind of value";
-
-/// Publish keyspace notification for a list command
-/// Fires only if list events (.list flag) are enabled
-fn notifyListEvent(
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-    pubsub_state: *PubSub,
-    db_index: u32,
-    key: []const u8,
-    event_name: []const u8,
-) void {
-    const config = storage.config;
-    const event = event_name;
-    notifications_mod.notify(allocator, config, pubsub_state, db_index, .list, key, event);
-}
-
-/// Publish keyspace notification for generic commands (e.g., del)
-/// Fires only if generic events (.generic flag) are enabled
-fn notifyGenericEvent(
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-    pubsub_state: *PubSub,
-    db_index: u32,
-    key: []const u8,
-    event_name: []const u8,
-) void {
-    const config = storage.config;
-    const event = event_name;
-    notifications_mod.notify(allocator, config, pubsub_state, db_index, .generic, key, event);
-}
+pub const commands = [_]struct { []const u8, Command }{
+    .{ "LPUSH", lpush },
+    .{ "RPUSH", rpush },
+    .{ "LPUSHX", lpushx },
+    .{ "RPUSHX", rpushx },
+    .{ "LINSERT", linsert },
+    .{ "LSET", lset },
+    .{ "LLEN", llen },
+    .{ "LINDEX", lindex },
+    .{ "LRANGE", lrange },
+    .{ "LPOS", lpos },
+    .{ "LTRIM", ltrim },
+    .{ "LREM", lrem },
+    .{ "LPOP", lpop },
+    .{ "RPOP", rpop },
+    .{ "LMOVE", lmove },
+    .{ "RPOPLPUSH", rpoplpush },
+    .{ "LMPOP", lmpop },
+    .{ "BLPOP", blpop },
+    .{ "BRPOP", brpop },
+    .{ "BLMOVE", blmove },
+    .{ "BRPOPLPUSH", brpoplpush },
+    .{ "BLMPOP", blmpop },
+};
 
 /// LPUSH key element [element ...]
-/// Prepends one or more elements to the list head
-/// Returns integer - length of list after push
-pub fn cmdLpush(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32, client_registry: *ClientRegistry, client_id: u64) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 3) {
-        return w.writeError("ERR wrong number of arguments for 'lpush' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    // Extract all elements
-    var elements = try std.ArrayList([]const u8).initCapacity(allocator, args.len - 2);
-    defer elements.deinit(allocator);
-
-    for (args[2..]) |arg| {
-        const elem = switch (arg) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid element"),
-        };
-        try elements.append(allocator, elem);
-    }
-
-    // Execute LPUSH
-    const length = storage.lpush(key, elements.items, null) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
-        }
-    };
-
-    // Publish notification
-    notifyListEvent(allocator, storage, ps, db_index, key, "lpush");
-
-    // Notify tracking clients (client-side caching invalidation)
-    client_mod.notifyInvalidation(client_registry, key, client_id, allocator) catch |err| {
-        std.log.warn("LPUSH: failed to notify invalidation for key '{s}': {}", .{ key, err });
-    };
-
-    return w.writeInteger(@intCast(length));
+fn lpush(call: *Call) !void {
+    try pushAll(call, .head);
 }
 
 /// RPUSH key element [element ...]
-/// Appends one or more elements to the list tail
-/// Returns integer - length of list after push
-pub fn cmdRpush(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
+fn rpush(call: *Call) !void {
+    try pushAll(call, .tail);
+}
 
-    if (args.len < 3) {
-        return w.writeError("ERR wrong number of arguments for 'rpush' command");
+fn pushAll(call: *Call, end: End) !void {
+    const list = try call.storage.findOrMakeList(call.key());
+    errdefer if (list.data.count() == 0) call.storage.destroyKey(call.key());
+    for (call.words[2..]) |element| {
+        try list.data.push(call.storage.allocator, end, element);
     }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    // Extract all elements
-    var elements = try std.ArrayList([]const u8).initCapacity(allocator, args.len - 2);
-    defer elements.deinit(allocator);
-
-    for (args[2..]) |arg| {
-        const elem = switch (arg) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid element"),
-        };
-        try elements.append(allocator, elem);
-    }
-
-    // Execute RPUSH
-    const length = storage.rpush(key, elements.items, null) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
-        }
-    };
-
-    // Publish notification
-    notifyListEvent(allocator, storage, ps, db_index, key, "rpush");
-
-    return w.writeInteger(@intCast(length));
+    notePush(call, call.key(), end);
+    try call.reply.integer(list.data.count());
 }
 
-/// LPOP key [count]
-/// Removes and returns the first element(s) from the list head
-/// Without count: returns single bulk string
-/// With count: returns array of bulk strings
-pub fn cmdLpop(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 2 or args.len > 3) {
-        return w.writeError("ERR wrong number of arguments for 'lpop' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    // Parse optional count parameter
-    var count: usize = 1;
-    var has_count_param = false;
-    if (args.len == 3) {
-        has_count_param = true;
-        const count_str = switch (args[2]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid count"),
-        };
-        const count_i64 = numbers.parseInt(i64, count_str) catch {
-            return w.writeError("ERR value is not an integer or out of range");
-        };
-        if (count_i64 < 0) {
-            return w.writeError("ERR value is out of range, must be positive");
-        }
-        count = @intCast(count_i64);
-    }
-
-    // Check if key exists before popping
-    const key_existed = storage.exists(key);
-
-    // Execute LPOP
-    const result = (try storage.lpop(allocator, key, count)) orelse {
-        // Key doesn't exist or is not a list — Redis returns nil (null array when count given)
-        if (!has_count_param) {
-            return w.writeNull();
-        } else {
-            return w.writeArray(null);
-        }
-    };
-    defer {
-        for (result) |elem| allocator.free(elem);
-        allocator.free(result);
-    }
-
-    // Publish notifications if key existed and was popped
-    if (key_existed and result.len > 0) {
-        notifyListEvent(allocator, storage, ps, db_index, key, "lpop");
-        // If list is now empty, also fire del event
-        if (!storage.exists(key)) {
-            notifyGenericEvent(allocator, storage, ps, db_index, key, "del");
-        }
-    }
-
-    // Format response based on count parameter
-    if (!has_count_param) {
-        // No count parameter - return single bulk string
-        if (result.len > 0) {
-            return w.writeBulkString(result[0]);
-        } else {
-            return w.writeNull();
-        }
-    } else {
-        // Count parameter provided - return array
-        var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, result.len);
-        defer resp_values.deinit(allocator);
-
-        for (result) |elem| {
-            try resp_values.append(allocator, RespValue{ .bulk_string = elem });
-        }
-
-        return w.writeArray(resp_values.items);
-    }
-}
-
-/// RPOP key [count]
-/// Removes and returns the last element(s) from the list tail
-/// Without count: returns single bulk string
-/// With count: returns array of bulk strings
-pub fn cmdRpop(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 2 or args.len > 3) {
-        return w.writeError("ERR wrong number of arguments for 'rpop' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    // Parse optional count parameter
-    var count: usize = 1;
-    var has_count_param = false;
-    if (args.len == 3) {
-        has_count_param = true;
-        const count_str = switch (args[2]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid count"),
-        };
-        const count_i64 = numbers.parseInt(i64, count_str) catch {
-            return w.writeError("ERR value is not an integer or out of range");
-        };
-        if (count_i64 < 0) {
-            return w.writeError("ERR value is out of range, must be positive");
-        }
-        count = @intCast(count_i64);
-    }
-
-    // Check if key exists before popping
-    const key_existed = storage.exists(key);
-
-    // Execute RPOP
-    const result = (try storage.rpop(allocator, key, count)) orelse {
-        // Key doesn't exist or is not a list — Redis returns nil (null array when count given)
-        if (!has_count_param) {
-            return w.writeNull();
-        } else {
-            return w.writeArray(null);
-        }
-    };
-    defer {
-        for (result) |elem| allocator.free(elem);
-        allocator.free(result);
-    }
-
-    // Publish notifications if key existed and was popped
-    if (key_existed and result.len > 0) {
-        notifyListEvent(allocator, storage, ps, db_index, key, "rpop");
-        // If list is now empty, also fire del event
-        if (!storage.exists(key)) {
-            notifyGenericEvent(allocator, storage, ps, db_index, key, "del");
-        }
-    }
-
-    // Format response based on count parameter
-    if (!has_count_param) {
-        // No count parameter - return single bulk string
-        if (result.len > 0) {
-            return w.writeBulkString(result[0]);
-        } else {
-            return w.writeNull();
-        }
-    } else {
-        // Count parameter provided - return array
-        var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, result.len);
-        defer resp_values.deinit(allocator);
-
-        for (result) |elem| {
-            try resp_values.append(allocator, RespValue{ .bulk_string = elem });
-        }
-
-        return w.writeArray(resp_values.items);
-    }
-}
-
-/// LRANGE key start stop
-/// Returns elements in the specified range (both indices inclusive)
-/// Supports negative indices (-1 = last element, -2 = penultimate, etc.)
-pub fn cmdLrange(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, client_registry: *ClientRegistry, client_id: u64) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len != 4) {
-        return w.writeError("ERR wrong number of arguments for 'lrange' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const start_str = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid start index"),
-    };
-
-    const stop_str = switch (args[3]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid stop index"),
-    };
-
-    const start = numbers.parseInt(i64, start_str) catch {
-        return w.writeError("ERR value is not an integer or out of range");
-    };
-
-    const stop = numbers.parseInt(i64, stop_str) catch {
-        return w.writeError("ERR value is not an integer or out of range");
-    };
-
-    // Execute LRANGE
-    const result = (try storage.lrange(allocator, key, start, stop)) orelse {
-        // Key doesn't exist or is not a list - return empty array
-        return w.writeArray(&[_]RespValue{});
-    };
-    defer allocator.free(result);
-
-    // Track key access for client-side caching
-    client_registry.trackKeyAccess(client_id, key) catch {};
-
-    // Convert to RespValue array
-    var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, result.len);
-    defer resp_values.deinit(allocator);
-
-    for (result) |elem| {
-        try resp_values.append(allocator, RespValue{ .bulk_string = elem });
-    }
-
-    return w.writeArray(resp_values.items);
-}
-
-/// LLEN key
-/// Returns the length of the list stored at key
-/// Returns 0 if key doesn't exist
-pub fn cmdLlen(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len != 2) {
-        return w.writeError("ERR wrong number of arguments for 'llen' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    // Check type first to provide proper WRONGTYPE error
-    const value_type = storage.getType(key);
-    if (value_type) |vtype| {
-        if (vtype != .list) {
-            return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value");
-        }
-    }
-
-    // Execute LLEN
-    const length = storage.llen(key) orelse 0;
-    return w.writeInteger(@intCast(length));
-}
-
-// Embedded unit tests
-
-test "lists - LPUSH single element" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "LPUSH" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "hello" },
-    };
-
-    const result = try cmdLpush(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":1\r\n", result);
-}
-
-test "lists - LPUSH multiple elements" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "LPUSH" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "c" },
-    };
-
-    const result = try cmdLpush(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":3\r\n", result);
-}
-
-test "lists - LPUSH on existing string returns WRONGTYPE" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    try storage.set("mykey", "string", null);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "LPUSH" },
-        RespValue{ .bulk_string = "mykey" },
-        RespValue{ .bulk_string = "value" },
-    };
-
-    const result = try cmdLpush(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "WRONGTYPE") != null);
-}
-
-test "lists - RPUSH single element" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "hello" },
-    };
-
-    const result = try cmdRpush(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":1\r\n", result);
-}
-
-test "lists - RPUSH multiple elements" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "c" },
-    };
-
-    const result = try cmdRpush(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":3\r\n", result);
-}
-
-test "lists - RPUSH on existing string returns WRONGTYPE" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    try storage.set("mykey", "string", null);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "mykey" },
-        RespValue{ .bulk_string = "value" },
-    };
-
-    const result = try cmdRpush(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "WRONGTYPE") != null);
-}
-
-test "lists - LPOP without count parameter" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Setup
-    const setup_args = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "c" },
-    };
-    const setup_result = try cmdRpush(allocator, storage, &setup_args);
-    defer allocator.free(setup_result);
-
-    // Test LPOP
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "LPOP" },
-        RespValue{ .bulk_string = "mylist" },
-    };
-
-    const result = try cmdLpop(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("$1\r\na\r\n", result);
-}
-
-test "lists - LPOP with count parameter" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Setup
-    const setup_args = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "c" },
-    };
-    const setup_result = try cmdRpush(allocator, storage, &setup_args);
-    defer allocator.free(setup_result);
-
-    // Test LPOP with count
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "LPOP" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "2" },
-    };
-
-    const result = try cmdLpop(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "*2\r\n") != null);
-}
-
-test "lists - LPOP on non-existent key returns null" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "LPOP" },
-        RespValue{ .bulk_string = "nosuchkey" },
-    };
-
-    const result = try cmdLpop(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("$-1\r\n", result);
-}
-
-test "lists - LPOP count greater than length" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Setup
-    const setup_args = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-    };
-    const setup_result = try cmdRpush(allocator, storage, &setup_args);
-    defer allocator.free(setup_result);
-
-    // Test LPOP with count > length
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "LPOP" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "10" },
-    };
-
-    const result = try cmdLpop(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "*2\r\n") != null);
-}
-
-test "lists - RPOP without count parameter" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Setup
-    const setup_args = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "c" },
-    };
-    const setup_result = try cmdRpush(allocator, storage, &setup_args);
-    defer allocator.free(setup_result);
-
-    // Test RPOP
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "RPOP" },
-        RespValue{ .bulk_string = "mylist" },
-    };
-
-    const result = try cmdRpop(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("$1\r\nc\r\n", result);
-}
-
-test "lists - RPOP with count parameter" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Setup
-    const setup_args = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "c" },
-    };
-    const setup_result = try cmdRpush(allocator, storage, &setup_args);
-    defer allocator.free(setup_result);
-
-    // Test RPOP with count
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "RPOP" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "2" },
-    };
-
-    const result = try cmdRpop(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "*2\r\n") != null);
-}
-
-test "lists - LRANGE all elements" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Setup
-    const setup_args = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "c" },
-    };
-    const setup_result = try cmdRpush(allocator, storage, &setup_args);
-    defer allocator.free(setup_result);
-
-    // Test LRANGE
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "LRANGE" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "0" },
-        RespValue{ .bulk_string = "-1" },
-    };
-
-    const result = try cmdLrange(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "*3\r\n") != null);
-}
-
-test "lists - LRANGE with negative indices" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Setup
-    const setup_args = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "c" },
-        RespValue{ .bulk_string = "d" },
-        RespValue{ .bulk_string = "e" },
-    };
-    const setup_result = try cmdRpush(allocator, storage, &setup_args);
-    defer allocator.free(setup_result);
-
-    // Test LRANGE with negative indices
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "LRANGE" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "-3" },
-        RespValue{ .bulk_string = "-1" },
-    };
-
-    const result = try cmdLrange(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "*3\r\n") != null);
-}
-
-test "lists - LRANGE on non-existent key returns empty array" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "LRANGE" },
-        RespValue{ .bulk_string = "nosuchkey" },
-        RespValue{ .bulk_string = "0" },
-        RespValue{ .bulk_string = "-1" },
-    };
-
-    const result = try cmdLrange(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("*0\r\n", result);
-}
-
-test "lists - LLEN returns length" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Setup
-    const setup_args = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "c" },
-    };
-    const setup_result = try cmdRpush(allocator, storage, &setup_args);
-    defer allocator.free(setup_result);
-
-    // Test LLEN
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "LLEN" },
-        RespValue{ .bulk_string = "mylist" },
-    };
-
-    const result = try cmdLlen(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":3\r\n", result);
-}
-
-test "lists - LLEN on non-existent key returns 0" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "LLEN" },
-        RespValue{ .bulk_string = "nosuchkey" },
-    };
-
-    const result = try cmdLlen(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":0\r\n", result);
-}
-
-test "lists - LLEN on string key returns WRONGTYPE" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    try storage.set("mykey", "string", null);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "LLEN" },
-        RespValue{ .bulk_string = "mykey" },
-    };
-
-    const result = try cmdLlen(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "WRONGTYPE") != null);
-}
-
-test "lists - integration LPUSH RPUSH LPOP RPOP" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // RPUSH a b
-    const rpush1 = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-    };
-    const r1 = try cmdRpush(allocator, storage, &rpush1);
-    defer allocator.free(r1);
-
-    // LPUSH x y
-    const lpush1 = [_]RespValue{
-        RespValue{ .bulk_string = "LPUSH" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "x" },
-        RespValue{ .bulk_string = "y" },
-    };
-    const r2 = try cmdLpush(allocator, storage, &lpush1);
-    defer allocator.free(r2);
-    try std.testing.expectEqualStrings(":4\r\n", r2);
-
-    // LRANGE 0 -1 should return [y, x, a, b]
-    const lrange_args = [_]RespValue{
-        RespValue{ .bulk_string = "LRANGE" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "0" },
-        RespValue{ .bulk_string = "-1" },
-    };
-    const r3 = try cmdLrange(allocator, storage, &lrange_args);
-    defer allocator.free(r3);
-    try std.testing.expect(std.mem.find(u8, r3, "*4\r\n") != null);
-}
-
-// ── New list commands ─────────────────────────────────────────────────────────
-
-/// LINDEX key index
-/// Returns the element at index in the list (negative = from tail).
-/// Returns null bulk string if key doesn't exist or index is out of range.
-pub fn cmdLindex(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len != 3) {
-        return w.writeError("ERR wrong number of arguments for 'lindex' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const index_str = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR value is not an integer or out of range"),
-    };
-
-    const index = numbers.parseInt(i64, index_str) catch {
-        return w.writeError("ERR value is not an integer or out of range");
-    };
-
-    const result = storage.lindex(key, index) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-        }
-    };
-
-    if (result) |elem| {
-        return w.writeBulkString(elem);
-    } else {
-        return w.writeNull();
-    }
-}
-
-/// LSET key index element
-/// Sets the element at index in the list to element.
-pub fn cmdLset(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len != 4) {
-        return w.writeError("ERR wrong number of arguments for 'lset' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const index_str = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR value is not an integer or out of range"),
-    };
-
-    const element = switch (args[3]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid element"),
-    };
-
-    const index = numbers.parseInt(i64, index_str) catch {
-        return w.writeError("ERR value is not an integer or out of range");
-    };
-
-    storage.lset(key, index, element) catch |err| switch (err) {
-        error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-        error.NoSuchKey => return w.writeError("ERR no such key"),
-        error.IndexOutOfRange => return w.writeError("ERR index out of range"),
-        else => return err,
-    };
-
-    // Publish notification
-    notifyListEvent(allocator, storage, ps, db_index, key, "lset");
-
-    return w.writeSimpleString("OK");
-}
-
-/// LTRIM key start stop
-/// Trims the list to the specified range [start, stop].
-/// Returns +OK always (even if key doesn't exist).
-pub fn cmdLtrim(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len != 4) {
-        return w.writeError("ERR wrong number of arguments for 'ltrim' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const start_str = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR value is not an integer or out of range"),
-    };
-
-    const stop_str = switch (args[3]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR value is not an integer or out of range"),
-    };
-
-    const start = numbers.parseInt(i64, start_str) catch {
-        return w.writeError("ERR value is not an integer or out of range");
-    };
-
-    const stop = numbers.parseInt(i64, stop_str) catch {
-        return w.writeError("ERR value is not an integer or out of range");
-    };
-
-    storage.ltrim(key, start, stop) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-        }
-    };
-
-    // Publish notification
-    notifyListEvent(allocator, storage, ps, db_index, key, "ltrim");
-    // If list is now empty, also fire del event
-    if (!storage.exists(key)) {
-        notifyGenericEvent(allocator, storage, ps, db_index, key, "del");
-    }
-
-    return w.writeSimpleString("OK");
-}
-
-/// LREM key count element
-/// Removes `count` occurrences of `element` from the list.
-/// count > 0: from head; count < 0: from tail; count == 0: all.
-pub fn cmdLrem(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len != 4) {
-        return w.writeError("ERR wrong number of arguments for 'lrem' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const count_str = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR value is not an integer or out of range"),
-    };
-
-    const element = switch (args[3]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid element"),
-    };
-
-    const count = numbers.parseInt(i64, count_str) catch {
-        return w.writeError("ERR value is not an integer or out of range");
-    };
-
-    const removed = storage.lrem(key, count, element) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-        }
-    };
-
-    // Publish notification if elements were removed
-    if (removed > 0) {
-        notifyListEvent(allocator, storage, ps, db_index, key, "lrem");
-        // If list is now empty, also fire del event
-        if (!storage.exists(key)) {
-            notifyGenericEvent(allocator, storage, ps, db_index, key, "del");
-        }
-    }
-
-    return w.writeInteger(@intCast(removed));
+fn notePush(call: *Call, key: []const u8, end: End) void {
+    call.noteChange(.list, if (end == .head) "lpush" else "rpush", key);
 }
 
 /// LPUSHX key element [element ...]
-/// Prepends elements only if the key already exists as a list.
-/// Returns 0 if key doesn't exist; returns new length otherwise.
-pub fn cmdLpushx(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 3) {
-        return w.writeError("ERR wrong number of arguments for 'lpushx' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    var elements = try std.ArrayList([]const u8).initCapacity(allocator, args.len - 2);
-    defer elements.deinit(allocator);
-
-    for (args[2..]) |arg| {
-        const elem = switch (arg) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid element"),
-        };
-        try elements.append(allocator, elem);
-    }
-
-    const length = storage.lpushx(key, elements.items) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
-        }
-    };
-
-    // Publish notification only if key existed and was modified
-    if (length != null) {
-        notifyListEvent(allocator, storage, ps, db_index, key, "lpush");
-    }
-
-    return w.writeInteger(@intCast(length orelse 0));
+fn lpushx(call: *Call) !void {
+    if (try call.storage.find(call.key(), .list) == null) return call.reply.integer(0);
+    try pushAll(call, .head);
 }
 
 /// RPUSHX key element [element ...]
-/// Appends elements only if the key already exists as a list.
-/// Returns 0 if key doesn't exist; returns new length otherwise.
-pub fn cmdRpushx(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 3) {
-        return w.writeError("ERR wrong number of arguments for 'rpushx' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    var elements = try std.ArrayList([]const u8).initCapacity(allocator, args.len - 2);
-    defer elements.deinit(allocator);
-
-    for (args[2..]) |arg| {
-        const elem = switch (arg) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid element"),
-        };
-        try elements.append(allocator, elem);
-    }
-
-    const length = storage.rpushx(key, elements.items) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
-        }
-    };
-
-    // Publish notification only if key existed and was modified
-    if (length != null) {
-        notifyListEvent(allocator, storage, ps, db_index, key, "rpush");
-    }
-
-    return w.writeInteger(@intCast(length orelse 0));
+fn rpushx(call: *Call) !void {
+    if (try call.storage.find(call.key(), .list) == null) return call.reply.integer(0);
+    try pushAll(call, .tail);
 }
 
 /// LINSERT key BEFORE|AFTER pivot element
-/// Inserts element before or after the first occurrence of pivot.
-/// Returns new list length, -1 if pivot not found, 0 if key doesn't exist.
-pub fn cmdLinsert(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len != 5) {
-        return w.writeError("ERR wrong number of arguments for 'linsert' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const where_str = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR syntax error"),
-    };
-
-    const pivot = switch (args[3]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid pivot"),
-    };
-
-    const element = switch (args[4]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid element"),
-    };
-
-    const before = if (std.ascii.eqlIgnoreCase(where_str, "BEFORE"))
-        true
-    else if (std.ascii.eqlIgnoreCase(where_str, "AFTER"))
-        false
-    else
-        return w.writeError("ERR syntax error");
-
-    const result = storage.linsert(key, before, pivot, element) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
-        }
-    };
-
-    // Publish notification only if element was inserted
-    if (result > 0) {
-        notifyListEvent(allocator, storage, ps, db_index, key, "linsert");
-    }
-
-    return w.writeInteger(result);
+fn linsert(call: *Call) !void {
+    const is_after = call.is(2, "AFTER");
+    if (!is_after and !call.is(2, "BEFORE")) return call.failSyntax();
+    const list = try call.storage.find(call.key(), .list) orelse return call.reply.integer(0);
+    const pivot, const element = call.words[3..5].*;
+    const place = for (0..list.data.count()) |index| {
+        if (std.mem.eql(u8, list.data.at(index), pivot)) break index;
+    } else return call.reply.integer(-1);
+    try list.data.insert(call.storage.allocator, place + @intFromBool(is_after), element);
+    call.noteChange(.list, "linsert", call.key());
+    try call.reply.integer(list.data.count());
 }
 
-/// LPOS key element [RANK rank] [COUNT num] [MAXLEN len]
-/// Find positions of element in list.
-/// Without COUNT: returns single integer or null bulk string.
-/// With COUNT: returns array of integers.
-pub fn cmdLpos(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
+/// LSET key index element
+fn lset(call: *Call) !void {
+    const list = try call.storage.find(call.key(), .list) orelse
+        return call.fail("ERR no such key", .{});
+    const place = list.data.place(try call.integer(2)) orelse
+        return call.fail("ERR index out of range", .{});
+    try list.data.replace(call.storage.allocator, place, call.words[3]);
+    call.noteChange(.list, "lset", call.key());
+    try call.reply.ok();
+}
 
-    if (args.len < 3) {
-        return w.writeError("ERR wrong number of arguments for 'lpos' command");
+/// LLEN key
+fn llen(call: *Call) !void {
+    const list = try call.storage.find(call.key(), .list) orelse return call.reply.integer(0);
+    try call.reply.integer(list.data.count());
+}
+
+/// LINDEX key index
+fn lindex(call: *Call) !void {
+    const list = try call.storage.find(call.key(), .list) orelse return call.reply.nothing();
+    const place = list.data.place(try call.integer(2)) orelse return call.reply.nothing();
+    try call.reply.text(list.data.at(place));
+}
+
+/// LRANGE key start stop
+fn lrange(call: *Call) !void {
+    const first = try call.integer(2);
+    const last = try call.integer(3);
+    const list = try call.storage.find(call.key(), .list) orelse return call.reply.array(0);
+    const range = numbers.indexRange(first, last, list.data.count());
+    try call.reply.array(range.end - range.start);
+    for (range.start..range.end) |index| try call.reply.text(list.data.at(index));
+}
+
+/// LTRIM key start stop
+fn ltrim(call: *Call) !void {
+    const first = try call.integer(2);
+    const last = try call.integer(3);
+    const list = try call.storage.find(call.key(), .list) orelse return call.reply.ok();
+    const range = numbers.indexRange(first, last, list.data.count());
+    list.data.trim(call.storage.allocator, range.start, range.end);
+    call.noteChange(.list, "ltrim", call.key());
+    removeIfEmpty(call, call.key(), list);
+    try call.reply.ok();
+}
+
+fn removeIfEmpty(call: *Call, key: []const u8, list: *const Value.ListValue) void {
+    if (list.data.count() == 0) call.removeKey(key);
+}
+
+/// LREM key count element
+fn lrem(call: *Call) !void {
+    const count = try call.integer(2);
+    const list = try call.storage.find(call.key(), .list) orelse return call.reply.integer(0);
+    const from: End = if (count < 0) .tail else .head;
+    const count_max = if (count == 0) std.math.maxInt(usize) else @abs(count);
+    const gpa = call.storage.allocator;
+    const removed = list.data.removeEqual(gpa, call.words[3], from, count_max);
+    if (removed > 0) {
+        call.noteChange(.list, "lrem", call.key());
+        removeIfEmpty(call, call.key(), list);
     }
+    try call.reply.integer(removed);
+}
 
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const element = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid element"),
-    };
-
-    // Parse optional parameters
+/// LPOS key element [RANK rank] [COUNT num-matches] [MAXLEN len]
+fn lpos(call: *Call) !void {
     var rank: i64 = 1;
     var count: ?usize = null;
-    var maxlen: usize = 0;
-
-    var i: usize = 3;
-    while (i < args.len) : (i += 1) {
-        const opt = switch (args[i]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR syntax error"),
-        };
-
-        if (std.ascii.eqlIgnoreCase(opt, "RANK")) {
-            i += 1;
-            if (i >= args.len) return w.writeError("ERR syntax error");
-            const val_str = switch (args[i]) {
-                .bulk_string => |s| s,
-                else => return w.writeError("ERR value is not an integer or out of range"),
-            };
-            rank = numbers.parseInt(i64, val_str) catch {
-                return w.writeError("ERR value is not an integer or out of range");
-            };
-            if (rank == 0) return w.writeError("ERR RANK can't be zero: use 1 to start from the first match, 2 from the second ... or use negative to start from the end of the list");
-        } else if (std.ascii.eqlIgnoreCase(opt, "COUNT")) {
-            i += 1;
-            if (i >= args.len) return w.writeError("ERR syntax error");
-            const val_str = switch (args[i]) {
-                .bulk_string => |s| s,
-                else => return w.writeError("ERR value is not an integer or out of range"),
-            };
-            const n = numbers.parseInt(i64, val_str) catch {
-                return w.writeError("ERR value is not an integer or out of range");
-            };
-            if (n < 0) return w.writeError("ERR COUNT can't be negative");
-            count = @intCast(n);
-        } else if (std.ascii.eqlIgnoreCase(opt, "MAXLEN")) {
-            i += 1;
-            if (i >= args.len) return w.writeError("ERR syntax error");
-            const val_str = switch (args[i]) {
-                .bulk_string => |s| s,
-                else => return w.writeError("ERR value is not an integer or out of range"),
-            };
-            const n = numbers.parseInt(i64, val_str) catch {
-                return w.writeError("ERR value is not an integer or out of range");
-            };
-            if (n < 0) return w.writeError("ERR MAXLEN can't be negative");
-            maxlen = @intCast(n);
-        } else {
-            return w.writeError("ERR syntax error");
-        }
+    var compared_max: usize = 0;
+    var index: usize = 3;
+    while (index < call.words.len) : (index += 2) {
+        if (index + 1 == call.words.len) return call.failSyntax();
+        if (call.is(index, "RANK")) {
+            rank = try call.integer(index + 1);
+            if (rank == 0) return call.fail("ERR RANK can't be zero: use 1 to start from " ++
+                "the first match, 2 from the second ... or use negative to start from the " ++
+                "end of the list", .{});
+            if (rank == std.math.minInt(i64)) return call.fail("ERR value is out of range", .{});
+        } else if (call.is(index, "COUNT")) {
+            count = try call.count(index + 1, "COUNT can't be negative");
+        } else if (call.is(index, "MAXLEN")) {
+            compared_max = try call.count(index + 1, "MAXLEN can't be negative");
+        } else return call.failSyntax();
     }
+    const list = try call.storage.find(call.key(), .list) orelse
+        return if (count == null) call.reply.nothing() else call.reply.array(0);
 
-    // Storage call: count=0 means "all" in storage layer; we translate from command count
-    const storage_count: usize = count orelse 1; // default to 1 if no COUNT given
-
-    const positions = storage.lpos(allocator, key, element, rank, storage_count, maxlen) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
+    // Zero stands for all
+    const count_max = if (count == 0) std.math.maxInt(usize) else count orelse 1;
+    const len = list.data.count();
+    const steps = if (compared_max == 0) len else @min(len, compared_max);
+    var skipped = @abs(rank) - 1;
+    var places: std.ArrayList(usize) = .empty;
+    for (0..steps) |step| {
+        const place = if (rank > 0) step else len - 1 - step;
+        if (!std.mem.eql(u8, list.data.at(place), call.words[2])) continue;
+        if (skipped > 0) {
+            skipped -= 1;
+            continue;
         }
-    };
-    defer allocator.free(positions);
-
-    if (count) |_| {
-        // COUNT was given: return array
-        var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, positions.len);
-        defer resp_values.deinit(allocator);
-
-        for (positions) |pos| {
-            try resp_values.append(allocator, RespValue{ .integer = @intCast(pos) });
-        }
-        return w.writeArray(resp_values.items);
-    } else {
-        // No COUNT: return single integer or null bulk
-        if (positions.len > 0) {
-            return w.writeInteger(@intCast(positions[0]));
-        } else {
-            return w.writeNull();
-        }
+        try places.append(call.arena, place);
+        if (places.items.len == count_max) break;
     }
+    if (count != null) {
+        try call.reply.array(places.items.len);
+        for (places.items) |place| try call.reply.integer(place);
+    } else if (places.items.len > 0) {
+        try call.reply.integer(places.items[0]);
+    } else try call.reply.nothing();
 }
 
-/// LMOVE source dest LEFT|RIGHT LEFT|RIGHT
-/// Atomically pops from source and pushes to destination.
-/// Returns the moved element, or null bulk if source is empty/missing.
-pub fn cmdLmove(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
+/// LPOP key [count]
+fn lpop(call: *Call) !void {
+    try popSome(call, .head);
+}
 
-    if (args.len != 5) {
-        return w.writeError("ERR wrong number of arguments for 'lmove' command");
+/// RPOP key [count]
+fn rpop(call: *Call) !void {
+    try popSome(call, .tail);
+}
+
+fn popSome(call: *Call, end: End) !void {
+    if (call.words.len > 3) {
+        const name = if (end == .head) "lpop" else "rpop";
+        return call.fail("ERR wrong number of arguments for '{s}' command", .{name});
     }
-
-    const src = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid source key"),
-    };
-
-    const dst = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid destination key"),
-    };
-
-    const src_dir = switch (args[3]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR syntax error"),
-    };
-
-    const dst_dir = switch (args[4]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR syntax error"),
-    };
-
-    const src_left = if (std.ascii.eqlIgnoreCase(src_dir, "LEFT"))
-        true
-    else if (std.ascii.eqlIgnoreCase(src_dir, "RIGHT"))
-        false
+    const with_count = call.words.len == 3;
+    const count = if (with_count)
+        try call.count(2, "value is out of range, must be positive")
     else
-        return w.writeError("ERR syntax error");
+        1;
+    const list = try call.storage.find(call.key(), .list) orelse
+        return if (with_count) call.reply.noArray() else call.reply.nothing();
+    if (with_count) try call.reply.array(@min(count, list.data.count()));
+    if (count > 0) try pop(call, call.key(), list, end, count);
+}
 
-    const dst_left = if (std.ascii.eqlIgnoreCase(dst_dir, "LEFT"))
-        true
-    else if (std.ascii.eqlIgnoreCase(dst_dir, "RIGHT"))
-        false
-    else
-        return w.writeError("ERR syntax error");
-
-    const moved = storage.lmove(allocator, src, dst, src_left, dst_left) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
-        }
-    };
-    defer if (moved) |m| allocator.free(m);
-
-    // Publish notifications if element was moved
-    if (moved) |_| {
-        // Fire source pop event
-        const src_event = if (src_left) "lpop" else "rpop";
-        notifyListEvent(allocator, storage, ps, db_index, src, src_event);
-
-        // Fire destination push event
-        const dst_event = if (dst_left) "lpush" else "rpush";
-        notifyListEvent(allocator, storage, ps, db_index, dst, dst_event);
-
-        // If source is now empty, also fire del event
-        if (!storage.exists(src)) {
-            notifyGenericEvent(allocator, storage, ps, db_index, src, "del");
-        }
+/// Move up to `count` elements into the reply.
+fn pop(
+    call: *Call,
+    key: []const u8,
+    list: *Value.ListValue,
+    end: End,
+    count: usize,
+) !void {
+    const gpa = call.storage.allocator;
+    for (0..@min(count, list.data.count())) |_| {
+        const element = list.data.pop(end).?;
+        defer gpa.free(element);
+        try call.reply.text(element);
     }
+    notePop(call, key, list, end);
+}
 
-    if (moved) |elem| {
-        return w.writeBulkString(elem);
-    } else {
-        return w.writeNull();
+fn notePop(call: *Call, key: []const u8, list: *const Value.ListValue, end: End) void {
+    call.noteChange(.list, if (end == .head) "lpop" else "rpop", key);
+    removeIfEmpty(call, key, list);
+}
+
+/// LMOVE source destination LEFT|RIGHT LEFT|RIGHT
+fn lmove(call: *Call) !void {
+    const from = try parseEnd(call, 3);
+    const to = try parseEnd(call, 4);
+    if (!try move(call, from, to)) try call.reply.nothing();
+}
+
+/// RPOPLPUSH source destination
+fn rpoplpush(call: *Call) !void {
+    if (!try move(call, .tail, .head)) try call.reply.nothing();
+}
+
+fn parseEnd(call: *Call, index: usize) !End {
+    if (call.is(index, "LEFT")) return .head;
+    if (call.is(index, "RIGHT")) return .tail;
+    return call.failSyntax();
+}
+
+/// Move an element from the first key to the second one, and into the reply. Returns false if
+/// there is none.
+fn move(call: *Call, from: End, to: End) !bool {
+    const source_key, const target_key = call.words[1..3].*;
+    const source = try call.storage.find(source_key, .list) orelse return false;
+    _ = try call.storage.find(target_key, .list);
+    const place = if (from == .head) 0 else source.data.count() - 1;
+    const element = try call.arena.dupe(u8, source.data.at(place));
+    try call.reply.text(element);
+
+    // First into the other list, because without memory for that the element has to stay
+    if (std.mem.eql(u8, source_key, target_key)) {
+        call.storage.allocator.free(source.data.pop(from).?);
+        try source.data.push(call.storage.allocator, to, element);
+        notePush(call, target_key, to);
+        notePop(call, source_key, source, from);
+        return true;
     }
-}
-
-/// RPOPLPUSH source dest
-/// Legacy command equivalent to LMOVE source dest RIGHT LEFT.
-/// Pops from source tail, pushes to dest head.
-pub fn cmdRpoplpush(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len != 3) {
-        return w.writeError("ERR wrong number of arguments for 'rpoplpush' command");
-    }
-
-    const src = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid source key"),
-    };
-
-    const dst = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid destination key"),
-    };
-
-    // RPOPLPUSH = LMOVE source dest RIGHT LEFT
-    const moved = storage.lmove(allocator, src, dst, false, true) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
-        }
-    };
-    defer if (moved) |m| allocator.free(m);
-
-    // Publish notifications if element was moved
-    if (moved) |_| {
-        // Fire rpop on source, lpush on destination
-        notifyListEvent(allocator, storage, ps, db_index, src, "rpop");
-        notifyListEvent(allocator, storage, ps, db_index, dst, "lpush");
-
-        // If source is now empty, also fire del event
-        if (!storage.exists(src)) {
-            notifyGenericEvent(allocator, storage, ps, db_index, src, "del");
-        }
-    }
-
-    if (moved) |elem| {
-        return w.writeBulkString(elem);
-    } else {
-        return w.writeNull();
-    }
-}
-
-/// BRPOPLPUSH source destination timeout
-/// Deprecated alias for BLMOVE source destination RIGHT LEFT timeout (Redis 6.2.0)
-/// Blocking variant of RPOPLPUSH - pops from tail of source, pushes to head of destination
-/// Returns the moved element or null if timeout expires
-pub fn cmdBrpoplpush(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len != 4) {
-        return w.writeError("ERR wrong number of arguments for 'brpoplpush' command");
-    }
-
-    // Parse arguments: source, destination, timeout
-    const src = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid source key"),
-    };
-
-    const dst = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid destination key"),
-    };
-
-    const timeout_ms = command_turn.parseTimeout(args[3]) catch |err| {
-        return w.writeError(command_turn.describeTimeoutError(err));
-    };
-
-    var wait = Wait.init(storage, args[1..2], timeout_ms);
-    defer wait.deinit();
-
-    // BRPOPLPUSH = BLMOVE source dest RIGHT LEFT timeout
-    // src_left = false (RIGHT), dst_left = true (LEFT)
-    while (true) {
-        const moved = storage.lmove(allocator, src, dst, false, true) catch |err| blk: {
-            if (err != error.WrongType) return err;
-            // While it waits, only a list at the source matters
-            if (!wait.hasWaited() or storage.getType(src) == .list) return w.writeError(wrongtype);
-            break :blk null;
-        };
-        defer if (moved) |m| allocator.free(m);
-
-        if (moved) |elem| {
-            // Publish notifications for rpop on source, lpush on destination
-            notifyListEvent(allocator, storage, ps, db_index, src, "rpop");
-            notifyListEvent(allocator, storage, ps, db_index, dst, "lpush");
-
-            // If source list became empty, publish del notification
-            if (storage.get(src) == null) {
-                notifyGenericEvent(allocator, storage, ps, db_index, src, "del");
-            }
-
-            return w.writeBulkString(elem);
-        }
-
-        // Nothing there: wait until one of the keys changes
-        switch (try wait.next()) {
-            .changed => {},
-            .timed_out => break,
-            .unblocked => return w.writeError(command_turn.unblocked_message),
-        }
-    }
-
-    // Timeout - return null
-    return w.writeNull();
-}
-
-// ── Unit tests for new list commands ────────────────────────────────────────
-
-test "lists - LINDEX returns element at index" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const setup = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "c" },
-    };
-    const sr = try cmdRpush(allocator, storage, &setup);
-    defer allocator.free(sr);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "LINDEX" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "1" },
-    };
-    const result = try cmdLindex(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("$1\r\nb\r\n", result);
-}
-
-test "lists - LINDEX negative index" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const setup = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "c" },
-    };
-    const sr = try cmdRpush(allocator, storage, &setup);
-    defer allocator.free(sr);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "LINDEX" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "-1" },
-    };
-    const result = try cmdLindex(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("$1\r\nc\r\n", result);
-}
-
-test "lists - LINDEX out of range returns null bulk" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const setup = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "a" },
-    };
-    const sr = try cmdRpush(allocator, storage, &setup);
-    defer allocator.free(sr);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "LINDEX" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "10" },
-    };
-    const result = try cmdLindex(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("$-1\r\n", result);
-}
-
-test "lists - LSET updates element" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const setup = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "c" },
-    };
-    const sr = try cmdRpush(allocator, storage, &setup);
-    defer allocator.free(sr);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "LSET" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "1" },
-        RespValue{ .bulk_string = "z" },
-    };
-    const result = try cmdLset(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("+OK\r\n", result);
-}
-
-test "lists - LSET out of range returns error" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const setup = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "a" },
-    };
-    const sr = try cmdRpush(allocator, storage, &setup);
-    defer allocator.free(sr);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "LSET" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "5" },
-        RespValue{ .bulk_string = "z" },
-    };
-    const result = try cmdLset(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "index out of range") != null);
-}
-
-test "lists - LTRIM trims list to range" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const setup = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "c" },
-        RespValue{ .bulk_string = "d" },
-        RespValue{ .bulk_string = "e" },
-    };
-    const sr = try cmdRpush(allocator, storage, &setup);
-    defer allocator.free(sr);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "LTRIM" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "1" },
-        RespValue{ .bulk_string = "3" },
-    };
-    const result = try cmdLtrim(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("+OK\r\n", result);
-
-    // Verify contents
-    const lrange_args = [_]RespValue{
-        RespValue{ .bulk_string = "LRANGE" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "0" },
-        RespValue{ .bulk_string = "-1" },
-    };
-    const range_result = try cmdLrange(allocator, storage, &lrange_args);
-    defer allocator.free(range_result);
-    try std.testing.expect(std.mem.find(u8, range_result, "*3\r\n") != null);
-}
-
-test "lists - LREM removes occurrences from head" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const setup = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "c" },
-        RespValue{ .bulk_string = "a" },
-    };
-    const sr = try cmdRpush(allocator, storage, &setup);
-    defer allocator.free(sr);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "LREM" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "2" },
-        RespValue{ .bulk_string = "a" },
-    };
-    const result = try cmdLrem(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":2\r\n", result);
-}
-
-test "lists - LREM on non-existent key returns 0" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "LREM" },
-        RespValue{ .bulk_string = "nosuchkey" },
-        RespValue{ .bulk_string = "1" },
-        RespValue{ .bulk_string = "a" },
-    };
-    const result = try cmdLrem(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":0\r\n", result);
-}
-
-test "lists - LPUSHX on existing list" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const setup = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "a" },
-    };
-    const sr = try cmdRpush(allocator, storage, &setup);
-    defer allocator.free(sr);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "LPUSHX" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "b" },
-    };
-    const result = try cmdLpushx(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":2\r\n", result);
-}
-
-test "lists - LPUSHX on non-existent key returns 0" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "LPUSHX" },
-        RespValue{ .bulk_string = "nosuchkey" },
-        RespValue{ .bulk_string = "a" },
-    };
-    const result = try cmdLpushx(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":0\r\n", result);
-    try std.testing.expect(!storage.exists("nosuchkey"));
-}
-
-test "lists - RPUSHX on existing list" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const setup = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "a" },
-    };
-    const sr = try cmdRpush(allocator, storage, &setup);
-    defer allocator.free(sr);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSHX" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "b" },
-    };
-    const result = try cmdRpushx(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":2\r\n", result);
-}
-
-test "lists - RPUSHX on non-existent key returns 0" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSHX" },
-        RespValue{ .bulk_string = "nosuchkey" },
-        RespValue{ .bulk_string = "a" },
-    };
-    const result = try cmdRpushx(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":0\r\n", result);
-}
-
-test "lists - LINSERT before pivot" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const setup = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "c" },
-    };
-    const sr = try cmdRpush(allocator, storage, &setup);
-    defer allocator.free(sr);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "LINSERT" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "BEFORE" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "x" },
-    };
-    const result = try cmdLinsert(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":4\r\n", result);
-}
-
-test "lists - LINSERT pivot not found returns -1" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const setup = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-    };
-    const sr = try cmdRpush(allocator, storage, &setup);
-    defer allocator.free(sr);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "LINSERT" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "AFTER" },
-        RespValue{ .bulk_string = "z" },
-        RespValue{ .bulk_string = "x" },
-    };
-    const result = try cmdLinsert(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":-1\r\n", result);
-}
-
-test "lists - LPOS returns position" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const setup = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "c" },
-    };
-    const sr = try cmdRpush(allocator, storage, &setup);
-    defer allocator.free(sr);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "LPOS" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "a" },
-    };
-    const result = try cmdLpos(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":0\r\n", result);
-}
-
-test "lists - LPOS with COUNT returns array" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const setup = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "a" },
-    };
-    const sr = try cmdRpush(allocator, storage, &setup);
-    defer allocator.free(sr);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "LPOS" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "COUNT" },
-        RespValue{ .bulk_string = "0" },
-    };
-    const result = try cmdLpos(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "*2\r\n") != null);
-}
-
-test "lists - LMOVE moves element between lists" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const setup = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "src" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "c" },
-    };
-    const sr = try cmdRpush(allocator, storage, &setup);
-    defer allocator.free(sr);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "LMOVE" },
-        RespValue{ .bulk_string = "src" },
-        RespValue{ .bulk_string = "dst" },
-        RespValue{ .bulk_string = "LEFT" },
-        RespValue{ .bulk_string = "RIGHT" },
-    };
-    const result = try cmdLmove(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("$1\r\na\r\n", result);
-}
-
-test "lists - LMOVE on empty source returns null" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "LMOVE" },
-        RespValue{ .bulk_string = "nosrc" },
-        RespValue{ .bulk_string = "dst" },
-        RespValue{ .bulk_string = "LEFT" },
-        RespValue{ .bulk_string = "LEFT" },
-    };
-    const result = try cmdLmove(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("$-1\r\n", result);
-}
-
-test "lists - RPOPLPUSH moves from tail to head" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const setup = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "src" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "c" },
-    };
-    const sr = try cmdRpush(allocator, storage, &setup);
-    defer allocator.free(sr);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "RPOPLPUSH" },
-        RespValue{ .bulk_string = "src" },
-        RespValue{ .bulk_string = "dst" },
-    };
-    const result = try cmdRpoplpush(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("$1\r\nc\r\n", result);
-}
-
-test "lists - RPOPLPUSH on missing source returns null" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "RPOPLPUSH" },
-        RespValue{ .bulk_string = "nosrc" },
-        RespValue{ .bulk_string = "dst" },
-    };
-    const result = try cmdRpoplpush(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("$-1\r\n", result);
-}
-
-// ── Blocking list commands ───────────────────────────────────────────────────
-
-/// BLPOP key [key ...] timeout
-/// Blocking version of LPOP - blocks until an element is available.
-/// Returns array [key, element] or null if timeout expires.
-pub fn cmdBlpop(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 3) {
-        return w.writeError("ERR wrong number of arguments for 'blpop' command");
-    }
-
-    const timeout_ms = command_turn.parseTimeout(args[args.len - 1]) catch |err| {
-        return w.writeError(command_turn.describeTimeoutError(err));
-    };
-
-    var wait = Wait.init(storage, args[1 .. args.len - 1], timeout_ms);
-    defer wait.deinit();
-
-    while (true) {
-        // Try to pop from each key in order
-        for (args[1 .. args.len - 1]) |arg| {
-            const key = switch (arg) {
-                .bulk_string => |s| s,
-                else => return w.writeError("ERR invalid key"),
-            };
-
-            // Try LPOP from this key
-            const result = (try storage.lpop(allocator, key, 1)) orelse continue;
-            defer {
-                for (result) |elem| allocator.free(elem);
-                allocator.free(result);
-            }
-
-            if (result.len > 0) {
-                // Publish lpop notification
-                notifyListEvent(allocator, storage, ps, db_index, key, "lpop");
-
-                // If list became empty, publish del notification
-                if (storage.get(key) == null) {
-                    notifyGenericEvent(allocator, storage, ps, db_index, key, "del");
-                }
-
-                // Return [key, element]
-                var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, 2);
-                defer resp_values.deinit(allocator);
-
-                try resp_values.append(allocator, RespValue{ .bulk_string = key });
-                try resp_values.append(allocator, RespValue{ .bulk_string = result[0] });
-
-                return w.writeArray(resp_values.items);
-            }
-        }
-
-        // Nothing there: wait until one of the keys changes
-        switch (try wait.next()) {
-            .changed => {},
-            .timed_out => break,
-            .unblocked => return w.writeError(command_turn.unblocked_message),
-        }
-    }
-
-    // Timeout expired - return null
-    return w.writeNull();
-}
-
-/// BRPOP key [key ...] timeout
-/// Blocking version of RPOP - blocks until an element is available.
-/// Returns array [key, element] or null if timeout expires.
-pub fn cmdBrpop(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 3) {
-        return w.writeError("ERR wrong number of arguments for 'brpop' command");
-    }
-
-    const timeout_ms = command_turn.parseTimeout(args[args.len - 1]) catch |err| {
-        return w.writeError(command_turn.describeTimeoutError(err));
-    };
-
-    var wait = Wait.init(storage, args[1 .. args.len - 1], timeout_ms);
-    defer wait.deinit();
-
-    while (true) {
-        // Try to pop from each key in order
-        for (args[1 .. args.len - 1]) |arg| {
-            const key = switch (arg) {
-                .bulk_string => |s| s,
-                else => return w.writeError("ERR invalid key"),
-            };
-
-            // Try RPOP from this key
-            const result = (try storage.rpop(allocator, key, 1)) orelse continue;
-            defer {
-                for (result) |elem| allocator.free(elem);
-                allocator.free(result);
-            }
-
-            if (result.len > 0) {
-                // Publish rpop notification
-                notifyListEvent(allocator, storage, ps, db_index, key, "rpop");
-
-                // If list became empty, publish del notification
-                if (storage.get(key) == null) {
-                    notifyGenericEvent(allocator, storage, ps, db_index, key, "del");
-                }
-
-                // Return [key, element]
-                var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, 2);
-                defer resp_values.deinit(allocator);
-
-                try resp_values.append(allocator, RespValue{ .bulk_string = key });
-                try resp_values.append(allocator, RespValue{ .bulk_string = result[0] });
-
-                return w.writeArray(resp_values.items);
-            }
-        }
-
-        // Nothing there: wait until one of the keys changes
-        switch (try wait.next()) {
-            .changed => {},
-            .timed_out => break,
-            .unblocked => return w.writeError(command_turn.unblocked_message),
-        }
-    }
-
-    // Timeout expired - return null
-    return w.writeNull();
-}
-
-/// BLMOVE source dest LEFT|RIGHT LEFT|RIGHT timeout
-/// Blocking version of LMOVE - blocks until an element is available.
-/// Returns the moved element or null if source is empty and timeout expires.
-pub fn cmdBlmove(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len != 6) {
-        return w.writeError("ERR wrong number of arguments for 'blmove' command");
-    }
-
-    const src = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid source key"),
-    };
-
-    const dst = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid destination key"),
-    };
-
-    const src_dir = switch (args[3]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR syntax error"),
-    };
-
-    const dst_dir = switch (args[4]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR syntax error"),
-    };
-
-    const timeout_ms = command_turn.parseTimeout(args[5]) catch |err| {
-        return w.writeError(command_turn.describeTimeoutError(err));
-    };
-
-    const src_left = if (std.ascii.eqlIgnoreCase(src_dir, "LEFT"))
-        true
-    else if (std.ascii.eqlIgnoreCase(src_dir, "RIGHT"))
-        false
-    else
-        return w.writeError("ERR syntax error");
-
-    const dst_left = if (std.ascii.eqlIgnoreCase(dst_dir, "LEFT"))
-        true
-    else if (std.ascii.eqlIgnoreCase(dst_dir, "RIGHT"))
-        false
-    else
-        return w.writeError("ERR syntax error");
-
-    var wait = Wait.init(storage, args[1..2], timeout_ms);
-    defer wait.deinit();
-
-    while (true) {
-        const moved = storage.lmove(allocator, src, dst, src_left, dst_left) catch |err| blk: {
-            if (err != error.WrongType) return err;
-            // While it waits, only a list at the source matters
-            if (!wait.hasWaited() or storage.getType(src) == .list) return w.writeError(wrongtype);
-            break :blk null;
-        };
-        defer if (moved) |m| allocator.free(m);
-
-        if (moved) |elem| {
-            // Publish notifications for source and destination
-            const src_event = if (src_left) "lpop" else "rpop";
-            const dst_event = if (dst_left) "lpush" else "rpush";
-
-            notifyListEvent(allocator, storage, ps, db_index, src, src_event);
-            notifyListEvent(allocator, storage, ps, db_index, dst, dst_event);
-
-            // If source list became empty, publish del notification
-            if (storage.get(src) == null) {
-                notifyGenericEvent(allocator, storage, ps, db_index, src, "del");
-            }
-
-            return w.writeBulkString(elem);
-        }
-
-        // Nothing there: wait until one of the keys changes
-        switch (try wait.next()) {
-            .changed => {},
-            .timed_out => break,
-            .unblocked => return w.writeError(command_turn.unblocked_message),
-        }
-    }
-
-    // Timeout expired - return null
-    return w.writeNull();
+    const target = try call.storage.findOrMakeList(target_key);
+    errdefer if (target.data.count() == 0) call.storage.destroyKey(target_key);
+    try target.data.push(call.storage.allocator, to, element);
+    notePush(call, target_key, to);
+    // A new key may have moved the other values
+    const source_now = (try call.storage.find(source_key, .list)).?;
+    call.storage.allocator.free(source_now.data.pop(from).?);
+    notePop(call, source_key, source_now, from);
+    return true;
 }
 
 /// LMPOP numkeys key [key ...] LEFT|RIGHT [COUNT count]
-/// Pops elements from the first non-empty list key from the list of provided key names.
-/// Elements are popped from either the left or right of the first non-empty list.
-/// Returns array [key, [elements...]] or null if all lists are empty.
-pub fn cmdLmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
+fn lmpop(call: *Call) !void {
+    const options = try parsePopOptions(call, 1);
+    if (!try popFirst(call, options, false)) try call.reply.noArray();
+}
 
-    if (args.len < 4) {
-        return w.writeError("ERR wrong number of arguments for 'lmpop' command");
-    }
+const PopOptions = struct { keys: []const []const u8, end: End, count: usize };
 
-    // Parse numkeys
-    const numkeys_str = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR numkeys is not an integer or out of range"),
-    };
-    const numkeys = numbers.parseInt(i64, numkeys_str) catch {
-        return w.writeError("ERR numkeys is not an integer or out of range");
-    };
-    if (numkeys <= 0) {
-        return w.writeError("ERR numkeys should be greater than 0");
-    }
-
-    const numkeys_usize = @as(usize, @intCast(numkeys));
-    if (args.len < 2 + numkeys_usize + 1) {
-        return w.writeError("ERR syntax error");
-    }
-
-    // Parse direction (LEFT or RIGHT)
-    const direction_idx = 2 + numkeys_usize;
-    const direction = switch (args[direction_idx]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR syntax error"),
-    };
-
-    const pop_left = if (std.ascii.eqlIgnoreCase(direction, "LEFT"))
-        true
-    else if (std.ascii.eqlIgnoreCase(direction, "RIGHT"))
-        false
-    else
-        return w.writeError("ERR syntax error");
-
-    // Parse optional COUNT
+/// `start` is where the number of keys is.
+fn parsePopOptions(call: *Call, start: usize) !PopOptions {
+    const keys_count = try call.integerFrom(start, 1, "numkeys should be greater than 0");
+    const first = start + 1;
+    if (keys_count >= call.words.len - first) return call.failSyntax();
+    const end_index = first + keys_count;
+    const end = try parseEnd(call, end_index);
+    const option = end_index + 1;
     var count: usize = 1;
-    if (args.len > direction_idx + 1) {
-        if (args.len < direction_idx + 3) {
-            return w.writeError("ERR syntax error");
-        }
-        const count_keyword = switch (args[direction_idx + 1]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR syntax error"),
-        };
-        if (!std.ascii.eqlIgnoreCase(count_keyword, "COUNT")) {
-            return w.writeError("ERR syntax error");
-        }
-        const count_str = switch (args[direction_idx + 2]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR count is not an integer or out of range"),
-        };
-        const count_i64 = numbers.parseInt(i64, count_str) catch {
-            return w.writeError("ERR count is not an integer or out of range");
-        };
-        if (count_i64 <= 0) {
-            return w.writeError("ERR count should be greater than 0");
-        }
-        count = @as(usize, @intCast(count_i64));
+    if (option < call.words.len) {
+        if (!call.is(option, "COUNT") or option + 1 == call.words.len) return call.failSyntax();
+        count = try call.integerFrom(option + 1, 1, "count should be greater than 0");
+        if (option + 2 < call.words.len) return call.failSyntax();
     }
+    return .{ .keys = call.words[first..end_index], .end = end, .count = count };
+}
 
-    // Try to pop from each key in order
-    for (args[2 .. 2 + numkeys_usize]) |arg| {
-        const key = switch (arg) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid key"),
-        };
-
-        // Try popping from this key
-        const result = if (pop_left)
-            (try storage.lpop(allocator, key, count)) orelse continue
-        else
-            (try storage.rpop(allocator, key, count)) orelse continue;
-
-        defer {
-            for (result) |elem| allocator.free(elem);
-            allocator.free(result);
-        }
-
-        if (result.len > 0) {
-            // Publish notification for the pop operation
-            const event_name = if (pop_left) "lpop" else "rpop";
-            notifyListEvent(allocator, storage, ps, db_index, key, event_name);
-
-            // If list became empty, publish del notification
-            if (storage.get(key) == null) {
-                notifyGenericEvent(allocator, storage, ps, db_index, key, "del");
-            }
-
-            // Return [key, [elements...]]
-            var elements = try std.ArrayList(RespValue).initCapacity(allocator, result.len);
-            defer elements.deinit(allocator);
-            for (result) |elem| {
-                try elements.append(allocator, RespValue{ .bulk_string = elem });
-            }
-
-            var outer = try std.ArrayList(RespValue).initCapacity(allocator, 2);
-            defer outer.deinit(allocator);
-            try outer.append(allocator, RespValue{ .bulk_string = key });
-
-            // Build array response for elements
-            var inner_buf = std.ArrayList(u8).empty;
-            defer inner_buf.deinit(allocator);
-            const inner_writer = ListWriter.init(&inner_buf, allocator);
-            try inner_writer.print("*{d}\r\n", .{elements.items.len});
-            for (elements.items) |elem| {
-                const bs = switch (elem) {
-                    .bulk_string => |s| s,
-                    else => "",
-                };
-                try inner_writer.print("${d}\r\n{s}\r\n", .{ bs.len, bs });
-            }
-
-            const inner_str = try inner_buf.toOwnedSlice(allocator);
-            defer allocator.free(inner_str);
-
-            // Manually build response: *2\r\n$<keylen>\r\n<key>\r\n<inner>
-            var final_buf = std.ArrayList(u8).empty;
-            defer final_buf.deinit(allocator);
-            const final_writer = ListWriter.init(&final_buf, allocator);
-            try final_writer.print("*2\r\n${d}\r\n{s}\r\n{s}", .{ key.len, key, inner_str });
-
-            return try final_buf.toOwnedSlice(allocator);
-        }
+/// Pop from the first list that is there. Returns false if there is none.
+fn popFirst(call: *Call, options: PopOptions, has_waited: bool) !bool {
+    for (options.keys) |key| {
+        const list = try findToPop(call, key, has_waited) orelse continue;
+        try call.reply.array(2);
+        try call.reply.text(key);
+        try call.reply.array(@min(options.count, list.data.count()));
+        try pop(call, key, list, options.end, options.count);
+        return true;
     }
+    return false;
+}
 
-    // All lists were empty — Redis returns null array (*-1\r\n), not null bulk string
-    return w.writeArray(null);
+fn findToPop(call: *Call, key: []const u8, has_waited: bool) !?*Value.ListValue {
+    return call.storage.find(key, .list) catch |err| if (has_waited) null else err;
+}
+
+/// BLPOP key [key ...] timeout
+fn blpop(call: *Call) !void {
+    try waitToPop(call, .head);
+}
+
+/// BRPOP key [key ...] timeout
+fn brpop(call: *Call) !void {
+    try waitToPop(call, .tail);
+}
+
+fn waitToPop(call: *Call, end: End) !void {
+    const last = call.words.len - 1;
+    const timeout_ms = try call.timeout(last);
+    const keys = call.words[1..last];
+    var wait = Wait.init(call.storage, keys, timeout_ms);
+    defer wait.deinit();
+    while (true) {
+        for (keys) |key| {
+            const list = try findToPop(call, key, wait.hasWaited()) orelse continue;
+            try call.reply.array(2);
+            try call.reply.text(key);
+            return pop(call, key, list, end, 1);
+        }
+        if (!try waitAgain(call, &wait)) return call.reply.noArray();
+    }
+}
+
+/// Wait until it is worth to look again. Returns false if the time is over.
+fn waitAgain(call: *Call, wait: *Wait) !bool {
+    return switch (try wait.next()) {
+        .changed => true,
+        .timed_out => false,
+        .unblocked => call.fail("{s}", .{command_turn.unblocked_message}),
+    };
+}
+
+/// BLMOVE source destination LEFT|RIGHT LEFT|RIGHT timeout
+fn blmove(call: *Call) !void {
+    const from = try parseEnd(call, 3);
+    const to = try parseEnd(call, 4);
+    try waitToMove(call, from, to, try call.timeout(5));
+}
+
+/// BRPOPLPUSH source destination timeout
+fn brpoplpush(call: *Call) !void {
+    try waitToMove(call, .tail, .head, try call.timeout(3));
+}
+
+fn waitToMove(call: *Call, from: End, to: End, timeout_ms: u64) !void {
+    var wait = Wait.init(call.storage, call.words[1..2], timeout_ms);
+    defer wait.deinit();
+    while (true) {
+        const is_there = try findToPop(call, call.key(), wait.hasWaited()) != null;
+        if (is_there and try move(call, from, to)) return;
+        if (!try waitAgain(call, &wait)) return call.reply.nothing();
+    }
 }
 
 /// BLMPOP timeout numkeys key [key ...] LEFT|RIGHT [COUNT count]
-/// Blocking version of LMPOP - pops elements from the first non-empty list.
-/// Returns array [key, [elements...]] or null if all lists are empty.
-/// BLMPOP timeout numkeys key [key ...] <LEFT | RIGHT> [COUNT count]
-/// Blocking version of LMPOP - blocks until an element is available.
-/// Returns [key, [elements...]] or null if timeout expires.
-pub fn cmdBlmpop(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 5) {
-        return w.writeError("ERR wrong number of arguments for 'blmpop' command");
-    }
-
-    const timeout_ms = command_turn.parseTimeout(args[1]) catch |err| {
-        return w.writeError(command_turn.describeTimeoutError(err));
-    };
-
-    // Parse numkeys
-    const numkeys_str = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR numkeys is not an integer or out of range"),
-    };
-    const numkeys = numbers.parseInt(i64, numkeys_str) catch {
-        return w.writeError("ERR numkeys is not an integer or out of range");
-    };
-    if (numkeys <= 0) {
-        return w.writeError("ERR numkeys should be greater than 0");
-    }
-
-    const numkeys_usize = @as(usize, @intCast(numkeys));
-    if (args.len < 3 + numkeys_usize + 1) {
-        return w.writeError("ERR syntax error");
-    }
-
-    // Parse direction (LEFT or RIGHT)
-    const direction_idx = 3 + numkeys_usize;
-    const direction = switch (args[direction_idx]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR syntax error"),
-    };
-
-    const pop_left = if (std.ascii.eqlIgnoreCase(direction, "LEFT"))
-        true
-    else if (std.ascii.eqlIgnoreCase(direction, "RIGHT"))
-        false
-    else
-        return w.writeError("ERR syntax error");
-
-    // Parse optional COUNT
-    var count: usize = 1;
-    if (args.len > direction_idx + 1) {
-        if (args.len < direction_idx + 3) {
-            return w.writeError("ERR syntax error");
-        }
-        const count_keyword = switch (args[direction_idx + 1]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR syntax error"),
-        };
-        if (!std.ascii.eqlIgnoreCase(count_keyword, "COUNT")) {
-            return w.writeError("ERR syntax error");
-        }
-        const count_str = switch (args[direction_idx + 2]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR count is not an integer or out of range"),
-        };
-        const count_i64 = numbers.parseInt(i64, count_str) catch {
-            return w.writeError("ERR count is not an integer or out of range");
-        };
-        if (count_i64 <= 0) {
-            return w.writeError("ERR count should be greater than 0");
-        }
-        count = @as(usize, @intCast(count_i64));
-    }
-
-    var wait = Wait.init(storage, args[3 .. 3 + numkeys_usize], timeout_ms);
+fn blmpop(call: *Call) !void {
+    const options = try parsePopOptions(call, 2);
+    const timeout_ms = try call.timeout(1);
+    var wait = Wait.init(call.storage, options.keys, timeout_ms);
     defer wait.deinit();
-
     while (true) {
-        // Try to pop from each key in order
-        for (args[3 .. 3 + numkeys_usize]) |arg| {
-            const key = switch (arg) {
-                .bulk_string => |s| s,
-                else => return w.writeError("ERR invalid key"),
-            };
-
-            // Try popping from this key
-            const result = if (pop_left)
-                (try storage.lpop(allocator, key, count)) orelse continue
-            else
-                (try storage.rpop(allocator, key, count)) orelse continue;
-
-            defer {
-                for (result) |elem| allocator.free(elem);
-                allocator.free(result);
-            }
-
-            if (result.len > 0) {
-                // Publish notification for the pop operation
-                const event_name = if (pop_left) "lpop" else "rpop";
-                notifyListEvent(allocator, storage, ps, db_index, key, event_name);
-
-                // If list became empty, publish del notification
-                if (storage.get(key) == null) {
-                    notifyGenericEvent(allocator, storage, ps, db_index, key, "del");
-                }
-
-                // Return [key, [elements...]]
-                var elements = try std.ArrayList(RespValue).initCapacity(allocator, result.len);
-                defer elements.deinit(allocator);
-                for (result) |elem| {
-                    try elements.append(allocator, RespValue{ .bulk_string = elem });
-                }
-
-                var outer = try std.ArrayList(RespValue).initCapacity(allocator, 2);
-                defer outer.deinit(allocator);
-                try outer.append(allocator, RespValue{ .bulk_string = key });
-
-                // Build array response for elements
-                var inner_buf = std.ArrayList(u8).empty;
-                defer inner_buf.deinit(allocator);
-                const inner_writer = ListWriter.init(&inner_buf, allocator);
-                try inner_writer.print("*{d}\r\n", .{elements.items.len});
-                for (elements.items) |elem| {
-                    const bs = switch (elem) {
-                        .bulk_string => |s| s,
-                        else => "",
-                    };
-                    try inner_writer.print("${d}\r\n{s}\r\n", .{ bs.len, bs });
-                }
-
-                const inner_str = try inner_buf.toOwnedSlice(allocator);
-                defer allocator.free(inner_str);
-
-                // Manually build response: *2\r\n$<keylen>\r\n<key>\r\n<inner>
-                var resp_buf = std.ArrayList(u8).empty;
-                defer resp_buf.deinit(allocator);
-                const resp_writer = ListWriter.init(&resp_buf, allocator);
-                try resp_writer.print("*2\r\n${d}\r\n{s}\r\n{s}", .{ key.len, key, inner_str });
-                return resp_buf.toOwnedSlice(allocator);
-            }
-        }
-
-        // Nothing there: wait until one of the keys changes
-        switch (try wait.next()) {
-            .changed => {},
-            .timed_out => break,
-            .unblocked => return w.writeError(command_turn.unblocked_message),
-        }
+        if (try popFirst(call, options, wait.hasWaited())) return;
+        if (!try waitAgain(call, &wait)) return call.reply.noArray();
     }
-
-    // Timeout expired — Redis returns null array (*-1\r\n), not null bulk string
-    return w.writeArray(null);
-}
-
-// ── Unit tests for blocking list commands ────────────────────────────────────
-
-test "lists - BLPOP returns from first non-empty list" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Setup: list2 has data, list1 is empty
-    const setup = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "list2" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-    };
-    const sr = try cmdRpush(allocator, storage, &setup);
-    defer allocator.free(sr);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "BLPOP" },
-        RespValue{ .bulk_string = "list1" },
-        RespValue{ .bulk_string = "list2" },
-        RespValue{ .bulk_string = "0" },
-    };
-    const result = try cmdBlpop(allocator, storage, &args);
-    defer allocator.free(result);
-
-    // Should return [list2, a]
-    try std.testing.expect(std.mem.find(u8, result, "*2\r\n") != null);
-    try std.testing.expect(std.mem.find(u8, result, "list2") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$1\r\na") != null);
-}
-
-test "lists - BLPOP on all empty lists returns null" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "BLPOP" },
-        RespValue{ .bulk_string = "list1" },
-        RespValue{ .bulk_string = "list2" },
-        RespValue{ .bulk_string = "0" },
-    };
-    const result = try cmdBlpop(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("$-1\r\n", result);
-}
-
-test "lists - BRPOP returns from first non-empty list" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Setup: list2 has data
-    const setup = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "list2" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-    };
-    const sr = try cmdRpush(allocator, storage, &setup);
-    defer allocator.free(sr);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "BRPOP" },
-        RespValue{ .bulk_string = "list1" },
-        RespValue{ .bulk_string = "list2" },
-        RespValue{ .bulk_string = "0" },
-    };
-    const result = try cmdBrpop(allocator, storage, &args);
-    defer allocator.free(result);
-
-    // Should return [list2, b]
-    try std.testing.expect(std.mem.find(u8, result, "*2\r\n") != null);
-    try std.testing.expect(std.mem.find(u8, result, "list2") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$1\r\nb") != null);
-}
-
-test "lists - BRPOP on all empty lists returns null" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "BRPOP" },
-        RespValue{ .bulk_string = "list1" },
-        RespValue{ .bulk_string = "list2" },
-        RespValue{ .bulk_string = "0" },
-    };
-    const result = try cmdBrpop(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("$-1\r\n", result);
-}
-
-test "lists - BLMOVE moves element with timeout" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const setup = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "src" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-    };
-    const sr = try cmdRpush(allocator, storage, &setup);
-    defer allocator.free(sr);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "BLMOVE" },
-        RespValue{ .bulk_string = "src" },
-        RespValue{ .bulk_string = "dst" },
-        RespValue{ .bulk_string = "LEFT" },
-        RespValue{ .bulk_string = "RIGHT" },
-        RespValue{ .bulk_string = "1.0" },
-    };
-    const result = try cmdBlmove(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("$1\r\na\r\n", result);
-}
-
-test "lists - BLMOVE on empty source returns null" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "BLMOVE" },
-        RespValue{ .bulk_string = "nosrc" },
-        RespValue{ .bulk_string = "dst" },
-        RespValue{ .bulk_string = "LEFT" },
-        RespValue{ .bulk_string = "LEFT" },
-        RespValue{ .bulk_string = "0.5" },
-    };
-    const result = try cmdBlmove(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("$-1\r\n", result);
-}
-
-test "lists - BLPOP with negative timeout returns error" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "BLPOP" },
-        RespValue{ .bulk_string = "list1" },
-        RespValue{ .bulk_string = "-1.0" },
-    };
-    const result = try cmdBlpop(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "ERR timeout is negative") != null);
-}
-
-test "lists - BRPOP with negative timeout returns error" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "BRPOP" },
-        RespValue{ .bulk_string = "list1" },
-        RespValue{ .bulk_string = "-1.0" },
-    };
-    const result = try cmdBrpop(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "ERR timeout is negative") != null);
-}
-
-test "lists - BLMOVE with negative timeout returns error" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "BLMOVE" },
-        RespValue{ .bulk_string = "src" },
-        RespValue{ .bulk_string = "dst" },
-        RespValue{ .bulk_string = "LEFT" },
-        RespValue{ .bulk_string = "RIGHT" },
-        RespValue{ .bulk_string = "-1.0" },
-    };
-    const result = try cmdBlmove(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "ERR timeout is negative") != null);
-}
-
-test "lists - LMPOP pops from first non-empty list with LEFT" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Setup: create two lists, second one has data
-    const setup_args1 = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "list2" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "c" },
-    };
-    const setup_result1 = try cmdRpush(allocator, storage, &setup_args1);
-    defer allocator.free(setup_result1);
-
-    // Test LMPOP from multiple keys
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "LMPOP" },
-        RespValue{ .bulk_string = "2" },
-        RespValue{ .bulk_string = "list1" },
-        RespValue{ .bulk_string = "list2" },
-        RespValue{ .bulk_string = "LEFT" },
-    };
-
-    const result = try cmdLmpop(allocator, storage, &args);
-    defer allocator.free(result);
-
-    // Should return [list2, [a]]
-    try std.testing.expect(std.mem.find(u8, result, "list2") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$1\r\na\r\n") != null);
-}
-
-test "lists - LMPOP pops from first non-empty list with RIGHT and COUNT" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Setup
-    const setup_args = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "c" },
-        RespValue{ .bulk_string = "d" },
-    };
-    const setup_result = try cmdRpush(allocator, storage, &setup_args);
-    defer allocator.free(setup_result);
-
-    // Test LMPOP with COUNT 2
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "LMPOP" },
-        RespValue{ .bulk_string = "1" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "RIGHT" },
-        RespValue{ .bulk_string = "COUNT" },
-        RespValue{ .bulk_string = "2" },
-    };
-
-    const result = try cmdLmpop(allocator, storage, &args);
-    defer allocator.free(result);
-
-    // Should return [mylist, [d, c]]
-    try std.testing.expect(std.mem.find(u8, result, "mylist") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$1\r\nd\r\n") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$1\r\nc\r\n") != null);
-}
-
-test "lists - LMPOP on all empty lists returns null" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "LMPOP" },
-        RespValue{ .bulk_string = "2" },
-        RespValue{ .bulk_string = "empty1" },
-        RespValue{ .bulk_string = "empty2" },
-        RespValue{ .bulk_string = "LEFT" },
-    };
-
-    const result = try cmdLmpop(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("$-1\r\n", result);
-}
-
-test "lists - BLMPOP pops from first non-empty list with LEFT" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Setup: list2 has data
-    const setup = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "list2" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "c" },
-    };
-    const sr = try cmdRpush(allocator, storage, &setup);
-    defer allocator.free(sr);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "BLMPOP" },
-        RespValue{ .bulk_string = "0" }, // timeout
-        RespValue{ .bulk_string = "2" }, // numkeys
-        RespValue{ .bulk_string = "list1" },
-        RespValue{ .bulk_string = "list2" },
-        RespValue{ .bulk_string = "LEFT" },
-        RespValue{ .bulk_string = "COUNT" },
-        RespValue{ .bulk_string = "2" },
-    };
-    const result = try cmdBlmpop(allocator, storage, &args);
-    defer allocator.free(result);
-
-    // Should return [list2, [a, b]]
-    try std.testing.expect(std.mem.find(u8, result, "*2\r\n") != null);
-    try std.testing.expect(std.mem.find(u8, result, "list2") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$1\r\na") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$1\r\nb") != null);
-}
-
-test "lists - BLMPOP pops from first non-empty list with RIGHT" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Setup: list2 has data
-    const setup = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "list2" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "c" },
-    };
-    const sr = try cmdRpush(allocator, storage, &setup);
-    defer allocator.free(sr);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "BLMPOP" },
-        RespValue{ .bulk_string = "0" }, // timeout
-        RespValue{ .bulk_string = "2" }, // numkeys
-        RespValue{ .bulk_string = "list1" },
-        RespValue{ .bulk_string = "list2" },
-        RespValue{ .bulk_string = "RIGHT" },
-        RespValue{ .bulk_string = "COUNT" },
-        RespValue{ .bulk_string = "2" },
-    };
-    const result = try cmdBlmpop(allocator, storage, &args);
-    defer allocator.free(result);
-
-    // Should return [list2, [c, b]] (from the right)
-    try std.testing.expect(std.mem.find(u8, result, "*2\r\n") != null);
-    try std.testing.expect(std.mem.find(u8, result, "list2") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$1\r\nc") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$1\r\nb") != null);
-}
-
-test "lists - BLMPOP on all empty lists returns null" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "BLMPOP" },
-        RespValue{ .bulk_string = "0" }, // timeout
-        RespValue{ .bulk_string = "2" }, // numkeys
-        RespValue{ .bulk_string = "list1" },
-        RespValue{ .bulk_string = "list2" },
-        RespValue{ .bulk_string = "LEFT" },
-    };
-    const result = try cmdBlmpop(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("$-1\r\n", result);
-}
-
-test "lists - LMPOP accepts lowercase direction" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const setup_args = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "x" },
-        RespValue{ .bulk_string = "y" },
-    };
-    const setup_result = try cmdRpush(allocator, storage, &setup_args);
-    defer allocator.free(setup_result);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "LMPOP" },
-        RespValue{ .bulk_string = "1" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "left" },
-    };
-    const result = try cmdLmpop(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "mylist") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$1\r\nx\r\n") != null);
-}
-
-test "lists - LMPOP accepts lowercase COUNT keyword" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const setup_args = [_]RespValue{
-        RespValue{ .bulk_string = "RPUSH" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "c" },
-    };
-    const setup_result = try cmdRpush(allocator, storage, &setup_args);
-    defer allocator.free(setup_result);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "LMPOP" },
-        RespValue{ .bulk_string = "1" },
-        RespValue{ .bulk_string = "mylist" },
-        RespValue{ .bulk_string = "RIGHT" },
-        RespValue{ .bulk_string = "count" },
-        RespValue{ .bulk_string = "2" },
-    };
-    const result = try cmdLmpop(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "mylist") != null);
-    try std.testing.expect(std.mem.find(u8, result, "$1\r\nc\r\n") != null);
 }

@@ -218,11 +218,6 @@ const Search = struct {
     }
 
     fn walk_struct(self: *Search, comptime T: type, ptr: anytype) anyerror!void {
-        if (T == zoltraak.storage.Value.SetValue) {
-            return switch (ptr.encoding) {
-                inline else => |tag| self.walk(&@field(ptr.data, @tagName(tag))),
-            };
-        }
         if (@hasDecl(T, "KV") and @hasDecl(T, "Iterator")) {
             if (@hasField(T, "allocator")) self.check(@intFromPtr(ptr.allocator.ptr));
             var entries = ptr.iterator();
@@ -230,6 +225,11 @@ const Search = struct {
                 try self.walk_field("key", entry.key_ptr);
                 try self.walk_field("value", entry.value_ptr);
             }
+            return;
+        }
+        if (@hasField(T, "buffer") and @hasDecl(T, "popFront")) {
+            if (ptr.buffer.len > 0) self.check(@intFromPtr(ptr.buffer.ptr));
+            for (0..ptr.len) |index| try self.walk(ptr.atPtr(index));
             return;
         }
         if (@hasField(T, "items") and @hasField(T, "capacity")) {

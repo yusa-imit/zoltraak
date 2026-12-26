@@ -305,7 +305,6 @@ pub fn cmdXread(allocator: std.mem.Allocator, storage: *Storage, args: []const R
     var block_ms: ?i64 = null;
     var streams_idx: ?usize = null;
 
-    // Parse optional arguments
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const arg = switch (args[i]) {
@@ -393,7 +392,9 @@ pub fn cmdXread(allocator: std.mem.Allocator, storage: *Storage, args: []const R
         start_count += 1;
     }
 
-    var wait = Wait.init(storage, keys, @intCast(block_ms orelse 0));
+    const waited_keys = try protocol.texts(allocator, keys);
+    defer allocator.free(waited_keys);
+    var wait = Wait.init(storage, waited_keys, @intCast(block_ms orelse 0));
     defer wait.deinit();
     while (true) {
         for (keys, start_ids) |key_val, start_id| {
@@ -448,12 +449,10 @@ pub fn cmdXread(allocator: std.mem.Allocator, storage: *Storage, args: []const R
             // Each entry is [id, [field, value, field, value, ...]]
             try result_writer.writeAll("*2\r\n");
 
-            // ID
             const id_formatted = try entry.id.format(allocator);
             defer allocator.free(id_formatted);
             try result_writer.print("${d}\r\n{s}\r\n", .{ id_formatted.len, id_formatted });
 
-            // Fields array
             try result_writer.print("*{d}\r\n", .{entry.fields.items.len});
             for (entry.fields.items) |field| {
                 try result_writer.print("${d}\r\n{s}\r\n", .{ field.len, field });
@@ -498,7 +497,6 @@ pub fn cmdXreadgroup(allocator: std.mem.Allocator, storage: *Storage, args: []co
     var noack = false;
     var streams_idx: ?usize = null;
 
-    // Parse optional arguments
     var i: usize = 4;
     while (i < args.len) : (i += 1) {
         const arg = switch (args[i]) {
@@ -554,7 +552,6 @@ pub fn cmdXreadgroup(allocator: std.mem.Allocator, storage: *Storage, args: []co
     const keys = args[start_idx .. start_idx + num_streams];
     const ids = args[start_idx + num_streams ..];
 
-    // Build response
     var result_buf = std.ArrayList(u8).empty;
     defer result_buf.deinit(allocator);
     const result_writer = ListWriter.init(&result_buf, allocator);
@@ -576,7 +573,9 @@ pub fn cmdXreadgroup(allocator: std.mem.Allocator, storage: *Storage, args: []co
         if (id_val != .bulk_string or !std.mem.eql(u8, id_val.bulk_string, ">")) break false;
     } else true;
 
-    var wait = Wait.init(storage, keys, @intCast(block_ms orelse 0));
+    const waited_keys = try protocol.texts(allocator, keys);
+    defer allocator.free(waited_keys);
+    var wait = Wait.init(storage, waited_keys, @intCast(block_ms orelse 0));
     defer wait.deinit();
     while (true) {
         for (keys, ids) |key_val, id_val| {

@@ -1,0 +1,125 @@
+//! One command of a client while it runs: its words, its database and its reply.
+//!
+//! A command is a function that gets a `Call` and writes one value into the reply. When it runs,
+//! the number of words is right. It checks everything that can be wrong with them before it
+//! changes anything, and ends with `fail` if something is. A key of another type is an error that
+//! it only has to pass on.
+//!
+//! Allocation: `arena` lives as long as the command.
+
+const std = @import("std");
+const command_turn = @import("../storage/command_turn.zig");
+const memory = @import("../storage/memory.zig");
+const notifications = @import("../storage/notifications.zig");
+const numbers = @import("../utils/numbers.zig");
+const Reply = @import("../protocol/reply.zig").Reply;
+
+const Allocator = std.mem.Allocator;
+const Storage = memory.Storage;
+
+pub const wrong_type_message =
+    "WRONGTYPE Operation against a key holding the wrong kind of value";
+
+pub const Command = *const fn (*Call) anyerror!void;
+
+pub const Call = struct {
+    arena: Allocator,
+    storage: *Storage,
+    /// The first one is the name of the command.
+    words: []const []const u8,
+    reply: Reply,
+    /// What is wrong if the command ends with `error.Refused`.
+    refusal: []const u8 = "",
+
+    pub const Error = error{ Refused, OutOfMemory };
+
+    pub fn fail(self: *Call, comptime format: []const u8, args: anytype) Error {
+        self.refusal = try std.fmt.allocPrint(self.arena, format, args);
+        return error.Refused;
+    }
+
+    pub fn failSyntax(self: *Call) Error {
+        return self.fail("ERR syntax error", .{});
+    }
+
+    pub fn key(self: *const Call) []const u8 {
+        return self.words[1];
+    }
+
+    /// Whether a word is `option`, in any case.
+    pub fn is(self: *const Call, index: usize, option: []const u8) bool {
+        return index < self.words.len and std.ascii.eqlIgnoreCase(self.words[index], option);
+    }
+
+    pub fn integer(self: *Call, index: usize) Error!i64 {
+        return numbers.parseInt(i64, self.words[index]) catch
+            self.fail("ERR value is not an integer or out of range", .{});
+    }
+
+    /// An integer that is zero or more. `message` is for one below that.
+    pub fn count(self: *Call, index: usize, comptime message: []const u8) Error!usize {
+        return self.integerFrom(index, 0, message);
+    }
+
+    pub fn integerFrom(
+        self: *Call,
+        index: usize,
+        least: i64,
+        comptime message: []const u8,
+    ) Error!usize {
+        const value = numbers.parseInt(i64, self.words[index]) catch
+            return self.fail("ERR " ++ message, .{});
+        if (value < least) return self.fail("ERR " ++ message, .{});
+        return @intCast(value);
+    }
+
+    /// Say that a command has changed a key. `event` is for whoever listens to such changes.
+    pub fn noteChange(
+        self: *Call,
+        class: notifications.NotificationFlag,
+        event: []const u8,
+        changed_key: []const u8,
+    ) void {
+        self.storage.noteChange(changed_key);
+        self.storage.notify(class, event, changed_key);
+    }
+
+    /// Remove a key that has nothing in it any more, or that something else takes the place of.
+    pub fn removeKey(self: *Call, removed_key: []const u8) void {
+        self.storage.destroyKey(removed_key);
+        self.storage.noteChange(removed_key);
+        self.storage.notify(.generic, "del", removed_key);
+    }
+
+    /// The timeout of a command that waits, in milliseconds.
+    pub fn timeout(self: *Call, index: usize) Error!u64 {
+        return command_turn.parseTimeout(self.words[index]) catch |err|
+            self.fail("{s}", .{command_turn.describeTimeoutError(err)});
+    }
+};
+
+/// Run a command and return its reply, which is allocated with `gpa`.
+pub fn run(
+    gpa: Allocator,
+    command: Command,
+    storage: *Storage,
+    words: []const []const u8,
+    is_resp3: bool,
+) ![]const u8 {
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    var call: Call = .{
+        .arena = arena_state.allocator(),
+        .storage = storage,
+        .words = words,
+        .reply = .{ .gpa = gpa, .is_resp3 = is_resp3 },
+    };
+    defer call.reply.deinit();
+    command(&call) catch |err| switch (err) {
+        error.Refused => try call.reply.refuse(call.refusal),
+        error.WrongType => try call.reply.refuse(wrong_type_message),
+        else => return err,
+    };
+    std.debug.assert(call.reply.bytes.items.len > 0);
+    return call.reply.take();
+}

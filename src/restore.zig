@@ -8,7 +8,7 @@
 
 const std = @import("std");
 const aof = @import("storage/aof.zig");
-const command_table = @import("commands/command.zig");
+const command_keys = @import("commands/command_keys.zig");
 const persistence = @import("storage/persistence.zig");
 const KeyMap = @import("storage/key_map.zig").KeyMap;
 const RespValue = @import("protocol/parser.zig").RespValue;
@@ -261,26 +261,11 @@ const OldKeys = struct {
     }
 };
 
-/// The words of `command` that are keys. Where only the command itself knows, that is every word.
-pub fn namedKeys(
-    arena: std.mem.Allocator,
-    command: []const RespValue,
-) ![]const []const u8 {
+fn namedKeys(arena: std.mem.Allocator, command: []const RespValue) ![]const []const u8 {
     const words = try arena.alloc([]const u8, command.len);
     for (words, command) |*word, value| word.* = value.bulk_string;
-    const info = for (&command_table.ALL_COMMANDS) |*info| {
-        if (std.ascii.eqlIgnoreCase(info.name, words[0])) break info;
-    } else return words[1..];
-    if (info.first_key == 0) return words[1..];
-
-    var keys = std.ArrayList([]const u8).empty;
-    var index: usize = @intCast(info.first_key);
-    const end = if (info.last_key < 0)
-        words.len -| @as(usize, @intCast(-info.last_key - 1))
-    else
-        @min(words.len, @max(index, @as(usize, @intCast(info.last_key))) + 1);
-    while (index < end) : (index += @intCast(@max(info.step, 1))) {
-        try keys.append(arena, words[index]);
-    }
-    return keys.items;
+    const places = try command_keys.find(arena, words);
+    const keys = try arena.alloc([]const u8, places.len);
+    for (keys, places) |*key, place| key.* = words[place.index];
+    return keys;
 }

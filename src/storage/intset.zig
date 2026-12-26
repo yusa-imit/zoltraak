@@ -41,57 +41,28 @@ pub const IntSet = struct {
         }
     }
 
-    /// Get integer at position
-    pub fn getAt(self: *const Self, pos: usize) !i64 {
-        if (pos >= self.length) return error.IndexOutOfBounds;
-
-        const byte_size = @backingInt(self.encoding);
-        const offset = pos * byte_size;
-
-        return switch (self.encoding) {
-            .int16 => blk: {
-                const bytes = self.data.items[offset..][0..2];
-                break :blk @as(i64, std.mem.readInt(i16, bytes, .little));
-            },
-            .int32 => blk: {
-                const bytes = self.data.items[offset..][0..4];
-                break :blk @as(i64, std.mem.readInt(i32, bytes, .little));
-            },
-            .int64 => blk: {
-                const bytes = self.data.items[offset..][0..8];
-                break :blk std.mem.readInt(i64, bytes, .little);
-            },
-        };
+    pub fn clone(self: *const Self, allocator: std.mem.Allocator) !Self {
+        var copy = self.*;
+        copy.allocator = allocator;
+        copy.data = try self.data.clone(allocator);
+        return copy;
     }
 
-    /// Set integer at position
-    fn setAt(self: *Self, pos: usize, value: i64) !void {
-        if (pos >= self.length) return error.IndexOutOfBounds;
-
-        const byte_size = @backingInt(self.encoding);
-        const offset = pos * byte_size;
-
-        switch (self.encoding) {
-            .int16 => {
-                const v = @as(i16, @intCast(value));
-                const bytes = self.data.items[offset..][0..2];
-                std.mem.writeInt(i16, bytes, v, .little);
-            },
-            .int32 => {
-                const v = @as(i32, @intCast(value));
-                const bytes = self.data.items[offset..][0..4];
-                std.mem.writeInt(i32, bytes, v, .little);
-            },
-            .int64 => {
-                const bytes = self.data.items[offset..][0..8];
-                std.mem.writeInt(i64, bytes, value, .little);
-            },
-        }
+    /// Get integer at position, which has to be less than the length
+    pub fn at(self: *const Self, pos: usize) i64 {
+        std.debug.assert(pos < self.length);
+        const offset = pos * @backingInt(self.encoding);
+        const bytes = self.data.items[offset..];
+        return switch (self.encoding) {
+            .int16 => std.mem.readInt(i16, bytes[0..2], .little),
+            .int32 => std.mem.readInt(i32, bytes[0..4], .little),
+            .int64 => std.mem.readInt(i64, bytes[0..8], .little),
+        };
     }
 
     /// Binary search for value position
     /// Returns index if found, or insertion point if not found
-    fn search(self: *const Self, value: i64) !struct { found: bool, pos: usize } {
+    fn search(self: *const Self, value: i64) struct { found: bool, pos: usize } {
         if (self.length == 0) return .{ .found = false, .pos = 0 };
 
         var left: usize = 0;
@@ -99,7 +70,7 @@ pub const IntSet = struct {
 
         while (left < right) {
             const mid = left + (right - left) / 2;
-            const mid_val = try self.getAt(mid);
+            const mid_val = self.at(mid);
 
             if (mid_val == value) {
                 return .{ .found = true, .pos = mid };
@@ -114,8 +85,8 @@ pub const IntSet = struct {
     }
 
     /// Check if value exists in set
-    pub fn contains(self: *const Self, value: i64) !bool {
-        const result = try self.search(value);
+    pub fn contains(self: *const Self, value: i64) bool {
+        const result = self.search(value);
         return result.found;
     }
 
@@ -130,7 +101,7 @@ pub const IntSet = struct {
         // Copy all values to new encoding
         var i: usize = 0;
         while (i < self.length) : (i += 1) {
-            const value = try self.getAt(i);
+            const value = self.at(i);
 
             // Write value in new encoding
             switch (new_encoding) {
@@ -162,7 +133,7 @@ pub const IntSet = struct {
             try self.upgradeEncoding(required_encoding);
         }
 
-        const result = try self.search(value);
+        const result = self.search(value);
         if (result.found) return false; // Already exists
 
         // Insert at position
@@ -201,8 +172,8 @@ pub const IntSet = struct {
 
     /// Remove value from set
     /// Returns true if value was removed, false if didn't exist
-    pub fn remove(self: *Self, value: i64) !bool {
-        const result = try self.search(value);
+    pub fn remove(self: *Self, value: i64) bool {
+        const result = self.search(value);
         if (!result.found) return false;
 
         const byte_size = @backingInt(self.encoding);
@@ -217,7 +188,7 @@ pub const IntSet = struct {
         }
 
         self.length -= 1;
-        try self.data.resize(self.allocator, self.length * byte_size);
+        self.data.shrinkRetainingCapacity(self.length * byte_size);
 
         return true;
     }
@@ -229,26 +200,10 @@ pub const IntSet = struct {
 
         var i: usize = 0;
         while (i < self.length) : (i += 1) {
-            result[i] = try self.getAt(i);
+            result[i] = self.at(i);
         }
 
         return result;
-    }
-
-    /// Get random element (requires RNG)
-    pub fn random(self: *const Self, rng: std.Random) !?i64 {
-        if (self.length == 0) return null;
-        const index = rng.uintLessThan(usize, self.length);
-        return try self.getAt(index);
-    }
-
-    /// Pop random element
-    pub fn pop(self: *Self, rng: std.Random) !?i64 {
-        if (self.length == 0) return null;
-        const index = rng.uintLessThan(usize, self.length);
-        const value = try self.getAt(index);
-        _ = try self.remove(value);
-        return value;
     }
 };
 
@@ -271,7 +226,7 @@ test "IntSet: add single value" {
     const added = try intset.add(42);
     try std.testing.expect(added);
     try std.testing.expectEqual(@as(usize, 1), intset.length);
-    try std.testing.expect(try intset.contains(42));
+    try std.testing.expect(intset.contains(42));
 }
 
 test "IntSet: add duplicate returns false" {
@@ -314,12 +269,12 @@ test "IntSet: remove existing value" {
     _ = try intset.add(2);
     _ = try intset.add(3);
 
-    const removed = try intset.remove(2);
+    const removed = intset.remove(2);
     try std.testing.expect(removed);
     try std.testing.expectEqual(@as(usize, 2), intset.length);
-    try std.testing.expect(!try intset.contains(2));
-    try std.testing.expect(try intset.contains(1));
-    try std.testing.expect(try intset.contains(3));
+    try std.testing.expect(!intset.contains(2));
+    try std.testing.expect(intset.contains(1));
+    try std.testing.expect(intset.contains(3));
 }
 
 test "IntSet: remove non-existing value" {
@@ -328,7 +283,7 @@ test "IntSet: remove non-existing value" {
     defer intset.deinit();
 
     _ = try intset.add(1);
-    const removed = try intset.remove(999);
+    const removed = intset.remove(999);
     try std.testing.expect(!removed);
     try std.testing.expectEqual(@as(usize, 1), intset.length);
 }
@@ -344,8 +299,8 @@ test "IntSet: encoding upgrade int16 to int32" {
     _ = try intset.add(100000); // Requires int32
     try std.testing.expectEqual(Encoding.int32, intset.encoding);
 
-    try std.testing.expect(try intset.contains(100));
-    try std.testing.expect(try intset.contains(100000));
+    try std.testing.expect(intset.contains(100));
+    try std.testing.expect(intset.contains(100000));
 }
 
 test "IntSet: encoding upgrade int32 to int64" {
@@ -359,8 +314,8 @@ test "IntSet: encoding upgrade int32 to int64" {
     _ = try intset.add(5000000000); // Requires int64
     try std.testing.expectEqual(Encoding.int64, intset.encoding);
 
-    try std.testing.expect(try intset.contains(100000));
-    try std.testing.expect(try intset.contains(5000000000));
+    try std.testing.expect(intset.contains(100000));
+    try std.testing.expect(intset.contains(5000000000));
 }
 
 test "IntSet: negative integers" {
@@ -372,9 +327,9 @@ test "IntSet: negative integers" {
     _ = try intset.add(0);
     _ = try intset.add(100);
 
-    try std.testing.expect(try intset.contains(-100));
-    try std.testing.expect(try intset.contains(0));
-    try std.testing.expect(try intset.contains(100));
+    try std.testing.expect(intset.contains(-100));
+    try std.testing.expect(intset.contains(0));
+    try std.testing.expect(intset.contains(100));
 
     const values = try intset.toSlice(allocator);
     defer allocator.free(values);
@@ -400,7 +355,7 @@ test "IntSet: large set" {
     // Verify all exist
     i = 0;
     while (i < 100) : (i += 1) {
-        try std.testing.expect(try intset.contains(i * 2));
-        try std.testing.expect(!try intset.contains(i * 2 + 1)); // Odd numbers not present
+        try std.testing.expect(intset.contains(i * 2));
+        try std.testing.expect(!intset.contains(i * 2 + 1)); // Odd numbers not present
     }
 }

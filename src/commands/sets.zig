@@ -1,1521 +1,313 @@
+//! The commands for sets.
+//!
+//! A set that is a value of a database has a member: a command that takes the last one away
+//! removes the key. Every key that a command names has to be a set or not there.
+
 const std = @import("std");
-const numbers = @import("../utils/numbers.zig");
-const protocol = @import("../protocol/parser.zig");
-const writer_mod = @import("../protocol/writer.zig");
-const storage_mod = @import("../storage/memory.zig");
-const client_mod = @import("./client.zig");
-const notifications_mod = @import("../storage/notifications.zig");
-const pubsub_mod = @import("../storage/pubsub.zig");
+const assert = std.debug.assert;
+const memory = @import("../storage/memory.zig");
+const Call = @import("call.zig").Call;
+const Command = @import("call.zig").Command;
+const SetMembers = @import("../storage/set_members.zig").SetMembers;
 
-const RespValue = protocol.RespValue;
-const Writer = writer_mod.Writer;
-const Storage = storage_mod.Storage;
-const RespProtocol = client_mod.RespProtocol;
-const ClientRegistry = client_mod.ClientRegistry;
-const PubSub = pubsub_mod.PubSub;
+const Value = memory.Value;
 
-/// Publish keyspace notification for a set command
-fn notifySetEvent(
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-    pubsub_state: *PubSub,
-    db_index: u32,
-    key: []const u8,
-    event_name: []const u8,
-) void {
-    const config = storage.config;
-    const event = event_name;
-    notifications_mod.notify(allocator, config, pubsub_state, db_index, .set, key, event);
-}
+/// A client that asks for more members than that, each as often as it likes, would only use up
+/// the memory of the server.
+const repeats_max = 1 << 24;
 
-/// Publish keyspace notification for generic commands (e.g., del)
-fn notifyGenericEvent(
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-    pubsub_state: *PubSub,
-    db_index: u32,
-    key: []const u8,
-    event_name: []const u8,
-) void {
-    const config = storage.config;
-    const event = event_name;
-    notifications_mod.notify(allocator, config, pubsub_state, db_index, .generic, key, event);
-}
+pub const commands = [_]struct { []const u8, Command }{
+    .{ "SADD", sadd },
+    .{ "SREM", srem },
+    .{ "SMOVE", smove },
+    .{ "SCARD", scard },
+    .{ "SISMEMBER", sismember },
+    .{ "SMISMEMBER", smismember },
+    .{ "SMEMBERS", smembers },
+    .{ "SPOP", spop },
+    .{ "SRANDMEMBER", srandmember },
+    .{ "SINTER", sinter },
+    .{ "SUNION", sunion },
+    .{ "SDIFF", sdiff },
+    .{ "SINTERSTORE", sinterstore },
+    .{ "SUNIONSTORE", sunionstore },
+    .{ "SDIFFSTORE", sdiffstore },
+    .{ "SINTERCARD", sintercard },
+};
 
 /// SADD key member [member ...]
-/// Adds one or more members to a set
-/// Returns integer - count of members actually added (excluding duplicates)
-pub fn cmdSadd(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32, client_registry: *ClientRegistry, client_id: u64) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 3) {
-        return w.writeError("ERR wrong number of arguments for 'sadd' command");
+fn sadd(call: *Call) !void {
+    const gpa = call.storage.allocator;
+    const set = try call.storage.findOrMakeSet(call.key());
+    errdefer if (set.data.count() == 0) call.storage.destroyKey(call.key());
+    const integers_max = call.storage.setIntegersMax();
+    var added: usize = 0;
+    for (call.words[2..]) |member| {
+        if (try set.data.add(gpa, member, integers_max)) added += 1;
     }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    // Extract all members
-    var members = try std.ArrayList([]const u8).initCapacity(allocator, args.len - 2);
-    defer members.deinit(allocator);
-
-    for (args[2..]) |arg| {
-        const member = switch (arg) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid member"),
-        };
-        try members.append(allocator, member);
-    }
-
-    // Execute SADD
-    const added_count = storage.sadd(key, members.items, null) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
-        }
-    };
-
-    // Publish notification if members were added
-    if (added_count > 0) {
-        notifySetEvent(allocator, storage, ps, db_index, key, "sadd");
-    }
-
-    // Notify tracking clients (client-side caching invalidation)
-    client_mod.notifyInvalidation(client_registry, key, client_id, allocator) catch |err| {
-        std.log.warn("SADD: failed to notify invalidation for key '{s}': {}", .{ key, err });
-    };
-
-    return w.writeInteger(@intCast(added_count));
+    if (added > 0) call.noteChange(.set, "sadd", call.key());
+    try call.reply.integer(added);
 }
 
 /// SREM key member [member ...]
-/// Removes one or more members from a set
-/// Returns integer - count of members actually removed
-pub fn cmdSrem(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 3) {
-        return w.writeError("ERR wrong number of arguments for 'srem' command");
+fn srem(call: *Call) !void {
+    const set = try call.storage.find(call.key(), .set) orelse return call.reply.integer(0);
+    var removed: usize = 0;
+    for (call.words[2..]) |member| {
+        if (set.data.remove(call.storage.allocator, member)) removed += 1;
     }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    // Extract all members
-    var members = try std.ArrayList([]const u8).initCapacity(allocator, args.len - 2);
-    defer members.deinit(allocator);
-
-    for (args[2..]) |arg| {
-        const member = switch (arg) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid member"),
-        };
-        try members.append(allocator, member);
+    if (removed > 0) {
+        call.noteChange(.set, "srem", call.key());
+        removeIfEmpty(call, call.key(), set);
     }
-
-    // Execute SREM
-    const removed_count = storage.srem(allocator, key, members.items) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
-        }
-    };
-
-    // Publish notification if members were removed
-    if (removed_count > 0) {
-        notifySetEvent(allocator, storage, ps, db_index, key, "srem");
-        if (!storage.exists(key)) {
-            notifyGenericEvent(allocator, storage, ps, db_index, key, "del");
-        }
-    }
-
-    return w.writeInteger(@intCast(removed_count));
+    try call.reply.integer(removed);
 }
 
-/// SISMEMBER key member
-/// Check if member exists in set
-/// Returns integer: 1 if member exists, 0 otherwise
-pub fn cmdSismember(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len != 3) {
-        return w.writeError("ERR wrong number of arguments for 'sismember' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const member = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid member"),
-    };
-
-    // Execute SISMEMBER
-    const is_member = storage.sismember(key, member) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
-        }
-    };
-
-    return w.writeInteger(if (is_member) @as(i64, 1) else @as(i64, 0));
-}
-
-/// SMEMBERS key
-/// Returns all members of the set
-/// RESP3: Returns set, RESP2: Returns array of bulk strings
-pub fn cmdSmembers(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, protocol_version: RespProtocol, client_registry: *ClientRegistry, client_id: u64) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len != 2) {
-        return w.writeError("ERR wrong number of arguments for 'smembers' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    // Check type first to provide proper WRONGTYPE error
-    const value_type = storage.getType(key);
-    if (value_type) |vtype| {
-        if (vtype != .set) {
-            return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value");
-        }
-    }
-
-    // Execute SMEMBERS
-    const members = (try storage.smembers(allocator, key)) orelse {
-        // Key doesn't exist or is empty - return empty set/array
-        if (protocol_version == .RESP3) {
-            return w.writeSet(&[_]RespValue{});
-        } else {
-            return w.writeArray(&[_]RespValue{});
-        }
-    };
-    defer allocator.free(members);
-
-    // Track key access for client-side caching
-    client_registry.trackKeyAccess(client_id, key) catch {};
-
-    // Convert to RespValue array/set
-    var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, members.len);
-    defer resp_values.deinit(allocator);
-
-    for (members) |member| {
-        try resp_values.append(allocator, RespValue{ .bulk_string = member });
-    }
-
-    // RESP3: return as set, RESP2: return as array
-    if (protocol_version == .RESP3) {
-        return w.writeSet(resp_values.items);
-    } else {
-        return w.writeArray(resp_values.items);
-    }
-}
-
-/// SCARD key
-/// Returns the cardinality (number of elements) of the set
-/// Returns integer: cardinality or 0 if key doesn't exist
-pub fn cmdScard(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len != 2) {
-        return w.writeError("ERR wrong number of arguments for 'scard' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    // Check type first to provide proper WRONGTYPE error
-    const value_type = storage.getType(key);
-    if (value_type) |vtype| {
-        if (vtype != .set) {
-            return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value");
-        }
-    }
-
-    // Execute SCARD
-    const cardinality = storage.scard(key) orelse 0;
-    return w.writeInteger(@intCast(cardinality));
-}
-
-/// SUNION key [key ...]
-/// Returns the members of the set resulting from the union of all the given sets
-/// Non-existent keys are treated as empty sets
-/// Returns RESP3 set (~) when RESP3 is negotiated, RESP2 array otherwise
-pub fn cmdSunion(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, protocol_version: RespProtocol) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 2) {
-        return w.writeError("ERR wrong number of arguments for 'sunion' command");
-    }
-
-    var keys = try std.ArrayList([]const u8).initCapacity(allocator, args.len - 1);
-    defer keys.deinit(allocator);
-
-    for (args[1..]) |arg| {
-        const key = switch (arg) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid key"),
-        };
-        try keys.append(allocator, key);
-    }
-
-    const members = storage.sunion(allocator, keys.items) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
-        }
-    };
-    defer allocator.free(members);
-
-    var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, members.len);
-    defer resp_values.deinit(allocator);
-
-    for (members) |member| {
-        try resp_values.append(allocator, RespValue{ .bulk_string = member });
-    }
-
-    // Return RESP3 set if RESP3, otherwise array
-    if (protocol_version == .RESP3) {
-        return w.writeSet(resp_values.items);
-    } else {
-        return w.writeArray(resp_values.items);
-    }
-}
-
-/// SINTER key [key ...]
-/// Returns the members of the set resulting from the intersection of all the given sets
-/// Non-existent keys are treated as empty sets
-/// Returns RESP3 set (~) when RESP3 is negotiated, RESP2 array otherwise
-pub fn cmdSinter(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, protocol_version: RespProtocol) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 2) {
-        return w.writeError("ERR wrong number of arguments for 'sinter' command");
-    }
-
-    var keys = try std.ArrayList([]const u8).initCapacity(allocator, args.len - 1);
-    defer keys.deinit(allocator);
-
-    for (args[1..]) |arg| {
-        const key = switch (arg) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid key"),
-        };
-        try keys.append(allocator, key);
-    }
-
-    const members = storage.sinter(allocator, keys.items) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
-        }
-    };
-    defer allocator.free(members);
-
-    var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, members.len);
-    defer resp_values.deinit(allocator);
-
-    for (members) |member| {
-        try resp_values.append(allocator, RespValue{ .bulk_string = member });
-    }
-
-    // Return RESP3 set if RESP3, otherwise array
-    if (protocol_version == .RESP3) {
-        return w.writeSet(resp_values.items);
-    } else {
-        return w.writeArray(resp_values.items);
-    }
-}
-
-/// SDIFF key [key ...]
-/// Returns the members of the set resulting from the difference between the first set and all successive sets
-/// Non-existent keys are treated as empty sets
-/// Returns RESP3 set (~) when RESP3 is negotiated, RESP2 array otherwise
-pub fn cmdSdiff(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, protocol_version: RespProtocol) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 2) {
-        return w.writeError("ERR wrong number of arguments for 'sdiff' command");
-    }
-
-    var keys = try std.ArrayList([]const u8).initCapacity(allocator, args.len - 1);
-    defer keys.deinit(allocator);
-
-    for (args[1..]) |arg| {
-        const key = switch (arg) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid key"),
-        };
-        try keys.append(allocator, key);
-    }
-
-    const members = storage.sdiff(allocator, keys.items) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
-        }
-    };
-    defer allocator.free(members);
-
-    var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, members.len);
-    defer resp_values.deinit(allocator);
-
-    for (members) |member| {
-        try resp_values.append(allocator, RespValue{ .bulk_string = member });
-    }
-
-    // Return RESP3 set if RESP3, otherwise array
-    if (protocol_version == .RESP3) {
-        return w.writeSet(resp_values.items);
-    } else {
-        return w.writeArray(resp_values.items);
-    }
-}
-
-/// SUNIONSTORE destination key [key ...]
-/// Store the union of sets in destination. Returns count of members in result.
-pub fn cmdSunionstore(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 3) {
-        return w.writeError("ERR wrong number of arguments for 'sunionstore' command");
-    }
-
-    const dest = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid destination"),
-    };
-
-    var keys = try std.ArrayList([]const u8).initCapacity(allocator, args.len - 2);
-    defer keys.deinit(allocator);
-
-    for (args[2..]) |arg| {
-        const key = switch (arg) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid key"),
-        };
-        try keys.append(allocator, key);
-    }
-
-    const count = storage.sunionstore(allocator, dest, keys.items) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
-        }
-    };
-
-    // Notify only on destination key
-    notifySetEvent(allocator, storage, ps, db_index, dest, "sunionstore");
-    if (count == 0) {
-        notifyGenericEvent(allocator, storage, ps, db_index, dest, "del");
-    }
-
-    return w.writeInteger(@intCast(count));
-}
-
-/// SINTERSTORE destination key [key ...]
-/// Store the intersection of sets in destination. Returns count of members in result.
-pub fn cmdSinterstore(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 3) {
-        return w.writeError("ERR wrong number of arguments for 'sinterstore' command");
-    }
-
-    const dest = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid destination"),
-    };
-
-    var keys = try std.ArrayList([]const u8).initCapacity(allocator, args.len - 2);
-    defer keys.deinit(allocator);
-
-    for (args[2..]) |arg| {
-        const key = switch (arg) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid key"),
-        };
-        try keys.append(allocator, key);
-    }
-
-    const count = storage.sinterstore(allocator, dest, keys.items) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
-        }
-    };
-
-    // Notify only on destination key
-    notifySetEvent(allocator, storage, ps, db_index, dest, "sinterstore");
-    if (count == 0) {
-        notifyGenericEvent(allocator, storage, ps, db_index, dest, "del");
-    }
-
-    return w.writeInteger(@intCast(count));
-}
-
-/// SDIFFSTORE destination key [key ...]
-/// Store the difference of sets in destination. Returns count of members in result.
-pub fn cmdSdiffstore(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 3) {
-        return w.writeError("ERR wrong number of arguments for 'sdiffstore' command");
-    }
-
-    const dest = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid destination"),
-    };
-
-    var keys = try std.ArrayList([]const u8).initCapacity(allocator, args.len - 2);
-    defer keys.deinit(allocator);
-
-    for (args[2..]) |arg| {
-        const key = switch (arg) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid key"),
-        };
-        try keys.append(allocator, key);
-    }
-
-    const count = storage.sdiffstore(allocator, dest, keys.items) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
-        }
-    };
-
-    // Notify only on destination key
-    notifySetEvent(allocator, storage, ps, db_index, dest, "sdiffstore");
-    if (count == 0) {
-        notifyGenericEvent(allocator, storage, ps, db_index, dest, "del");
-    }
-
-    return w.writeInteger(@intCast(count));
-}
-
-/// SPOP key [count]
-/// Remove and return random member(s) from set.
-/// Returns bulk string (single pop) or array (with count).
-/// RESP3: with count, returns set type (~) since popped elements are always unique.
-pub fn cmdSpop(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32, protocol_version: RespProtocol) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 2 or args.len > 3) {
-        return w.writeError("ERR wrong number of arguments for 'spop' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const has_count = args.len == 3;
-    const count: usize = if (has_count) blk: {
-        const cs = switch (args[2]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR value is not an integer or out of range"),
-        };
-        const n = numbers.parseInt(i64, cs) catch {
-            return w.writeError("ERR value is not an integer or out of range");
-        };
-        if (n < 0) return w.writeError("ERR value is not an integer or out of range");
-        break :blk @as(usize, @intCast(n));
-    } else 0;
-
-    // SPOP key 0 must return empty array without removing any elements.
-    // storage.spop treats count=0 as "single pop mode" (sentinel), so we must
-    // short-circuit here to avoid incorrectly popping 1 element.
-    if (has_count and count == 0) {
-        return w.writeArray(&[_]RespValue{});
-    }
-
-    const popped = storage.spop(allocator, key, count) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
-        }
-    };
-
-    if (!has_count) {
-        // Single pop: return bulk string or null
-        if (popped) |members| {
-            defer {
-                for (members) |m| allocator.free(m);
-                allocator.free(members);
-            }
-            if (members.len > 0) {
-                notifySetEvent(allocator, storage, ps, db_index, key, "spop");
-                if (!storage.exists(key)) {
-                    notifyGenericEvent(allocator, storage, ps, db_index, key, "del");
-                }
-                return w.writeBulkString(members[0]);
-            }
-        }
-        return w.writeBulkString(null);
-    } else {
-        // With count: return array
-        if (popped) |members| {
-            defer {
-                for (members) |m| allocator.free(m);
-                allocator.free(members);
-            }
-            if (members.len > 0) {
-                notifySetEvent(allocator, storage, ps, db_index, key, "spop");
-                if (!storage.exists(key)) {
-                    notifyGenericEvent(allocator, storage, ps, db_index, key, "del");
-                }
-            }
-            var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, members.len);
-            defer resp_values.deinit(allocator);
-            for (members) |m| {
-                try resp_values.append(allocator, RespValue{ .bulk_string = m });
-            }
-            // RESP3: popped elements are always unique → set type
-            if (protocol_version == .RESP3) return w.writeSet(resp_values.items);
-            return w.writeArray(resp_values.items);
-        }
-        // RESP3: empty set
-        if (protocol_version == .RESP3) return w.writeSet(&[_]RespValue{});
-        return w.writeArray(&[_]RespValue{});
-    }
-}
-
-/// SRANDMEMBER key [count]
-/// Return random member(s) from set without removing.
-/// Without count: returns one bulk string.
-/// With positive count: up to count distinct members.
-/// With negative count: abs(count) members (may repeat).
-/// RESP3: positive count returns set type (~) since elements are unique; negative count returns array.
-pub fn cmdSrandmember(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, protocol_version: RespProtocol) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 2 or args.len > 3) {
-        return w.writeError("ERR wrong number of arguments for 'srandmember' command");
-    }
-
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
-
-    const has_count = args.len == 3;
-    const count: i64 = if (has_count) blk: {
-        const cs = switch (args[2]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR value is not an integer or out of range"),
-        };
-        break :blk numbers.parseInt(i64, cs) catch {
-            return w.writeError("ERR value is not an integer or out of range");
-        };
-    } else 1;
-
-    const members = storage.srandmember(allocator, key, count) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
-        }
-    };
-
-    if (!has_count) {
-        if (members) |ms| {
-            defer {
-                for (ms) |m| allocator.free(m);
-                allocator.free(ms);
-            }
-            if (ms.len > 0) return w.writeBulkString(ms[0]);
-        }
-        return w.writeBulkString(null);
-    } else {
-        if (members) |ms| {
-            defer {
-                for (ms) |m| allocator.free(m);
-                allocator.free(ms);
-            }
-            var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, ms.len);
-            defer resp_values.deinit(allocator);
-            for (ms) |m| {
-                try resp_values.append(allocator, RespValue{ .bulk_string = m });
-            }
-            // RESP3 with positive count: elements are unique → set type
-            if (count > 0 and protocol_version == .RESP3) return w.writeSet(resp_values.items);
-            return w.writeArray(resp_values.items);
-        }
-        // RESP3 with positive count: empty set
-        if (count > 0 and protocol_version == .RESP3) return w.writeSet(&[_]RespValue{});
-        return w.writeArray(&[_]RespValue{});
-    }
+fn removeIfEmpty(call: *Call, key: []const u8, set: *const Value.SetValue) void {
+    if (set.data.count() == 0) call.removeKey(key);
 }
 
 /// SMOVE source destination member
-/// Atomically move member between sets.
-/// Returns :1 if moved, :0 if member not in source.
-pub fn cmdSmove(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
+fn smove(call: *Call) !void {
+    const gpa = call.storage.allocator;
+    const source_key, const target_key, const member = call.words[1..4].*;
+    const source = try call.storage.find(source_key, .set) orelse return call.reply.integer(0);
+    _ = try call.storage.find(target_key, .set);
+    if (!source.data.contains(member)) return call.reply.integer(0);
+    // Into the same set: nothing changes
+    if (std.mem.eql(u8, source_key, target_key)) return call.reply.integer(1);
 
-    if (args.len != 4) {
-        return w.writeError("ERR wrong number of arguments for 'smove' command");
-    }
+    // The new set first, because without memory for it the member has to stay where it is
+    const target = try call.storage.findOrMakeSet(target_key);
+    errdefer if (target.data.count() == 0) call.storage.destroyKey(target_key);
+    const is_new = try target.data.add(gpa, member, call.storage.setIntegersMax());
+    // A new key may have moved the other values
+    const source_now = (try call.storage.find(source_key, .set)).?;
+    const is_removed = source_now.data.remove(gpa, member);
+    assert(is_removed);
+    call.noteChange(.set, "srem", source_key);
+    removeIfEmpty(call, source_key, source_now);
+    if (is_new) call.noteChange(.set, "sadd", target_key);
+    try call.reply.integer(1);
+}
 
-    const source = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid source"),
-    };
-    const destination = switch (args[2]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid destination"),
-    };
-    const member = switch (args[3]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid member"),
-    };
+/// SCARD key
+fn scard(call: *Call) !void {
+    const set = try call.storage.find(call.key(), .set) orelse return call.reply.integer(0);
+    try call.reply.integer(set.data.count());
+}
 
-    const moved = storage.smove(source, destination, member) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
-        }
-    };
-
-    // Fire notifications in correct order: source removal first, then destination addition
-    if (moved) {
-        notifySetEvent(allocator, storage, ps, db_index, source, "srem");
-        notifySetEvent(allocator, storage, ps, db_index, destination, "sadd");
-        if (!storage.exists(source)) {
-            notifyGenericEvent(allocator, storage, ps, db_index, source, "del");
-        }
-    }
-
-    return w.writeInteger(if (moved) 1 else 0);
+/// SISMEMBER key member
+fn sismember(call: *Call) !void {
+    const set = try call.storage.find(call.key(), .set) orelse return call.reply.integer(0);
+    try call.reply.yes(set.data.contains(call.words[2]));
 }
 
 /// SMISMEMBER key member [member ...]
-/// Bulk membership check. Returns array of 0/1.
-pub fn cmdSmismember(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 3) {
-        return w.writeError("ERR wrong number of arguments for 'smismember' command");
+fn smismember(call: *Call) !void {
+    const set = try call.storage.find(call.key(), .set);
+    const members = call.words[2..];
+    try call.reply.array(members.len);
+    for (members) |member| {
+        try call.reply.yes(if (set) |present| present.data.contains(member) else false);
     }
+}
 
-    const key = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid key"),
-    };
+/// SMEMBERS key
+fn smembers(call: *Call) !void {
+    const set = try call.storage.find(call.key(), .set) orelse return call.reply.set(0);
+    try replyMembers(call, &set.data);
+}
 
-    var members = try std.ArrayList([]const u8).initCapacity(allocator, args.len - 2);
-    defer members.deinit(allocator);
+fn replyMembers(call: *Call, members: *const SetMembers) !void {
+    try call.reply.set(members.count());
+    var it = members.iterator();
+    while (it.next()) |member| try call.reply.text(member);
+}
 
-    for (args[2..]) |arg| {
-        const member = switch (arg) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid member"),
-        };
-        try members.append(allocator, member);
+/// SPOP key [count]
+fn spop(call: *Call) !void {
+    if (call.words.len > 3) return call.failSyntax();
+    if (call.words.len == 2) {
+        const set = try call.storage.find(call.key(), .set) orelse return call.reply.nothing();
+        const places = try randomPlaces(call, set.data.count(), 1);
+        const members = try set.data.copyAt(call.arena, places);
+        take(call, set, members);
+        return call.reply.text(members[0]);
     }
+    const count = try call.count(2, "value is out of range, must be positive");
+    const set = try call.storage.find(call.key(), .set) orelse return call.reply.set(0);
+    if (count == 0) return call.reply.set(0);
+    const members = if (count >= set.data.count())
+        try set.data.copyAll(call.arena)
+    else
+        try set.data.copyAt(call.arena, try randomPlaces(call, set.data.count(), count));
+    take(call, set, members);
+    try call.reply.set(members.len);
+    try call.reply.texts(members);
+}
 
-    const results = storage.smismember(allocator, key, members.items) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
-        }
-    };
-    defer allocator.free(results);
-
-    var resp_values = try std.ArrayList(RespValue).initCapacity(allocator, results.len);
-    defer resp_values.deinit(allocator);
-
-    for (results) |is_member| {
-        try resp_values.append(allocator, RespValue{ .integer = if (is_member) 1 else 0 });
+fn take(call: *Call, set: *Value.SetValue, members: []const []const u8) void {
+    for (members) |member| {
+        const is_removed = set.data.remove(call.storage.allocator, member);
+        assert(is_removed);
     }
+    call.noteChange(.set, "spop", call.key());
+    removeIfEmpty(call, call.key(), set);
+}
 
-    return w.writeArray(resp_values.items);
+/// `count` different numbers below `end`.
+fn randomPlaces(call: *Call, end: usize, count: usize) ![]const usize {
+    assert(count <= end);
+    var source: std.Random.IoSource = .{ .io = call.storage.io };
+    const random = source.interface();
+    // Every choice is as likely as any other, and takes one random number for each place
+    var places: std.AutoArrayHashMapUnmanaged(usize, void) = .empty;
+    try places.ensureTotalCapacity(call.arena, count);
+    for (end - count..end) |last| {
+        const place = random.uintAtMost(usize, last);
+        const is_taken = places.contains(place);
+        places.putAssumeCapacityNoClobber(if (is_taken) last else place, {});
+    }
+    return places.keys();
+}
+
+/// SRANDMEMBER key [count]
+fn srandmember(call: *Call) !void {
+    if (call.words.len > 3) return call.failSyntax();
+    if (call.words.len == 2) {
+        const set = try call.storage.find(call.key(), .set) orelse return call.reply.nothing();
+        const places = try randomPlaces(call, set.data.count(), 1);
+        var digits: SetMembers.Digits = undefined;
+        return call.reply.text(set.data.at(places[0], &digits));
+    }
+    const count = try call.integer(2);
+    if (count < -repeats_max) return call.fail("ERR value is out of range", .{});
+    const set = try call.storage.find(call.key(), .set) orelse return call.reply.array(0);
+    // This is an array in RESP3 too, because a member can be there more than once
+    if (count < 0) return replyWithRepeats(call, &set.data, @intCast(-count));
+    const count_max: usize = @min(@as(usize, @intCast(count)), set.data.count());
+    try call.reply.array(count_max);
+    var digits: SetMembers.Digits = undefined;
+    for (try randomPlaces(call, set.data.count(), count_max)) |place| {
+        try call.reply.text(set.data.at(place, &digits));
+    }
+}
+
+fn replyWithRepeats(call: *Call, members: *const SetMembers, count: usize) !void {
+    var source: std.Random.IoSource = .{ .io = call.storage.io };
+    const random = source.interface();
+    var digits: SetMembers.Digits = undefined;
+    try call.reply.array(count);
+    for (0..count) |_| {
+        const place = random.uintLessThan(usize, members.count());
+        try call.reply.text(members.at(place, &digits));
+    }
+}
+
+const Operation = enum { inter, @"union", diff };
+
+/// SINTER key [key ...]
+fn sinter(call: *Call) !void {
+    try replyMembers(call, &(try combine(call, .inter, call.words[1..])));
+}
+
+/// SUNION key [key ...]
+fn sunion(call: *Call) !void {
+    try replyMembers(call, &(try combine(call, .@"union", call.words[1..])));
+}
+
+/// SDIFF key [key ...]
+fn sdiff(call: *Call) !void {
+    try replyMembers(call, &(try combine(call, .diff, call.words[1..])));
+}
+
+/// SINTERSTORE destination key [key ...]
+fn sinterstore(call: *Call) !void {
+    try store(call, .inter, "sinterstore");
+}
+
+/// SUNIONSTORE destination key [key ...]
+fn sunionstore(call: *Call) !void {
+    try store(call, .@"union", "sunionstore");
+}
+
+/// SDIFFSTORE destination key [key ...]
+fn sdiffstore(call: *Call) !void {
+    try store(call, .diff, "sdiffstore");
+}
+
+/// The result takes the place of whatever the destination was, also if it is empty.
+fn store(call: *Call, operation: Operation, event: []const u8) !void {
+    const result = try combine(call, operation, call.words[2..]);
+    if (result.count() > 0) {
+        const gpa = call.storage.allocator;
+        var members = try result.clone(gpa);
+        errdefer members.deinit(gpa);
+        try call.storage.put(call.key(), .{ .set = .{ .data = members, .expires_at = null } });
+        call.noteChange(.set, event, call.key());
+    } else if (call.storage.exists(call.key())) {
+        call.removeKey(call.key());
+    }
+    try call.reply.integer(result.count());
 }
 
 /// SINTERCARD numkeys key [key ...] [LIMIT limit]
-/// Returns cardinality of intersection without storing.
-pub fn cmdSintercard(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 3) {
-        return w.writeError("ERR wrong number of arguments for 'sintercard' command");
+fn sintercard(call: *Call) !void {
+    const count = try call.integerFrom(1, 1, "numkeys should be greater than 0");
+    const rest = call.words[2..];
+    if (count > rest.len) {
+        return call.fail("ERR Number of keys can't be greater than number of args", .{});
     }
-
-    const numkeys_str = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR value is not an integer or out of range"),
-    };
-    const numkeys = numbers.parseCount(numkeys_str) catch {
-        return w.writeError("ERR value is not an integer or out of range");
-    };
-    if (numkeys == 0) {
-        return w.writeError("ERR numkeys can't be non-positive");
-    }
-    if (args.len < 2 + numkeys) {
-        return w.writeError("ERR syntax error");
-    }
-
-    var keys = try std.ArrayList([]const u8).initCapacity(allocator, numkeys);
-    defer keys.deinit(allocator);
-
-    for (args[2 .. 2 + numkeys]) |arg| {
-        const key = switch (arg) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR invalid key"),
-        };
-        try keys.append(allocator, key);
-    }
-
-    // Parse optional LIMIT
     var limit: usize = 0;
-    var i: usize = 2 + numkeys;
-    while (i < args.len) : (i += 1) {
-        const opt_str = switch (args[i]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR syntax error"),
-        };
-        const opt_upper = try std.ascii.allocUpperString(allocator, opt_str);
-        defer allocator.free(opt_upper);
-        if (std.mem.eql(u8, opt_upper, "LIMIT")) {
-            i += 1;
-            if (i >= args.len) return w.writeError("ERR syntax error");
-            const limit_str = switch (args[i]) {
-                .bulk_string => |s| s,
-                else => return w.writeError("ERR syntax error"),
-            };
-            limit = numbers.parseCount(limit_str) catch {
-                return w.writeError("ERR value is not an integer or out of range");
-            };
-        } else {
-            return w.writeError("ERR syntax error");
-        }
+    var index = 2 + count;
+    while (index < call.words.len) : (index += 2) {
+        if (!call.is(index, "LIMIT") or index + 1 == call.words.len) return call.failSyntax();
+        limit = try call.count(index + 1, "LIMIT can't be negative");
     }
-
-    const card = storage.sintercard(allocator, keys.items, limit) catch |err| {
-        switch (err) {
-            error.WrongType => return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value"),
-            else => return err,
-        }
-    };
-
-    return w.writeInteger(@intCast(card));
+    const result = try combine(call, .inter, rest[0..count]);
+    try call.reply.integer(if (limit == 0) result.count() else @min(limit, result.count()));
 }
 
-// Embedded unit tests
-
-test "sets - SADD single member" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "SADD" },
-        RespValue{ .bulk_string = "myset" },
-        RespValue{ .bulk_string = "hello" },
-    };
-
-    const result = try cmdSadd(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":1\r\n", result);
-}
-
-test "sets - SADD multiple members" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "SADD" },
-        RespValue{ .bulk_string = "myset" },
-        RespValue{ .bulk_string = "one" },
-        RespValue{ .bulk_string = "two" },
-        RespValue{ .bulk_string = "three" },
-    };
-
-    const result = try cmdSadd(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":3\r\n", result);
-}
-
-test "sets - SADD duplicate members returns 0" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // First add
-    const args1 = [_]RespValue{
-        RespValue{ .bulk_string = "SADD" },
-        RespValue{ .bulk_string = "myset" },
-        RespValue{ .bulk_string = "hello" },
-    };
-    const result1 = try cmdSadd(allocator, storage, &args1);
-    defer allocator.free(result1);
-
-    // Add same member again
-    const args2 = [_]RespValue{
-        RespValue{ .bulk_string = "SADD" },
-        RespValue{ .bulk_string = "myset" },
-        RespValue{ .bulk_string = "hello" },
-    };
-    const result2 = try cmdSadd(allocator, storage, &args2);
-    defer allocator.free(result2);
-
-    try std.testing.expectEqualStrings(":0\r\n", result2);
-}
-
-test "sets - SADD on existing string returns WRONGTYPE" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    try storage.set("mykey", "string", null);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "SADD" },
-        RespValue{ .bulk_string = "mykey" },
-        RespValue{ .bulk_string = "member" },
-    };
-
-    const result = try cmdSadd(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "WRONGTYPE") != null);
-}
-
-test "sets - SREM single member" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Setup
-    const setup_args = [_]RespValue{
-        RespValue{ .bulk_string = "SADD" },
-        RespValue{ .bulk_string = "myset" },
-        RespValue{ .bulk_string = "one" },
-        RespValue{ .bulk_string = "two" },
-    };
-    const setup_result = try cmdSadd(allocator, storage, &setup_args);
-    defer allocator.free(setup_result);
-
-    // Test SREM
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "SREM" },
-        RespValue{ .bulk_string = "myset" },
-        RespValue{ .bulk_string = "one" },
-    };
-
-    const result = try cmdSrem(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":1\r\n", result);
-}
-
-test "sets - SREM multiple members" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Setup
-    const setup_args = [_]RespValue{
-        RespValue{ .bulk_string = "SADD" },
-        RespValue{ .bulk_string = "myset" },
-        RespValue{ .bulk_string = "one" },
-        RespValue{ .bulk_string = "two" },
-        RespValue{ .bulk_string = "three" },
-    };
-    const setup_result = try cmdSadd(allocator, storage, &setup_args);
-    defer allocator.free(setup_result);
-
-    // Test SREM
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "SREM" },
-        RespValue{ .bulk_string = "myset" },
-        RespValue{ .bulk_string = "one" },
-        RespValue{ .bulk_string = "three" },
-    };
-
-    const result = try cmdSrem(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":2\r\n", result);
-}
-
-test "sets - SREM non-existent member returns 0" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Setup
-    const setup_args = [_]RespValue{
-        RespValue{ .bulk_string = "SADD" },
-        RespValue{ .bulk_string = "myset" },
-        RespValue{ .bulk_string = "one" },
-    };
-    const setup_result = try cmdSadd(allocator, storage, &setup_args);
-    defer allocator.free(setup_result);
-
-    // Test SREM
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "SREM" },
-        RespValue{ .bulk_string = "myset" },
-        RespValue{ .bulk_string = "two" },
-    };
-
-    const result = try cmdSrem(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":0\r\n", result);
-}
-
-test "sets - SREM on non-existent key returns 0" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "SREM" },
-        RespValue{ .bulk_string = "nosuchkey" },
-        RespValue{ .bulk_string = "member" },
-    };
-
-    const result = try cmdSrem(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":0\r\n", result);
-}
-
-test "sets - SISMEMBER returns 1 for member" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Setup
-    const setup_args = [_]RespValue{
-        RespValue{ .bulk_string = "SADD" },
-        RespValue{ .bulk_string = "myset" },
-        RespValue{ .bulk_string = "one" },
-    };
-    const setup_result = try cmdSadd(allocator, storage, &setup_args);
-    defer allocator.free(setup_result);
-
-    // Test SISMEMBER
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "SISMEMBER" },
-        RespValue{ .bulk_string = "myset" },
-        RespValue{ .bulk_string = "one" },
-    };
-
-    const result = try cmdSismember(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":1\r\n", result);
-}
-
-test "sets - SISMEMBER returns 0 for non-member" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Setup
-    const setup_args = [_]RespValue{
-        RespValue{ .bulk_string = "SADD" },
-        RespValue{ .bulk_string = "myset" },
-        RespValue{ .bulk_string = "one" },
-    };
-    const setup_result = try cmdSadd(allocator, storage, &setup_args);
-    defer allocator.free(setup_result);
-
-    // Test SISMEMBER
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "SISMEMBER" },
-        RespValue{ .bulk_string = "myset" },
-        RespValue{ .bulk_string = "two" },
-    };
-
-    const result = try cmdSismember(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":0\r\n", result);
-}
-
-test "sets - SISMEMBER on non-existent key returns 0" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "SISMEMBER" },
-        RespValue{ .bulk_string = "nosuchkey" },
-        RespValue{ .bulk_string = "member" },
-    };
-
-    const result = try cmdSismember(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":0\r\n", result);
-}
-
-test "sets - SMEMBERS returns all members" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Setup
-    const setup_args = [_]RespValue{
-        RespValue{ .bulk_string = "SADD" },
-        RespValue{ .bulk_string = "myset" },
-        RespValue{ .bulk_string = "one" },
-        RespValue{ .bulk_string = "two" },
-        RespValue{ .bulk_string = "three" },
-    };
-    const setup_result = try cmdSadd(allocator, storage, &setup_args);
-    defer allocator.free(setup_result);
-
-    // Test SMEMBERS
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "SMEMBERS" },
-        RespValue{ .bulk_string = "myset" },
-    };
-
-    const result = try cmdSmembers(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "*3\r\n") != null);
-}
-
-test "sets - SMEMBERS on non-existent key returns empty array" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "SMEMBERS" },
-        RespValue{ .bulk_string = "nosuchkey" },
-    };
-
-    const result = try cmdSmembers(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("*0\r\n", result);
-}
-
-test "sets - SCARD returns cardinality" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Setup
-    const setup_args = [_]RespValue{
-        RespValue{ .bulk_string = "SADD" },
-        RespValue{ .bulk_string = "myset" },
-        RespValue{ .bulk_string = "one" },
-        RespValue{ .bulk_string = "two" },
-        RespValue{ .bulk_string = "three" },
-    };
-    const setup_result = try cmdSadd(allocator, storage, &setup_args);
-    defer allocator.free(setup_result);
-
-    // Test SCARD
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "SCARD" },
-        RespValue{ .bulk_string = "myset" },
-    };
-
-    const result = try cmdScard(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":3\r\n", result);
-}
-
-test "sets - SCARD on non-existent key returns 0" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "SCARD" },
-        RespValue{ .bulk_string = "nosuchkey" },
-    };
-
-    const result = try cmdScard(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":0\r\n", result);
-}
-
-test "sets - integration test: SADD SCARD SMEMBERS SISMEMBER SREM" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // SADD
-    const sadd_args = [_]RespValue{
-        RespValue{ .bulk_string = "SADD" },
-        RespValue{ .bulk_string = "myset" },
-        RespValue{ .bulk_string = "one" },
-        RespValue{ .bulk_string = "two" },
-        RespValue{ .bulk_string = "three" },
-    };
-    const sadd_result = try cmdSadd(allocator, storage, &sadd_args);
-    defer allocator.free(sadd_result);
-    try std.testing.expectEqualStrings(":3\r\n", sadd_result);
-
-    // SCARD
-    const scard_args = [_]RespValue{
-        RespValue{ .bulk_string = "SCARD" },
-        RespValue{ .bulk_string = "myset" },
-    };
-    const scard_result = try cmdScard(allocator, storage, &scard_args);
-    defer allocator.free(scard_result);
-    try std.testing.expectEqualStrings(":3\r\n", scard_result);
-
-    // SISMEMBER
-    const sismember_args = [_]RespValue{
-        RespValue{ .bulk_string = "SISMEMBER" },
-        RespValue{ .bulk_string = "myset" },
-        RespValue{ .bulk_string = "two" },
-    };
-    const sismember_result = try cmdSismember(allocator, storage, &sismember_args);
-    defer allocator.free(sismember_result);
-    try std.testing.expectEqualStrings(":1\r\n", sismember_result);
-
-    // SREM
-    const srem_args = [_]RespValue{
-        RespValue{ .bulk_string = "SREM" },
-        RespValue{ .bulk_string = "myset" },
-        RespValue{ .bulk_string = "two" },
-    };
-    const srem_result = try cmdSrem(allocator, storage, &srem_args);
-    defer allocator.free(srem_result);
-    try std.testing.expectEqualStrings(":1\r\n", srem_result);
-
-    // SCARD after SREM
-    const scard2_result = try cmdScard(allocator, storage, &scard_args);
-    defer allocator.free(scard2_result);
-    try std.testing.expectEqualStrings(":2\r\n", scard2_result);
-}
-
-test "sets - SUNION basic" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Set up two sets
-    const sadd1_args = [_]RespValue{
-        RespValue{ .bulk_string = "SADD" },
-        RespValue{ .bulk_string = "s1" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-    };
-    _ = try cmdSadd(allocator, storage, &sadd1_args);
-
-    const sadd2_args = [_]RespValue{
-        RespValue{ .bulk_string = "SADD" },
-        RespValue{ .bulk_string = "s2" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "c" },
-    };
-    _ = try cmdSadd(allocator, storage, &sadd2_args);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "SUNION" },
-        RespValue{ .bulk_string = "s1" },
-        RespValue{ .bulk_string = "s2" },
-    };
-    const result = try cmdSunion(allocator, storage, &args);
-    defer allocator.free(result);
-
-    // Should contain 3 unique members: a, b, c
-    try std.testing.expect(std.mem.startsWith(u8, result, "*3\r\n"));
-}
-
-test "sets - SINTER basic" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const sadd1_args = [_]RespValue{
-        RespValue{ .bulk_string = "SADD" },
-        RespValue{ .bulk_string = "s1" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "c" },
-    };
-    _ = try cmdSadd(allocator, storage, &sadd1_args);
-
-    const sadd2_args = [_]RespValue{
-        RespValue{ .bulk_string = "SADD" },
-        RespValue{ .bulk_string = "s2" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "c" },
-        RespValue{ .bulk_string = "d" },
-    };
-    _ = try cmdSadd(allocator, storage, &sadd2_args);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "SINTER" },
-        RespValue{ .bulk_string = "s1" },
-        RespValue{ .bulk_string = "s2" },
-    };
-    const result = try cmdSinter(allocator, storage, &args);
-    defer allocator.free(result);
-
-    // Should contain 2 members: b and c
-    try std.testing.expect(std.mem.startsWith(u8, result, "*2\r\n"));
-}
-
-test "sets - SINTER with non-existent key" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const sadd1_args = [_]RespValue{
-        RespValue{ .bulk_string = "SADD" },
-        RespValue{ .bulk_string = "s1" },
-        RespValue{ .bulk_string = "a" },
-    };
-    _ = try cmdSadd(allocator, storage, &sadd1_args);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "SINTER" },
-        RespValue{ .bulk_string = "s1" },
-        RespValue{ .bulk_string = "nosuchkey" },
-    };
-    const result = try cmdSinter(allocator, storage, &args);
-    defer allocator.free(result);
-
-    // Empty intersection with non-existent key
-    try std.testing.expectEqualStrings("*0\r\n", result);
-}
-
-test "sets - SDIFF basic" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const sadd1_args = [_]RespValue{
-        RespValue{ .bulk_string = "SADD" },
-        RespValue{ .bulk_string = "s1" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "c" },
-    };
-    _ = try cmdSadd(allocator, storage, &sadd1_args);
-
-    const sadd2_args = [_]RespValue{
-        RespValue{ .bulk_string = "SADD" },
-        RespValue{ .bulk_string = "s2" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "d" },
-    };
-    _ = try cmdSadd(allocator, storage, &sadd2_args);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "SDIFF" },
-        RespValue{ .bulk_string = "s1" },
-        RespValue{ .bulk_string = "s2" },
-    };
-    const result = try cmdSdiff(allocator, storage, &args);
-    defer allocator.free(result);
-
-    // Should contain a and c (in s1 but not s2)
-    try std.testing.expect(std.mem.startsWith(u8, result, "*2\r\n"));
-}
-
-test "sets - SUNIONSTORE" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const sadd1_args = [_]RespValue{
-        RespValue{ .bulk_string = "SADD" },
-        RespValue{ .bulk_string = "s1" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-    };
-    _ = try cmdSadd(allocator, storage, &sadd1_args);
-
-    const sadd2_args = [_]RespValue{
-        RespValue{ .bulk_string = "SADD" },
-        RespValue{ .bulk_string = "s2" },
-        RespValue{ .bulk_string = "c" },
-    };
-    _ = try cmdSadd(allocator, storage, &sadd2_args);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "SUNIONSTORE" },
-        RespValue{ .bulk_string = "dest" },
-        RespValue{ .bulk_string = "s1" },
-        RespValue{ .bulk_string = "s2" },
-    };
-    const result = try cmdSunionstore(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":3\r\n", result);
-}
-
-test "sets - SINTERSTORE" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const sadd1_args = [_]RespValue{
-        RespValue{ .bulk_string = "SADD" },
-        RespValue{ .bulk_string = "s1" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-    };
-    _ = try cmdSadd(allocator, storage, &sadd1_args);
-
-    const sadd2_args = [_]RespValue{
-        RespValue{ .bulk_string = "SADD" },
-        RespValue{ .bulk_string = "s2" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "c" },
-    };
-    _ = try cmdSadd(allocator, storage, &sadd2_args);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "SINTERSTORE" },
-        RespValue{ .bulk_string = "dest" },
-        RespValue{ .bulk_string = "s1" },
-        RespValue{ .bulk_string = "s2" },
-    };
-    const result = try cmdSinterstore(allocator, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(":1\r\n", result);
-}
-
-test "sets - SDIFFSTORE" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    const sadd1_args = [_]RespValue{
-        RespValue{ .bulk_string = "SADD" },
-        RespValue{ .bulk_string = "s1" },
-        RespValue{ .bulk_string = "a" },
-        RespValue{ .bulk_string = "b" },
-        RespValue{ .bulk_string = "c" },
-    };
-    _ = try cmdSadd(allocator, storage, &sadd1_args);
-
-    const sadd2_args = [_]RespValue{
-        RespValue{ .bulk_string = "SADD" },
-        RespValue{ .bulk_string = "s2" },
-        RespValue{ .bulk_string = "b" },
-    };
-    _ = try cmdSadd(allocator, storage, &sadd2_args);
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "SDIFFSTORE" },
-        RespValue{ .bulk_string = "dest" },
-        RespValue{ .bulk_string = "s1" },
-        RespValue{ .bulk_string = "s2" },
-    };
-    const result = try cmdSdiffstore(allocator, storage, &args);
-    defer allocator.free(result);
-
-    // a and c are in s1 but not s2
-    try std.testing.expectEqualStrings(":2\r\n", result);
-}
-
-test "cmdSmembers - RESP2 returns array" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Set up set with two members
-    const set_args = [_]RespValue{
-        .{ .bulk_string = "SADD" },
-        .{ .bulk_string = "myset" },
-        .{ .bulk_string = "member1" },
-        .{ .bulk_string = "member2" },
-    };
-    _ = try cmdSadd(allocator, storage, &set_args);
-
-    // SMEMBERS with RESP2
-    const args = [_]RespValue{
-        .{ .bulk_string = "SMEMBERS" },
-        .{ .bulk_string = "myset" },
-    };
-    const response = try cmdSmembers(allocator, storage, &args, .RESP2);
-    defer allocator.free(response);
-
-    // Should return RESP2 array: *2\r\n...
-    try std.testing.expect(std.mem.startsWith(u8, response, "*2\r\n"));
-}
-
-test "cmdSmembers - RESP3 returns set" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // Set up set with two members
-    const set_args = [_]RespValue{
-        .{ .bulk_string = "SADD" },
-        .{ .bulk_string = "myset" },
-        .{ .bulk_string = "member1" },
-        .{ .bulk_string = "member2" },
-    };
-    _ = try cmdSadd(allocator, storage, &set_args);
-
-    // SMEMBERS with RESP3
-    const args = [_]RespValue{
-        .{ .bulk_string = "SMEMBERS" },
-        .{ .bulk_string = "myset" },
-    };
-    const response = try cmdSmembers(allocator, storage, &args, .RESP3);
-    defer allocator.free(response);
-
-    // Should return RESP3 set: ~2\r\n...
-    try std.testing.expect(std.mem.startsWith(u8, response, "~2\r\n"));
-}
-
-test "cmdSmembers - RESP3 empty set returns empty set" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-
-    // SMEMBERS on non-existent key with RESP3
-    const args = [_]RespValue{
-        .{ .bulk_string = "SMEMBERS" },
-        .{ .bulk_string = "nonexistent" },
-    };
-    const response = try cmdSmembers(allocator, storage, &args, .RESP3);
-    defer allocator.free(response);
-
-    // Should return empty RESP3 set: ~0\r\n
-    try std.testing.expectEqualStrings("~0\r\n", response);
+/// The result of an operation on sets, allocated with the arena. A key that is not there is a set
+/// without members.
+fn combine(call: *Call, operation: Operation, keys: []const []const u8) !SetMembers {
+    const sets = try call.arena.alloc(?*const SetMembers, keys.len);
+    for (sets, keys) |*set, key| {
+        const value = try call.storage.find(key, .set);
+        set.* = if (value) |present| &present.data else null;
+    }
+    // Looking for a key can have removed one that had expired, and moved nothing
+    const integers_max = call.storage.setIntegersMax();
+    var result: SetMembers = .init(call.arena);
+    switch (operation) {
+        .@"union" => for (sets) |set| {
+            var it = (set orelse continue).iterator();
+            while (it.next()) |member| _ = try result.add(call.arena, member, integers_max);
+        },
+        .diff => {
+            var it = (sets[0] orelse return result).iterator();
+            while (it.next()) |member| {
+                const is_elsewhere = for (sets[1..]) |set| {
+                    if (set) |other| if (other.contains(member)) break true;
+                } else false;
+                if (!is_elsewhere) _ = try result.add(call.arena, member, integers_max);
+            }
+        },
+        .inter => {
+            var smallest = sets[0] orelse return result;
+            for (sets[1..]) |set| {
+                const other = set orelse return result;
+                if (other.count() < smallest.count()) smallest = other;
+            }
+            var it = smallest.iterator();
+            while (it.next()) |member| {
+                const is_in_all = for (sets) |set| {
+                    if (!set.?.contains(member)) break false;
+                } else true;
+                if (is_in_all) _ = try result.add(call.arena, member, integers_max);
+            }
+        },
+    }
+    return result;
 }

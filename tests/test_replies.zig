@@ -6,7 +6,6 @@ const running_server = @import("running_server.zig");
 
 const Running = running_server.Running;
 const exchange = running_server.exchange;
-const write_all = running_server.write_all;
 
 test "a command that hands out what it removes keeps no copy of it" {
     // The server uses the testing allocator, which finds what is left
@@ -37,11 +36,7 @@ test "a client that speaks RESP3 gets its null" {
     defer client.close(testing.io);
     try exchange(client, "GET none\r\n", "$-1\r\n");
 
-    // The reply to HELLO is long and not what this is about
-    try write_all(client, "HELLO 3\r\nPING ready\r\n");
-    var buffer: [256]u8 = undefined;
-    var reader = client.reader(testing.io, &buffer);
-    while (!std.mem.eql(u8, try reader.interface.takeDelimiterInclusive('\n'), "ready\r\n")) {}
+    try running_server.speak_resp3(client);
     try exchange(client, "GET none\r\n", "_\r\n");
     try exchange(client, "SET k v\r\nMGET k none\r\n", "+OK\r\n*2\r\n$1\r\nv\r\n_\r\n");
     try exchange(client, "MULTI\r\nGET none\r\nEXEC\r\n", "+OK\r\n+QUEUED\r\n*1\r\n_\r\n");

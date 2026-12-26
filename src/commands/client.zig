@@ -1066,6 +1066,13 @@ pub const ClientRegistry = struct {
         return try messages.toOwnedSlice(allocator);
     }
 
+    /// Whether a client keeps a copy of any key.
+    pub fn hasTrackedKeys(self: *ClientRegistry) bool {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.tracking_table.count() > 0;
+    }
+
     /// Remove key from tracking table (called when key is deleted)
     pub fn removeKeyFromTracking(self: *ClientRegistry, key: []const u8) void {
         self.mutex.lockUncancelable(self.io);

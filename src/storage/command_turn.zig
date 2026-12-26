@@ -24,7 +24,6 @@ const transactions = @import("../commands/transactions.zig");
 
 const Io = std.Io;
 const DoublyLinkedList = std.DoublyLinkedList;
-const RespValue = @import("../protocol/parser.zig").RespValue;
 const Storage = @import("memory.zig").Storage;
 const TxState = transactions.TxState;
 const UnblockMode = @import("blocking.zig").UnblockMode;
@@ -279,7 +278,7 @@ pub const Wait = struct {
     io: Io,
     /// Null if no key ends the wait.
     database: ?*const Storage,
-    keys: []const RespValue,
+    keys: []const []const u8,
     /// Milliseconds of the awake clock. Null to wait for as long as it takes.
     deadline_ms: ?i64,
     /// For what no command announces: how long to wait before the next try.
@@ -297,7 +296,7 @@ pub const Wait = struct {
     const State = enum(u8) { running, waiting, has_turn };
 
     /// Wait for one of `keys` to change. `timeout_ms` counts from now. Zero stands for no timeout.
-    pub fn init(storage: *const Storage, keys: []const RespValue, timeout_ms: u64) Wait {
+    pub fn init(storage: *const Storage, keys: []const []const u8, timeout_ms: u64) Wait {
         return .{
             .turn = storage.turn,
             .io = storage.io,
@@ -379,8 +378,7 @@ pub const Wait = struct {
 
     fn waitsForAny(self: *const Wait, words: []const []const u8) bool {
         for (self.keys) |key| {
-            if (key != .bulk_string) continue;
-            for (words) |word| if (std.mem.eql(u8, key.bulk_string, word)) return true;
+            for (words) |word| if (std.mem.eql(u8, key, word)) return true;
         }
         return false;
     }
@@ -426,9 +424,8 @@ pub const Wait = struct {
 
 /// The timeout of a blocking command, seconds with a fraction, in milliseconds. Zero stands for no
 /// timeout.
-pub fn parseTimeout(value: RespValue) error{ InvalidTimeout, NegativeTimeout }!u64 {
-    if (value != .bulk_string) return error.InvalidTimeout;
-    const seconds = numbers.parseFloat(f64, value.bulk_string) catch return error.InvalidTimeout;
+pub fn parseTimeout(text: []const u8) error{ InvalidTimeout, NegativeTimeout }!u64 {
+    const seconds = numbers.parseFloat(f64, text) catch return error.InvalidTimeout;
     const milliseconds = @ceil(seconds * 1000);
     if (milliseconds < 0) return error.NegativeTimeout;
     // Also false if it is not a number
