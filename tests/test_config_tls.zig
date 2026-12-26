@@ -129,7 +129,7 @@ test "CONFIG SET tls-port updates value" {
     try std.testing.expect(std.mem.indexOf(u8, set_response, "+OK") != null);
 
     // Verify value was updated
-    try std.testing.expectEqual(@as(u16, 6380), storage.tls_config.port);
+    try std.testing.expectEqual(@as(u16, 6380), storage.server.tls_config.port);
 
     // Verify via CONFIG GET
     const get_args = [_]RespValue{
@@ -163,7 +163,7 @@ test "CONFIG SET tls-cert-file updates value" {
     try std.testing.expect(std.mem.indexOf(u8, set_response, "+OK") != null);
 
     // Verify value was updated
-    try std.testing.expectEqualStrings("/etc/redis/server.crt", storage.tls_config.cert_file.?);
+    try std.testing.expectEqualStrings("/etc/redis/server.crt", storage.server.tls_config.cert_file.?);
 }
 
 test "CONFIG SET tls-auth-clients with valid value" {
@@ -186,7 +186,7 @@ test "CONFIG SET tls-auth-clients with valid value" {
 
     // Verify value was updated
     const TlsConfig = @import("../src/storage/tls_config.zig").TlsConfig;
-    try std.testing.expectEqual(TlsConfig.AuthClientsMode.optional, storage.tls_config.auth_clients);
+    try std.testing.expectEqual(TlsConfig.AuthClientsMode.optional, storage.server.tls_config.auth_clients);
 }
 
 test "CONFIG SET tls-auth-clients with invalid value returns error" {
@@ -228,7 +228,7 @@ test "CONFIG SET tls-cluster boolean value" {
     try std.testing.expect(std.mem.indexOf(u8, set_response, "+OK") != null);
 
     // Verify value was updated
-    try std.testing.expect(storage.tls_config.cluster);
+    try std.testing.expect(storage.server.tls_config.cluster);
 }
 
 test "CONFIG SET tls-session-cache-size integer value" {
@@ -250,7 +250,7 @@ test "CONFIG SET tls-session-cache-size integer value" {
     try std.testing.expect(std.mem.indexOf(u8, set_response, "+OK") != null);
 
     // Verify value was updated
-    try std.testing.expectEqual(@as(u32, 40960), storage.tls_config.session_cache_size);
+    try std.testing.expectEqual(@as(u32, 40960), storage.server.tls_config.session_cache_size);
 }
 
 test "CONFIG SET multiple TLS parameters" {
@@ -274,8 +274,8 @@ test "CONFIG SET multiple TLS parameters" {
     try std.testing.expect(std.mem.indexOf(u8, set_response, "+OK") != null);
 
     // Verify both values were updated
-    try std.testing.expectEqual(@as(u16, 6443), storage.tls_config.port);
-    try std.testing.expect(storage.tls_config.replication);
+    try std.testing.expectEqual(@as(u16, 6443), storage.server.tls_config.port);
+    try std.testing.expect(storage.server.tls_config.replication);
 }
 
 test "CONFIG SET tls-cert-file empty string clears value" {
@@ -285,7 +285,7 @@ test "CONFIG SET tls-cert-file empty string clears value" {
     defer storage.deinit();
 
     // First set a value
-    storage.tls_config.cert_file = try allocator.dupe(u8, "/old/cert.pem");
+    storage.server.tls_config.cert_file = try allocator.dupe(u8, "/old/cert.pem");
 
     // Then clear it
     const set_args = [_]RespValue{
@@ -301,7 +301,7 @@ test "CONFIG SET tls-cert-file empty string clears value" {
     try std.testing.expect(std.mem.indexOf(u8, set_response, "+OK") != null);
 
     // Verify value was cleared
-    try std.testing.expect(storage.tls_config.cert_file == null);
+    try std.testing.expect(storage.server.tls_config.cert_file == null);
 }
 
 test "CONFIG SET case-insensitive TLS parameter names" {
@@ -323,5 +323,5 @@ test "CONFIG SET case-insensitive TLS parameter names" {
     try std.testing.expect(std.mem.indexOf(u8, set_response, "+OK") != null);
 
     // Verify value was updated (case-insensitive)
-    try std.testing.expectEqual(@as(u16, 6443), storage.tls_config.port);
+    try std.testing.expectEqual(@as(u16, 6443), storage.server.tls_config.port);
 }

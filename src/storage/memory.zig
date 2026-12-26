@@ -38,6 +38,7 @@ pub const BlockingQueue = blocking_mod.BlockingQueue;
 const CommandTurn = @import("command_turn.zig").CommandTurn;
 const HashFields = @import("hash_fields.zig").HashFields;
 const KeyMap = @import("key_map.zig").KeyMap;
+const ServerState = @import("server_state.zig").ServerState;
 pub const BlockedClient = blocking_mod.BlockedClient;
 pub const ACLStore = acl_mod.ACLStore;
 pub const BlockedXreadgroupClient = blocking_mod.BlockedXreadgroupClient;
@@ -868,278 +869,115 @@ pub const Storage = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
     data: KeyMap,
+    /// Which of the databases of the server this is.
+    index: u16,
+    /// What all databases of a server share. The fields up to `functions` point into it.
+    server: *ServerState,
     config: *Config,
-    tls_config: TlsConfig, // TLS/SSL configuration (Phase 10)
-    acl: ?*ACLStore, // ACL user management
-    cluster: ClusterState, // Cluster state management
-    cluster_config_path: []const u8, // Path to nodes.conf cluster config file
-    sentinel: SentinelState, // Sentinel state management
-    sentinel_config_path: []const u8, // Path to sentinel.conf Sentinel config file
-    functions: FunctionStore, // Redis Functions library storage
+    acl: ?*ACLStore,
+    cluster: *ClusterState,
+    sentinel: *SentinelState,
+    functions: *FunctionStore,
     search: SearchStore, // Search index storage
     cuckoo_load_contexts: std.StringHashMap(*cuckoo_mod.CuckooFilterValue.LoadContext), // Load contexts for CF.LOADCHUNK
     bloom_load_contexts: std.StringHashMap(*bloom_mod.BloomFilterValue.LoadContext), // Load contexts for BF.LOADCHUNK
     mutex: std.Io.Mutex,
-    last_save_time: i64, // Unix timestamp in seconds of last successful RDB save
     blocking_queue: BlockingQueue, // Clients blocked on XREAD/XREADGROUP BLOCK
-    slowlog: SlowLog, // Slow query log
-    latency_monitor: LatencyMonitor, // Latency event tracking
-    memory_tracker: MemoryTracker, // Memory usage tracking
-    active_expire_enabled: bool, // Whether active expiration is enabled (default: true)
-    notification_flags: std.atomic.Value(u16), // Keyspace notification flags (from notify-keyspace-events config)
     lru_clock: LRUClock, // LRU clock for eviction policies
     lfu_counter: LFUCounter, // LFU counter for eviction policies
     lfu_last_access: std.AutoHashMap(u64, i64), // LFU last access timestamps in milliseconds (key hash -> time_ms)
-    evicted_keys: std.atomic.Value(u64), // Atomic counter for total evicted keys
-    lazyfree_task: LazyFreeTask, // Background lazy freeing task
-    defrag_task: DefragTask, // Background active defragmentation task
-    module_store: ModuleStore, // Dynamically loaded modules (Phase 17)
     pubsub_state: ?*pubsub_mod.PubSub, // Optional pubsub state for firing notifications (set by server after init)
     /// How the commands of a server take turns. Null outside a server.
     turn: ?*CommandTurn = null,
-    hotkey_tracker: ?*HotkeyTracker, // Optional hotkeys tracking state (Phase 1)
     key_versions: std.StringHashMap(u64), // Per-key modification counters (OBJECT VERSION, Redis 7.4)
-    server_start_time: i64, // Unix timestamp (seconds) when this server instance started
-    total_commands_processed: std.atomic.Value(u64), // Total commands processed since start
-    total_connections_received: std.atomic.Value(u64), // Total client connections received since start
-    lazy_expire: std.atomic.Value(bool), // lazyfree-lazy-expire: async delete on expiry access
-    lazy_eviction: std.atomic.Value(bool), // lazyfree-lazy-eviction: async delete on maxmemory eviction
-    lazy_server_del: std.atomic.Value(bool), // lazyfree-lazy-server-del: async delete on key overwrite
-    keyspace_hits: std.atomic.Value(u64), // Successful key lookups (used by INFO stats)
-    keyspace_misses: std.atomic.Value(u64), // Failed key lookups (used by INFO stats)
-    expired_keys: std.atomic.Value(u64), // Total keys expired (lazy + active) since start
-    run_id: [40]u8, // Server instance run ID (40 hex chars, random at startup)
-    command_stats_mutex: std.Io.Mutex, // Protects command_stats
-    command_stats: std.StringHashMapUnmanaged(CommandStatEntry), // Per-command call statistics
-    error_stats_mutex: std.Io.Mutex, // Protects error_stats
-    error_stats: std.StringHashMapUnmanaged(u64), // Per-error-type occurrence counts
-    dirty_count: std.atomic.Value(u64), // Write operations since last RDB save (rdb_changes_since_last_save)
-    peak_memory: std.atomic.Value(usize), // Peak memory usage in bytes (used by INFO memory used_memory_peak)
 
-    /// Initialize a new storage instance with runtime configuration.
-    ///
-    /// Arguments:
-    ///   - allocator: Memory allocator for storage and config
-    ///   - port: Server port for read-only CONFIG parameter
-    ///   - bind: Server bind address for read-only CONFIG parameter
-    ///
-    /// Returns error.OutOfMemory if allocation fails.
-    fn formatHexByte(dest: []u8, byte: u8) void {
-        _ = std.fmt.bufPrint(dest, "{x:0>2}", .{byte}) catch unreachable; // u8 -> 2 hex chars, dest is 2 bytes
-    }
-
+    /// A database without a server, with a `ServerState` of its own. `port` and `bind` are what
+    /// CONFIG GET says about where the server listens.
     pub fn init(allocator: std.mem.Allocator, io: std.Io, port: u16, bind: []const u8) !*Storage {
+        const server = try ServerState.create(allocator, io, port, bind);
+        errdefer server.destroy();
         const storage = try allocator.create(Storage);
         errdefer allocator.destroy(storage);
-        try storage.initInPlace(allocator, io, port, bind);
+        try storage.initInPlace(server, 0);
         return storage;
     }
 
-    /// Like `init`, for memory the caller owns; pair it with `deinitInPlace`. The background
-    /// threads and the module store keep the address of `storage`, so it must not move.
-    pub fn initInPlace(
-        storage: *Storage,
-        allocator: std.mem.Allocator,
-        io: std.Io,
-        port: u16,
-        bind: []const u8,
-    ) !void {
-        assert(bind.len > 0); // Precondition: callers always pass a real bind address.
-        const cfg = try Config.init(allocator, io, port, bind);
-        errdefer cfg.deinit();
-
-        var latency_mon = try LatencyMonitor.init(allocator, io);
-        errdefer latency_mon.deinit();
-
-        // Initialize ACL store with default user
-        const acl_store = try allocator.create(ACLStore);
-        errdefer allocator.destroy(acl_store);
-        acl_store.* = try ACLStore.init(allocator, io);
-        errdefer acl_store.deinit();
-
-        // Initialize cluster state (single-node by default)
-        var cluster_state = ClusterState.init(allocator, io);
-        errdefer cluster_state.deinit();
-
-        // Generate random IDs: server run_id + cluster node_id (both 40-char hex strings)
-        var prng = std.Random.DefaultPrng.init(@as(u64, @intCast(clock.unix_us(io))));
-        var random = prng.random();
-
-        var run_id: [40]u8 = undefined;
-        for (0..20) |i| formatHexByte(run_id[i * 2 .. i * 2 + 2], random.int(u8));
-
-        var node_id: [40]u8 = undefined;
-        for (0..20) |i| formatHexByte(node_id[i * 2 .. i * 2 + 2], random.int(u8));
-
-        // Create a single node for this instance
-        const node = try allocator.create(cluster_mod.ClusterNode);
-        errdefer allocator.destroy(node);
-
-        node.* = try cluster_mod.ClusterNode.init(allocator, io, node_id, bind, port);
-        errdefer node.deinit(allocator);
-
-        // Set as self
-        cluster_state.myself = node;
-        cluster_state.enabled = false; // Cluster not enabled by default
-        cluster_state.state = .ok;
-        cluster_state.current_epoch = 1;
-
-        // Add node to cluster nodes map (need to dup the key for the hashmap)
-        const node_id_key = try allocator.dupe(u8, &node_id);
-        errdefer allocator.free(node_id_key); // Free key if put fails
-        try cluster_state.nodes.put(node_id_key, node);
-
-        // Assign all slots to this node
-        try cluster_state.assignSlots(node, 0, cluster_mod.CLUSTER_SLOTS - 1);
-
-        // Initialize sentinel state (disabled by default)
-        const sentinel_state = sentinel_mod.SentinelState.init(allocator, io);
-
-        // Initialize function store (empty by default)
-        const function_store = functions_mod.FunctionStore.init(allocator, io);
-
-        // Initialize search store (empty by default)
-        const search_store = try search_mod.SearchStore.init(allocator, io);
-
-        // Initialize lazy free task
-        var lazy_free = try LazyFreeTask.init(allocator, io);
-        errdefer lazy_free.deinit();
-
-        // Initialize defrag task
-        var defrag_task = try DefragTask.init(allocator, io);
-        errdefer defrag_task.deinit();
-
-        // Initialize TLS config
-        var tls_config = try TlsConfig.init(allocator);
-        errdefer tls_config.deinit();
-
-        storage.* = Storage{
+    /// A database of `server`, in memory that the caller owns. Pair it with `deinitInPlace`. It
+    /// must not move, because `KeyMap` finds it by its address.
+    pub fn initInPlace(storage: *Storage, server: *ServerState, index: u16) !void {
+        const allocator = server.gpa;
+        const io = server.io;
+        storage.* = .{
             .allocator = allocator,
             .io = io,
             .data = .init(allocator),
-            .config = cfg,
-            .tls_config = tls_config,
-            .acl = acl_store,
-            .cluster = cluster_state,
-            .cluster_config_path = "nodes.conf", // Default cluster config file
-            .sentinel = sentinel_state,
-            .sentinel_config_path = "sentinel.conf", // Default sentinel config file
-            .functions = function_store,
-            .search = search_store,
-            .cuckoo_load_contexts = std.StringHashMap(*cuckoo_mod.CuckooFilterValue.LoadContext).init(allocator),
-            .bloom_load_contexts = std.StringHashMap(*bloom_mod.BloomFilterValue.LoadContext).init(allocator),
+            .index = index,
+            .server = server,
+            .config = server.config,
+            .acl = server.acl,
+            .cluster = &server.cluster,
+            .sentinel = &server.sentinel,
+            .functions = &server.functions,
+            .search = try SearchStore.init(allocator, io),
+            .cuckoo_load_contexts = .init(allocator),
+            .bloom_load_contexts = .init(allocator),
             .mutex = .init,
-            .last_save_time = 0, // Will be updated on first save
             .blocking_queue = BlockingQueue.init(allocator),
-            .slowlog = SlowLog.init(allocator, io, 128, 10000), // max 128 entries, 10ms threshold
-            .latency_monitor = latency_mon,
-            .memory_tracker = MemoryTracker.init(),
-            .active_expire_enabled = true, // Active expiration enabled by default
-            .notification_flags = std.atomic.Value(u16).init(0), // Notifications disabled by default
             .lru_clock = LRUClock.init(allocator),
             .lfu_counter = LFUCounter.init(allocator, io),
-            .lfu_last_access = std.AutoHashMap(u64, i64).init(allocator), // Track last access times for LFU decay
-            .evicted_keys = std.atomic.Value(u64).init(0),
-            .lazyfree_task = lazy_free,
-            .defrag_task = defrag_task,
-            .module_store = try ModuleStore.init(allocator, io),
-            .pubsub_state = null, // Will be set by server after init
-            .hotkey_tracker = null, // Will be created on HOTKEYS START
-            .key_versions = std.StringHashMap(u64).init(allocator),
-            .server_start_time = clock.unix_s(io),
-            .total_commands_processed = std.atomic.Value(u64).init(0),
-            .total_connections_received = std.atomic.Value(u64).init(0),
-            .lazy_expire = std.atomic.Value(bool).init(false),
-            .lazy_eviction = std.atomic.Value(bool).init(false),
-            .lazy_server_del = std.atomic.Value(bool).init(false),
-            .keyspace_hits = std.atomic.Value(u64).init(0),
-            .keyspace_misses = std.atomic.Value(u64).init(0),
-            .expired_keys = std.atomic.Value(u64).init(0),
-            .run_id = run_id,
-            .command_stats_mutex = .init,
-            .command_stats = std.StringHashMapUnmanaged(CommandStatEntry){},
-            .error_stats_mutex = .init,
-            .error_stats = std.StringHashMapUnmanaged(u64){},
-            .dirty_count = std.atomic.Value(u64).init(0),
-            .peak_memory = std.atomic.Value(usize).init(0),
+            .lfu_last_access = .init(allocator),
+            .pubsub_state = null,
+            .key_versions = .init(allocator),
         };
-
-        // Start background lazy free thread
-        try storage.lazyfree_task.start();
-        errdefer storage.lazyfree_task.stop();
-
-        // Start background defrag thread if activedefrag is enabled
-        const activedefrag_val = storage.config.getAsString("activedefrag") catch null;
-        defer if (activedefrag_val) |val| storage.allocator.free(val);
-        const activedefrag_enabled = if (activedefrag_val) |val|
-            std.mem.eql(u8, val, "yes") or std.mem.eql(u8, val, "1") or std.mem.eql(u8, val, "true")
-        else
-            false;
-        if (activedefrag_enabled) {
-            try storage.defrag_task.start();
-        }
-
-        storage.module_store.storage = storage;
-
-        // Postcondition: a freshly initialized instance owns no keys yet and every
-        // lifetime counter starts at zero, checked on two independent fields.
         assert(storage.data.count() == 0);
-        assert(storage.total_commands_processed.load(.monotonic) == 0);
-        assert(storage.evicted_keys.load(.monotonic) == 0);
     }
 
-    /// Fields that stay where they are when two databases trade places: a background thread or a
-    /// loaded module holds the address of the task or store, and a lock belongs to its address.
-    const swap_excluded_fields = [_][]const u8{
-        "lazyfree_task",
-        "defrag_task",
-        "module_store",
-        "mutex",
-        "command_stats_mutex",
-        "error_stats_mutex",
+    /// What belongs to the keys, and goes with them when two databases trade places.
+    const swapped_fields = [_][]const u8{
+        "data",
+        "search",
+        "cuckoo_load_contexts",
+        "bloom_load_contexts",
+        "lru_clock",
+        "lfu_counter",
+        "lfu_last_access",
+        "key_versions",
     };
 
-    /// Exchange the contents of two databases (SWAPDB) without moving what is bound to an address.
+    /// Exchange the keys of two databases (SWAPDB).
     pub fn swapContents(self: *Storage, other: *Storage) void {
         assert(self != other);
+        assert(self.server == other.server);
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         other.mutex.lockUncancelable(other.io);
         defer other.mutex.unlock(other.io);
-
-        inline for (@typeInfo(Storage).@"struct".field_names) |name| {
-            comptime var excluded = false;
-            inline for (swap_excluded_fields) |excluded_name| {
-                if (comptime std.mem.eql(u8, name, excluded_name)) excluded = true;
-            }
-            if (excluded) continue;
+        inline for (swapped_fields) |name| {
             std.mem.swap(@FieldType(Storage, name), &@field(self, name), &@field(other, name));
         }
-        assert(self.module_store.storage == self);
-        assert(other.module_store.storage == other);
     }
 
-    /// Update notification flags from config string (e.g., "KEg", "KEA", "")
-    /// This is called when CONFIG SET notify-keyspace-events is invoked
-    pub fn updateNotificationFlags(self: *Storage, config_str: []const u8) void {
-        const flags = notifications_mod.parseNotificationFlags(config_str);
-        self.notification_flags.store(flags, .release);
-    }
-
-    /// Get current notification flags
-    pub fn getNotificationFlags(self: *Storage) u16 {
-        return self.notification_flags.load(.acquire);
+    /// Tell the subscribers of keyspace events what has happened to a key.
+    pub fn notify(
+        self: *Storage,
+        class: notifications_mod.NotificationFlag,
+        event: []const u8,
+        key: []const u8,
+    ) void {
+        const pubsub = self.pubsub_state orelse return;
+        const gpa = self.allocator;
+        notifications_mod.notify(gpa, self.config, pubsub, self.index, class, key, event);
     }
 
     /// Get the total count of evicted keys (thread-safe atomic read)
     pub fn getEvictedKeysCount(self: *Storage) u64 {
-        return self.evicted_keys.load(.monotonic);
+        return self.server.evicted_keys.load(.monotonic);
     }
 
     /// Increment the evicted keys counter atomically
     fn incrementEvictedKeys(self: *Storage) void {
-        var current = self.evicted_keys.load(.monotonic);
-        while (!self.evicted_keys.compareAndSwapWeak(current, current + 1, .monotonic, .monotonic)) |new_current| {
+        var current = self.server.evicted_keys.load(.monotonic);
+        while (!self.server.evicted_keys.compareAndSwapWeak(current, current + 1, .monotonic, .monotonic)) |new_current| {
             current = new_current;
         }
     }
@@ -1158,11 +996,11 @@ pub const Storage = struct {
 
     pub fn updateLazyfreeFlags(self: *Storage, param: []const u8, enabled: bool) void {
         if (std.mem.eql(u8, param, "lazyfree-lazy-expire")) {
-            self.lazy_expire.store(enabled, .release);
+            self.server.lazy_expire.store(enabled, .release);
         } else if (std.mem.eql(u8, param, "lazyfree-lazy-eviction")) {
-            self.lazy_eviction.store(enabled, .release);
+            self.server.lazy_eviction.store(enabled, .release);
         } else if (std.mem.eql(u8, param, "lazyfree-lazy-server-del")) {
-            self.lazy_server_del.store(enabled, .release);
+            self.server.lazy_server_del.store(enabled, .release);
         }
     }
 
@@ -1185,7 +1023,7 @@ pub const Storage = struct {
             .value_ptr = value_ptr,
             .allocator = self.allocator,
         };
-        self.lazyfree_task.submitWork(work) catch {
+        self.server.lazyfree_task.submitWork(work) catch {
             value_ptr.deinit(self.allocator);
             self.allocator.destroy(value_ptr);
             self.allocator.free(owned_key);
@@ -1209,7 +1047,7 @@ pub const Storage = struct {
             .value_ptr = value_ptr,
             .allocator = self.allocator,
         };
-        self.lazyfree_task.submitWork(work) catch {
+        self.server.lazyfree_task.submitWork(work) catch {
             value_ptr.deinit(self.allocator);
             self.allocator.destroy(value_ptr);
         };
@@ -1217,65 +1055,65 @@ pub const Storage = struct {
 
     /// Increment the total commands processed counter atomically
     pub fn incrementCommandsProcessed(self: *Storage) void {
-        _ = self.total_commands_processed.fetchAdd(1, .monotonic);
+        _ = self.server.total_commands_processed.fetchAdd(1, .monotonic);
     }
 
     /// Increment the total connections received counter atomically
     pub fn incrementConnectionsReceived(self: *Storage) void {
-        _ = self.total_connections_received.fetchAdd(1, .monotonic);
+        _ = self.server.total_connections_received.fetchAdd(1, .monotonic);
     }
 
     /// Get uptime in seconds since server start
     pub fn getUptimeSeconds(self: *Storage) i64 {
-        return clock.unix_s(self.io) - self.server_start_time;
+        return clock.unix_s(self.io) - self.server.start_time_s;
     }
 
     /// Increment keyspace_hits counter (successful key lookup)
     pub fn incrementKeyspaceHits(self: *Storage) void {
-        _ = self.keyspace_hits.fetchAdd(1, .monotonic);
+        _ = self.server.keyspace_hits.fetchAdd(1, .monotonic);
     }
 
     /// Increment keyspace_misses counter (failed key lookup)
     pub fn incrementKeyspaceMisses(self: *Storage) void {
-        _ = self.keyspace_misses.fetchAdd(1, .monotonic);
+        _ = self.server.keyspace_misses.fetchAdd(1, .monotonic);
     }
 
     /// Get current keyspace_hits count
     pub fn getKeyspaceHits(self: *Storage) u64 {
-        return self.keyspace_hits.load(.monotonic);
+        return self.server.keyspace_hits.load(.monotonic);
     }
 
     /// Get current keyspace_misses count
     pub fn getKeyspaceMisses(self: *Storage) u64 {
-        return self.keyspace_misses.load(.monotonic);
+        return self.server.keyspace_misses.load(.monotonic);
     }
 
     /// Reset keyspace hit/miss statistics (called by CONFIG RESETSTAT)
     pub fn resetKeyspaceStats(self: *Storage) void {
-        self.keyspace_hits.store(0, .monotonic);
-        self.keyspace_misses.store(0, .monotonic);
+        self.server.keyspace_hits.store(0, .monotonic);
+        self.server.keyspace_misses.store(0, .monotonic);
     }
 
     /// Increment expired_keys counter (called on lazy and active expiration)
     pub fn incrementExpiredKeys(self: *Storage) void {
-        _ = self.expired_keys.fetchAdd(1, .monotonic);
+        _ = self.server.expired_keys.fetchAdd(1, .monotonic);
     }
 
     /// Get total expired keys count since server start
     pub fn getExpiredKeysCount(self: *Storage) u64 {
-        return self.expired_keys.load(.monotonic);
+        return self.server.expired_keys.load(.monotonic);
     }
 
     /// Record a command invocation for INFO commandstats.
     /// Increments calls and usec for the named command.
     pub fn recordCommandStat(self: *Storage, name: []const u8, usec: u64) void {
-        self.command_stats_mutex.lockUncancelable(self.io);
-        defer self.command_stats_mutex.unlock(self.io);
+        self.server.command_stats_mutex.lockUncancelable(self.io);
+        defer self.server.command_stats_mutex.unlock(self.io);
 
-        const gop = self.command_stats.getOrPut(self.allocator, name) catch return;
+        const gop = self.server.command_stats.getOrPut(self.allocator, name) catch return;
         if (!gop.found_existing) {
             const owned = self.allocator.dupe(u8, name) catch {
-                _ = self.command_stats.remove(name);
+                _ = self.server.command_stats.remove(name);
                 return;
             };
             gop.key_ptr.* = owned;
@@ -1288,13 +1126,13 @@ pub const Storage = struct {
     /// Record an error response type for INFO errorstats.
     /// error_type is the prefix word from the RESP error string (e.g. "ERR", "WRONGTYPE").
     pub fn recordErrorStat(self: *Storage, error_type: []const u8) void {
-        self.error_stats_mutex.lockUncancelable(self.io);
-        defer self.error_stats_mutex.unlock(self.io);
+        self.server.error_stats_mutex.lockUncancelable(self.io);
+        defer self.server.error_stats_mutex.unlock(self.io);
 
-        const gop = self.error_stats.getOrPut(self.allocator, error_type) catch return;
+        const gop = self.server.error_stats.getOrPut(self.allocator, error_type) catch return;
         if (!gop.found_existing) {
             const owned = self.allocator.dupe(u8, error_type) catch {
-                _ = self.error_stats.remove(error_type);
+                _ = self.server.error_stats.remove(error_type);
                 return;
             };
             gop.key_ptr.* = owned;
@@ -1306,9 +1144,9 @@ pub const Storage = struct {
     /// Reset command and error statistics (called by CONFIG RESETSTAT).
     pub fn resetCommandStats(self: *Storage) void {
         {
-            self.command_stats_mutex.lockUncancelable(self.io);
-            defer self.command_stats_mutex.unlock(self.io);
-            var it = self.command_stats.iterator();
+            self.server.command_stats_mutex.lockUncancelable(self.io);
+            defer self.server.command_stats_mutex.unlock(self.io);
+            var it = self.server.command_stats.iterator();
             while (it.next()) |entry| {
                 entry.value_ptr.calls = 0;
                 entry.value_ptr.usec = 0;
@@ -1317,9 +1155,9 @@ pub const Storage = struct {
             }
         }
         {
-            self.error_stats_mutex.lockUncancelable(self.io);
-            defer self.error_stats_mutex.unlock(self.io);
-            var it = self.error_stats.valueIterator();
+            self.server.error_stats_mutex.lockUncancelable(self.io);
+            defer self.server.error_stats_mutex.unlock(self.io);
+            var it = self.server.error_stats.valueIterator();
             while (it.next()) |v| {
                 v.* = 0;
             }
@@ -1328,11 +1166,11 @@ pub const Storage = struct {
 
     /// Snapshot command stats for INFO commandstats (caller must free the slice).
     pub fn snapshotCommandStats(self: *Storage, allocator: std.mem.Allocator) ![]CommandStatSnapshot {
-        self.command_stats_mutex.lockUncancelable(self.io);
-        defer self.command_stats_mutex.unlock(self.io);
+        self.server.command_stats_mutex.lockUncancelable(self.io);
+        defer self.server.command_stats_mutex.unlock(self.io);
 
-        var result = try std.ArrayList(CommandStatSnapshot).initCapacity(allocator, self.command_stats.count());
-        var it = self.command_stats.iterator();
+        var result = try std.ArrayList(CommandStatSnapshot).initCapacity(allocator, self.server.command_stats.count());
+        var it = self.server.command_stats.iterator();
         while (it.next()) |kv| {
             try result.append(allocator, CommandStatSnapshot{ .name = kv.key_ptr.*, .entry = kv.value_ptr.* });
         }
@@ -1341,11 +1179,11 @@ pub const Storage = struct {
 
     /// Snapshot error stats for INFO errorstats (caller must free the slice).
     pub fn snapshotErrorStats(self: *Storage, allocator: std.mem.Allocator) ![]ErrorStatSnapshot {
-        self.error_stats_mutex.lockUncancelable(self.io);
-        defer self.error_stats_mutex.unlock(self.io);
+        self.server.error_stats_mutex.lockUncancelable(self.io);
+        defer self.server.error_stats_mutex.unlock(self.io);
 
-        var result = try std.ArrayList(ErrorStatSnapshot).initCapacity(allocator, self.error_stats.count());
-        var it = self.error_stats.iterator();
+        var result = try std.ArrayList(ErrorStatSnapshot).initCapacity(allocator, self.server.error_stats.count());
+        var it = self.server.error_stats.iterator();
         while (it.next()) |kv| {
             try result.append(allocator, ErrorStatSnapshot{ .error_type = kv.key_ptr.*, .count = kv.value_ptr.* });
         }
@@ -1385,7 +1223,7 @@ pub const Storage = struct {
         }
 
         // Get lfu-decay-time from config (in minutes, default 1)
-        const decay_time_str = (self.config.getAsString("lfu-decay-time") catch null);
+        const decay_time_str = (self.config.getAsString(self.allocator, "lfu-decay-time") catch null);
         defer if (decay_time_str) |s| self.allocator.free(s);
 
         const decay_time_minutes: i64 = if (decay_time_str) |s|
@@ -1412,16 +1250,6 @@ pub const Storage = struct {
         const new_counter: u8 = current_counter - decay_amount;
 
         try self.lfu_counter.counters.put(key, new_counter);
-    }
-
-    /// Precondition helper for deinit: no other thread may still be touching
-    /// command/error stats when the storage instance is torn down. tryLock succeeding
-    /// on both proves no concurrent holder, checked on two independent locks.
-    fn assertStatsMutexesFree(self: *Storage) void {
-        assert(self.command_stats_mutex.tryLock());
-        self.command_stats_mutex.unlock(self.io);
-        assert(self.error_stats_mutex.tryLock());
-        self.error_stats_mutex.unlock(self.io);
     }
 
     /// Free every key and value owned by self.data, then destroy the map itself.
@@ -1458,78 +1286,29 @@ pub const Storage = struct {
         self.bloom_load_contexts.deinit();
     }
 
-    /// Deinitialize storage and free all keys and values, and the memory `init` allocated for it
+    /// Counterpart of `init`.
     pub fn deinit(self: *Storage) void {
         const allocator = self.allocator;
+        const server = self.server;
+        // A value that waits to be freed in the background does not need its database
         self.deinitInPlace();
         allocator.destroy(self);
+        server.destroy();
     }
 
-    /// Counterpart of `initInPlace`: joins the background threads and frees everything the
-    /// storage owns, but not `self`.
+    /// Counterpart of `initInPlace`. Frees neither `self` nor what the databases share.
     pub fn deinitInPlace(self: *Storage) void {
-        self.assertStatsMutexesFree();
-        self.mutex.lockUncancelable(self.io);
-
-        // Free TLS config
-        self.tls_config.deinit();
-
-        // Free ACL store
-        if (self.acl) |acl| {
-            acl.deinit();
-            self.allocator.destroy(acl);
-        }
-
-        // Free cluster state
-        self.cluster.deinit();
-
-        // Free sentinel state
-        self.sentinel.deinit();
-
-        // Free function store
-        self.functions.deinit();
-
-        // Free search store
         self.search.deinit();
-
-        // Free unfinished CF.LOADCHUNK and BF.LOADCHUNK contexts
         self.freeLoadContexts();
-
-        // Free all keys and values
         self.freeAllDataEntries();
-
         self.blocking_queue.deinit();
-        self.slowlog.deinit();
-        self.latency_monitor.deinit();
         self.lru_clock.deinit();
         self.lfu_counter.deinit();
         self.lfu_last_access.deinit();
-        self.lazyfree_task.deinit();
-        self.defrag_task.deinit();
-        self.module_store.deinit();
-
-        // Free hotkey tracker if active
-        if (self.hotkey_tracker) |tracker| {
-            tracker.deinit();
-        }
-
-        // Free key version counters
-        var kv_it = self.key_versions.iterator();
-        while (kv_it.next()) |entry| {
-            self.allocator.free(entry.key_ptr.*);
-        }
+        var it = self.key_versions.keyIterator();
+        while (it.next()) |key| self.allocator.free(key.*);
         self.key_versions.deinit();
-
-        // Free command and error stats maps (keys are owned)
-        var cs_it = self.command_stats.keyIterator();
-        while (cs_it.next()) |key| self.allocator.free(key.*);
-        self.command_stats.deinit(self.allocator);
-        var es_it = self.error_stats.keyIterator();
-        while (es_it.next()) |key| self.allocator.free(key.*);
-        self.error_stats.deinit(self.allocator);
-
-        self.config.deinit();
-        self.mutex.unlock(self.io);
+        self.* = undefined;
     }
 
     /// Check if memory limit is exceeded and evict keys if needed
@@ -1539,7 +1318,7 @@ pub const Storage = struct {
         assert(command_name.len > 0); // Precondition: callers always pass a real command name.
 
         // Get maxmemory config (0 = unlimited)
-        const maxmemory_str = self.config.getAsString("maxmemory") catch return; // Continue if not set
+        const maxmemory_str = self.config.getAsString(self.allocator, "maxmemory") catch return; // Continue if not set
         defer if (maxmemory_str) |s| self.allocator.free(s);
 
         if (maxmemory_str == null) return; // No limit configured
@@ -1549,13 +1328,13 @@ pub const Storage = struct {
         const maxmemory: usize = @intCast(maxmemory_i64);
 
         // Get current memory usage
-        const current_memory = self.memory_tracker.current_allocated;
+        const current_memory = self.server.memory_tracker.current_allocated;
         if (current_memory <= maxmemory) {
             return; // Memory OK
         }
 
         // Get eviction policy
-        const policy_str_owned = self.config.getAsString("maxmemory-policy") catch {
+        const policy_str_owned = self.config.getAsString(self.allocator, "maxmemory-policy") catch {
             return error.OOM; // Default to noeviction if not set
         };
         defer if (policy_str_owned) |s| self.allocator.free(s);
@@ -1584,7 +1363,7 @@ pub const Storage = struct {
 
         while (evictions < max_evictions) {
             // Recheck memory after each eviction
-            const current = self.memory_tracker.current_allocated;
+            const current = self.server.memory_tracker.current_allocated;
             if (current <= maxmemory) {
                 assert(evictions <= max_evictions); // Postcondition: eviction loop stayed in bound.
                 return; // Success!
@@ -1644,25 +1423,12 @@ pub const Storage = struct {
     pub fn expireEntry(self: *Storage, entry: KeyMap.Entry) void {
         const key = entry.key_ptr.*;
         const value = entry.value_ptr.*;
-        if (self.pubsub_state) |pubsub| {
-            const flags = self.notification_flags.load(.monotonic);
-            if (flags != 0 and notifications_mod.shouldNotify(flags, .expired)) {
-                // Index 0: a storage does not know which database it is.
-                notifications_mod.publishNotification(
-                    self.allocator,
-                    pubsub,
-                    0,
-                    key,
-                    "expired",
-                    flags,
-                ) catch {}; // Whoever listens misses this one.
-            }
-        }
+        self.notify(.expired, "expired", key);
         self.cleanupLfuTracking(key);
         self.lru_clock.remove(key);
         self.data.removeByPtr(entry.key_ptr);
-        _ = self.expired_keys.fetchAdd(1, .monotonic);
-        if (self.lazy_expire.load(.acquire)) {
+        _ = self.server.expired_keys.fetchAdd(1, .monotonic);
+        if (self.server.lazy_expire.load(.acquire)) {
             self.submitLazyfreeOrFree(key, value);
         } else {
             self.allocator.free(key);
@@ -1677,24 +1443,10 @@ pub const Storage = struct {
     /// Returns true if key was deleted, false otherwise
     fn deleteKeyWithEvictionNotification(self: *Storage, key: []const u8) bool {
         if (self.data.fetchRemove(key)) |kv| {
-            // Fire evicted event before deletion (if notifications enabled and pubsub available)
-            if (self.pubsub_state) |pubsub| {
-                const flags = self.notification_flags.load(.monotonic);
-                if (flags != 0 and notifications_mod.shouldNotify(flags, .evicted)) {
-                    notifications_mod.publishNotification(
-                        self.allocator,
-                        pubsub,
-                        0, // db_index - currently always 0
-                        key,
-                        "evicted",
-                        flags,
-                    ) catch {}; // Fire-and-forget in eviction path
-                }
-            }
-
+            self.notify(.evicted, "evicted", kv.key);
             self.cleanupLfuTracking(kv.key);
             self.incrementEvictedKeys(); // Increment evicted counter
-            if (self.lazy_eviction.load(.acquire)) {
+            if (self.server.lazy_eviction.load(.acquire)) {
                 // lazyfree-lazy-eviction: defer value freeing to background thread
                 self.submitLazyfreeOrFree(kv.key, kv.value);
             } else {
@@ -1711,7 +1463,7 @@ pub const Storage = struct {
     /// Returns true if a key was evicted, false if no candidates available
     fn evictOneKey(self: *Storage, policy: EvictionPolicy) !bool {
         // Get configurable sample size from maxmemory-samples config (default 5, range 1-10)
-        const samples_str = (self.config.getAsString("maxmemory-samples") catch null);
+        const samples_str = (self.config.getAsString(self.allocator, "maxmemory-samples") catch null);
         defer if (samples_str) |s| self.allocator.free(s);
 
         const sample_size: usize = if (samples_str) |s| std.fmt.parseInt(usize, s, 10) catch 5 else 5;
@@ -2330,7 +2082,7 @@ pub const Storage = struct {
             // Key exists - replace old value (lazily if lazy-server-del enabled)
             const old_value = entry.value_ptr.*;
             entry.value_ptr.* = new_value;
-            if (self.lazy_server_del.load(.acquire)) {
+            if (self.server.lazy_server_del.load(.acquire)) {
                 // lazyfree-lazy-server-del: defer old value freeing to background thread
                 self.submitLazyfreeValueOrFree(old_value);
             } else {
@@ -2439,14 +2191,14 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse {
-            _ = self.keyspace_misses.fetchAdd(1, .monotonic);
+            _ = self.server.keyspace_misses.fetchAdd(1, .monotonic);
             return null;
         };
 
         // Check type — only strings count as hits for the GET command path
         return switch (entry.value_ptr.*) {
             .string => |s| blk: {
-                _ = self.keyspace_hits.fetchAdd(1, .monotonic);
+                _ = self.server.keyspace_hits.fetchAdd(1, .monotonic);
                 break :blk s.data;
             },
             else => null, // WRONGTYPE — do not track as hit or miss (will return WRONGTYPE error)
@@ -2499,11 +2251,11 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         _ = self.data.getEntry(key) orelse {
-            _ = self.keyspace_misses.fetchAdd(1, .monotonic);
+            _ = self.server.keyspace_misses.fetchAdd(1, .monotonic);
             return false;
         };
 
-        _ = self.keyspace_hits.fetchAdd(1, .monotonic);
+        _ = self.server.keyspace_hits.fetchAdd(1, .monotonic);
         return true;
     }
 
@@ -5984,7 +5736,7 @@ pub const Storage = struct {
                 };
 
                 // Submit to lazy free task
-                self.lazyfree_task.submitWork(work) catch |err| {
+                self.server.lazyfree_task.submitWork(work) catch |err| {
                     // On submit failure, clean up the work item
                     self.allocator.free(owned_key);
                     value_ptr.deinit(self.allocator);
@@ -6031,7 +5783,7 @@ pub const Storage = struct {
                 };
 
                 // Submit to lazy free task
-                self.lazyfree_task.submitWork(work) catch |err| {
+                self.server.lazyfree_task.submitWork(work) catch |err| {
                     // On submit failure, clean up the work item
                     self.allocator.free(owned_key);
                     value_ptr.deinit(self.allocator);
@@ -9946,32 +9698,32 @@ pub const Storage = struct {
     pub fn getLastSaveTime(self: *Storage) i64 {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        return self.last_save_time;
+        return self.server.last_save_time_s;
     }
 
     /// Update the last save time to current Unix timestamp and reset dirty counter
     pub fn updateLastSaveTime(self: *Storage) void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        self.last_save_time = @divFloor(self.nowMs(), 1000);
-        _ = self.dirty_count.store(0, .monotonic);
+        self.server.last_save_time_s = @divFloor(self.nowMs(), 1000);
+        _ = self.server.dirty_count.store(0, .monotonic);
     }
 
     /// Return the number of write operations since the last successful RDB save
     pub fn getDirtyCount(self: *const Storage) u64 {
-        return self.dirty_count.load(.monotonic);
+        return self.server.dirty_count.load(.monotonic);
     }
 
     /// Increment the dirty counter by n (called on each key-modifying operation)
     fn incrementDirty(self: *Storage, n: u64) void {
-        _ = self.dirty_count.fetchAdd(n, .monotonic);
+        _ = self.server.dirty_count.fetchAdd(n, .monotonic);
     }
 
     /// Update peak memory usage if current > stored peak (called from INFO memory section)
     pub fn updatePeakMemory(self: *Storage, current_bytes: usize) void {
-        var current_peak = self.peak_memory.load(.monotonic);
+        var current_peak = self.server.peak_memory.load(.monotonic);
         while (current_bytes > current_peak) {
-            if (self.peak_memory.cmpxchgWeak(current_peak, current_bytes, .monotonic, .monotonic)) |updated| {
+            if (self.server.peak_memory.cmpxchgWeak(current_peak, current_bytes, .monotonic, .monotonic)) |updated| {
                 current_peak = updated;
             } else {
                 break;
@@ -9981,7 +9733,7 @@ pub const Storage = struct {
 
     /// Get peak memory usage in bytes
     pub fn getPeakMemory(self: *const Storage) usize {
-        return self.peak_memory.load(.monotonic);
+        return self.server.peak_memory.load(.monotonic);
     }
 
     /// Get consumer information for a group (XINFO CONSUMERS)
@@ -12802,8 +12554,7 @@ test "keyspace notifications - lazy expiration (get)" {
     defer storage.deinit();
 
     // Enable expired notifications
-    const flags = notifications_mod.parseNotificationFlags("Kx");
-    storage.notification_flags.store(flags, .monotonic);
+    try storage.config.set("notify-keyspace-events", "Kx");
 
     const now = Storage.getCurrentTimestamp(std.testing.io);
     const expires_at = now - 1000; // Already expired
@@ -12825,8 +12576,7 @@ test "keyspace notifications - lazy expiration (exists)" {
     defer storage.deinit();
 
     // Enable expired notifications
-    const flags = notifications_mod.parseNotificationFlags("Ex");
-    storage.notification_flags.store(flags, .monotonic);
+    try storage.config.set("notify-keyspace-events", "Ex");
 
     const now = Storage.getCurrentTimestamp(std.testing.io);
     const expires_at = now - 1000;
@@ -12847,8 +12597,7 @@ test "keyspace notifications - active expiration" {
     defer storage.deinit();
 
     // Enable expired notifications
-    const flags = notifications_mod.parseNotificationFlags("Ex");
-    storage.notification_flags.store(flags, .monotonic);
+    try storage.config.set("notify-keyspace-events", "Ex");
 
     const now = Storage.getCurrentTimestamp(std.testing.io);
 
@@ -12872,8 +12621,7 @@ test "keyspace notifications - disabled when flags are zero" {
     const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    // notification_flags should be 0 by default - no overhead
-    storage.notification_flags.store(0, .monotonic);
+    try std.testing.expectEqual(0, storage.config.notification_flags);
 
     const now = Storage.getCurrentTimestamp(std.testing.io);
     const expires_at = now - 1000;
@@ -12893,8 +12641,7 @@ test "keyspace notifications - expired flag required" {
     defer storage.deinit();
 
     // Enable keyspace/keyevent but NOT expired flag
-    const flags = notifications_mod.parseNotificationFlags("KE");
-    storage.notification_flags.store(flags, .monotonic);
+    try storage.config.set("notify-keyspace-events", "KE");
 
     const now = Storage.getCurrentTimestamp(std.testing.io);
     const expires_at = now - 1000;
@@ -12912,12 +12659,10 @@ test "keyspace notifications - evicted event infrastructure" {
     defer storage.deinit();
 
     // Enable evicted notifications
-    const flags = notifications_mod.parseNotificationFlags("Ee");
-    storage.notification_flags.store(flags, .monotonic);
+    try storage.config.set("notify-keyspace-events", "Ee");
 
     // Verify infrastructure is properly configured
-    const stored_flags = storage.notification_flags.load(.monotonic);
-    try std.testing.expect(stored_flags != 0);
+    const flags = storage.config.notification_flags;
     try std.testing.expect(notifications_mod.shouldNotify(flags, .evicted));
 
     // Set a key to verify eviction paths work
@@ -13823,8 +13568,8 @@ test "storage - run_id is 40 hex chars" {
     const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    try std.testing.expectEqual(@as(usize, 40), storage.run_id.len);
-    for (storage.run_id) |c| {
+    try std.testing.expectEqual(@as(usize, 40), storage.server.run_id.len);
+    for (storage.server.run_id) |c| {
         const is_hex = (c >= '0' and c <= '9') or (c >= 'a' and c <= 'f');
         try std.testing.expect(is_hex);
     }
@@ -13915,7 +13660,7 @@ test "storage - checkMemoryLimitAndEvict allows writes when maxmemory is unlimit
 
     // Default maxmemory is 0 (unlimited). Pretend memory usage is enormous;
     // the unlimited config must still let a memory-growing command through.
-    storage.memory_tracker.current_allocated = 1_000_000_000;
+    storage.server.memory_tracker.current_allocated = 1_000_000_000;
     try storage.checkMemoryLimitAndEvict("SET");
 }
 
@@ -13925,7 +13670,7 @@ test "storage - checkMemoryLimitAndEvict allows non-memory-growing commands over
     defer storage.deinit();
 
     try storage.config.set("maxmemory", "1");
-    storage.memory_tracker.current_allocated = 1_000_000;
+    storage.server.memory_tracker.current_allocated = 1_000_000;
 
     // GET does not grow memory, so it is always allowed regardless of policy
     // or how far over the (fake) limit current usage is.
@@ -13939,7 +13684,7 @@ test "storage - checkMemoryLimitAndEvict returns OOM under noeviction policy whe
 
     try storage.config.set("maxmemory", "1");
     try storage.config.set("maxmemory-policy", "noeviction");
-    storage.memory_tracker.current_allocated = 1_000_000;
+    storage.server.memory_tracker.current_allocated = 1_000_000;
 
     try std.testing.expectError(error.OOM, storage.checkMemoryLimitAndEvict("SET"));
 }
@@ -13952,7 +13697,7 @@ test "storage - checkMemoryLimitAndEvict evicts a candidate and counts it under 
     try storage.set("victim", "v", null);
     try storage.config.set("maxmemory", "1");
     try storage.config.set("maxmemory-policy", "allkeys-random");
-    storage.memory_tracker.current_allocated = 1_000_000;
+    storage.server.memory_tracker.current_allocated = 1_000_000;
 
     try std.testing.expectEqual(@as(u64, 0), storage.getEvictedKeysCount());
     // The tracker's current_allocated never drops (nothing decrements it here),
@@ -13971,7 +13716,7 @@ test "storage - getUptimeSeconds reflects elapsed time since server_start_time" 
 
     // Reuse the existing millisecond clock helper (rather than a fresh
     // direct stdlib time call) to push server_start_time 100s into the past.
-    storage.server_start_time = @divFloor(Storage.getCurrentTimestamp(std.testing.io), 1000) - 100;
+    storage.server.start_time_s = @divFloor(Storage.getCurrentTimestamp(std.testing.io), 1000) - 100;
     try std.testing.expect(storage.getUptimeSeconds() >= 100);
 }
 
@@ -13980,15 +13725,15 @@ test "storage - incrementCommandsProcessed and incrementConnectionsReceived are 
     const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    try std.testing.expectEqual(@as(u64, 0), storage.total_commands_processed.load(.monotonic));
-    try std.testing.expectEqual(@as(u64, 0), storage.total_connections_received.load(.monotonic));
+    try std.testing.expectEqual(@as(u64, 0), storage.server.total_commands_processed.load(.monotonic));
+    try std.testing.expectEqual(@as(u64, 0), storage.server.total_connections_received.load(.monotonic));
 
     storage.incrementCommandsProcessed();
     storage.incrementCommandsProcessed();
     storage.incrementConnectionsReceived();
 
-    try std.testing.expectEqual(@as(u64, 2), storage.total_commands_processed.load(.monotonic));
-    try std.testing.expectEqual(@as(u64, 1), storage.total_connections_received.load(.monotonic));
+    try std.testing.expectEqual(@as(u64, 2), storage.server.total_commands_processed.load(.monotonic));
+    try std.testing.expectEqual(@as(u64, 1), storage.server.total_connections_received.load(.monotonic));
 }
 
 test "storage - getKeyVersion starts at one, increments on overwrite, null when absent" {
@@ -14140,25 +13885,20 @@ test "storage - getStreamTotalFieldBytes sums field+value bytes, null for missin
     try std.testing.expectEqual(@as(usize, 16), storage.getStreamTotalFieldBytes("mystream").?);
 }
 
-test "storage - updateNotificationFlags parses known characters and ignores unknown ones" {
+test "storage - the notification flags follow the setting" {
     const allocator = std.testing.allocator;
     const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    try std.testing.expectEqual(@as(u16, 0), storage.getNotificationFlags());
-
-    storage.updateNotificationFlags("Kg");
+    try std.testing.expectEqual(0, storage.config.notification_flags);
+    try storage.config.set("notify-keyspace-events", "Kg");
     const expected = notifications_mod.parseNotificationFlags("Kg");
     try std.testing.expect(expected != 0);
-    try std.testing.expectEqual(expected, storage.getNotificationFlags());
+    try std.testing.expectEqual(expected, storage.config.notification_flags);
 
-    // Unknown characters are silently ignored rather than erroring, and an
-    // empty string clears back to zero (both boundary and negative-space).
-    storage.updateNotificationFlags("Q!?");
-    try std.testing.expectEqual(@as(u16, 0), storage.getNotificationFlags());
-
-    storage.updateNotificationFlags("");
-    try std.testing.expectEqual(@as(u16, 0), storage.getNotificationFlags());
+    // Letters that mean nothing are ignored
+    try storage.config.set("notify-keyspace-events", "Q!?");
+    try std.testing.expectEqual(0, storage.config.notification_flags);
 }
 
 test "storage - updateRequirepass sets and then clears the default ACL user's password" {
@@ -14183,26 +13923,26 @@ test "storage - updateLazyfreeFlags sets each flag independently and ignores unk
     const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    try std.testing.expect(!storage.lazy_expire.load(.acquire));
-    try std.testing.expect(!storage.lazy_eviction.load(.acquire));
-    try std.testing.expect(!storage.lazy_server_del.load(.acquire));
+    try std.testing.expect(!storage.server.lazy_expire.load(.acquire));
+    try std.testing.expect(!storage.server.lazy_eviction.load(.acquire));
+    try std.testing.expect(!storage.server.lazy_server_del.load(.acquire));
 
     storage.updateLazyfreeFlags("lazyfree-lazy-expire", true);
-    try std.testing.expect(storage.lazy_expire.load(.acquire));
-    try std.testing.expect(!storage.lazy_eviction.load(.acquire));
-    try std.testing.expect(!storage.lazy_server_del.load(.acquire));
+    try std.testing.expect(storage.server.lazy_expire.load(.acquire));
+    try std.testing.expect(!storage.server.lazy_eviction.load(.acquire));
+    try std.testing.expect(!storage.server.lazy_server_del.load(.acquire));
 
     storage.updateLazyfreeFlags("lazyfree-lazy-eviction", true);
     storage.updateLazyfreeFlags("lazyfree-lazy-server-del", true);
-    try std.testing.expect(storage.lazy_eviction.load(.acquire));
-    try std.testing.expect(storage.lazy_server_del.load(.acquire));
+    try std.testing.expect(storage.server.lazy_eviction.load(.acquire));
+    try std.testing.expect(storage.server.lazy_server_del.load(.acquire));
 
     // An unrecognized parameter name must not touch any flag.
     storage.updateLazyfreeFlags("lazyfree-lazy-unknown", true);
     storage.updateLazyfreeFlags("lazyfree-lazy-expire", false);
-    try std.testing.expect(!storage.lazy_expire.load(.acquire));
-    try std.testing.expect(storage.lazy_eviction.load(.acquire));
-    try std.testing.expect(storage.lazy_server_del.load(.acquire));
+    try std.testing.expect(!storage.server.lazy_expire.load(.acquire));
+    try std.testing.expect(storage.server.lazy_eviction.load(.acquire));
+    try std.testing.expect(storage.server.lazy_server_del.load(.acquire));
 }
 
 test "storage - msetex sets multiple keys atomically with a shared expiration" {

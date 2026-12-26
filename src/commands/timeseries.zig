@@ -24,14 +24,9 @@ fn notifyTimeSeriesEvent(
     key: []const u8,
     event_name: []const u8,
 ) void {
-    const config_value = storage.config.getAsString("notify-keyspace-events") catch return;
-    const config_str = config_value orelse return;
-    const flags = notifications_mod.parseNotificationFlags(config_str);
-
-    // Time series uses custom event type flag (not currently in Redis spec, using 't' for consistency)
-    if (!notifications_mod.shouldNotify(flags, .string)) return; // Use .string for now as TS doesn't have dedicated flag
-
-    notifications_mod.publishNotification(allocator, pubsub_state, db_index, key, event_name, flags) catch {};
+    const config = storage.config;
+    const event = event_name;
+    notifications_mod.notify(allocator, config, pubsub_state, db_index, .string, key, event);
 }
 
 /// Parse a timestamp argument, handling special "*" for current time

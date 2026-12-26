@@ -194,7 +194,7 @@ fn buildServerSection(
     } else {
         try bw.print("{d}\r\n", .{std.c.getpid()});
     }
-    try bw.print("run_id:{s}\r\n", .{&storage.run_id});
+    try bw.print("run_id:{s}\r\n", .{&storage.server.run_id});
     try bw.print("tcp_port:{d}\r\n", .{config.port});
     // server_time_usec: current Unix time in microseconds (Redis 7.0+ field)
     try bw.print("server_time_usec:{d}\r\n", .{clock.unix_us(storage.io)});
@@ -325,11 +325,11 @@ fn buildMemorySection(
     const num_functions: usize = storage.functions.function_index.count();
 
     // Lazyfree stats
-    const lazyfree_pending: usize = storage.lazyfree_task.getPendingCount();
-    const lazyfreed_count: u64 = storage.lazyfree_task.getFreedCount();
+    const lazyfree_pending: usize = storage.server.lazyfree_task.getPendingCount();
+    const lazyfreed_count: u64 = storage.server.lazyfree_task.getFreedCount();
 
     // Active defrag
-    const defrag_stats = storage.defrag_task.getStats();
+    const defrag_stats = storage.server.defrag_task.getStats();
 
     var fmt_buf1: [32]u8 = undefined;
     var fmt_buf2: [32]u8 = undefined;
@@ -480,7 +480,7 @@ fn buildStatsSection(
     try bw.writeAll("migrate_cached_sockets:0\r\n");
     try bw.writeAll("slave_expires_tracked_keys:0\r\n");
     // Active defragmentation statistics
-    const defrag_stats = storage.defrag_task.getStats();
+    const defrag_stats = storage.server.defrag_task.getStats();
     const defrag_running: u8 = if (defrag_stats.is_running) 1 else 0;
     const defrag_misses = if (defrag_stats.keys_scanned > defrag_stats.keys_defragmented)
         defrag_stats.keys_scanned - defrag_stats.keys_defragmented
@@ -508,8 +508,9 @@ fn buildStatsSection(
     try bw.writeAll("acl_access_denied_cmd:0\r\n");
     try bw.writeAll("acl_access_denied_key:0\r\n");
     try bw.writeAll("acl_access_denied_channel:0\r\n");
-    try bw.print("lazyfree_pending_objects:{d}\r\n", .{storage.lazyfree_task.getPendingCount()});
-    try bw.print("lazyfreed_objects:{d}\r\n", .{storage.lazyfree_task.getFreedCount()});
+    const lazyfree = &storage.server.lazyfree_task;
+    try bw.print("lazyfree_pending_objects:{d}\r\n", .{lazyfree.getPendingCount()});
+    try bw.print("lazyfreed_objects:{d}\r\n", .{storage.server.lazyfree_task.getFreedCount()});
     try bw.writeAll("\r\n");
 }
 
@@ -1840,10 +1841,10 @@ test "Storage run_id is unique across instances" {
     defer s2.deinit();
 
     // Two instances should have different run_ids (extremely unlikely to collide)
-    try std.testing.expect(!std.mem.eql(u8, &s1.run_id, &s2.run_id));
+    try std.testing.expect(!std.mem.eql(u8, &s1.server.run_id, &s2.server.run_id));
 
     // Each run_id must be 40 valid hex chars
-    for (s1.run_id) |c| {
+    for (s1.server.run_id) |c| {
         try std.testing.expect((c >= '0' and c <= '9') or (c >= 'a' and c <= 'f'));
     }
 }

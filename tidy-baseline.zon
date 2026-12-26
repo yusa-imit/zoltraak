@@ -56,7 +56,7 @@
     },
     .{
         .file = "server.zig",
-        .long_lines = 5,
+        .long_lines = 3,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -375,7 +375,7 @@
     },
     .{
         .file = "storage/memory.zig",
-        .long_lines = 166,
+        .long_lines = 162,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 1,
@@ -496,7 +496,7 @@
     },
     .{
         .file = "commands/streams.zig",
-        .long_lines = 43,
+        .long_lines = 42,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -551,7 +551,7 @@
     },
     .{
         .file = "commands/bitfield.zig",
-        .long_lines = 12,
+        .long_lines = 11,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -606,7 +606,7 @@
     },
     .{
         .file = "commands/json.zig",
-        .long_lines = 58,
+        .long_lines = 57,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -639,7 +639,7 @@
     },
     .{
         .file = "commands/streams_advanced.zig",
-        .long_lines = 44,
+        .long_lines = 43,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -661,7 +661,7 @@
     },
     .{
         .file = "commands/bits.zig",
-        .long_lines = 25,
+        .long_lines = 24,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -672,7 +672,7 @@
     },
     .{
         .file = "commands/sets.zig",
-        .long_lines = 36,
+        .long_lines = 34,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -749,7 +749,7 @@
     },
     .{
         .file = "commands/timeseries.zig",
-        .long_lines = 59,
+        .long_lines = 56,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -771,7 +771,7 @@
     },
     .{
         .file = "commands/hashes.zig",
-        .long_lines = 37,
+        .long_lines = 35,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -782,7 +782,7 @@
     },
     .{
         .file = "commands/geo.zig",
-        .long_lines = 35,
+        .long_lines = 34,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -826,7 +826,7 @@
     },
     .{
         .file = "commands/lists.zig",
-        .long_lines = 43,
+        .long_lines = 41,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -837,7 +837,7 @@
     },
     .{
         .file = "commands/sorted_sets.zig",
-        .long_lines = 56,
+        .long_lines = 54,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -914,7 +914,7 @@
     },
     .{
         .file = "commands/hyperloglog.zig",
-        .long_lines = 5,
+        .long_lines = 4,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -925,7 +925,7 @@
     },
     .{
         .file = "commands/strings.zig",
-        .long_lines = 220,
+        .long_lines = 219,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -1034,7 +1034,7 @@
     .{
         .file = "storage/config.zig",
         .name = "setString",
-        .lines = 140,
+        .lines = 121,
     },
     .{
         .file = "storage/jsonpath.zig",

@@ -323,8 +323,9 @@ pub fn cmdSelect(
 
     // Validate against configured number of databases (default 16)
     // TODO: Once storage refactoring is complete in Iteration 126, use storage.num_databases
-    const num_databases = if (storage.config.getAsString("databases") catch null) |val_str| blk: {
-        defer storage.config.allocator.free(val_str);
+    const databases = storage.config.getAsString(allocator, "databases") catch null;
+    const num_databases = if (databases) |val_str| blk: {
+        defer allocator.free(val_str);
         const db_count = numbers.parseInt(i64, val_str) catch 16;
         break :blk @as(u16, @intCast(@max(1, @min(16384, db_count))));
     } else 16;
@@ -442,7 +443,7 @@ pub fn cmdDebug(
         }
 
         storage.mutex.lockUncancelable(storage.io);
-        storage.active_expire_enabled = (value == 1);
+        storage.server.active_expire_enabled = (value == 1);
         storage.mutex.unlock(storage.io);
 
         return try w.writeInteger(value);
@@ -1270,7 +1271,7 @@ test "cmdDebug - DEBUG SET-ACTIVE-EXPIRE toggles flag" {
     const config = storage.config;
 
     // Initially enabled
-    try std.testing.expect(storage.active_expire_enabled == true);
+    try std.testing.expect(storage.server.active_expire_enabled == true);
 
     // Disable
     {
@@ -1278,7 +1279,7 @@ test "cmdDebug - DEBUG SET-ACTIVE-EXPIRE toggles flag" {
         const result = try cmdDebug(allocator, &args, storage, &pubsub, null, &client_registry, 1, config, 2, null);
         defer allocator.free(result);
         try std.testing.expectEqualStrings(":0\r\n", result);
-        try std.testing.expect(storage.active_expire_enabled == false);
+        try std.testing.expect(storage.server.active_expire_enabled == false);
     }
 
     // Enable
@@ -1287,7 +1288,7 @@ test "cmdDebug - DEBUG SET-ACTIVE-EXPIRE toggles flag" {
         const result = try cmdDebug(allocator, &args, storage, &pubsub, null, &client_registry, 1, config, 2, null);
         defer allocator.free(result);
         try std.testing.expectEqualStrings(":1\r\n", result);
-        try std.testing.expect(storage.active_expire_enabled == true);
+        try std.testing.expect(storage.server.active_expire_enabled == true);
     }
 }
 

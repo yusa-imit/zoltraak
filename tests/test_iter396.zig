@@ -80,7 +80,7 @@ test "iter396 - SLOWLOG GET RESP2 returns flat arrays" {
     defer ctx.ps.deinit();
 
     // Inject a slow log entry directly
-    _ = try ctx.storage.slowlog.logCommand(15000, "SET mykey myval", "127.0.0.1:55000", "myapp");
+    _ = try ctx.storage.server.slowlog.logCommand(15000, "SET mykey myval", "127.0.0.1:55000", "myapp");
 
     const resp = try execCmd(allocator, ctx.storage, &ctx.registry, ctx.client_id, &ctx.ps, &.{
         "SLOWLOG", "GET",
@@ -119,8 +119,8 @@ test "iter396 - SLOWLOG LEN returns correct count" {
     defer ctx.registry.deinit();
     defer ctx.ps.deinit();
 
-    _ = try ctx.storage.slowlog.logCommand(11000, "GET k1", "127.0.0.1:1", "");
-    _ = try ctx.storage.slowlog.logCommand(12000, "GET k2", "127.0.0.1:2", "");
+    _ = try ctx.storage.server.slowlog.logCommand(11000, "GET k1", "127.0.0.1:1", "");
+    _ = try ctx.storage.server.slowlog.logCommand(12000, "GET k2", "127.0.0.1:2", "");
 
     const resp = try execCmd(allocator, ctx.storage, &ctx.registry, ctx.client_id, &ctx.ps, &.{
         "SLOWLOG", "LEN",
@@ -137,7 +137,7 @@ test "iter396 - SLOWLOG RESET clears the log" {
     defer ctx.registry.deinit();
     defer ctx.ps.deinit();
 
-    _ = try ctx.storage.slowlog.logCommand(11000, "GET k1", "127.0.0.1:1", "");
+    _ = try ctx.storage.server.slowlog.logCommand(11000, "GET k1", "127.0.0.1:1", "");
 
     allocator.free(try execCmd(allocator, ctx.storage, &ctx.registry, ctx.client_id, &ctx.ps, &.{
         "SLOWLOG", "RESET",
@@ -165,7 +165,7 @@ test "iter396 - SLOWLOG GET RESP3 returns maps" {
         "HELLO", "3",
     }));
 
-    _ = try ctx.storage.slowlog.logCommand(25000, "HSET myhash f1 v1", "127.0.0.1:9000", "agent");
+    _ = try ctx.storage.server.slowlog.logCommand(25000, "HSET myhash f1 v1", "127.0.0.1:9000", "agent");
 
     const resp = try execCmd(allocator, ctx.storage, &ctx.registry, ctx.client_id, &ctx.ps, &.{
         "SLOWLOG", "GET",
@@ -223,7 +223,7 @@ test "iter396 - SLOWLOG GET RESP3 duration integer value" {
         "HELLO", "3",
     }));
 
-    _ = try ctx.storage.slowlog.logCommand(99999, "GET slowkey", "127.0.0.1:7777", "");
+    _ = try ctx.storage.server.slowlog.logCommand(99999, "GET slowkey", "127.0.0.1:7777", "");
 
     const resp = try execCmd(allocator, ctx.storage, &ctx.registry, ctx.client_id, &ctx.ps, &.{
         "SLOWLOG", "GET",
@@ -242,9 +242,9 @@ test "iter396 - SLOWLOG GET with COUNT limit works in RESP2" {
     defer ctx.registry.deinit();
     defer ctx.ps.deinit();
 
-    _ = try ctx.storage.slowlog.logCommand(10000, "GET k1", "127.0.0.1:1", "");
-    _ = try ctx.storage.slowlog.logCommand(20000, "SET k2 v2", "127.0.0.1:2", "");
-    _ = try ctx.storage.slowlog.logCommand(30000, "DEL k3", "127.0.0.1:3", "");
+    _ = try ctx.storage.server.slowlog.logCommand(10000, "GET k1", "127.0.0.1:1", "");
+    _ = try ctx.storage.server.slowlog.logCommand(20000, "SET k2 v2", "127.0.0.1:2", "");
+    _ = try ctx.storage.server.slowlog.logCommand(30000, "DEL k3", "127.0.0.1:3", "");
 
     const resp = try execCmd(allocator, ctx.storage, &ctx.registry, ctx.client_id, &ctx.ps, &.{
         "SLOWLOG", "GET", "1",
@@ -266,8 +266,8 @@ test "iter396 - SLOWLOG GET with COUNT limit works in RESP3" {
         "HELLO", "3",
     }));
 
-    _ = try ctx.storage.slowlog.logCommand(10000, "GET k1", "127.0.0.1:1", "");
-    _ = try ctx.storage.slowlog.logCommand(20000, "SET k2 v2", "127.0.0.1:2", "");
+    _ = try ctx.storage.server.slowlog.logCommand(10000, "GET k1", "127.0.0.1:1", "");
+    _ = try ctx.storage.server.slowlog.logCommand(20000, "SET k2 v2", "127.0.0.1:2", "");
 
     const resp = try execCmd(allocator, ctx.storage, &ctx.registry, ctx.client_id, &ctx.ps, &.{
         "SLOWLOG", "GET", "1",

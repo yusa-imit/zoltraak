@@ -30,14 +30,14 @@ test "HOTKEYS START and GET with CPU tracking" {
     try testing.expect(std.mem.eql(u8, start_result, "+OK\r\n"));
 
     // Verify tracker is active
-    try testing.expect(storage.hotkey_tracker != null);
-    try testing.expect(storage.hotkey_tracker.?.is_active);
+    try testing.expect(storage.server.hotkey_tracker != null);
+    try testing.expect(storage.server.hotkey_tracker.?.is_active);
 
     // Record some key accesses
-    storage.hotkey_tracker.?.recordAccess("key1", 100, 0);
-    storage.hotkey_tracker.?.recordAccess("key1", 100, 0);
-    storage.hotkey_tracker.?.recordAccess("key2", 50, 0);
-    storage.hotkey_tracker.?.recordAccess("key1", 100, 0);
+    storage.server.hotkey_tracker.?.recordAccess("key1", 100, 0);
+    storage.server.hotkey_tracker.?.recordAccess("key1", 100, 0);
+    storage.server.hotkey_tracker.?.recordAccess("key2", 50, 0);
+    storage.server.hotkey_tracker.?.recordAccess("key1", 100, 0);
 
     // GET results
     const get_cmd = "*2\r\n$7\r\nHOTKEYS\r\n$3\r\nGET\r\n";
@@ -79,9 +79,9 @@ test "HOTKEYS START with NET tracking" {
     try testing.expect(std.mem.eql(u8, start_result, "+OK\r\n"));
 
     // Record accesses with network bytes
-    storage.hotkey_tracker.?.recordAccess("key1", 0, 1024);
-    storage.hotkey_tracker.?.recordAccess("key2", 0, 512);
-    storage.hotkey_tracker.?.recordAccess("key1", 0, 2048);
+    storage.server.hotkey_tracker.?.recordAccess("key1", 0, 1024);
+    storage.server.hotkey_tracker.?.recordAccess("key2", 0, 512);
+    storage.server.hotkey_tracker.?.recordAccess("key1", 0, 2048);
 
     // GET results
     const get_cmd = "*2\r\n$7\r\nHOTKEYS\r\n$3\r\nGET\r\n";
@@ -117,7 +117,7 @@ test "HOTKEYS START with COUNT parameter" {
     try testing.expect(std.mem.eql(u8, start_result, "+OK\r\n"));
 
     // Verify top_k is 5
-    try testing.expect(storage.hotkey_tracker.?.top_k == 5);
+    try testing.expect(storage.server.hotkey_tracker.?.top_k == 5);
 }
 
 test "HOTKEYS STOP preserves data" {
@@ -138,7 +138,7 @@ test "HOTKEYS STOP preserves data" {
     _ = try hotkeys_mod.cmdHotkeys(allocator, storage, start_values[1..]);
 
     // Record data
-    storage.hotkey_tracker.?.recordAccess("key1", 100, 0);
+    storage.server.hotkey_tracker.?.recordAccess("key1", 100, 0);
 
     // STOP tracking
     const stop_cmd = "*2\r\n$7\r\nHOTKEYS\r\n$4\r\nSTOP\r\n";
@@ -151,8 +151,8 @@ test "HOTKEYS STOP preserves data" {
     try testing.expect(std.mem.eql(u8, stop_result, "+OK\r\n"));
 
     // Verify inactive but data preserved
-    try testing.expect(!storage.hotkey_tracker.?.is_active);
-    try testing.expect(storage.hotkey_tracker.?.keys_sampled == 1);
+    try testing.expect(!storage.server.hotkey_tracker.?.is_active);
+    try testing.expect(storage.server.hotkey_tracker.?.keys_sampled == 1);
 
     // GET should still return data
     const get_cmd = "*2\r\n$7\r\nHOTKEYS\r\n$3\r\nGET\r\n";
@@ -183,7 +183,7 @@ test "HOTKEYS RESET clears all data" {
     const hotkeys_mod = @import("hotkeys");
     _ = try hotkeys_mod.cmdHotkeys(allocator, storage, start_values[1..]);
 
-    storage.hotkey_tracker.?.recordAccess("key1", 100, 0);
+    storage.server.hotkey_tracker.?.recordAccess("key1", 100, 0);
 
     // RESET
     const reset_cmd = "*2\r\n$7\r\nHOTKEYS\r\n$5\r\nRESET\r\n";
@@ -196,7 +196,7 @@ test "HOTKEYS RESET clears all data" {
     try testing.expect(std.mem.eql(u8, reset_result, "+OK\r\n"));
 
     // Verify tracker is null
-    try testing.expect(storage.hotkey_tracker == null);
+    try testing.expect(storage.server.hotkey_tracker == null);
 
     // GET should return null
     const get_cmd = "*2\r\n$7\r\nHOTKEYS\r\n$3\r\nGET\r\n";
@@ -229,17 +229,17 @@ test "HOTKEYS GET returns top-K keys sorted by frequency" {
     // Record accesses: key1=5, key2=3, key3=10, key4=1
     var i: usize = 0;
     while (i < 10) : (i += 1) {
-        storage.hotkey_tracker.?.recordAccess("key3", 10, 0);
+        storage.server.hotkey_tracker.?.recordAccess("key3", 10, 0);
     }
     i = 0;
     while (i < 5) : (i += 1) {
-        storage.hotkey_tracker.?.recordAccess("key1", 10, 0);
+        storage.server.hotkey_tracker.?.recordAccess("key1", 10, 0);
     }
     i = 0;
     while (i < 3) : (i += 1) {
-        storage.hotkey_tracker.?.recordAccess("key2", 10, 0);
+        storage.server.hotkey_tracker.?.recordAccess("key2", 10, 0);
     }
-    storage.hotkey_tracker.?.recordAccess("key4", 10, 0);
+    storage.server.hotkey_tracker.?.recordAccess("key4", 10, 0);
 
     // GET results
     const get_cmd = "*2\r\n$7\r\nHOTKEYS\r\n$3\r\nGET\r\n";

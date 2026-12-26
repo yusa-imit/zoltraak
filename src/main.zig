@@ -15,6 +15,7 @@ pub const writer = @import("protocol/writer.zig");
 pub const server = server_mod;
 pub const restore = @import("restore.zig");
 pub const storage = @import("storage/memory.zig");
+pub const server_state = @import("storage/server_state.zig");
 pub const commands = @import("commands/strings.zig");
 pub const sorted_sets = @import("commands/sorted_sets.zig");
 pub const persistence = @import("storage/persistence.zig");

@@ -100,7 +100,7 @@ test "SENTINEL CONFIG GET sentinel-config-file: returns array with path" {
     // Should return array format: *2\r\n$20\r\nsentinel-config-file\r\n$<len>\r\n<path>\r\n
     try std.testing.expect(std.mem.startsWith(u8, result, "*2\r\n"));
     try std.testing.expect(std.mem.indexOf(u8, result, "sentinel-config-file") != null);
-    try std.testing.expect(std.mem.indexOf(u8, result, storage.sentinel_config_path) != null);
+    try std.testing.expect(std.mem.indexOf(u8, result, storage.server.sentinel_config_path) != null);
 }
 
 test "SENTINEL CONFIG GET unknown-param: returns empty array" {

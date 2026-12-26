@@ -365,27 +365,9 @@ fn notifyKeyspaceEvent(
     event_flag: notifications_mod.NotificationFlag,
     event_name: []const u8,
 ) void {
-    // Get notification flags from config
-    const config_value = storage.config.getAsString("notify-keyspace-events") catch return;
-    const config_str = config_value orelse return;
-    defer allocator.free(config_str);
-
-    const flags = notifications_mod.parseNotificationFlags(config_str);
-
-    // Check if this event type should fire
-    if (!notifications_mod.shouldNotify(flags, event_flag)) {
-        return;
-    }
-
-    // Publish notification (ignore errors — notifications are non-critical)
-    notifications_mod.publishNotification(
-        allocator,
-        pubsub_state,
-        db_index,
-        key,
-        event_name,
-        flags,
-    ) catch {};
+    const config = storage.config;
+    const event = event_name;
+    notifications_mod.notify(allocator, config, pubsub_state, db_index, event_flag, key, event);
 }
 
 /// Recursively frees a TOPK.*/TDIGEST.* command result's owned bulk_string payloads
@@ -470,10 +452,9 @@ pub fn executeCommand(
     defer allocator.free(cmd_upper);
 
     // ── NOAUTH / ACL Permission Check ────────────────────────────────────────
-    // Commands always allowed before authentication (per Redis spec)
+    // Commands always allowed before authentication
     const always_allowed = std.mem.eql(u8, cmd_upper, "AUTH") or
         std.mem.eql(u8, cmd_upper, "HELLO") or
-        std.mem.eql(u8, cmd_upper, "PING") or
         std.mem.eql(u8, cmd_upper, "QUIT") or
         std.mem.eql(u8, cmd_upper, "RESET");
 
@@ -481,8 +462,8 @@ pub fn executeCommand(
     if (!always_allowed and !client_registry.isPrimaryLink(client_id)) {
         // NOAUTH enforcement: if requirepass is configured, clients must authenticate first
         if (!client_registry.isAuthenticated(client_id)) {
-            const rp = try storage.config.getAsString("requirepass");
-            defer if (rp) |p| storage.config.allocator.free(p);
+            const rp = try storage.config.getAsString(allocator, "requirepass");
+            defer if (rp) |p| allocator.free(p);
             if (rp) |requirepass| {
                 if (requirepass.len > 0) {
                     // Log NOAUTH violation
@@ -781,7 +762,7 @@ pub fn executeCommand(
         // ── MODULE COMMAND DISPATCH ────────────────────────────────────────────
         // Check for dynamically loaded module commands BEFORE built-in commands
         // This allows modules to override built-in commands (Redis behavior)
-        if (storage.module_store.getCommand(cmd_upper)) |module_cmd| {
+        if (storage.server.modules.getCommand(cmd_upper)) |module_cmd| {
             // Module command found - execute via module handler
             break :blk try module_cmd.cmdfunc(allocator, storage, array);
         }
@@ -1492,12 +1473,13 @@ pub fn executeCommand(
             };
 
             // Build server stats using real tracked values from Storage
+            const state = storage.server;
             const server_stats = info_cmds.ServerStats{
                 .client_count = client_registry.count(),
                 .tracking_clients = client_registry.countTrackingClients(),
-                .total_commands_processed = storage.total_commands_processed.load(.monotonic),
-                .total_connections_received = storage.total_connections_received.load(.monotonic),
-                .start_time_seconds = storage.server_start_time,
+                .total_commands_processed = state.total_commands_processed.load(.monotonic),
+                .total_connections_received = state.total_connections_received.load(.monotonic),
+                .start_time_seconds = state.start_time_s,
             };
 
             const info_proto = getClientProtocol(client_registry, client_id);
@@ -6040,13 +6022,9 @@ fn notifyBitmapEvent(
     event_flag: notifications_mod.NotificationFlag,
     event_name: []const u8,
 ) void {
-    const config_value = storage.config.getAsString("notify-keyspace-events") catch return;
-    const config_str = config_value orelse return;
-    const flags = notifications_mod.parseNotificationFlags(config_str);
-
-    if (!notifications_mod.shouldNotify(flags, event_flag)) return;
-
-    notifications_mod.publishNotification(allocator, pubsub_state, db_index, key, event_name, flags) catch {};
+    const config = storage.config;
+    const event = event_name;
+    notifications_mod.notify(allocator, config, pubsub_state, db_index, event_flag, key, event);
 }
 
 pub fn cmdSetbit(allocator: std.mem.Allocator, storage: *Storage, args: []const RespValue, ps: *PubSub, db_index: u32) ![]const u8 {

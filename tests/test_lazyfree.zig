@@ -325,7 +325,7 @@ test "lazyfree_pending_objects updates after UNLINK" {
     _ = try storage.set("key1", large_value, null);
 
     // Check initial count
-    try std.testing.expectEqual(@as(usize, 0), storage.lazyfree_task.getPendingCount());
+    try std.testing.expectEqual(@as(usize, 0), storage.server.lazyfree_task.getPendingCount());
 
     // UNLINK key
     const args = [_]RespValue{
@@ -336,7 +336,7 @@ test "lazyfree_pending_objects updates after UNLINK" {
     defer allocator.free(result);
 
     // Verify count increased (key should be in background queue)
-    try std.testing.expect(storage.lazyfree_task.getPendingCount() > 0);
+    try std.testing.expect(storage.server.lazyfree_task.getPendingCount() > 0);
 }
 
 test "lazyfree_pending_objects shows 0 when queue empty" {
@@ -346,7 +346,7 @@ test "lazyfree_pending_objects shows 0 when queue empty" {
     defer storage.deinit();
 
     // No keys, no async operations
-    try std.testing.expectEqual(@as(usize, 0), storage.lazyfree_task.getPendingCount());
+    try std.testing.expectEqual(@as(usize, 0), storage.server.lazyfree_task.getPendingCount());
 }
 
 test "lazy_eviction atomic flag is false by default" {
@@ -354,9 +354,9 @@ test "lazy_eviction atomic flag is false by default" {
     var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    try std.testing.expectEqual(false, storage.lazy_eviction.load(.acquire));
-    try std.testing.expectEqual(false, storage.lazy_expire.load(.acquire));
-    try std.testing.expectEqual(false, storage.lazy_server_del.load(.acquire));
+    try std.testing.expectEqual(false, storage.server.lazy_eviction.load(.acquire));
+    try std.testing.expectEqual(false, storage.server.lazy_expire.load(.acquire));
+    try std.testing.expectEqual(false, storage.server.lazy_server_del.load(.acquire));
 }
 
 test "updateLazyfreeFlags sets lazy_eviction" {
@@ -365,10 +365,10 @@ test "updateLazyfreeFlags sets lazy_eviction" {
     defer storage.deinit();
 
     storage.updateLazyfreeFlags("lazyfree-lazy-eviction", true);
-    try std.testing.expectEqual(true, storage.lazy_eviction.load(.acquire));
+    try std.testing.expectEqual(true, storage.server.lazy_eviction.load(.acquire));
 
     storage.updateLazyfreeFlags("lazyfree-lazy-eviction", false);
-    try std.testing.expectEqual(false, storage.lazy_eviction.load(.acquire));
+    try std.testing.expectEqual(false, storage.server.lazy_eviction.load(.acquire));
 }
 
 test "updateLazyfreeFlags sets lazy_expire" {
@@ -377,10 +377,10 @@ test "updateLazyfreeFlags sets lazy_expire" {
     defer storage.deinit();
 
     storage.updateLazyfreeFlags("lazyfree-lazy-expire", true);
-    try std.testing.expectEqual(true, storage.lazy_expire.load(.acquire));
+    try std.testing.expectEqual(true, storage.server.lazy_expire.load(.acquire));
 
     storage.updateLazyfreeFlags("lazyfree-lazy-expire", false);
-    try std.testing.expectEqual(false, storage.lazy_expire.load(.acquire));
+    try std.testing.expectEqual(false, storage.server.lazy_expire.load(.acquire));
 }
 
 test "updateLazyfreeFlags sets lazy_server_del" {
@@ -389,10 +389,10 @@ test "updateLazyfreeFlags sets lazy_server_del" {
     defer storage.deinit();
 
     storage.updateLazyfreeFlags("lazyfree-lazy-server-del", true);
-    try std.testing.expectEqual(true, storage.lazy_server_del.load(.acquire));
+    try std.testing.expectEqual(true, storage.server.lazy_server_del.load(.acquire));
 
     storage.updateLazyfreeFlags("lazyfree-lazy-server-del", false);
-    try std.testing.expectEqual(false, storage.lazy_server_del.load(.acquire));
+    try std.testing.expectEqual(false, storage.server.lazy_server_del.load(.acquire));
 }
 
 test "lazy-server-del: set on existing key submits to lazyfree queue" {
@@ -401,7 +401,7 @@ test "lazy-server-del: set on existing key submits to lazyfree queue" {
     defer storage.deinit();
 
     // Enable lazy server del
-    storage.lazy_server_del.store(true, .release);
+    storage.server.lazy_server_del.store(true, .release);
 
     // Set initial key
     try storage.set("key1", "value_initial", null);
@@ -414,7 +414,7 @@ test "lazy-server-del: set on existing key submits to lazyfree queue" {
     try std.testing.expectEqualStrings("value_new", val.?);
 
     // Background queue may have the old value (non-deterministic, but queue should be >= 0)
-    try std.testing.expect(storage.lazyfree_task.getPendingCount() >= 0);
+    try std.testing.expect(storage.server.lazyfree_task.getPendingCount() >= 0);
 }
 
 test "lazy-server-del: set on new key does NOT submit to lazyfree queue" {
@@ -422,13 +422,13 @@ test "lazy-server-del: set on new key does NOT submit to lazyfree queue" {
     var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    storage.lazy_server_del.store(true, .release);
+    storage.server.lazy_server_del.store(true, .release);
 
     // Set new key (no old value to free)
     try storage.set("brand_new_key", "value", null);
 
     // Queue should be empty (no old value was freed)
-    try std.testing.expectEqual(@as(usize, 0), storage.lazyfree_task.getPendingCount());
+    try std.testing.expectEqual(@as(usize, 0), storage.server.lazyfree_task.getPendingCount());
 }
 
 test "lazy-expire: expired key is still deleted from map synchronously" {
@@ -436,7 +436,7 @@ test "lazy-expire: expired key is still deleted from map synchronously" {
     var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    storage.lazy_expire.store(true, .release);
+    storage.server.lazy_expire.store(true, .release);
 
     // Set key that expired in the past (1ms TTL in the past)
     const past_ms = std.Io.Clock.real.now(std.testing.io).toMilliseconds() - 100;
@@ -456,7 +456,7 @@ test "lazy-eviction: eviction path behaves correctly with flag enabled" {
     defer storage.deinit();
 
     // Enable lazy eviction
-    storage.lazy_eviction.store(true, .release);
+    storage.server.lazy_eviction.store(true, .release);
 
     // Set maxmemory to trigger eviction logic
     try storage.config.set("maxmemory", .{ .int = 1 }); // 1 byte forces eviction

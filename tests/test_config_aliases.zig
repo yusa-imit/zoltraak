@@ -18,11 +18,11 @@ test "CONFIG alias: setting hash-max-ziplist-entries syncs to hash-max-listpack-
     try storage.config.set("hash-max-ziplist-entries", @as([]const u8, "16"));
 
     // Both the alias and canonical must now return "16"
-    const alias = try storage.config.getAsString("hash-max-ziplist-entries");
+    const alias = try storage.config.getAsString(allocator, "hash-max-ziplist-entries");
     defer if (alias) |v| allocator.free(v);
     try std.testing.expectEqualStrings("16", alias.?);
 
-    const canonical = try storage.config.getAsString("hash-max-listpack-entries");
+    const canonical = try storage.config.getAsString(allocator, "hash-max-listpack-entries");
     defer if (canonical) |v| allocator.free(v);
     try std.testing.expectEqualStrings("16", canonical.?);
 }
@@ -34,11 +34,11 @@ test "CONFIG alias: setting hash-max-listpack-entries syncs to hash-max-ziplist-
 
     try storage.config.set("hash-max-listpack-entries", @as([]const u8, "32"));
 
-    const canonical = try storage.config.getAsString("hash-max-listpack-entries");
+    const canonical = try storage.config.getAsString(allocator, "hash-max-listpack-entries");
     defer if (canonical) |v| allocator.free(v);
     try std.testing.expectEqualStrings("32", canonical.?);
 
-    const alias = try storage.config.getAsString("hash-max-ziplist-entries");
+    const alias = try storage.config.getAsString(allocator, "hash-max-ziplist-entries");
     defer if (alias) |v| allocator.free(v);
     try std.testing.expectEqualStrings("32", alias.?);
 }
@@ -50,7 +50,7 @@ test "CONFIG alias: setting zset-max-ziplist-entries syncs to zset-max-listpack-
 
     try storage.config.set("zset-max-ziplist-entries", @as([]const u8, "8"));
 
-    const canonical = try storage.config.getAsString("zset-max-listpack-entries");
+    const canonical = try storage.config.getAsString(allocator, "zset-max-listpack-entries");
     defer if (canonical) |v| allocator.free(v);
     try std.testing.expectEqualStrings("8", canonical.?);
 }
@@ -62,13 +62,13 @@ test "CONFIG alias: setting slave-serve-stale-data syncs to replica-serve-stale-
 
     try storage.config.set("slave-serve-stale-data", @as([]const u8, "no"));
 
-    const canonical = try storage.config.getAsString("replica-serve-stale-data");
+    const canonical = try storage.config.getAsString(allocator, "replica-serve-stale-data");
     defer if (canonical) |v| allocator.free(v);
     try std.testing.expectEqualStrings("no", canonical.?);
 
     // Setting canonical should sync back to alias
     try storage.config.set("replica-serve-stale-data", @as([]const u8, "yes"));
-    const alias = try storage.config.getAsString("slave-serve-stale-data");
+    const alias = try storage.config.getAsString(allocator, "slave-serve-stale-data");
     defer if (alias) |v| allocator.free(v);
     try std.testing.expectEqualStrings("yes", alias.?);
 }
@@ -80,7 +80,7 @@ test "CONFIG alias: min-slaves-to-write syncs to min-replicas-to-write" {
 
     try storage.config.set("min-slaves-to-write", @as([]const u8, "3"));
 
-    const canonical = try storage.config.getAsString("min-replicas-to-write");
+    const canonical = try storage.config.getAsString(allocator, "min-replicas-to-write");
     defer if (canonical) |v| allocator.free(v);
     try std.testing.expectEqualStrings("3", canonical.?);
 }
@@ -144,11 +144,11 @@ test "CONFIG alias: set-max-ziplist-entries syncs to set-max-listpack-entries" {
 
     try storage.config.set("set-max-ziplist-entries", @as([]const u8, "16"));
 
-    const canonical = try storage.config.getAsString("set-max-listpack-entries");
+    const canonical = try storage.config.getAsString(allocator, "set-max-listpack-entries");
     defer if (canonical) |v| allocator.free(v);
     try std.testing.expectEqualStrings("16", canonical.?);
 
-    const alias = try storage.config.getAsString("set-max-ziplist-entries");
+    const alias = try storage.config.getAsString(allocator, "set-max-ziplist-entries");
     defer if (alias) |v| allocator.free(v);
     try std.testing.expectEqualStrings("16", alias.?);
 }
@@ -160,11 +160,11 @@ test "CONFIG alias: set-max-listpack-entries syncs to set-max-ziplist-entries" {
 
     try storage.config.set("set-max-listpack-entries", @as([]const u8, "64"));
 
-    const canonical = try storage.config.getAsString("set-max-listpack-entries");
+    const canonical = try storage.config.getAsString(allocator, "set-max-listpack-entries");
     defer if (canonical) |v| allocator.free(v);
     try std.testing.expectEqualStrings("64", canonical.?);
 
-    const alias = try storage.config.getAsString("set-max-ziplist-entries");
+    const alias = try storage.config.getAsString(allocator, "set-max-ziplist-entries");
     defer if (alias) |v| allocator.free(v);
     try std.testing.expectEqualStrings("64", alias.?);
 }
@@ -176,7 +176,7 @@ test "CONFIG alias: set-max-ziplist-value syncs to set-max-listpack-value" {
 
     try storage.config.set("set-max-ziplist-value", @as([]const u8, "32"));
 
-    const canonical = try storage.config.getAsString("set-max-listpack-value");
+    const canonical = try storage.config.getAsString(allocator, "set-max-listpack-value");
     defer if (canonical) |v| allocator.free(v);
     try std.testing.expectEqualStrings("32", canonical.?);
 }
@@ -188,7 +188,7 @@ test "CONFIG: list-compress-depth has correct default" {
     const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    const val = try storage.config.getAsString("list-compress-depth");
+    const val = try storage.config.getAsString(allocator, "list-compress-depth");
     defer if (val) |v| allocator.free(v);
     try std.testing.expectEqualStrings("0", val.?);
 }
@@ -198,11 +198,11 @@ test "CONFIG: stream-node-max-bytes and stream-node-max-entries have correct def
     const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    const bytes = try storage.config.getAsString("stream-node-max-bytes");
+    const bytes = try storage.config.getAsString(allocator, "stream-node-max-bytes");
     defer if (bytes) |v| allocator.free(v);
     try std.testing.expectEqualStrings("4096", bytes.?);
 
-    const entries = try storage.config.getAsString("stream-node-max-entries");
+    const entries = try storage.config.getAsString(allocator, "stream-node-max-entries");
     defer if (entries) |v| allocator.free(v);
     try std.testing.expectEqualStrings("100", entries.?);
 }
@@ -212,7 +212,7 @@ test "CONFIG: acl-pubsub-default has correct default" {
     const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    const val = try storage.config.getAsString("acl-pubsub-default");
+    const val = try storage.config.getAsString(allocator, "acl-pubsub-default");
     defer if (val) |v| allocator.free(v);
     try std.testing.expectEqualStrings("resetchannels", val.?);
 }
@@ -224,7 +224,7 @@ test "CONFIG: activedefrag-ignore-bytes has correct default (100mb)" {
     const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    const val = try storage.config.getAsString("activedefrag-ignore-bytes");
+    const val = try storage.config.getAsString(allocator, "activedefrag-ignore-bytes");
     defer if (val) |v| allocator.free(v);
     try std.testing.expectEqualStrings("104857600", val.?);
 }
@@ -234,7 +234,7 @@ test "CONFIG: activedefrag-max-scan-fields has correct default (1000)" {
     const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    const val = try storage.config.getAsString("activedefrag-max-scan-fields");
+    const val = try storage.config.getAsString(allocator, "activedefrag-max-scan-fields");
     defer if (val) |v| allocator.free(v);
     try std.testing.expectEqualStrings("1000", val.?);
 }
@@ -244,7 +244,7 @@ test "CONFIG: maxmemory-clients has correct default (0)" {
     const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    const val = try storage.config.getAsString("maxmemory-clients");
+    const val = try storage.config.getAsString(allocator, "maxmemory-clients");
     defer if (val) |v| allocator.free(v);
     try std.testing.expectEqualStrings("0", val.?);
 }
@@ -254,7 +254,7 @@ test "CONFIG: replica-ignore-maxmemory has correct default (yes/true)" {
     const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    const val = try storage.config.getAsString("replica-ignore-maxmemory");
+    const val = try storage.config.getAsString(allocator, "replica-ignore-maxmemory");
     defer if (val) |v| allocator.free(v);
     // bool true serializes as "yes"
     try std.testing.expectEqualStrings("yes", val.?);
@@ -267,7 +267,7 @@ test "CONFIG alias: slave-ignore-maxmemory syncs to replica-ignore-maxmemory" {
 
     try storage.config.set("slave-ignore-maxmemory", @as([]const u8, "no"));
 
-    const canonical = try storage.config.getAsString("replica-ignore-maxmemory");
+    const canonical = try storage.config.getAsString(allocator, "replica-ignore-maxmemory");
     defer if (canonical) |v| allocator.free(v);
     try std.testing.expectEqualStrings("no", canonical.?);
 }
@@ -333,11 +333,11 @@ test "CONFIG: shutdown-timeout and rdb-key-save-delay have correct defaults" {
     const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    const timeout = try storage.config.getAsString("shutdown-timeout");
+    const timeout = try storage.config.getAsString(allocator, "shutdown-timeout");
     defer if (timeout) |v| allocator.free(v);
     try std.testing.expectEqualStrings("10", timeout.?);
 
-    const delay = try storage.config.getAsString("rdb-key-save-delay");
+    const delay = try storage.config.getAsString(allocator, "rdb-key-save-delay");
     defer if (delay) |v| allocator.free(v);
     try std.testing.expectEqualStrings("0", delay.?);
 }

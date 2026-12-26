@@ -192,12 +192,12 @@ pub fn cmdHotkeysStart(allocator: std.mem.Allocator, storage: *Storage, args: []
     errdefer tracker.deinit();
 
     // If a tracker already exists, clean it up
-    if (storage.hotkey_tracker) |old_tracker| {
+    if (storage.server.hotkey_tracker) |old_tracker| {
         old_tracker.deinit();
     }
 
     // Store the tracker and start it
-    storage.hotkey_tracker = tracker;
+    storage.server.hotkey_tracker = tracker;
     tracker.start();
 
     var w = Writer.init(allocator);
@@ -216,7 +216,7 @@ pub fn cmdHotkeysStop(allocator: std.mem.Allocator, storage: *Storage, args: []c
     }
 
     // If tracker exists and is active, stop it
-    if (storage.hotkey_tracker) |tracker| {
+    if (storage.server.hotkey_tracker) |tracker| {
         if (tracker.is_active) {
             tracker.stop();
             var w = Writer.init(allocator);
@@ -242,13 +242,13 @@ pub fn cmdHotkeysGet(allocator: std.mem.Allocator, storage: *Storage, args: []co
     }
 
     // If no tracker exists, return null
-    if (storage.hotkey_tracker == null) {
+    if (storage.server.hotkey_tracker == null) {
         var w = Writer.init(allocator);
         defer w.deinit();
         return w.writeNull();
     }
 
-    const tracker = storage.hotkey_tracker.?;
+    const tracker = storage.server.hotkey_tracker.?;
 
     // Return null if not yet started or stopped
     if (!tracker.is_active and tracker.start_time_ms == 0) {
@@ -343,9 +343,9 @@ pub fn cmdHotkeysReset(allocator: std.mem.Allocator, storage: *Storage, args: []
     }
 
     // Cleanup tracker if it exists
-    if (storage.hotkey_tracker) |tracker| {
+    if (storage.server.hotkey_tracker) |tracker| {
         tracker.deinit();
-        storage.hotkey_tracker = null;
+        storage.server.hotkey_tracker = null;
     }
 
     var w = Writer.init(allocator);

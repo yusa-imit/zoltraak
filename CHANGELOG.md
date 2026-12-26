@@ -134,6 +134,13 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - `TS.CREATE` with a key of another type is an error. It replaced the value. `JSON.ARRTRIM` no
   longer frees elements that stay.
 - `XSETID` with a missing key is an error. It made an empty stream.
+- All databases have the same settings, users and functions. Each of the 16 had its own, so
+  `CONFIG SET`, `ACL SETUSER` and `FUNCTION LOAD` counted only for the database that was selected,
+  and after `SWAPDB 0 1` the server had no password any more.
+- Keyspace events name the database of a key that has expired. It was always 0.
+- `CONFIG GET` and keyspace events no longer leak memory.
+- `PING` needs `AUTH` like any other command, if there is a password.
+- `ACL GETUSER` gave a wrong length, after which a client could not read any reply.
 
 ### Changed
 

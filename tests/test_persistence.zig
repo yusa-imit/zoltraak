@@ -5,6 +5,7 @@ const zoltraak = @import("zoltraak");
 
 const memory = zoltraak.storage;
 const Persistence = zoltraak.persistence.Persistence;
+const ServerState = zoltraak.server_state.ServerState;
 const Storage = memory.Storage;
 const Value = memory.Value;
 
@@ -352,17 +353,21 @@ test "persistence: probabilistic type alongside other keys doesn't poison whole-
 
 /// Two databases of a server, built where they stay.
 const Pair = struct {
+    server: *ServerState,
     databases: [2]Storage,
 
     fn init(self: *Pair) !void {
         const gpa = std.testing.allocator;
-        try self.databases[0].initInPlace(gpa, std.testing.io, 6379, "127.0.0.1");
+        self.server = try ServerState.create(gpa, std.testing.io, 6379, "127.0.0.1");
+        errdefer self.server.destroy();
+        try self.databases[0].initInPlace(self.server, 0);
         errdefer self.databases[0].deinitInPlace();
-        try self.databases[1].initInPlace(gpa, std.testing.io, 6379, "127.0.0.1");
+        try self.databases[1].initInPlace(self.server, 1);
     }
 
     fn deinit(self: *Pair) void {
         for (&self.databases) |*database| database.deinitInPlace();
+        self.server.destroy();
     }
 };
 

@@ -25,10 +25,10 @@ test "MODULE: hook registration survives module lifecycle" {
     }.callback;
 
     // Register hook directly (simulating module registration during OnLoad)
-    try storage.module_store.registerHook(.keyspace_notification, "test_module", test_hook, &call_count);
+    try storage.server.modules.registerHook(.keyspace_notification, "test_module", test_hook, &call_count);
 
     // Verify hook count
-    const hooks = storage.module_store.getHooks(.keyspace_notification);
+    const hooks = storage.server.modules.getHooks(.keyspace_notification);
     try testing.expectEqual(@as(usize, 1), hooks.len);
 
     // Clean up
@@ -53,21 +53,21 @@ test "MODULE: hooks cleaned up on module unload" {
     }.callback;
 
     // Register hook
-    try storage.module_store.registerHook(.keyspace_notification, "cleanup_test", test_hook, &call_count);
+    try storage.server.modules.registerHook(.keyspace_notification, "cleanup_test", test_hook, &call_count);
 
     // Verify hook registered
     {
-        const hooks = storage.module_store.getHooks(.keyspace_notification);
+        const hooks = storage.server.modules.getHooks(.keyspace_notification);
         defer testing.allocator.free(hooks);
         try testing.expectEqual(@as(usize, 1), hooks.len);
     }
 
     // Remove hooks for module
-    try storage.module_store.removeModuleHooks("cleanup_test");
+    try storage.server.modules.removeModuleHooks("cleanup_test");
 
     // Verify hooks removed
     {
-        const hooks = storage.module_store.getHooks(.keyspace_notification);
+        const hooks = storage.server.modules.getHooks(.keyspace_notification);
         defer testing.allocator.free(hooks);
         try testing.expectEqual(@as(usize, 0), hooks.len);
     }
@@ -94,19 +94,19 @@ test "MODULE: multiple modules can register hooks" {
     }.callback;
 
     // Register hooks from different modules
-    try storage.module_store.registerHook(.keyspace_notification, "module1", hook_fn, &count1);
-    try storage.module_store.registerHook(.keyspace_notification, "module2", hook_fn, &count2);
-    try storage.module_store.registerHook(.command_filter, "module3", hook_fn, &count3);
+    try storage.server.modules.registerHook(.keyspace_notification, "module1", hook_fn, &count1);
+    try storage.server.modules.registerHook(.keyspace_notification, "module2", hook_fn, &count2);
+    try storage.server.modules.registerHook(.command_filter, "module3", hook_fn, &count3);
 
     // Verify all hooks registered
     {
-        const ks_hooks = storage.module_store.getHooks(.keyspace_notification);
+        const ks_hooks = storage.server.modules.getHooks(.keyspace_notification);
         defer testing.allocator.free(ks_hooks);
         try testing.expectEqual(@as(usize, 2), ks_hooks.len);
     }
 
     {
-        const cf_hooks = storage.module_store.getHooks(.command_filter);
+        const cf_hooks = storage.server.modules.getHooks(.command_filter);
         defer testing.allocator.free(cf_hooks);
         try testing.expectEqual(@as(usize, 1), cf_hooks.len);
     }
@@ -116,7 +116,7 @@ test "MODULE: multiple modules can register hooks" {
         .key = "testkey",
         .db = 0,
     };
-    try storage.module_store.triggerKeyspaceNotification(0, "set", &key_info);
+    try storage.server.modules.triggerKeyspaceNotification(0, "set", &key_info);
 
     // Only keyspace hooks should be called
     try testing.expectEqual(@as(usize, 1), count1);
@@ -145,16 +145,16 @@ test "MODULE: hook types are isolated" {
     }.callback;
 
     // Register different hook types
-    try storage.module_store.registerHook(.keyspace_notification, "mod", hook_fn, &ks_count);
-    try storage.module_store.registerHook(.command_filter, "mod", hook_fn, &cf_count);
-    try storage.module_store.registerHook(.client_state_change, "mod", hook_fn, &cs_count);
+    try storage.server.modules.registerHook(.keyspace_notification, "mod", hook_fn, &ks_count);
+    try storage.server.modules.registerHook(.command_filter, "mod", hook_fn, &cf_count);
+    try storage.server.modules.registerHook(.client_state_change, "mod", hook_fn, &cs_count);
 
     // Trigger keyspace notification only
     const key_info = KeyInfo{
         .key = "key1",
         .db = 0,
     };
-    try storage.module_store.triggerKeyspaceNotification(0, "set", &key_info);
+    try storage.server.modules.triggerKeyspaceNotification(0, "set", &key_info);
 
     // Only keyspace hook should be called
     try testing.expectEqual(@as(usize, 1), ks_count);
@@ -166,7 +166,7 @@ test "MODULE: hook types are isolated" {
         .key = "GET",
         .db = 0,
     };
-    try storage.module_store.triggerCommandFilter(&cmd_info);
+    try storage.server.modules.triggerCommandFilter(&cmd_info);
 
     // Now command filter should be called
     try testing.expectEqual(@as(usize, 1), ks_count);
@@ -188,13 +188,13 @@ test "MODULE: hook with null context doesn't crash" {
         }
     }.callback;
 
-    try storage.module_store.registerHook(.keyspace_notification, "null_mod", null_ctx_hook, null);
+    try storage.server.modules.registerHook(.keyspace_notification, "null_mod", null_ctx_hook, null);
 
     const key_info = KeyInfo{
         .key = "testkey",
         .db = 0,
     };
-    try storage.module_store.triggerKeyspaceNotification(0, "set", &key_info);
+    try storage.server.modules.triggerKeyspaceNotification(0, "set", &key_info);
 }
 
 test "MODULE: removing specific module hooks" {
@@ -217,18 +217,18 @@ test "MODULE: removing specific module hooks" {
     }.callback;
 
     // Register hooks from two modules
-    try storage.module_store.registerHook(.keyspace_notification, "mod_a", hook_fn, &count1);
-    try storage.module_store.registerHook(.keyspace_notification, "mod_b", hook_fn, &count2);
+    try storage.server.modules.registerHook(.keyspace_notification, "mod_a", hook_fn, &count1);
+    try storage.server.modules.registerHook(.keyspace_notification, "mod_b", hook_fn, &count2);
 
     // Remove only mod_a hooks
-    try storage.module_store.removeModuleHooks("mod_a");
+    try storage.server.modules.removeModuleHooks("mod_a");
 
     // Trigger notification
     const key_info = KeyInfo{
         .key = "key",
         .db = 0,
     };
-    try storage.module_store.triggerKeyspaceNotification(0, "set", &key_info);
+    try storage.server.modules.triggerKeyspaceNotification(0, "set", &key_info);
 
     // Only mod_b hook should be called
     try testing.expectEqual(@as(usize, 0), count1);
@@ -258,14 +258,14 @@ test "MODULE: hook event parameter passing" {
         }
     }.callback;
 
-    try storage.module_store.registerHook(.keyspace_notification, "capture_mod", capture_hook, &capture);
+    try storage.server.modules.registerHook(.keyspace_notification, "capture_mod", capture_hook, &capture);
 
     // Trigger with specific parameters
     const key_info = KeyInfo{
         .key = "mykey",
         .db = 3,
     };
-    try storage.module_store.triggerKeyspaceNotification(42, "expire", &key_info);
+    try storage.server.modules.triggerKeyspaceNotification(42, "expire", &key_info);
 
     // Verify parameters were passed correctly
     try testing.expectEqual(@as(i32, 42), capture.event_type);

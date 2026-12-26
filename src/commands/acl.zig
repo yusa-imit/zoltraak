@@ -188,9 +188,9 @@ fn buildGetUserResponseResp2(allocator: Allocator, user: *const ACLStorage.User)
     // 3. "commands" key
     try buf.appendSlice(allocator, "$8\r\ncommands\r\n");
     if (user.all_commands_allowed) {
-        try buf.appendSlice(allocator, "$4\r\n+@all\r\n");
+        try buf.appendSlice(allocator, "$5\r\n+@all\r\n");
     } else {
-        try buf.appendSlice(allocator, "$8\r\n-@all\r\n");
+        try buf.appendSlice(allocator, "$5\r\n-@all\r\n");
     }
 
     // 4. "keys" key
@@ -1075,7 +1075,7 @@ pub fn cmdACLSave(
     var w = Writer.init(allocator);
     defer w.deinit();
 
-    const maybe_path = try storage.config.getAsString("aclfile");
+    const maybe_path = try storage.config.getAsString(allocator, "aclfile");
     defer if (maybe_path) |p| allocator.free(p);
     const aclfile_path = maybe_path orelse "";
     if (aclfile_path.len == 0) {
@@ -1119,7 +1119,7 @@ pub fn cmdACLLoad(
     var w = Writer.init(allocator);
     defer w.deinit();
 
-    const maybe_path = try storage.config.getAsString("aclfile");
+    const maybe_path = try storage.config.getAsString(allocator, "aclfile");
     defer if (maybe_path) |p| allocator.free(p);
     const aclfile_path = maybe_path orelse "";
     if (aclfile_path.len == 0) {

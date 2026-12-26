@@ -1,6 +1,5 @@
-//! Server start-up and tear-down: every database owns a background lazy-free thread that keeps
-//! the address of its `Storage`, so the server has to build, swap and destroy the databases in
-//! place, and a stop request has to reach a server that is waiting for a client.
+//! Server start-up and tear-down: the background threads keep the address of what the databases
+//! share, and a stop request has to reach a server that is waiting for a client.
 
 const std = @import("std");
 const testing = std.testing;
@@ -15,18 +14,19 @@ const exchange = running_server.exchange;
 /// Upper bound on 10 ms polls while waiting for a background thread.
 const poll_count_max = 500;
 
-test "server lifecycle - deinit joins the background threads of every database" {
+test "server lifecycle - deinit joins the background threads" {
     const server = try Server.init(testing.allocator, testing.io, .{});
     defer server.deinit();
 
     try testing.expectEqual(@as(usize, 16), server.databases.len);
-    for (server.databases) |*db| {
-        try testing.expect(db.lazyfree_task.running.load(.acquire));
-        try testing.expect(db.module_store.storage.? == db);
+    try testing.expect(server.state.lazyfree_task.running.load(.acquire));
+    for (server.databases, 0..) |*db, index| {
+        try testing.expect(db.server == server.state);
+        try testing.expectEqual(index, db.index);
     }
 }
 
-test "server lifecycle - the lazy-free thread of a database frees unlinked values" {
+test "server lifecycle - the lazy-free thread frees unlinked values" {
     const server = try Server.init(testing.allocator, testing.io, .{});
     defer server.deinit();
 
@@ -36,7 +36,7 @@ test "server lifecycle - the lazy-free thread of a database frees unlinked value
     try expect_freed(db, 1);
 }
 
-test "server lifecycle - SWAPDB moves the keys and leaves the background threads in place" {
+test "server lifecycle - SWAPDB moves the keys, which UNLINK still finds" {
     const gpa = testing.allocator;
     const server = try Server.init(gpa, testing.io, .{});
     defer server.deinit();
@@ -66,12 +66,9 @@ test "server lifecycle - SWAPDB moves the keys and leaves the background threads
     try testing.expect(db_0.get("zero") == null);
     try testing.expect(db_1.get("one") == null);
 
-    for ([_]*zoltraak.storage.Storage{ db_0, db_1 }) |db| {
-        try testing.expect(db.module_store.storage.? == db);
-        const key = if (db == db_0) "one" else "zero";
-        try testing.expectEqual(@as(usize, 1), try db.unlinkAsync(&.{key}));
-        try expect_freed(db, 1);
-    }
+    try testing.expectEqual(1, try db_0.unlinkAsync(&.{"one"}));
+    try testing.expectEqual(1, try db_1.unlinkAsync(&.{"zero"}));
+    try expect_freed(db_0, 2);
 }
 
 test "server lifecycle - a stop request ends a server that waits for a connection" {
@@ -132,9 +129,9 @@ test "server lifecycle - SHUTDOWN ends the server while its client stays connect
 
 fn expect_freed(db: *zoltraak.storage.Storage, count: u64) !void {
     for (0..poll_count_max) |_| {
-        if (db.lazyfree_task.getFreedCount() == count) break;
+        if (db.server.lazyfree_task.getFreedCount() == count) break;
         try testing.io.sleep(.fromMilliseconds(10), .awake);
     }
-    try testing.expectEqual(count, db.lazyfree_task.getFreedCount());
-    try testing.expectEqual(@as(usize, 0), db.lazyfree_task.getPendingCount());
+    try testing.expectEqual(count, db.server.lazyfree_task.getFreedCount());
+    try testing.expectEqual(@as(usize, 0), db.server.lazyfree_task.getPendingCount());
 }

@@ -19,6 +19,7 @@ const CommandTurn = @import("storage/command_turn.zig").CommandTurn;
 const Outbox = @import("network/outbox.zig").Outbox;
 const RequestReader = @import("network/request.zig").RequestReader;
 const Storage = storage_mod.Storage;
+const ServerState = @import("storage/server_state.zig").ServerState;
 const Aof = aof_mod.Aof;
 const PubSub = pubsub_mod.PubSub;
 const ReplicationState = repl_mod.ReplicationState;
@@ -300,6 +301,8 @@ pub const Server = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
     config: Config,
+    /// What the databases share.
+    state: *ServerState,
     databases: []Storage,
     num_databases: u16,
     aof: ?*Aof,
@@ -332,19 +335,16 @@ pub const Server = struct {
         const server = try allocator.create(Server);
         errdefer allocator.destroy(server);
 
-        // Initialize databases array (default 16 databases)
+        const state = try ServerState.create(allocator, io, config.port, config.host);
+        errdefer state.destroy();
         const num_databases: u16 = 16;
         const databases = try allocator.alloc(Storage, num_databases);
         errdefer allocator.free(databases);
-        assert(databases.len == num_databases);
-
-        var db_idx: usize = 0;
-        errdefer for (databases[0..db_idx]) |*db| db.deinitInPlace();
-
-        // Initialize each database where it will live: its background threads keep its address
+        var databases_ready: u16 = 0;
+        errdefer for (databases[0..databases_ready]) |*db| db.deinitInPlace();
         for (databases) |*db| {
-            try db.initInPlace(allocator, io, config.port, config.host);
-            db_idx += 1;
+            try db.initInPlace(state, databases_ready);
+            databases_ready += 1;
         }
 
         // Initialise replication state based on config
@@ -357,6 +357,7 @@ pub const Server = struct {
             .allocator = allocator,
             .io = io,
             .config = config,
+            .state = state,
             .databases = databases,
             .num_databases = num_databases,
             .aof = null,
@@ -383,9 +384,7 @@ pub const Server = struct {
         // For now, cluster mode is disabled by default, but we set up the task
         // The task will be started in start() if cluster is enabled
         const GOSSIP_INTERVAL_MS = 100;
-        if (databases.len > 0) {
-            server.gossip_task = GossipTask.init(allocator, io, &databases[0].cluster, GOSSIP_INTERVAL_MS);
-        }
+        server.gossip_task = GossipTask.init(allocator, io, &state.cluster, GOSSIP_INTERVAL_MS);
 
         assert(server.num_databases == num_databases);
         assert(server.databases.len == server.num_databases);
@@ -408,6 +407,7 @@ pub const Server = struct {
             db.deinitInPlace();
         }
         self.allocator.free(self.databases);
+        self.state.destroy();
         self.pubsub.deinit();
         self.repl.deinit();
         self.client_registry.deinit();
@@ -430,7 +430,7 @@ pub const Server = struct {
 
         // Start gossip task if cluster mode is enabled
         if (self.gossip_task) |*task| {
-            if (self.databases.len > 0 and self.databases[0].cluster.enabled) {
+            if (self.state.cluster.enabled) {
                 task.start() catch |err| {
                     std.log.warn("Warning: Failed to start gossip task: {any}", .{err});
                 };
@@ -446,7 +446,7 @@ pub const Server = struct {
         std.log.info("Role: {s}", .{role_str});
 
         // Show cluster status if enabled
-        if (self.databases.len > 0 and self.databases[0].cluster.enabled) {
+        if (self.state.cluster.enabled) {
             std.log.info("Cluster: enabled (gossip task running)", .{});
         }
 
@@ -667,7 +667,7 @@ pub const Server = struct {
 
     /// A setting that is a number, at least 0.
     fn setting(self: *Server, name: []const u8, default: u64) u64 {
-        const config = self.databases[0].config;
+        const config = self.state.config;
         var value = config.get(name) catch return default;
         defer value.deinit(config.allocator);
         return if (value == .int) @intCast(@max(0, value.int)) else default;
@@ -738,7 +738,7 @@ pub const Server = struct {
         connection.unsent_len = 0;
         const backlog_len = outbox.backlogLen();
         if (backlog_len <= replies_len_max) return;
-        const len_max = self.databases[0].config.outputBufferLimit(.normal) orelse return;
+        const len_max = self.state.config.outputBufferLimit(.normal) orelse return;
         if (backlog_len <= len_max) return;
         std.log.warn("Disconnected a client that has not read {d} bytes", .{backlog_len});
         outbox.disconnect();
@@ -761,7 +761,7 @@ pub const Server = struct {
         const is_psync = std.ascii.eqlIgnoreCase(name, "PSYNC");
         var replica_index: ?usize = null;
         if (is_psync) {
-            const backlog_max = self.databases[0].config.outputBufferLimit(.slave);
+            const backlog_max = self.state.config.outputBufferLimit(.slave);
             try self.repl.addReplica(outbox, backlog_max);
             replica_index = self.repl.replicas.items.len - 1;
         }
@@ -841,7 +841,7 @@ pub const Server = struct {
     ) void {
         const outbox = target.outbox orelse return;
         // A client that does not read what others send it must not use up the memory
-        const backlog_max = self.databases[0].config.outputBufferLimit(.pubsub);
+        const backlog_max = self.state.config.outputBufferLimit(.pubsub);
         for (messages) |message| outbox.append(message, backlog_max);
         if (target != source) outbox.flush();
     }

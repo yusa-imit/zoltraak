@@ -848,7 +848,7 @@ pub fn cmdSentinelFlushconfig(
     }
 
     // Use sentinel_config_path from storage (default: "sentinel.conf")
-    const config_path = storage.sentinel_config_path;
+    const config_path = storage.server.sentinel_config_path;
 
     // Flush config to disk
     storage.sentinel.flushConfig(config_path) catch |err| {
@@ -969,7 +969,7 @@ pub fn cmdSentinelConfigGet(
         // Return the sentinel config file path
         var result = [_]RespValue{
             RespValue{ .bulk_string = try allocator.dupe(u8, "sentinel-config-file") },
-            RespValue{ .bulk_string = try allocator.dupe(u8, storage.sentinel_config_path) },
+            RespValue{ .bulk_string = try allocator.dupe(u8, storage.server.sentinel_config_path) },
         };
         defer {
             for (result) |item| {

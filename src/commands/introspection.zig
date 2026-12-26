@@ -21,7 +21,7 @@ pub fn cmdMemoryStats(
     errdefer buf.deinit(allocator);
 
     const w = ListWriter.init(&buf, allocator);
-    const tracker = &storage.memory_tracker;
+    const tracker = &storage.server.memory_tracker;
 
     const keys_count = storage.dbSize();
     const bytes_per_key: usize = if (keys_count > 0)
@@ -42,7 +42,7 @@ pub fn cmdMemoryStats(
         @as(isize, @intCast(@min(tracker.dataset_bytes, std.math.maxInt(isize))));
 
     // Compute allocator-level ratios (approximated from RSS vs allocated)
-    const rss = storage.memory_tracker.current_allocated; // best approximation
+    const rss = storage.server.memory_tracker.current_allocated; // best approximation
     const alloc_frag_ratio: f64 = if (tracker.current_allocated > 0)
         @as(f64, @floatFromInt(rss)) / @as(f64, @floatFromInt(tracker.current_allocated))
     else
@@ -55,7 +55,7 @@ pub fn cmdMemoryStats(
     const rss_overhead_bytes: isize = 0;
 
     // Defrag stats from defrag task
-    const defrag_stats = storage.defrag_task.getStats();
+    const defrag_stats = storage.server.defrag_task.getStats();
     const defrag_running: i64 = if (defrag_stats.is_running) 1 else 0;
 
     const num_pairs: usize = 26;
@@ -198,7 +198,7 @@ pub fn cmdMemoryDoctor(allocator: std.mem.Allocator, storage: *Storage) ![]const
     errdefer advice.deinit(allocator);
 
     const w = ListWriter.init(&advice, allocator);
-    const tracker = &storage.memory_tracker;
+    const tracker = &storage.server.memory_tracker;
     const frag_ratio = tracker.fragmentationRatio();
     const keys_count = storage.dbSize();
     const bytes_per_key: usize = if (keys_count > 0)
@@ -344,7 +344,7 @@ pub fn cmdMemory(
 
 /// SLOWLOG GET - Get slow log entries
 pub fn cmdSlowlogGet(allocator: std.mem.Allocator, storage: *Storage, count: ?usize, protocol_version: RespProtocol) ![]const u8 {
-    const entries = storage.slowlog.getEntries(count);
+    const entries = storage.server.slowlog.getEntries(count);
 
     var buf = std.ArrayList(u8).empty;
     errdefer buf.deinit(allocator);
@@ -403,13 +403,13 @@ pub fn cmdSlowlogGet(allocator: std.mem.Allocator, storage: *Storage, count: ?us
 
 /// SLOWLOG LEN - Get slow log length
 pub fn cmdSlowlogLen(allocator: std.mem.Allocator, storage: *Storage) ![]const u8 {
-    const length = storage.slowlog.len();
+    const length = storage.server.slowlog.len();
     return std.fmt.allocPrint(allocator, ":{d}\r\n", .{length});
 }
 
 /// SLOWLOG RESET - Reset slow log
 pub fn cmdSlowlogReset(allocator: std.mem.Allocator, storage: *Storage) ![]const u8 {
-    storage.slowlog.reset();
+    storage.server.slowlog.reset();
     return std.fmt.allocPrint(allocator, "+OK\r\n", .{});
 }
 
@@ -592,8 +592,8 @@ test "SLOWLOG integration" {
     defer storage.deinit();
 
     // Add slow entries directly
-    _ = try storage.slowlog.logCommand(15000, "GET key1", "127.0.0.1:12345", "client1");
-    _ = try storage.slowlog.logCommand(20000, "SET key2 value2", "127.0.0.1:12346", "");
+    _ = try storage.server.slowlog.logCommand(15000, "GET key1", "127.0.0.1:12345", "client1");
+    _ = try storage.server.slowlog.logCommand(20000, "SET key2 value2", "127.0.0.1:12346", "");
 
     // Test LEN
     const len_result = try cmdSlowlogLen(allocator, storage);
@@ -632,7 +632,7 @@ pub fn cmdLatencyLatest(
     storage: *Storage,
     protocol_version: RespProtocol,
 ) ![]const u8 {
-    const latest = try storage.latency_monitor.getAllLatest(allocator);
+    const latest = try storage.server.latency_monitor.getAllLatest(allocator);
     defer allocator.free(latest);
 
     var buf = std.ArrayList(u8).empty;
@@ -685,7 +685,7 @@ pub fn cmdLatencyHistory(
         return std.fmt.allocPrint(allocator, "*0\r\n", .{});
     };
 
-    const history = try storage.latency_monitor.getHistory(event_type, allocator);
+    const history = try storage.server.latency_monitor.getHistory(event_type, allocator);
     defer if (history) |h| allocator.free(h);
 
     var buf = std.ArrayList(u8).empty;
@@ -722,13 +722,13 @@ pub fn cmdLatencyReset(
 
     if (event_names.len == 0) {
         // Reset all events
-        storage.latency_monitor.resetAll();
+        storage.server.latency_monitor.resetAll();
         reset_count = 11; // All event types
     } else {
         // Reset specific events
         for (event_names) |event_name| {
             const event_type = EventType.fromString(event_name) orelse continue;
-            if (storage.latency_monitor.resetEvent(event_type)) {
+            if (storage.server.latency_monitor.resetEvent(event_type)) {
                 reset_count += 1;
             }
         }
@@ -747,7 +747,7 @@ pub fn cmdLatencyGraph(
         return std.fmt.allocPrint(allocator, "-ERR Invalid event type\r\n", .{});
     };
 
-    const history = try storage.latency_monitor.getHistory(event_type, allocator);
+    const history = try storage.server.latency_monitor.getHistory(event_type, allocator);
     defer if (history) |h| allocator.free(h);
 
     var buf = std.ArrayList(u8).empty;
@@ -811,13 +811,13 @@ pub fn cmdLatencyHistogram(
 
     if (command_names.len == 0) {
         // Return all command histograms
-        const commands = try storage.latency_monitor.getAllCommands(allocator);
+        const commands = try storage.server.latency_monitor.getAllCommands(allocator);
         defer allocator.free(commands);
 
         try w.print("*{d}\r\n", .{commands.len});
 
         for (commands) |cmd| {
-            const hist = storage.latency_monitor.getHistogram(cmd) orelse continue;
+            const hist = storage.server.latency_monitor.getHistogram(cmd) orelse continue;
 
             try w.writeAll("*2\r\n");
             try w.print("${d}\r\n{s}\r\n", .{ cmd.len, cmd });
@@ -837,7 +837,7 @@ pub fn cmdLatencyHistogram(
         try w.print("*{d}\r\n", .{command_names.len});
 
         for (command_names) |cmd| {
-            const hist = storage.latency_monitor.getHistogram(cmd);
+            const hist = storage.server.latency_monitor.getHistogram(cmd);
 
             if (hist) |h| {
                 try w.writeAll("*2\r\n");
@@ -865,7 +865,7 @@ pub fn cmdLatencyDoctor(
     allocator: std.mem.Allocator,
     storage: *Storage,
 ) ![]const u8 {
-    const latest = try storage.latency_monitor.getAllLatest(allocator);
+    const latest = try storage.server.latency_monitor.getAllLatest(allocator);
     defer allocator.free(latest);
 
     var buf = std.ArrayList(u8).empty;
@@ -999,8 +999,8 @@ test "cmdLatencyLatest with events" {
     defer storage.deinit();
 
     // Record 1ms (1000us) for command and 5ms (5000us) for fork
-    try storage.latency_monitor.recordEvent(.command, 1000);
-    try storage.latency_monitor.recordEvent(.fork, 5000);
+    try storage.server.latency_monitor.recordEvent(.command, 1000);
+    try storage.server.latency_monitor.recordEvent(.fork, 5000);
 
     const result = try cmdLatencyLatest(std.testing.allocator, &storage, .RESP2);
     defer std.testing.allocator.free(result);
@@ -1022,9 +1022,9 @@ test "cmdLatencyLatest max_latency tracking" {
     defer storage.deinit();
 
     // Record multiple events - max should be 10000us = 10ms
-    try storage.latency_monitor.recordEvent(.command, 2000);
-    try storage.latency_monitor.recordEvent(.command, 10000);
-    try storage.latency_monitor.recordEvent(.command, 3000);
+    try storage.server.latency_monitor.recordEvent(.command, 2000);
+    try storage.server.latency_monitor.recordEvent(.command, 10000);
+    try storage.server.latency_monitor.recordEvent(.command, 3000);
 
     const result = try cmdLatencyLatest(std.testing.allocator, &storage, .RESP2);
     defer std.testing.allocator.free(result);
@@ -1039,8 +1039,8 @@ test "cmdLatencyHistory" {
     defer storage.deinit();
 
     // Record 500us and 1500us events
-    try storage.latency_monitor.recordEvent(.aof_write, 500);
-    try storage.latency_monitor.recordEvent(.aof_write, 1500);
+    try storage.server.latency_monitor.recordEvent(.aof_write, 500);
+    try storage.server.latency_monitor.recordEvent(.aof_write, 1500);
 
     const result = try cmdLatencyHistory(std.testing.allocator, &storage, "aof-write");
     defer std.testing.allocator.free(result);
@@ -1071,7 +1071,7 @@ test "cmdLatencyHistory returns correct Redis format" {
     defer storage.deinit();
 
     // Record 5ms (5000us) event
-    try storage.latency_monitor.recordEvent(.command, 5000);
+    try storage.server.latency_monitor.recordEvent(.command, 5000);
 
     const result = try cmdLatencyHistory(std.testing.allocator, &storage, "command");
     defer std.testing.allocator.free(result);
@@ -1086,7 +1086,7 @@ test "cmdLatencyReset specific event" {
     var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
-    try storage.latency_monitor.recordEvent(.command, 1000);
+    try storage.server.latency_monitor.recordEvent(.command, 1000);
 
     const events = [_][]const u8{"command"};
     const result = try cmdLatencyReset(std.testing.allocator, &storage, &events);
@@ -1104,8 +1104,8 @@ test "cmdLatencyReset all events" {
     var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
-    try storage.latency_monitor.recordEvent(.command, 1000);
-    try storage.latency_monitor.recordEvent(.fork, 5000);
+    try storage.server.latency_monitor.recordEvent(.command, 1000);
+    try storage.server.latency_monitor.recordEvent(.fork, 5000);
 
     const result = try cmdLatencyReset(std.testing.allocator, &storage, &[_][]const u8{});
     defer std.testing.allocator.free(result);
@@ -1117,7 +1117,7 @@ test "cmdLatencyGraph" {
     var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
-    try storage.latency_monitor.recordEvent(.fork, 5000);
+    try storage.server.latency_monitor.recordEvent(.fork, 5000);
 
     const result = try cmdLatencyGraph(std.testing.allocator, &storage, "fork");
     defer std.testing.allocator.free(result);
@@ -1130,8 +1130,8 @@ test "cmdLatencyHistogram" {
     var storage = try Storage.init(std.testing.allocator, std.testing.io, "127.0.0.1", 6379);
     defer storage.deinit();
 
-    try storage.latency_monitor.recordCommandLatency("GET", 100);
-    try storage.latency_monitor.recordCommandLatency("SET", 200);
+    try storage.server.latency_monitor.recordCommandLatency("GET", 100);
+    try storage.server.latency_monitor.recordCommandLatency("SET", 200);
 
     const result = try cmdLatencyHistogram(std.testing.allocator, &storage, &[_][]const u8{});
     defer std.testing.allocator.free(result);
@@ -1250,7 +1250,7 @@ test "SLOWLOG GET RESP2 returns flat arrays" {
     var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    _ = try storage.slowlog.logCommand(15000, "GET mykey", "127.0.0.1:12345", "myapp");
+    _ = try storage.server.slowlog.logCommand(15000, "GET mykey", "127.0.0.1:12345", "myapp");
 
     const result = try cmdSlowlogGet(allocator, storage, null, .RESP2);
     defer allocator.free(result);
@@ -1271,7 +1271,7 @@ test "SLOWLOG GET RESP3 returns maps" {
     var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    _ = try storage.slowlog.logCommand(20000, "SET foo bar", "127.0.0.1:9999", "client1");
+    _ = try storage.server.slowlog.logCommand(20000, "SET foo bar", "127.0.0.1:9999", "client1");
 
     const result = try cmdSlowlogGet(allocator, storage, null, .RESP3);
     defer allocator.free(result);
@@ -1310,7 +1310,7 @@ test "SLOWLOG GET RESP3 duration field reflects microseconds" {
     var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    _ = try storage.slowlog.logCommand(12345, "HSET myhash f1 v1", "127.0.0.1:1111", "");
+    _ = try storage.server.slowlog.logCommand(12345, "HSET myhash f1 v1", "127.0.0.1:1111", "");
 
     const result = try cmdSlowlogGet(allocator, storage, null, .RESP3);
     defer allocator.free(result);

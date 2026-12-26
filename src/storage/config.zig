@@ -1,5 +1,6 @@
 const std = @import("std");
 const glob = @import("../utils/glob.zig");
+const notifications = @import("notifications.zig");
 
 /// Parse a memory size value with optional unit suffix.
 /// Supports: plain integers, and suffixes b, k/kb, m/mb, g/gb, t/tb (case-insensitive).
@@ -122,6 +123,8 @@ pub const Config = struct {
     /// Parameter metadata (name, default, read-only flag)
     metadata: std.ArrayList(ConfigParam),
     mutex: std.Io.Mutex,
+    /// What `notify-keyspace-events` says, which every command that changes a key needs to know.
+    notification_flags: u16 = 0,
 
     /// Initialize configuration with Redis-compatible defaults
     pub fn init(allocator: std.mem.Allocator, io: std.Io, port: u16, bind: []const u8) !*Config {
@@ -502,9 +505,9 @@ pub const Config = struct {
     }
 
     /// Get configuration parameter value as string
-    /// Returns owned string representation, caller must free
+    /// Returns a copy made with `gpa`, which the caller must free
     /// Returns null if parameter not found
-    pub fn getAsString(self: *Config, param_name: []const u8) !?[]const u8 {
+    pub fn getAsString(self: *Config, gpa: std.mem.Allocator, param_name: []const u8) !?[]const u8 {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
@@ -512,7 +515,24 @@ pub const Config = struct {
         defer self.allocator.free(name_lower);
 
         const value = self.params.get(name_lower) orelse return null;
-        return try value.format(self.allocator);
+        return try value.format(gpa);
+    }
+
+    /// Whether a setting is "yes".
+    pub fn isOn(self: *Config, name: []const u8) bool {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const value = self.params.get(name) orelse return false;
+        return switch (value) {
+            .bool => |on| on,
+            .string => |text| std.mem.eql(u8, text, "yes"),
+            .int => |number| number != 0,
+        };
+    }
+
+    fn keepFlags(self: *Config, name: []const u8, value: ConfigValue) void {
+        if (!std.mem.eql(u8, name, "notify-keyspace-events")) return;
+        self.notification_flags = notifications.parseNotificationFlags(value.string);
     }
 
     pub const ClientClass = enum { normal, slave, pubsub };
@@ -585,27 +605,22 @@ pub const Config = struct {
         var new_value = try value.clone(self.allocator);
         errdefer new_value.deinit(self.allocator);
 
-        // Replace the value in the HashMap
-        const gop = try self.params.getOrPut(name_lower);
-        if (gop.found_existing) {
-            // Free old value
-            var old_val = gop.value_ptr.*;
-            old_val.deinit(self.allocator);
-            // Store new value
-            gop.value_ptr.* = new_value;
-        } else {
-            return error.UnknownParameter;
-        }
+        try self.replace(name_lower, new_value);
+    }
 
-        // Sync alias peer
-        if (findAliasPeer(name_lower)) |peer_name| {
-            if (self.params.getPtr(peer_name)) |peer_ptr| {
-                if (gop.value_ptr.*.clone(self.allocator)) |peer_val| {
-                    peer_ptr.*.deinit(self.allocator);
-                    peer_ptr.* = peer_val;
-                } else |_| {}
-            }
+    /// Give a parameter that exists, and the one that means the same under an older name, a new
+    /// value. It belongs to the parameter from now on.
+    fn replace(self: *Config, name: []const u8, value: ConfigValue) !void {
+        const place = self.params.getPtr(name) orelse return error.UnknownParameter;
+        const peer = if (findAliasPeer(name)) |peer_name| self.params.getPtr(peer_name) else null;
+        if (peer) |peer_place| {
+            const copy = try value.clone(self.allocator);
+            peer_place.deinit(self.allocator);
+            peer_place.* = copy;
         }
+        place.deinit(self.allocator);
+        place.* = value;
+        self.keepFlags(name, value);
     }
 
     /// Set configuration parameter - overloaded to handle both string and ConfigValue
@@ -747,55 +762,37 @@ pub const Config = struct {
             },
         };
 
-        // Replace the value in the HashMap
-        // The HashMap already has the key, so we just update the value
-        const gop = try self.params.getOrPut(name_lower);
-        if (gop.found_existing) {
-            // Free old value
-            var old_val = gop.value_ptr.*;
-            old_val.deinit(self.allocator);
-            // Store new value
-            gop.value_ptr.* = new_value;
-        } else {
-            // This shouldn't happen since we validated the parameter exists
-            return error.UnknownParameter;
+        errdefer {
+            var unused = new_value;
+            unused.deinit(self.allocator);
         }
-
-        // Sync alias peer — keeps ziplist/listpack aliases and slave/replica aliases in sync.
-        // We already hold the mutex and the value is stored; clone it for the peer.
-        if (findAliasPeer(name_lower)) |peer_name| {
-            if (self.params.getPtr(peer_name)) |peer_ptr| {
-                if (gop.value_ptr.*.clone(self.allocator)) |peer_val| {
-                    peer_ptr.*.deinit(self.allocator);
-                    peer_ptr.* = peer_val;
-                } else |_| {} // best-effort: ignore allocation failure for alias sync
-            }
-        }
+        try self.replace(name_lower, new_value);
     }
 
     /// Get all parameter names matching glob pattern
     /// Returns owned array of owned strings, caller must free all
-    pub fn getMatching(self: *Config, pattern: []const u8) ![][]const u8 {
+    pub fn getMatching(self: *Config, gpa: std.mem.Allocator, pattern: []const u8) ![][]const u8 {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
         var matches = std.ArrayList([]const u8).empty;
         errdefer {
             for (matches.items) |match| {
-                self.allocator.free(match);
+                gpa.free(match);
             }
-            matches.deinit(self.allocator);
+            matches.deinit(gpa);
         }
 
         var it = self.params.keyIterator();
         while (it.next()) |key| {
             if (glob.matchGlob(pattern, key.*)) {
-                const dup = try self.allocator.dupe(u8, key.*);
-                try matches.append(self.allocator, dup);
+                const dup = try gpa.dupe(u8, key.*);
+                errdefer gpa.free(dup);
+                try matches.append(gpa, dup);
             }
         }
 
-        return matches.toOwnedSlice(self.allocator);
+        return matches.toOwnedSlice(gpa);
     }
 
     /// Reset all statistics (placeholder for future stats implementation)
@@ -907,7 +904,7 @@ test "Config.getMatching with glob patterns" {
 
     // Match all
     {
-        const matches = try config.getMatching("*");
+        const matches = try config.getMatching(allocator, "*");
         defer {
             for (matches) |match| {
                 allocator.free(match);
@@ -919,7 +916,7 @@ test "Config.getMatching with glob patterns" {
 
     // Match maxmemory*
     {
-        const matches = try config.getMatching("maxmemory*");
+        const matches = try config.getMatching(allocator, "maxmemory*");
         defer {
             for (matches) |match| {
                 allocator.free(match);
@@ -931,7 +928,7 @@ test "Config.getMatching with glob patterns" {
 
     // Match append*
     {
-        const matches = try config.getMatching("append*");
+        const matches = try config.getMatching(allocator, "append*");
         defer {
             for (matches) |match| {
                 allocator.free(match);
@@ -943,7 +940,7 @@ test "Config.getMatching with glob patterns" {
 
     // No match
     {
-        const matches = try config.getMatching("nonexistent*");
+        const matches = try config.getMatching(allocator, "nonexistent*");
         defer allocator.free(matches);
         try std.testing.expectEqual(@as(usize, 0), matches.len);
     }
@@ -1452,23 +1449,23 @@ test "Config - Iteration 335 new params have correct defaults" {
     const config = try Config.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer config.deinit();
 
-    const defrag_ignore = try config.getAsString("activedefrag-ignore-bytes");
+    const defrag_ignore = try config.getAsString(allocator, "activedefrag-ignore-bytes");
     defer if (defrag_ignore) |v| allocator.free(v);
     try std.testing.expectEqualStrings("104857600", defrag_ignore.?);
 
-    const defrag_scan = try config.getAsString("activedefrag-max-scan-fields");
+    const defrag_scan = try config.getAsString(allocator, "activedefrag-max-scan-fields");
     defer if (defrag_scan) |v| allocator.free(v);
     try std.testing.expectEqualStrings("1000", defrag_scan.?);
 
-    const maxmem_clients = try config.getAsString("maxmemory-clients");
+    const maxmem_clients = try config.getAsString(allocator, "maxmemory-clients");
     defer if (maxmem_clients) |v| allocator.free(v);
     try std.testing.expectEqualStrings("0", maxmem_clients.?);
 
-    const replica_ignore = try config.getAsString("replica-ignore-maxmemory");
+    const replica_ignore = try config.getAsString(allocator, "replica-ignore-maxmemory");
     defer if (replica_ignore) |v| allocator.free(v);
     try std.testing.expectEqualStrings("yes", replica_ignore.?);
 
-    const shutdown_timeout = try config.getAsString("shutdown-timeout");
+    const shutdown_timeout = try config.getAsString(allocator, "shutdown-timeout");
     defer if (shutdown_timeout) |v| allocator.free(v);
     try std.testing.expectEqualStrings("10", shutdown_timeout.?);
 }
@@ -1480,7 +1477,7 @@ test "Config alias sync - slave-ignore-maxmemory syncs to replica-ignore-maxmemo
 
     try config.set("slave-ignore-maxmemory", @as([]const u8, "no"));
 
-    const canonical = try config.getAsString("replica-ignore-maxmemory");
+    const canonical = try config.getAsString(allocator, "replica-ignore-maxmemory");
     defer if (canonical) |v| allocator.free(v);
     try std.testing.expectEqualStrings("no", canonical.?);
 }
