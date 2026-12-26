@@ -126,7 +126,12 @@ fn shrink(running: *Running, client: Io.net.Stream, arena: Allocator, bytes: u64
     const line = try std.fmt.allocPrint(arena, "CONFIG SET maxmemory {d}", .{used - bytes});
     _ = try stored_data.send(client, arena, line);
     _ = try stored_data.send(client, arena, "PING");
-    try testing.expect(running.server.state.memory.used() < used - bytes / 2);
+    // The server can still hold what the last command needed when its reply is here
+    for (0..5000) |_| {
+        if (running.server.state.memory.used() < used - bytes / 2) return;
+        try testing.io.sleep(.fromMilliseconds(1), .awake);
+    }
+    return error.TooMuchMemory;
 }
 
 /// Which keys with that prefix are left, in their order.
