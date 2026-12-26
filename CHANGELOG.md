@@ -313,6 +313,8 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   Without `WRITE`, `CLIENT PAUSE` holds back all commands, as in Redis.
 - `CLIENT KILL LADDR` ends connections to an address. It never found any. `CLIENT KILL USER` with a
   user that there is not is an error.
+- A client that `CLIENT KILL` has ended is gone at once. For a moment `CLIENT LIST` still showed it, and
+  another `CLIENT KILL` counted it again.
 - `CLIENT LIST` and `CLIENT INFO` have the fields of Redis, in the same order. What the server does
   not measure is 0 and no made-up number.
 - `INFO` counts the keys that are watched and tracked.
