@@ -276,8 +276,8 @@ fn writeValue(w: ListWriter, value: *const Value, now: i64, allocator: Allocator
             }
         },
         .sorted_set => |z| {
-            try w.writeInt(u32, @intCast(z.sorted_list.items.len), .little);
-            for (z.sorted_list.items) |scored| {
+            try w.writeInt(u32, @intCast(z.data.count()), .little);
+            for (z.data.entries.items) |scored| {
                 try w.writeInt(u64, @bitCast(scored.score), .little);
                 try writeBlob(w, scored.member);
             }
@@ -402,7 +402,7 @@ fn readValue(
         .sorted_set => {
             for (0..try reader.int(u32)) |_| {
                 const score: f64 = @bitCast(try reader.int(u64));
-                _ = try storage.zadd(key, &.{score}, &.{try reader.blob()}, 0, expires_at);
+                try storage.zadd(key, &.{score}, &.{try reader.blob()}, expires_at);
             }
             return;
         },

@@ -1,0 +1,82 @@
+//! What a client hears that listens to the changes of keys.
+
+const std = @import("std");
+const testing = std.testing;
+const answers = @import("answers.zig");
+const running_server = @import("running_server.zig");
+const stored_data = @import("stored_data.zig");
+
+const Running = running_server.Running;
+
+/// A command, and the events that it leads to: the name of each and its key.
+const Case = struct { []const u8, []const [2][]const u8 };
+
+const cases = [_]Case{
+    .{ "RPUSH l a b c d", &.{.{ "rpush", "l" }} },
+    .{ "LPUSHX none a", &.{} },
+    .{ "LMOVE l m LEFT RIGHT", &.{ .{ "rpush", "m" }, .{ "lpop", "l" } } },
+    .{ "RPOPLPUSH m l", &.{ .{ "lpush", "l" }, .{ "rpop", "m" }, .{ "del", "m" } } },
+    .{ "LSET l 0 x", &.{.{ "lset", "l" }} },
+    .{ "LINSERT l AFTER x y", &.{.{ "linsert", "l" }} },
+    .{ "LREM l 0 none", &.{} },
+    .{ "LREM l 0 y", &.{.{ "lrem", "l" }} },
+    .{ "LMPOP 2 none l LEFT COUNT 2", &.{.{ "lpop", "l" }} },
+    .{ "LTRIM l 5 9", &.{ .{ "ltrim", "l" }, .{ "del", "l" } } },
+    .{ "SADD s 1 2 3", &.{.{ "sadd", "s" }} },
+    .{ "SADD s 1", &.{} },
+    .{ "SMOVE s t 1", &.{ .{ "srem", "s" }, .{ "sadd", "t" } } },
+    .{ "SUNIONSTORE u s t", &.{.{ "sunionstore", "u" }} },
+    .{ "SINTERSTORE u s t", &.{.{ "del", "u" }} },
+    .{ "SINTERSTORE u s t", &.{} },
+    .{ "SPOP t", &.{ .{ "spop", "t" }, .{ "del", "t" } } },
+    .{ "SREM s 2 3", &.{ .{ "srem", "s" }, .{ "del", "s" } } },
+    .{ "ZADD z 1 a 2 b 3 c 4 d 5 e", &.{.{ "zadd", "z" }} },
+    .{ "ZADD z 1 a", &.{} },
+    .{ "ZADD z INCR 1 a", &.{.{ "zincr", "z" }} },
+    .{ "ZINCRBY z 1 a", &.{.{ "zincr", "z" }} },
+    .{ "ZREM z a", &.{.{ "zrem", "z" }} },
+    .{ "ZPOPMIN z", &.{.{ "zpopmin", "z" }} },
+    .{ "BZPOPMAX z 0", &.{.{ "zpopmax", "z" }} },
+    .{ "ZRANGESTORE y z 0 -1", &.{.{ "zrangestore", "y" }} },
+    .{ "ZUNIONSTORE y 2 y z", &.{.{ "zunionstore", "y" }} },
+    .{ "ZDIFFSTORE y 2 y z", &.{.{ "del", "y" }} },
+    .{ "ZREMRANGEBYSCORE z 0 1", &.{} },
+    .{ "ZREMRANGEBYRANK z 0 0", &.{.{ "zremrangebyrank", "z" }} },
+    .{ "ZREMRANGEBYSCORE z 0 9", &.{ .{ "zremrangebyscore", "z" }, .{ "del", "z" } } },
+};
+
+test "commands lead to the events of Redis" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const listener = try running.connect();
+    defer listener.close(testing.io);
+    const client = try running.connect();
+    defer client.close(testing.io);
+    try answers.expect(client, &.{.{ "CONFIG SET notify-keyspace-events EA", "OK" }});
+    const pattern = "$16\r\n__keyevent@0__:*\r\n";
+    const subscribed = "*3\r\n$10\r\npsubscribe\r\n" ++ pattern ++ ":1\r\n";
+    try running_server.exchange(listener, "PSUBSCRIBE __keyevent@0__:*\r\n", subscribed);
+
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for (cases) |case| {
+        const command, const events = case;
+        errdefer std.debug.print("{s}\n", .{command});
+        const reply = try stored_data.send(client, arena, command);
+        try testing.expect(reply != .error_string);
+        var expected = std.ArrayList(u8).empty;
+        for (events) |event| {
+            const name, const key = event;
+            const channel_len = "__keyevent@0__:".len + name.len;
+            try expected.print(arena, "*4\r\n$8\r\npmessage\r\n{s}", .{pattern});
+            try expected.print(arena, "${d}\r\n__keyevent@0__:{s}\r\n", .{ channel_len, name });
+            try expected.print(arena, "${d}\r\n{s}\r\n", .{ key.len, key });
+        }
+        // Something after the events, to see that there are no others
+        const last = "*2\r\n$4\r\npong\r\n$4\r\nlast\r\n";
+        try expected.appendSlice(arena, last);
+        try running_server.exchange(listener, "PING last\r\n", expected.items);
+    }
+}

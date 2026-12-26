@@ -120,7 +120,7 @@ test "OBJECT ENCODING: zset-max-ziplist-entries alias controls encoding threshol
     try storage.config.set("zset-max-ziplist-entries", @as([]const u8, "2"));
 
     // Add 3 members to exceed the alias threshold of 2
-    _ = try storage.zadd("myzset", &[_]f64{ 1.0, 2.0, 3.0 }, &[_][]const u8{ "a", "b", "c" }, 0, null);
+    try storage.zadd("myzset", &[_]f64{ 1.0, 2.0, 3.0 }, &[_][]const u8{ "a", "b", "c" }, null);
 
     const args = [_]RespValue{
         .{ .bulk_string = "OBJECT" },

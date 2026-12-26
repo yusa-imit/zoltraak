@@ -236,18 +236,6 @@ pub fn build(b: *std.Build) void {
     const run_cf_info_tests = b.addRunArtifact(cf_info_tests);
     integration_test_step.dependOn(&run_cf_info_tests.step);
 
-    // GEOSEARCH BYBOX integration tests
-    const geosearch_bybox_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_geosearch_bybox.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-
-    const run_geosearch_bybox_tests = b.addRunArtifact(geosearch_bybox_tests);
-    integration_test_step.dependOn(&run_geosearch_bybox_tests.step);
-
     // Pattern-based Pub/Sub integration tests
     const pattern_pubsub_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -288,30 +276,6 @@ pub fn build(b: *std.Build) void {
     const run_xinfo_stream_idmp_tests = b.addRunArtifact(xinfo_stream_idmp_tests);
     integration_test_step.dependOn(&run_xinfo_stream_idmp_tests.step);
 
-    // Blocking sorted set notification tests (Iteration 250)
-    const blocking_zset_notification_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_blocking_zset_notifications.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-
-    const run_blocking_zset_notification_tests = b.addRunArtifact(blocking_zset_notification_tests);
-    integration_test_step.dependOn(&run_blocking_zset_notification_tests.step);
-
-    // Set notification tests (Iteration 251)
-    const set_notification_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_set_notifications.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-
-    const run_set_notification_tests = b.addRunArtifact(set_notification_tests);
-    integration_test_step.dependOn(&run_set_notification_tests.step);
-
     // Stream notification tests (Iteration 252)
     const stream_notification_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -323,18 +287,6 @@ pub fn build(b: *std.Build) void {
 
     const run_stream_notification_tests = b.addRunArtifact(stream_notification_tests);
     integration_test_step.dependOn(&run_stream_notification_tests.step);
-
-    // Geospatial notification tests (Iteration 253)
-    const geo_notification_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_geo_notifications.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-
-    const run_geo_notification_tests = b.addRunArtifact(geo_notification_tests);
-    integration_test_step.dependOn(&run_geo_notification_tests.step);
 
     // HyperLogLog keyspace notifications integration tests (Iteration 254)
     const hyperloglog_notification_tests = b.addTest(.{
@@ -525,22 +477,6 @@ pub fn build(b: *std.Build) void {
     const run_iter339_tests = b.addRunArtifact(iter339_tests);
     test_step.dependOn(&run_iter339_tests.step);
 
-    // Iteration 340: ZADD/ZINCRBY NaN score validation
-    const iter340_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter340.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter340_tests, target);
-
-    const run_iter340_tests = b.addRunArtifact(iter340_tests);
-    test_step.dependOn(&run_iter340_tests.step);
-
     // Iteration 341: SORT/XPENDING non-existent key response fixes
     const iter341_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -556,38 +492,6 @@ pub fn build(b: *std.Build) void {
 
     const run_iter341_tests = b.addRunArtifact(iter341_tests);
     test_step.dependOn(&run_iter341_tests.step);
-
-    // Iteration 342: sorted set +inf score formatting fix
-    const iter342_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter342.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter342_tests, target);
-
-    const run_iter342_tests = b.addRunArtifact(iter342_tests);
-    test_step.dependOn(&run_iter342_tests.step);
-
-    // Iteration 343 — LMPOP/ZMPOP null array response fix
-    const iter343_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter343.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter343_tests, target);
-
-    const run_iter343_tests = b.addRunArtifact(iter343_tests);
-    test_step.dependOn(&run_iter343_tests.step);
 
     // Iteration 344: MULTI/EXEC allocator fix + CLIENT SETNAME validation
     const iter344_tests = b.addTest(.{
@@ -1074,22 +978,6 @@ pub fn build(b: *std.Build) void {
     const run_iter377_tests = b.addRunArtifact(iter377_tests);
     test_step.dependOn(&run_iter377_tests.step);
 
-    // Iteration 378 — RESP3 set type for SPOP/SRANDMEMBER + map type for ZRANGEBYSCORE/ZREVRANGEBYSCORE/ZRANDMEMBER WITHSCORES
-    const iter378_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter378.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter378_tests, target);
-
-    const run_iter378_tests = b.addRunArtifact(iter378_tests);
-    test_step.dependOn(&run_iter378_tests.step);
-
     // RESP3 map type for XREAD/XREADGROUP (Iteration 379)
     const iter379_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -1261,21 +1149,6 @@ pub fn build(b: *std.Build) void {
 
     const run_iter389_tests = b.addRunArtifact(iter389_tests);
     test_step.dependOn(&run_iter389_tests.step);
-
-    const iter390_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter390.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter390_tests, target);
-
-    const run_iter390_tests = b.addRunArtifact(iter390_tests);
-    test_step.dependOn(&run_iter390_tests.step);
 
     const iter391_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -2020,6 +1893,54 @@ pub fn build(b: *std.Build) void {
 
     const run_lists_and_sets_tests = b.addRunArtifact(lists_and_sets_tests);
     test_step.dependOn(&run_lists_and_sets_tests.step);
+
+    // The commands of sorted sets, over TCP
+    const sorted_sets_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_sorted_sets.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(sorted_sets_tests, target);
+
+    const run_sorted_sets_tests = b.addRunArtifact(sorted_sets_tests);
+    test_step.dependOn(&run_sorted_sets_tests.step);
+
+    // The commands for places on the earth, over TCP
+    const geo_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_geo.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(geo_tests, target);
+
+    const run_geo_tests = b.addRunArtifact(geo_tests);
+    test_step.dependOn(&run_geo_tests.step);
+
+    // What clients hear of the changes of keys
+    const events_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_events.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(events_tests, target);
+
+    const run_events_tests = b.addRunArtifact(events_tests);
+    test_step.dependOn(&run_events_tests.step);
 
     // What the databases of a server share, over TCP
     const databases_tests = b.addTest(.{

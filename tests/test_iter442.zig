@@ -283,7 +283,7 @@ fn expect_scores_survive_rewrite(rewrite_allocator: std.mem.Allocator, count: us
 
     const storage = try Storage.init(allocator, testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    _ = try storage.zadd("scores", scores, members, 0, null);
+    try storage.zadd("scores", scores, members, null);
 
     var tmp_dir = testing.tmpDir(.{});
     defer tmp_dir.cleanup();

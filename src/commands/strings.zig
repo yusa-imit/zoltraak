@@ -88,7 +88,7 @@ pub const aof_failing_message =
 
 /// The commands that take a `Call`. The others get their arguments one by one.
 const calls: std.StaticStringMap(call_mod.Command) = .initComptime(
-    sets.commands ++ lists.commands,
+    sets.commands ++ lists.commands ++ sorted_sets.commands ++ geo_cmds.commands,
 );
 
 /// Get the RESP protocol version for a client (defaults to RESP2 if not found)
@@ -850,17 +850,12 @@ pub fn executeCommand(
         }
         // String commands
         else if (std.mem.eql(u8, cmd_upper, "PING")) {
-            // In subscription mode, PING returns a push-style 3-element array, not +PONG.
+            // A subscriber gets an array, because in RESP2 it takes everything else for a message
             const sub_count = ps.channelCount(subscriber_id) +
                 ps.patternCount(subscriber_id) +
                 ps.shardedChannelCount(subscriber_id);
-            if (sub_count > 0) {
-                const resp_ver: u8 = if (getClientProtocol(client_registry, client_id) == RespProtocol.RESP3) 3 else 2;
-                const msg: []const u8 = if (array.len >= 2) switch (array[1]) {
-                    .bulk_string => |s| s,
-                    else => "",
-                } else "";
-                break :blk try pubsub_mod.buildPingFrame(allocator, msg, resp_ver);
+            if (sub_count > 0 and getClientProtocol(client_registry, client_id) == .RESP2) {
+                break :blk try pubsub_mod.buildPingFrame(allocator, if (words.len > 1) words[1] else "");
             }
             break :blk try cmdPing(allocator, array);
         } else if (std.mem.eql(u8, cmd_upper, "SET")) {
@@ -1059,38 +1054,6 @@ pub fn executeCommand(
             const selected_db = client_registry.getSelectedDb(client_id);
             break :blk try hashes.cmdHsetex(allocator, storage, array, ps, selected_db);
         }
-        // Sorted set commands
-        else if (std.mem.eql(u8, cmd_upper, "ZADD")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try sorted_sets.cmdZadd(allocator, storage, array, ps, selected_db, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "ZREM")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try sorted_sets.cmdZrem(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "ZRANGE")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try sorted_sets.cmdZrange(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "ZRANGEBYSCORE")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try sorted_sets.cmdZrangebyscore(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "ZSCORE")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try sorted_sets.cmdZscore(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "ZCARD")) {
-            break :blk try sorted_sets.cmdZcard(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "ZRANK")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try sorted_sets.cmdZrank(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "ZREVRANK")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try sorted_sets.cmdZrevrank(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "ZINCRBY")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try sorted_sets.cmdZincrby(allocator, storage, array, ps, selected_db, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "ZCOUNT")) {
-            break :blk try sorted_sets.cmdZcount(allocator, storage, array);
-        }
         // SCAN family commands
         else if (std.mem.eql(u8, cmd_upper, "SCAN")) {
             const protocol_version = getClientProtocol(client_registry, client_id);
@@ -1110,81 +1073,6 @@ pub fn executeCommand(
             break :blk try keys_cmds.cmdSortRo(allocator, storage, array);
         } else if (std.mem.eql(u8, cmd_upper, "OBJECT")) {
             break :blk try keys_cmds.cmdObject(allocator, storage, array);
-        }
-        // Sorted set commands (new)
-        else if (std.mem.eql(u8, cmd_upper, "ZPOPMIN")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try sorted_sets.cmdZpopmin(allocator, storage, array, ps, selected_db, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "ZPOPMAX")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try sorted_sets.cmdZpopmax(allocator, storage, array, ps, selected_db, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "ZMPOP")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try sorted_sets.cmdZmpop(allocator, storage, array, ps, selected_db, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "BZPOPMIN")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try sorted_sets.cmdBzpopmin(allocator, storage, array, ps, selected_db, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "BZPOPMAX")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try sorted_sets.cmdBzpopmax(allocator, storage, array, ps, selected_db, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "BZMPOP")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try sorted_sets.cmdBzmpop(allocator, storage, array, ps, selected_db, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "ZMSCORE")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try sorted_sets.cmdZmscore(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "ZREVRANGE")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try sorted_sets.cmdZrevrange(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "ZREVRANGEBYSCORE")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try sorted_sets.cmdZrevrangebyscore(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "ZRANDMEMBER")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try sorted_sets.cmdZrandmember(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "ZUNION")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try sorted_sets.cmdZunion(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "ZINTER")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try sorted_sets.cmdZinter(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "ZDIFF")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try sorted_sets.cmdZdiff(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "ZUNIONSTORE")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try sorted_sets.cmdZunionstore(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "ZINTERSTORE")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try sorted_sets.cmdZinterstore(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "ZDIFFSTORE")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try sorted_sets.cmdZdiffstore(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "ZREMRANGEBYRANK")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try sorted_sets.cmdZremrangebyrank(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "ZREMRANGEBYSCORE")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try sorted_sets.cmdZremrangebyscore(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "ZREMRANGEBYLEX")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try sorted_sets.cmdZremrangebylex(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "ZRANGEBYLEX")) {
-            break :blk try sorted_sets.cmdZrangebylex(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "ZREVRANGEBYLEX")) {
-            break :blk try sorted_sets.cmdZrevrangebylex(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "ZLEXCOUNT")) {
-            break :blk try sorted_sets.cmdZlexcount(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "ZRANGESTORE")) {
-            break :blk try sorted_sets.cmdZrangestore(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "ZINTERCARD")) {
-            break :blk try sorted_sets.cmdZintercard(allocator, storage, array);
         }
         // String range commands
         else if (std.mem.eql(u8, cmd_upper, "GETRANGE")) {
@@ -1508,38 +1396,6 @@ pub fn executeCommand(
                     return w.writeError(err_msg);
                 }
             }
-        }
-        // Geospatial commands
-        else if (std.mem.eql(u8, cmd_upper, "GEOADD")) {
-            break :blk try geo_cmds.cmdGeoadd(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "GEOPOS")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try geo_cmds.cmdGeopos(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "GEODIST")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try geo_cmds.cmdGeodist(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "GEOHASH")) {
-            break :blk try geo_cmds.cmdGeohash(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "GEORADIUS")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try geo_cmds.cmdGeoradius(allocator, storage, array, ps, selected_db, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "GEORADIUS_RO")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try geo_cmds.cmdGeoradiusRo(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "GEORADIUSBYMEMBER")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try geo_cmds.cmdGeoradiusbymember(allocator, storage, array, ps, selected_db, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "GEORADIUSBYMEMBER_RO")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try geo_cmds.cmdGeoradiusbymemberRo(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "GEOSEARCH")) {
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try geo_cmds.cmdGeosearch(allocator, storage, array, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "GEOSEARCHSTORE")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try geo_cmds.cmdGeosearchstore(allocator, storage, array, ps, selected_db);
         }
         // HyperLogLog commands
         else if (std.mem.eql(u8, cmd_upper, "PFADD")) {

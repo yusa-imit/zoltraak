@@ -1208,38 +1208,18 @@ pub fn cmdZscan(allocator: std.mem.Allocator, storage: *Storage, args: []const R
         }
     }
 
-    const vtype = storage.getType(key);
-    if (vtype) |vt| {
-        if (vt != .sorted_set) {
-            return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value");
-        }
-    }
-
-    // Get all members via zrange (all of them)
-    const all_members = (try storage.zrange(allocator, key, 0, -1, true)) orelse &[_][]const u8{};
-    defer {
-        // With WITHSCORES: interleaved [member, score, ...]
-        // Only score strings (odd indices) are owned by the caller
-        var j: usize = 0;
-        while (j < all_members.len) : (j += 2) {
-            if (j + 1 < all_members.len) allocator.free(all_members[j + 1]);
-        }
-        allocator.free(all_members);
-    }
-
-    // Build filtered member-score pairs
+    const set = storage.find(key, .sorted_set) catch {
+        return w.writeError("WRONGTYPE Operation against a key holding the wrong kind of value");
+    };
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    // The members that match, each followed by its score
     var pairs: std.ArrayList([]const u8) = .empty;
-    defer pairs.deinit(allocator);
-
-    var j: usize = 0;
-    while (j + 1 < all_members.len) : (j += 2) {
-        const member = all_members[j];
-        const score = all_members[j + 1];
-        if (glob.matchGlob(pattern, member)) {
-            try pairs.append(allocator, member);
-            try pairs.append(allocator, score);
-        }
-    }
+    if (set) |present| for (present.data.entries.items) |entry| {
+        if (!glob.matchGlob(pattern, entry.member)) continue;
+        const score = try numbers.allocDouble(arena_state.allocator(), entry.score);
+        try pairs.appendSlice(arena_state.allocator(), &.{ entry.member, score });
+    };
 
     const pair_count = pairs.items.len / 2;
     // COUNT=0 means return all matching pairs (no limit)
@@ -1409,10 +1389,9 @@ pub fn cmdSort(allocator: std.mem.Allocator, storage: *Storage, args: []const Re
             try elements.appendSlice(allocator, members);
         },
         .sorted_set => {
-            const members = (try storage.zrange(allocator, key, 0, -1, false)) orelse &[_][]const u8{};
-            defer allocator.free(members);
-            for (members) |member| {
-                const owned = try allocator.dupe(u8, member);
+            const set = (try storage.find(key, .sorted_set)).?;
+            for (set.data.entries.items) |entry| {
+                const owned = try allocator.dupe(u8, entry.member);
                 try elements.append(allocator, owned);
             }
         },
@@ -1844,12 +1823,10 @@ pub fn cmdObject(allocator: std.mem.Allocator, storage: *Storage, args: []const 
                     "hashtable";
             },
             .sorted_set => blk: {
-                const zc = storage.zcard(key) orelse 0;
-                const max_member = storage.getZsetMaxMemberLength(key) orelse 0;
-                break :blk if (zc <= zset_max_entries and max_member <= zset_max_value)
-                    "listpack"
-                else
-                    "skiplist";
+                const members = &(try storage.find(key, .sorted_set)).?.data;
+                const is_small = members.count() <= zset_max_entries and
+                    members.longest() <= zset_max_value;
+                break :blk if (is_small) "listpack" else "skiplist";
             },
             .stream => blk: {
                 // Redis 7.0+: "listpack" when all entries fit in one radix-tree node,

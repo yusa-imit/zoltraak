@@ -145,6 +145,18 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   has another type. It was gone.
 - `SINTERSTORE`, `SUNIONSTORE` and `SDIFFSTORE` with an empty result delete the destination. They
   left what was there, or an empty key.
+- `ZRANGE ... REV` counts from the other end, and `ZRANGESTORE` minds `REV`, `BYSCORE`, `BYLEX` and
+  `LIMIT`. They returned and stored other members than they were asked for.
+- `ZUNION`, `ZINTER`, `ZDIFF`, their `STORE` forms and `ZINTERCARD` take sets too. `ZUNIONSTORE` and
+  the like with an empty result delete the destination.
+- `ZREVRANGEBYSCORE` minds `(` on each side for itself.
+- `GEOADD` stores none of the places if one is not on the map. `GEOSEARCH` and the like find what is
+  in the box and not only in one of the same size in degrees, also across the edge of the map, and
+  look only at places near it. Their errors, events and options are those of Redis.
+- All commands of sorted sets but `ZSCAN` answer what Redis does, errors and keyspace events
+  included. In RESP3 a member and its score are an array of two, and not an entry of a map.
+- `PING` from a client that has subscribed gets an array of two, as it says. It said three, and the
+  client waited for the third.
 - All commands of lists and sets but `SSCAN` answer what Redis does, errors and keyspace events
   included: `LMPOP` with `COUNT` twice, `LPOS` with `MAXLEN`, `SMOVE` inside one key and many more.
 - `EXEC` runs nothing if a command before it was refused, because of its name or the number of its

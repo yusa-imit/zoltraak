@@ -4,7 +4,7 @@
 // tui_advanced.zig gains renderDotPlot() for per-percentile latency visualization.
 // DotPlot items: p50/p95/p99/p999 latency percentiles on horizontal axis.
 //
-// Redis compatibility: GEORADIUSBYMEMBER with missing member returns empty array.
+// Redis compatibility: GEORADIUSBYMEMBER with missing member is an error.
 // Verify no regression in existing commands.
 
 const std = @import("std");
@@ -94,7 +94,7 @@ test "iter399 - DotPlotItem type available in sailor v2.77.0" {
 
 // ─── GEORADIUSBYMEMBER edge cases ─────────────────────────────────────────────
 
-test "iter399 - GEORADIUSBYMEMBER with missing member returns empty array" {
+test "iter399 - GEORADIUSBYMEMBER with missing member is an error" {
     const allocator = testing.allocator;
     var ctx = try setup(allocator, "9960");
     defer ctx.storage.deinit();
@@ -112,8 +112,8 @@ test "iter399 - GEORADIUSBYMEMBER with missing member returns empty array" {
     });
     defer allocator.free(resp);
 
-    // Should return empty array *0\r\n
-    try testing.expectEqualStrings("*0\r\n", resp);
+    const refusal = "-ERR could not decode requested zset member\r\n";
+    try testing.expectEqualStrings(refusal, resp);
 }
 
 test "iter399 - GEORADIUSBYMEMBER on empty key returns empty array" {

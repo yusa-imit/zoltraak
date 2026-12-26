@@ -4,7 +4,7 @@
 // 1. When a client is in subscription mode (active pub/sub subscriptions), only
 //    SUBSCRIBE/UNSUBSCRIBE/PSUBSCRIBE/PUNSUBSCRIBE/SSUBSCRIBE/SUNSUBSCRIBE/PING/RESET/QUIT
 //    are allowed. Other commands return: "ERR Can't call '<cmd>' in subscription mode".
-// 2. PING in subscription mode returns a 3-element array ["pong", ""] or ["pong", message]
+// 2. PING in subscription mode returns a 2-element array ["pong", ""] or ["pong", message]
 //    instead of the simple "+PONG" response — matching Redis behavior.
 const std = @import("std");
 const testing = std.testing;
@@ -158,7 +158,7 @@ test "iter358 - UNSUBSCRIBE allowed in subscription mode" {
     try testing.expect(std.mem.indexOf(u8, unsub_result, "unsubscribe") != null);
 }
 
-test "iter358 - PING returns 3-element array in subscription mode RESP2" {
+test "iter358 - PING returns 2-element array in subscription mode RESP2" {
     const allocator = testing.allocator;
     var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
@@ -175,10 +175,10 @@ test "iter358 - PING returns 3-element array in subscription mode RESP2" {
     // PING in subscription mode: returns *3\r\n$4\r\npong\r\n$0\r\n\r\n
     const ping_result = try execCmdSub(allocator, storage, &registry, client_id, &ps, 6, &.{"PING"});
     defer allocator.free(ping_result);
-    try testing.expectEqualStrings("*3\r\n$4\r\npong\r\n$0\r\n\r\n", ping_result);
+    try testing.expectEqualStrings("*2\r\n$4\r\npong\r\n$0\r\n\r\n", ping_result);
 }
 
-test "iter358 - PING with message returns 3-element array in subscription mode" {
+test "iter358 - PING with message returns 2-element array in subscription mode" {
     const allocator = testing.allocator;
     var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
@@ -194,7 +194,7 @@ test "iter358 - PING with message returns 3-element array in subscription mode" 
     // PING "hello" in subscription mode: returns *3\r\n$4\r\npong\r\n$5\r\nhello\r\n
     const ping_result = try execCmdSub(allocator, storage, &registry, client_id, &ps, 7, &.{ "PING", "hello" });
     defer allocator.free(ping_result);
-    try testing.expectEqualStrings("*3\r\n$4\r\npong\r\n$5\r\nhello\r\n", ping_result);
+    try testing.expectEqualStrings("*2\r\n$4\r\npong\r\n$5\r\nhello\r\n", ping_result);
 }
 
 test "iter358 - PING returns +PONG when NOT in subscription mode" {

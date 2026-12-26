@@ -10,6 +10,7 @@ const memory = @import("../storage/memory.zig");
 const numbers = @import("../utils/numbers.zig");
 const Call = @import("call.zig").Call;
 const Command = @import("call.zig").Command;
+const PopOptions = @import("call.zig").PopOptions;
 const End = @import("../storage/list_elements.zig").End;
 
 const Value = memory.Value;
@@ -299,37 +300,19 @@ fn move(call: *Call, from: End, to: End) !bool {
 
 /// LMPOP numkeys key [key ...] LEFT|RIGHT [COUNT count]
 fn lmpop(call: *Call) !void {
-    const options = try parsePopOptions(call, 1);
+    const options = try call.popOptions(1, "LEFT", "RIGHT");
     if (!try popFirst(call, options, false)) try call.reply.noArray();
-}
-
-const PopOptions = struct { keys: []const []const u8, end: End, count: usize };
-
-/// `start` is where the number of keys is.
-fn parsePopOptions(call: *Call, start: usize) !PopOptions {
-    const keys_count = try call.integerFrom(start, 1, "numkeys should be greater than 0");
-    const first = start + 1;
-    if (keys_count >= call.words.len - first) return call.failSyntax();
-    const end_index = first + keys_count;
-    const end = try parseEnd(call, end_index);
-    const option = end_index + 1;
-    var count: usize = 1;
-    if (option < call.words.len) {
-        if (!call.is(option, "COUNT") or option + 1 == call.words.len) return call.failSyntax();
-        count = try call.integerFrom(option + 1, 1, "count should be greater than 0");
-        if (option + 2 < call.words.len) return call.failSyntax();
-    }
-    return .{ .keys = call.words[first..end_index], .end = end, .count = count };
 }
 
 /// Pop from the first list that is there. Returns false if there is none.
 fn popFirst(call: *Call, options: PopOptions, has_waited: bool) !bool {
+    const end: End = if (options.is_last) .tail else .head;
     for (options.keys) |key| {
         const list = try findToPop(call, key, has_waited) orelse continue;
         try call.reply.array(2);
         try call.reply.text(key);
         try call.reply.array(@min(options.count, list.data.count()));
-        try pop(call, key, list, options.end, options.count);
+        try pop(call, key, list, end, options.count);
         return true;
     }
     return false;
@@ -362,17 +345,8 @@ fn waitToPop(call: *Call, end: End) !void {
             try call.reply.text(key);
             return pop(call, key, list, end, 1);
         }
-        if (!try waitAgain(call, &wait)) return call.reply.noArray();
+        if (!try call.waitAgain(&wait)) return call.reply.noArray();
     }
-}
-
-/// Wait until it is worth to look again. Returns false if the time is over.
-fn waitAgain(call: *Call, wait: *Wait) !bool {
-    return switch (try wait.next()) {
-        .changed => true,
-        .timed_out => false,
-        .unblocked => call.fail("{s}", .{command_turn.unblocked_message}),
-    };
 }
 
 /// BLMOVE source destination LEFT|RIGHT LEFT|RIGHT timeout
@@ -393,18 +367,18 @@ fn waitToMove(call: *Call, from: End, to: End, timeout_ms: u64) !void {
     while (true) {
         const is_there = try findToPop(call, call.key(), wait.hasWaited()) != null;
         if (is_there and try move(call, from, to)) return;
-        if (!try waitAgain(call, &wait)) return call.reply.nothing();
+        if (!try call.waitAgain(&wait)) return call.reply.nothing();
     }
 }
 
 /// BLMPOP timeout numkeys key [key ...] LEFT|RIGHT [COUNT count]
 fn blmpop(call: *Call) !void {
-    const options = try parsePopOptions(call, 2);
+    const options = try call.popOptions(2, "LEFT", "RIGHT");
     const timeout_ms = try call.timeout(1);
     var wait = Wait.init(call.storage, options.keys, timeout_ms);
     defer wait.deinit();
     while (true) {
         if (try popFirst(call, options, wait.hasWaited())) return;
-        if (!try waitAgain(call, &wait)) return call.reply.noArray();
+        if (!try call.waitAgain(&wait)) return call.reply.noArray();
     }
 }

@@ -280,8 +280,7 @@ test "iter389 - ZMPOP RESP3 empty keys returns null array" {
     const result = try execCmd(allocator, ctx.storage, &ctx.registry, ctx.client_id, &ctx.ps, &.{ "ZMPOP", "1", "noexist389", "MIN" });
     defer allocator.free(result);
 
-    // Null array regardless of RESP version
-    try testing.expectEqualStrings("*-1\r\n", result);
+    try testing.expectEqualStrings("_\r\n", result);
 }
 
 // ─── BZMPOP ──────────────────────────────────────────────────────────────────

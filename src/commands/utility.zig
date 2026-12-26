@@ -398,8 +398,8 @@ pub fn cmdDebug(
                     break :blk if (hl <= 128) "listpack" else "hashtable";
                 },
                 .sorted_set => blk: {
-                    const zc = storage.zcard(key) orelse 0;
-                    break :blk if (zc <= 128) "listpack" else "skiplist";
+                    const count = storage.zcard(key) orelse 0;
+                    break :blk if (count <= 128) "listpack" else "skiplist";
                 },
                 .stream => "stream",
                 .hyperloglog => "raw",

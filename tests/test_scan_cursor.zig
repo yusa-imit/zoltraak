@@ -96,7 +96,7 @@ test "ZSCAN cursor is bulk string (not integer)" {
     const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    _ = try storage.zadd("myzset", &[_]f64{ 1.0, 2.0 }, &[_][]const u8{ "mem1", "mem2" }, 0, null);
+    try storage.zadd("myzset", &[_]f64{ 1.0, 2.0 }, &[_][]const u8{ "mem1", "mem2" }, null);
 
     const args = [_]RespValue{
         .{ .bulk_string = "ZSCAN" },
