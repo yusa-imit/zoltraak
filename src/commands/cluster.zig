@@ -4,6 +4,7 @@ const Writer = @import("../protocol/writer.zig").Writer;
 const Storage = @import("../storage/memory.zig").Storage;
 const RespValue = @import("../protocol/parser.zig").RespValue;
 const cluster_mod = @import("../storage/cluster.zig");
+const value_size = @import("../storage/value_size.zig");
 const memory_mod = @import("../storage/memory.zig");
 const clock = @import("../utils/clock.zig");
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
@@ -1775,7 +1776,7 @@ pub fn cmdClusterSlotStats(
             return w.writeError(err_msg);
         }
 
-        stats = try storage.cluster.getSlotStatsRange(allocator, &storage.data, start_slot, end_slot, memory_mod.estimateValueMemory);
+        stats = try storage.cluster.getSlotStatsRange(allocator, &storage.data, start_slot, end_slot, value_size.estimate);
     } else if (std.mem.eql(u8, subcommand_upper, "ORDERBY")) {
         // CLUSTER SLOT-STATS ORDERBY <metric> [LIMIT <count>] [ASC | DESC]
         if (args.len < 4) {
@@ -1827,7 +1828,7 @@ pub fn cmdClusterSlotStats(
             }
         }
 
-        stats = try storage.cluster.getSlotStatsSorted(allocator, &storage.data, metric_upper, ascending, limit, memory_mod.estimateValueMemory);
+        stats = try storage.cluster.getSlotStatsSorted(allocator, &storage.data, metric_upper, ascending, limit, value_size.estimate);
     } else {
         return w.writeError("ERR Unknown subcommand or wrong number of arguments");
     }

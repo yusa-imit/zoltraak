@@ -8,6 +8,7 @@ const std = @import("std");
 const clock = @import("../utils/clock.zig");
 const command_table = @import("command_table.zig");
 const engine_mod = @import("../scripting/engine.zig");
+const memory_limit = @import("memory_limit.zig");
 const scripts_mod = @import("../scripting/scripts.zig");
 const strings = @import("strings.zig");
 const write_commands = @import("write_commands.zig");
@@ -76,7 +77,7 @@ fn evaluate(call: *Call, is_by_digest: bool, is_read_only: bool) !void {
         .is_line = chosen.is_line,
         .keys = arguments[0..count],
         .arguments = arguments[count..],
-    }, is_read_only or no_writes);
+    }, .{ .is_read_only = is_read_only or no_writes, .minds_memory = chosen.flags == null });
 }
 
 /// A script that says what it does is refused before it starts, if it could not go on.
@@ -92,6 +93,10 @@ pub fn checkServer(call: *Call, flags: Flags, is_read_only: bool) !void {
     if (session.aof) |aof| if (aof.failing) {
         return call.fail("{s}", .{strings.aof_failing_message});
     };
+    const turn = call.storage.turn;
+    if (turn != null and turn.?.has_no_room and !flags.contains(.@"allow-oom")) {
+        return call.fail(memory_limit.message, .{});
+    }
     if (is_read_only) {
         return call.fail("ERR Can not execute a script with write flag using *_ro command.", .{});
     }
@@ -146,8 +151,16 @@ fn parseFlags(call: *Call, text: []const u8, line_len: usize) !Flags {
     return flags;
 }
 
+pub const Limits = struct {
+    /// Whether it may change nothing.
+    is_read_only: bool,
+    /// Whether its commands get no memory beyond `maxmemory`. A script that says what it does is
+    /// refused before it starts instead.
+    minds_memory: bool = false,
+};
+
 /// Run a script or a function as the client that has sent `call`.
-pub fn run(call: *Call, script_run: Engine.Script, is_read_only: bool) !void {
+pub fn run(call: *Call, script_run: Engine.Script, limits: Limits) !void {
     const session = call.client.session;
     const registry = session.client_registry;
     // The next command of the client goes on where it was
@@ -159,7 +172,7 @@ pub fn run(call: *Call, script_run: Engine.Script, is_read_only: bool) !void {
     const io = call.storage.io;
     var runner: Runner = .{
         .call = call,
-        .is_read_only = is_read_only,
+        .limits = limits,
         .database_before = database_before,
         .start_ms = clock.awake_ms(io),
         .tx = .init(call.arena),
@@ -189,7 +202,7 @@ pub fn run(call: *Call, script_run: Engine.Script, is_read_only: bool) !void {
 /// Runs the commands of a script.
 const Runner = struct {
     call: *Call,
-    is_read_only: bool,
+    limits: Limits,
     /// The number of the database that the client has selected.
     database_before: u16,
     start_ms: i64,
@@ -227,8 +240,13 @@ const Runner = struct {
             "-ERR {s} command is not allowed with BLOCK option from scripts\r\n",
             .{words[0]},
         );
-        if (self.is_read_only and mayChange(info)) {
+        if (self.limits.is_read_only and mayChange(info)) {
             return "-ERR Write commands are not allowed from read-only scripts.\r\n";
+        }
+        // Once a script has changed something, it has to come to its end
+        if (self.limits.minds_memory and !self.running.has_written and info.hasFlag("denyoom")) {
+            const turn = self.call.storage.turn;
+            if (turn != null and turn.?.has_no_room) return "-" ++ memory_limit.message ++ "\r\n";
         }
         if (info.hasFlag("write")) self.running.has_written = true;
 

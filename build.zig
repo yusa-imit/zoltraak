@@ -1113,24 +1113,6 @@ pub fn build(b: *std.Build) void {
     const run_iter443_tests = b.addRunArtifact(iter443_tests);
     test_step.dependOn(&run_iter443_tests.step);
 
-    // Iteration 450: ModuleStore.getUsedMemoryRatio() (RedisModule_GetUsedMemoryRatio) was
-    // a permanent 0.0 stub, ignoring maxmemory config and live memory usage entirely.
-    const iter450_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter450.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-                .{ .name = "sailor", .module = sailor_mod },
-            },
-        }),
-    });
-    link_luajit(iter450_tests, target);
-
-    const run_iter450_tests = b.addRunArtifact(iter450_tests);
-    test_step.dependOn(&run_iter450_tests.step);
-
     // Server start-up and tear-down: databases are built in place, background threads joined
     const server_lifecycle_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -1371,6 +1353,22 @@ pub fn build(b: *std.Build) void {
     const run_client_tests = b.addRunArtifact(client_tests);
     test_step.dependOn(&run_client_tests.step);
 
+    // How much memory a server has, and what it does with too much
+    const maxmemory_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_maxmemory.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(maxmemory_tests, target);
+
+    const run_maxmemory_tests = b.addRunArtifact(maxmemory_tests);
+    test_step.dependOn(&run_maxmemory_tests.step);
+
     // Libraries of functions
     const functions_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -1474,18 +1472,6 @@ pub fn build(b: *std.Build) void {
 
     const run_failover_tests = b.addRunArtifact(failover_tests);
     integration_test_step.dependOn(&run_failover_tests.step);
-
-    // MEMORY command integration tests (Iteration 93)
-    const memory_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_memory.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-
-    const run_memory_tests = b.addRunArtifact(memory_tests);
-    integration_test_step.dependOn(&run_memory_tests.step);
 
     // Sailor v1.13.0 feature tests (Iteration 102)
     const sailor_v1_13_0_tests = b.addTest(.{
@@ -2320,26 +2306,6 @@ pub fn build(b: *std.Build) void {
     });
     const run_vector_ops_tests = b.addRunArtifact(vector_ops_tests);
     integration_test_step.dependOn(&run_vector_ops_tests.step);
-
-    const eviction_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_eviction.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-    const run_eviction_tests = b.addRunArtifact(eviction_tests);
-    integration_test_step.dependOn(&run_eviction_tests.step);
-
-    const eviction_integration_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_eviction_integration.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-    const run_eviction_integration_tests = b.addRunArtifact(eviction_integration_tests);
-    integration_test_step.dependOn(&run_eviction_integration_tests.step);
 
     const deprecated_aliases_tests = b.addTest(.{
         .root_module = b.createModule(.{

@@ -50,7 +50,7 @@ fn callFunction(call: *Call, is_read_only: bool) !void {
         .is_line = false,
         .keys = arguments[0..count],
         .arguments = arguments[count..],
-    }, is_read_only or found.flags.contains(.@"no-writes"));
+    }, .{ .is_read_only = is_read_only or found.flags.contains(.@"no-writes") });
 }
 
 /// FUNCTION DELETE | DUMP | FLUSH | HELP | KILL | LIST | LOAD | RESTORE | STATS

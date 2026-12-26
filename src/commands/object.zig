@@ -138,27 +138,29 @@ const policy_hint = "Please note that when switching between policies at runtime
 /// OBJECT FREQ key
 fn freq(call: *Call) !void {
     if (find(call) == null) return call.reply.nothing();
-    if (!hasFrequencies(call.storage)) {
+    const limits = &call.storage.config.limits;
+    if (!limits.policy.countsUses()) {
         return call.fail("ERR An LFU maxmemory policy is not selected, access frequency not " ++
             "tracked. " ++ policy_hint, .{});
     }
-    try call.reply.integer(call.storage.lfu_counter.getCounter(call.words[2]));
+    const use = call.storage.data.map.useOf(call.words[2]).?;
+    try call.reply.integer(use.frequencyAt(limits, call.storage.nowMs()));
 }
 
 /// OBJECT IDLETIME key
 fn idletime(call: *Call) !void {
     if (find(call) == null) return call.reply.nothing();
-    if (hasFrequencies(call.storage)) {
+    if (call.storage.config.limits.policy.countsUses()) {
         return call.fail("ERR An LFU maxmemory policy is selected, idle time not tracked. " ++
             policy_hint, .{});
     }
-    try call.reply.integer(call.storage.lru_clock.getIdleTime(call.words[2]) orelse 0);
+    try call.reply.integer(idleSeconds(call.storage, call.words[2]));
 }
 
-/// Whether the server counts how often keys are used, and not when.
-fn hasFrequencies(storage: *Storage) bool {
-    return storage.config.is("maxmemory-policy", "allkeys-lfu") or
-        storage.config.is("maxmemory-policy", "volatile-lfu");
+/// For how long nobody has used a key, which has to be there.
+pub fn idleSeconds(storage: *const Storage, key: []const u8) i64 {
+    const use = storage.data.map.useOf(key).?;
+    return @divFloor(use.idleMs(storage.nowMs()), 1000);
 }
 
 /// OBJECT REFCOUNT key

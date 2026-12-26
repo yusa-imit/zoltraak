@@ -76,6 +76,13 @@ test "data is the same after each way to stop, also next to SAVE and BGREWRITEAO
             "RPUSH l a b c", "SETEX a 100 v", "BGREWRITEAOF", "SELECT 1", "RPUSH l d", "INCR n",
         } },
         .{ .stop = .kill, .lines = &.{ "SET k v", "MULTI", "INCR n", "BGREWRITEAOF", "EXEC" } },
+        // Keys that had to go do not come back
+        .{ .stop = .kill, .lines = &.{
+            "SET k v",                 "SELECT 2",
+            "RPUSH l a",               "CONFIG SET maxmemory-policy allkeys-lru",
+            "CONFIG SET maxmemory 1b", "!SET k v",
+            "CONFIG SET maxmemory 0",  "SET other v",
+        } },
         .{ .stop = .kill, .lines = &.{ "SELECT 1", "SET k v", "FLUSHDB", "SET other v" } },
         .{ .stop = .kill, .lines = &.{ "SET a v", "SELECT 1", "SET b v", "SWAPDB 0 1", "INCR n" } },
         .{ .stop = .kill, .lines = &.{

@@ -18,6 +18,7 @@ const assert = std.debug.assert;
 const memory = @import("memory.zig");
 const Allocator = std.mem.Allocator;
 const Storage = memory.Storage;
+const Use = @import("eviction.zig").Use;
 const Value = memory.Value;
 
 /// Below so many places it is not worth to give memory back.
@@ -32,6 +33,8 @@ pub const Map = struct {
     /// How many places have a mark, or more if new keys took some of them. A key that goes leaves
     /// one where it was, as others may stand behind, and whoever looks for a key has to pass it.
     marks_count: u32 = 0,
+    /// Where the next search for a key that may go starts.
+    search_place: u32 = 0,
 
     pub const Places = std.StringHashMapUnmanaged(Place);
 
@@ -44,8 +47,9 @@ pub const Map = struct {
 
     pub const never = std.math.maxInt(i64);
 
-    const Slot = struct {
+    pub const Slot = struct {
         value: Value,
+        use: Use = .{},
         /// How often the key has changed since it is there. The change that made it may not have
         /// been counted yet, or not at all if it was loaded from a file.
         version: u64 = 0,
@@ -92,11 +96,16 @@ pub const Map = struct {
         return &place.slot.value;
     }
 
+    pub fn useOf(self: *const Map, key: []const u8) ?*Use {
+        const place = self.places.get(key) orelse return null;
+        return &place.slot.use;
+    }
+
     /// The key must not be there.
-    pub fn put(self: *Map, key: []const u8, value: Value) !void {
+    pub fn put(self: *Map, key: []const u8, value: Value, use: Use) !void {
         const slot = try self.gpa.create(Slot);
         errdefer self.gpa.destroy(slot);
-        slot.* = .{ .value = value };
+        slot.* = .{ .value = value, .use = use };
         try self.prepareToAdd();
         self.addSlot(key, slot);
     }
@@ -251,10 +260,20 @@ pub const KeyMap = struct {
         const is_kept = if (storage.turn) |turn| turn.keeps_expired else false;
         if (!hasExpired(storage, entry)) {
             if (entry.value_ptr.* == .hash and !is_kept) storage.expireFields(entry);
+            storage.noteUse(slotOf(entry));
             return entry;
         }
         if (!is_kept) storage.expireEntry(entry);
         return null;
+    }
+
+    fn slotOf(entry: Entry) *Map.Slot {
+        return @alignCast(@fieldParentPtr("value", entry.value_ptr));
+    }
+
+    /// Of a key that is new.
+    fn firstUse(self: *KeyMap) Use {
+        return .init(self.owner().nowMs());
     }
 
     fn owner(self: *KeyMap) *Storage {
@@ -298,7 +317,7 @@ pub const KeyMap = struct {
         const gpa = self.owner().allocator;
         const owned_key = try gpa.dupe(u8, key);
         errdefer gpa.free(owned_key);
-        try self.map.put(owned_key, value);
+        try self.map.put(owned_key, value, self.firstUse());
         self.owner().notify(.new, "new", owned_key);
         return self.map.getPtr(key).?;
     }
@@ -306,18 +325,17 @@ pub const KeyMap = struct {
     /// Add a key that is not there. It belongs to the map from now on.
     pub fn put(self: *KeyMap, key: []const u8, value: Value) !void {
         self.removeExpired(key);
-        try self.map.put(key, value);
+        try self.map.put(key, value, self.firstUse());
         self.owner().notify(.new, "new", key);
     }
 
     /// The key must not be there, not even as one that has expired.
     pub fn putNoClobber(self: *KeyMap, key: []const u8, value: Value) !void {
-        return self.map.put(key, value);
+        return self.map.put(key, value, self.firstUse());
     }
 
     pub fn fetchRemove(self: *KeyMap, key: []const u8) ?KV {
         _ = self.getEntry(key) orelse return null;
-        self.owner().forgetKey(key);
         return self.map.fetchRemove(key);
     }
 

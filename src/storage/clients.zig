@@ -281,6 +281,10 @@ pub const ClientRegistry = struct {
         self.setField(client_id, "leaves_no_touch", is_on);
     }
 
+    pub fn leavesNoTouch(self: *ClientRegistry, client_id: u64) bool {
+        return self.field(client_id, "leaves_no_touch");
+    }
+
     pub fn isPrimaryLink(self: *ClientRegistry, client_id: u64) bool {
         return self.field(client_id, "is_primary");
     }

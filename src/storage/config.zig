@@ -1,5 +1,6 @@
 const std = @import("std");
 const glob = @import("../utils/glob.zig");
+const eviction = @import("eviction.zig");
 const notifications = @import("notifications.zig");
 
 /// Parse a memory size value with optional unit suffix.
@@ -125,6 +126,8 @@ pub const Config = struct {
     mutex: std.Io.Mutex,
     /// What `notify-keyspace-events` says, which every command that changes a key needs to know.
     notification_flags: u16 = 0,
+    /// The settings about `maxmemory`, for every command too.
+    limits: eviction.Limits = .{},
 
     /// Initialize configuration with Redis-compatible defaults
     pub fn init(allocator: std.mem.Allocator, io: std.Io, port: u16, bind: []const u8) !*Config {
@@ -545,8 +548,26 @@ pub const Config = struct {
     }
 
     fn keepFlags(self: *Config, name: []const u8, value: ConfigValue) void {
-        if (!std.mem.eql(u8, name, "notify-keyspace-events")) return;
-        self.notification_flags = notifications.parseNotificationFlags(value.string);
+        if (std.mem.eql(u8, name, "notify-keyspace-events")) {
+            self.notification_flags = notifications.parseNotificationFlags(value.string);
+        } else if (std.mem.eql(u8, name, "maxmemory")) {
+            self.limits.bytes_max = std.math.lossyCast(u64, value.int);
+        } else if (std.mem.eql(u8, name, "maxmemory-policy")) {
+            self.limits.policy = eviction.Policy.parse(value.string) orelse
+                .noeviction;
+        } else if (std.mem.eql(u8, name, "maxmemory-samples")) {
+            self.limits.samples_count = std.math.lossyCast(u32, value.int);
+        } else if (std.mem.eql(u8, name, "maxmemory-eviction-tenacity")) {
+            self.limits.tenacity = @min(100, std.math.lossyCast(u8, value.int));
+        } else if (std.mem.eql(u8, name, "lfu-log-factor")) {
+            self.limits.log_factor = std.math.lossyCast(u32, value.int);
+        } else if (std.mem.eql(u8, name, "lfu-decay-time")) {
+            self.limits.decay_minutes = std.math.lossyCast(u32, value.int);
+        } else if (std.mem.eql(u8, name, "replica-ignore-maxmemory") or
+            std.mem.eql(u8, name, "slave-ignore-maxmemory"))
+        {
+            self.limits.is_for_primary_only = value.bool;
+        }
     }
 
     pub const ClientClass = enum { normal, slave, pubsub };
@@ -699,27 +720,16 @@ pub const Config = struct {
         // Parse new value based on current type
         const new_value = switch (current) {
             .string => blk: {
+                if (std.mem.eql(u8, name_lower, "maxmemory-policy")) {
+                    const policy = eviction.Policy.parse(value_str) orelse
+                        return error.InvalidValue;
+                    const name = try self.allocator.dupe(u8, @tagName(policy));
+                    break :blk ConfigValue{ .string = name };
+                }
                 const dup = try self.allocator.dupe(u8, value_str);
 
                 // Validate specific string parameters
-                if (std.mem.eql(u8, name_lower, "maxmemory-policy")) {
-                    const valid_policies = [_][]const u8{
-                        "noeviction",      "allkeys-lru",  "volatile-lru",
-                        "allkeys-lfu",     "volatile-lfu", "allkeys-random",
-                        "volatile-random", "volatile-ttl",
-                    };
-                    var valid = false;
-                    for (valid_policies) |policy| {
-                        if (std.mem.eql(u8, dup, policy)) {
-                            valid = true;
-                            break;
-                        }
-                    }
-                    if (!valid) {
-                        self.allocator.free(dup);
-                        return error.InvalidValue;
-                    }
-                } else if (std.mem.eql(u8, name_lower, "appendfsync")) {
+                if (std.mem.eql(u8, name_lower, "appendfsync")) {
                     const valid_modes = [_][]const u8{ "always", "everysec", "no" };
                     var valid = false;
                     for (valid_modes) |mode| {
@@ -753,14 +763,13 @@ pub const Config = struct {
                 {
                     if (parsed < 0) return error.InvalidValue;
                 } else if (std.mem.eql(u8, name_lower, "maxmemory-samples")) {
-                    // Must be between 1 and 10
-                    if (parsed < 1 or parsed > 10) return error.InvalidValue;
-                } else if (std.mem.eql(u8, name_lower, "lfu-log-factor")) {
-                    // Must be between 0 and 255
-                    if (parsed < 0 or parsed > 255) return error.InvalidValue;
-                } else if (std.mem.eql(u8, name_lower, "lfu-decay-time")) {
-                    // Must be non-negative
-                    if (parsed < 0) return error.InvalidValue;
+                    if (parsed < 1 or parsed > std.math.maxInt(i32)) return error.InvalidValue;
+                } else if (std.mem.eql(u8, name_lower, "maxmemory-eviction-tenacity")) {
+                    if (parsed < 0 or parsed > 100) return error.InvalidValue;
+                } else if (std.mem.eql(u8, name_lower, "lfu-log-factor") or
+                    std.mem.eql(u8, name_lower, "lfu-decay-time"))
+                {
+                    if (parsed < 0 or parsed > std.math.maxInt(i32)) return error.InvalidValue;
                 } else if (std.mem.eql(u8, name_lower, "hz")) {
                     // Hz must be between 1 and 500
                     if (parsed < 1 or parsed > 500) return error.InvalidValue;

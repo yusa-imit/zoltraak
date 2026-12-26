@@ -10,6 +10,7 @@ const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
 const Writer = writer_mod.Writer;
 const Map = @import("../storage/key_map.zig").Map;
+const MemoryNumbers = @import("memory.zig").Numbers;
 const Storage = storage_mod.Storage;
 const ReplicationState = repl_mod.ReplicationState;
 const ClientRegistry = client_mod.ClientRegistry;
@@ -77,7 +78,7 @@ pub fn cmdInfo(
         try buildClientsSection(&buf, allocator, stats.client_count, storage);
     }
     if (show_all or show_everything or show_default or std.mem.eql(u8, section, "MEMORY")) {
-        try buildMemorySection(&buf, allocator, storage);
+        try buildMemorySection(&buf, allocator, storage, databases orelse storage[0..1], repl);
     }
     if (show_all or show_everything or show_default or std.mem.eql(u8, section, "PERSISTENCE")) {
         try buildPersistenceSection(&buf, allocator, config, storage);
@@ -246,157 +247,75 @@ fn buildClientsSection(
     try bw.writeAll("\r\n");
 }
 
+/// Lines whose number the server does not measure are 0.
 fn buildMemorySection(
     buf: *std.ArrayList(u8),
     allocator: std.mem.Allocator,
     storage: *Storage,
+    databases: []const Storage,
+    repl: *const ReplicationState,
 ) !void {
     const bw = ListWriter.init(buf, allocator);
+    const numbers_now: MemoryNumbers = .read(databases, repl);
+    const used = numbers_now.used;
+    const server = storage.server;
+    const limits = &storage.config.limits;
+    const machine_bytes = getTotalSystemMemory(storage.io);
 
-    // Calculate approximate memory usage under mutex to prevent data races
-    var total_memory: usize = 0;
-    var key_count: usize = 0;
-    {
-        storage.mutex.lockUncancelable(storage.io);
-        defer storage.mutex.unlock(storage.io);
-        var iter = storage.data.iterator();
-        while (iter.next()) |entry| {
-            key_count += 1;
-            total_memory += entry.key_ptr.len;
-            total_memory += estimateValueMemory(entry.value_ptr.*);
-        }
-    }
-
-    // Read maxmemory from config (0 = unlimited)
-    const maxmemory: i64 = blk: {
-        var cv = storage.config.get("maxmemory") catch break :blk 0;
-        defer cv.deinit(storage.config.allocator);
-        break :blk switch (cv) {
-            .int => |i| i,
-            else => 0,
-        };
-    };
-    // Read maxmemory-policy from config
-    const maxmemory_policy: []const u8 = blk: {
-        var cv = storage.config.get("maxmemory-policy") catch break :blk try allocator.dupe(u8, "noeviction");
-        defer cv.deinit(storage.config.allocator);
-        break :blk switch (cv) {
-            .string => |s| try allocator.dupe(u8, s),
-            else => try allocator.dupe(u8, "noeviction"),
-        };
-    };
-    defer allocator.free(maxmemory_policy);
-
-    // Update peak memory tracking atomically
-    storage.updatePeakMemory(total_memory);
-    const peak_memory = storage.getPeakMemory();
-
-    // Get actual system physical memory
-    const system_memory = getTotalSystemMemory(storage.io);
-
-    const maxmemory_bytes: usize = @intCast(@max(0, maxmemory));
-
-    // Approximate startup overhead (~800KB for server structures)
-    const startup_overhead: usize = 819200;
-    const used_memory_rss = total_memory * 2; // Approximate RSS as 2x used_memory
-    const used_memory_overhead = if (total_memory > startup_overhead) startup_overhead else total_memory;
-    const used_memory_dataset = if (total_memory > used_memory_overhead) total_memory - used_memory_overhead else 0;
-
-    // Compute peak percentage (avoid division by zero)
-    var peak_perc_buf: [16]u8 = undefined;
-    const peak_perc_str: []const u8 = if (peak_memory > 0) blk: {
-        const perc_int = (total_memory * 10000) / peak_memory;
-        break :blk std.fmt.bufPrint(&peak_perc_buf, "{d}.{d:0>2}%", .{ perc_int / 100, perc_int % 100 }) catch "100.00%";
-    } else "100.00%";
-
-    // Dataset percentage relative to (peak - startup)
-    var dataset_perc_buf: [16]u8 = undefined;
-    const dataset_perc_str: []const u8 = if (peak_memory > startup_overhead) blk: {
-        const denom = peak_memory - startup_overhead;
-        const perc_int = if (denom > 0) (used_memory_dataset * 10000) / denom else 10000;
-        break :blk std.fmt.bufPrint(&dataset_perc_buf, "{d}.{d:0>2}%", .{ perc_int / 100, perc_int % 100 }) catch "0.00%";
-    } else "0.00%";
-
-    // Fragmentation bytes = rss - used_memory
-    const frag_bytes: i64 = @as(i64, @intCast(used_memory_rss)) - @as(i64, @intCast(total_memory));
-
-    // Script and function counts from storage
-    const num_libraries: usize = storage.server.scripts.libraries.libraries.count();
-    const num_functions: usize = storage.server.scripts.libraries.functions.count();
-
-    // Lazyfree stats
-    const lazyfree_pending: usize = storage.server.lazyfree_task.getPendingCount();
-    const lazyfreed_count: u64 = storage.server.lazyfree_task.getFreedCount();
-
-    // Active defrag
-    const defrag_stats = storage.server.defrag_task.getStats();
-
-    var fmt_buf1: [32]u8 = undefined;
-    var fmt_buf2: [32]u8 = undefined;
-    var fmt_buf3: [32]u8 = undefined;
-    var fmt_buf4: [32]u8 = undefined;
-    var fmt_buf5: [32]u8 = undefined;
     try bw.writeAll("# Memory\r\n");
-    try bw.print("used_memory:{d}\r\n", .{total_memory});
-    try bw.print("used_memory_human:{s}\r\n", .{formatBytes(total_memory, &fmt_buf1)});
-    try bw.print("used_memory_rss:{d}\r\n", .{used_memory_rss});
-    try bw.print("used_memory_rss_human:{s}\r\n", .{formatBytes(used_memory_rss, &fmt_buf2)});
-    try bw.print("used_memory_peak:{d}\r\n", .{peak_memory});
-    try bw.print("used_memory_peak_human:{s}\r\n", .{formatBytes(peak_memory, &fmt_buf3)});
-    try bw.print("used_memory_peak_perc:{s}\r\n", .{peak_perc_str});
-    try bw.print("used_memory_overhead:{d}\r\n", .{used_memory_overhead});
-    try bw.print("used_memory_startup:{d}\r\n", .{startup_overhead});
-    try bw.print("used_memory_dataset:{d}\r\n", .{used_memory_dataset});
-    try bw.print("used_memory_dataset_perc:{s}\r\n", .{dataset_perc_str});
-    try bw.print("allocator_allocated:{d}\r\n", .{total_memory});
-    try bw.print("allocator_active:{d}\r\n", .{used_memory_rss});
-    try bw.print("allocator_resident:{d}\r\n", .{used_memory_rss});
+    try writeBytes(bw, "used_memory", used);
+    try writeBytes(bw, "used_memory_rss", numbers_now.resident);
+    try writeBytes(bw, "used_memory_peak", numbers_now.peak);
+    try bw.print("used_memory_peak_perc:{d:.2}%\r\n", .{numbers_now.peakPercentage()});
+    try bw.print("used_memory_overhead:{d}\r\n", .{numbers_now.overhead});
+    try bw.print("used_memory_startup:{d}\r\n", .{numbers_now.start});
+    try bw.print("used_memory_dataset:{d}\r\n", .{numbers_now.dataset()});
+    try bw.print("used_memory_dataset_perc:{d:.2}%\r\n", .{numbers_now.datasetPercentage()});
+    try bw.print("allocator_allocated:{d}\r\n", .{used});
+    try bw.print("allocator_active:{d}\r\n", .{numbers_now.resident});
+    try bw.print("allocator_resident:{d}\r\n", .{numbers_now.resident});
     try bw.writeAll("allocator_muzzy:0\r\n");
-    if (system_memory > 0) {
-        try bw.print("total_system_memory:{d}\r\n", .{system_memory});
-        try bw.print("total_system_memory_human:{s}\r\n", .{formatBytes(system_memory, &fmt_buf4)});
-    } else {
-        try bw.writeAll("total_system_memory:0\r\n");
-        try bw.writeAll("total_system_memory_human:0B\r\n");
-    }
-    // Lua VM memory (31KB is the typical Lua state baseline)
-    try bw.writeAll("used_memory_lua:31744\r\n");
-    try bw.writeAll("used_memory_vm_eval:31744\r\n");
-    try bw.writeAll("used_memory_lua_human:31.00K\r\n");
+    try writeBytes(bw, "total_system_memory", machine_bytes);
+    try writeBytes(bw, "used_memory_lua", numbers_now.lua);
+    try bw.print("used_memory_vm_eval:{d}\r\n", .{numbers_now.lua});
     try bw.writeAll("used_memory_scripts_eval:0\r\n");
-    try bw.writeAll("number_of_cached_scripts:0\r\n");
-    try bw.print("number_of_functions:{d}\r\n", .{num_functions});
-    try bw.print("number_of_libraries:{d}\r\n", .{num_libraries});
-    try bw.writeAll("used_memory_vm_functions:32768\r\n");
-    try bw.writeAll("used_memory_vm_total:64512\r\n");
-    try bw.writeAll("used_memory_vm_total_human:63.00K\r\n");
-    try bw.writeAll("used_memory_functions:216\r\n");
-    try bw.writeAll("used_memory_scripts:216\r\n");
-    try bw.writeAll("used_memory_scripts_human:216B\r\n");
-    try bw.print("maxmemory:{d}\r\n", .{maxmemory_bytes});
-    try bw.print("maxmemory_human:{s}\r\n", .{if (maxmemory_bytes == 0) "0B" else formatBytes(maxmemory_bytes, &fmt_buf5)});
-    try bw.print("maxmemory_policy:{s}\r\n", .{maxmemory_policy});
-    try bw.writeAll("allocator_frag_ratio:1.00\r\n");
-    try bw.writeAll("allocator_frag_bytes:0\r\n");
-    try bw.writeAll("allocator_rss_ratio:2.00\r\n");
-    try bw.print("allocator_rss_bytes:{d}\r\n", .{total_memory});
+    try bw.print("number_of_cached_scripts:{d}\r\n", .{server.scripts.scripts.count()});
+    try bw.print("number_of_functions:{d}\r\n", .{server.scripts.libraries.functions.count()});
+    try bw.print("number_of_libraries:{d}\r\n", .{server.scripts.libraries.libraries.count()});
+    try bw.writeAll("used_memory_vm_functions:0\r\n"); // They are in the same one
+    try writeBytes(bw, "used_memory_vm_total", numbers_now.lua);
+    try bw.writeAll("used_memory_functions:0\r\n");
+    try writeBytes(bw, "used_memory_scripts", 0);
+    try writeBytes(bw, "maxmemory", limits.bytes_max);
+    try bw.print("maxmemory_policy:{t}\r\n", .{limits.policy});
+    try bw.print("allocator_frag_ratio:{d:.2}\r\n", .{numbers_now.fragmentation()});
+    try bw.print("allocator_frag_bytes:{d}\r\n", .{numbers_now.fragmentationBytes()});
+    try bw.writeAll("allocator_rss_ratio:1.00\r\n");
+    try bw.writeAll("allocator_rss_bytes:0\r\n");
     try bw.writeAll("rss_overhead_ratio:1.00\r\n");
     try bw.writeAll("rss_overhead_bytes:0\r\n");
-    try bw.writeAll("mem_fragmentation_ratio:2.00\r\n");
-    try bw.print("mem_fragmentation_bytes:{d}\r\n", .{@max(0, frag_bytes)});
-    try bw.writeAll("mem_not_counted_for_evict:0\r\n");
+    try bw.print("mem_fragmentation_ratio:{d:.2}\r\n", .{numbers_now.fragmentation()});
+    try bw.print("mem_fragmentation_bytes:{d}\r\n", .{numbers_now.fragmentationBytes()});
+    try bw.print("mem_not_counted_for_evict:{d}\r\n", .{numbers_now.replicas});
     try bw.writeAll("mem_replication_backlog:0\r\n");
-    try bw.writeAll("mem_total_replication_buffers:0\r\n");
-    try bw.writeAll("mem_clients_slaves:0\r\n");
+    try bw.print("mem_total_replication_buffers:{d}\r\n", .{numbers_now.replicas});
+    try bw.print("mem_clients_slaves:{d}\r\n", .{numbers_now.replicas});
     try bw.writeAll("mem_clients_normal:0\r\n");
     try bw.writeAll("mem_cluster_links:0\r\n");
     try bw.writeAll("mem_aof_buffer:0\r\n");
-    try bw.writeAll("mem_allocator:libc\r\n");
-    const defrag_running: u8 = if (defrag_stats.is_running) 1 else 0;
-    try bw.print("active_defrag_running:{d}\r\n", .{defrag_running});
-    try bw.print("lazyfree_pending_objects:{d}\r\n", .{lazyfree_pending});
-    try bw.print("lazyfreed_objects:{d}\r\n", .{lazyfreed_count});
+    try bw.writeAll("mem_allocator:zig\r\n");
+    const is_defragmenting = server.defrag_task.getStats().is_running;
+    try bw.print("active_defrag_running:{d}\r\n", .{@intFromBool(is_defragmenting)});
+    try bw.print("lazyfree_pending_objects:{d}\r\n", .{server.lazyfree_task.getPendingCount()});
+    try bw.print("lazyfreed_objects:{d}\r\n", .{server.lazyfree_task.getFreedCount()});
     try bw.writeAll("\r\n");
+}
+
+/// A number of bytes, and once more for people to read.
+fn writeBytes(bw: ListWriter, name: []const u8, bytes: u64) !void {
+    var text_buf: [32]u8 = undefined;
+    const text = formatBytes(bytes, &text_buf);
+    try bw.print("{s}:{d}\r\n{s}_human:{s}\r\n", .{ name, bytes, name, text });
 }
 
 fn buildPersistenceSection(
@@ -761,72 +680,13 @@ fn buildClusterSection(
 
 // ── Helper Functions ──────────────────────────────────────────────────────────
 
-fn estimateValueMemory(value: storage_mod.Value) usize {
-    return switch (value) {
-        .string => |s| s.data.len,
-        .list => |list| list.data.count() * 8, // Rough estimate
-        .set => |set| set.data.count() * 8,
-        .hash => |hash| hash.data.storedCount() * 16,
-        .sorted_set => |zset| zset.data.count() * 24,
-        .stream => |stream| stream.data.entries.count() * 64,
-        .hyperloglog => @sizeOf(storage_mod.HyperLogLog.Registers),
-        .json => |j| blk: {
-            _ = j;
-            break :blk 256; // Rough JSON tree estimate
-        },
-        .timeseries => |ts| ts.samples.items.len * 16, // 8 bytes timestamp + 8 bytes value
-        .bloom => |bf| blk: {
-            var total: usize = 0;
-            for (bf.filters.items) |filter| {
-                total += filter.bits.len;
-            }
-            break :blk total;
-        },
-        .cuckoo => |cf| blk: {
-            var total: usize = 0;
-            for (cf.filters.items) |filter| {
-                for (filter.buckets) |bucket| {
-                    total += bucket.fingerprints.len;
-                }
-            }
-            break :blk total;
-        },
-        .count_min_sketch => |cms| blk: {
-            // Count-Min Sketch memory: depth * width * sizeof(u64)
-            const total = @as(usize, cms.depth) * cms.width * @sizeOf(u64);
-            break :blk total;
-        },
-        .top_k => |tk| blk: {
-            // Top-K memory: hash table + heap
-            // Hash table: depth * width * (1 + 8) bytes per cell
-            // Heap: k items * (ptr + count + fingerprint)
-            const hash_table_size = tk.depth * tk.width * (@sizeOf(u8) + @sizeOf(u64));
-            const heap_size = tk.k * (@sizeOf([]u8) + @sizeOf(u64) + @sizeOf(u8));
-            break :blk hash_table_size + heap_size;
-        },
-        .t_digest => |td| blk: {
-            // T-Digest memory: centroids array
-            const centroid_size = td.centroids.items.len * (@sizeOf(f64) + @sizeOf(u64));
-            break :blk centroid_size;
-        },
-        .vector_set => |vs| blk: {
-            // Vector set memory: vectors * dimensionality * sizeof(f32) + attributes
-            const vectors_size = vs.vectors.count() * vs.dimensionality * @sizeOf(f32);
-            break :blk vectors_size;
-        },
-    };
-}
-
-fn formatBytes(bytes: usize, buf: *[32]u8) []const u8 {
-    if (bytes < 1024) {
-        return std.fmt.bufPrint(buf, "{d}B", .{bytes}) catch "?B";
-    } else if (bytes < 1024 * 1024) {
-        return std.fmt.bufPrint(buf, "{d}K", .{bytes / 1024}) catch "?K";
-    } else if (bytes < 1024 * 1024 * 1024) {
-        return std.fmt.bufPrint(buf, "{d}M", .{bytes / (1024 * 1024)}) catch "?M";
-    } else {
-        return std.fmt.bufPrint(buf, "{d}G", .{bytes / (1024 * 1024 * 1024)}) catch "?G";
-    }
+fn formatBytes(bytes: u64, buf: *[32]u8) []const u8 {
+    if (bytes < 1024) return std.fmt.bufPrint(buf, "{d}B", .{bytes}) catch unreachable; // 5 bytes
+    var value = @as(f64, @floatFromInt(bytes)) / 1024;
+    var units: []const u8 = "KMGTPE";
+    while (value >= 1024 and units.len > 1) : (units = units[1..]) value /= 1024;
+    // Four digits before the point at most
+    return std.fmt.bufPrint(buf, "{d:.2}{c}", .{ value, units[0] }) catch unreachable; // 8 bytes
 }
 
 // ── Unit Tests ────────────────────────────────────────────────────────────────
@@ -2007,28 +1867,6 @@ test "INFO memory section total_system_memory is non-negative" {
     try std.testing.expect(std.mem.find(u8, result, "total_system_memory:") != null);
     // On supported platforms (macOS/Linux), system memory should be non-zero
     // On other platforms, it falls back to 0 — we just require the field exists
-}
-
-test "Storage updatePeakMemory tracks maximum" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Initially 0
-    try std.testing.expectEqual(@as(usize, 0), storage.getPeakMemory());
-
-    // Update to 1000
-    storage.updatePeakMemory(1000);
-    try std.testing.expectEqual(@as(usize, 1000), storage.getPeakMemory());
-
-    // Smaller value should not lower peak
-    storage.updatePeakMemory(500);
-    try std.testing.expectEqual(@as(usize, 1000), storage.getPeakMemory());
-
-    // Larger value updates peak
-    storage.updatePeakMemory(2000);
-    try std.testing.expectEqual(@as(usize, 2000), storage.getPeakMemory());
 }
 
 test "INFO clients section includes cluster_connections and maxclients" {

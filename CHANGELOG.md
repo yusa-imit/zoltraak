@@ -296,6 +296,16 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   seven times as long to see that a key is not there, and three times as long to write one.
 - A server from which most keys have gone gives back the memory of their places.
 - `DBSIZE` and `INFO` look at no key to count them. `DBSIZE` went through all of them.
+- `maxmemory` holds. Before a command runs, keys go as `maxmemory-policy` says, from the log and
+  the replicas too, and what may need more memory is refused if none may go. The server accepted the
+  setting and grew on.
+- `OBJECT IDLETIME` and `OBJECT FREQ` tell how a key is used, `RESTORE` sets it, and
+  `CLIENT NO-TOUCH` keeps it. They always said 0.
+- `INFO memory`, `MEMORY STATS` and `MEMORY USAGE` tell how much memory there is. The numbers were
+  made up: the memory of the process was said to be twice that of the keys, and a set of 300
+  integers fifteen times as big as it is.
+- `CONFIG SET` takes `maxmemory-policy` in any case, and all numbers of `maxmemory-samples` and
+  `lfu-log-factor` that Redis takes.
 
 ### Changed
 

@@ -276,11 +276,23 @@ fn restore(call: *Call) !void {
     }
     call.storage.destroyKey(key);
     try call.storage.put(key, value);
+    const use = call.storage.data.map.useOf(key).?;
+    const limits = &call.storage.config.limits;
+    if (limits.policy.countsUses()) {
+        use.frequency = options.frequency orelse use.frequency;
+    } else if (options.idle_s) |idle_s| {
+        use.setIdleTime(idle_s *| 1000, now_ms);
+    }
     call.noteChange(.generic, "restore", key);
     try call.reply.ok();
 }
 
-const RestoreOptions = struct { may_replace: bool = false, is_absolute: bool = false };
+const RestoreOptions = struct {
+    may_replace: bool = false,
+    is_absolute: bool = false,
+    idle_s: ?i64 = null,
+    frequency: ?u8 = null,
+};
 
 fn parseRestore(call: *Call) !RestoreOptions {
     var options: RestoreOptions = .{};
@@ -293,12 +305,14 @@ fn parseRestore(call: *Call) !RestoreOptions {
         } else if (call.is(index, "IDLETIME") and index + 1 < call.words.len) {
             index += 1;
             const message = "ERR Invalid IDLETIME value, must be >= 0";
-            if (try call.integer(index) < 0) return call.fail(message, .{});
+            options.idle_s = try call.integer(index);
+            if (options.idle_s.? < 0) return call.fail(message, .{});
         } else if (call.is(index, "FREQ") and index + 1 < call.words.len) {
             index += 1;
             const frequency = try call.integer(index);
             const message = "ERR Invalid FREQ value, must be >= 0 and <= 255";
             if (frequency < 0 or frequency > 255) return call.fail(message, .{});
+            options.frequency = @intCast(frequency);
         } else return call.failSyntax();
     }
     return options;

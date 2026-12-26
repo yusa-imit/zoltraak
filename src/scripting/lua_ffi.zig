@@ -126,6 +126,8 @@ pub extern "c" fn luaopen_bit(L: *lua_State) c_int;
 pub extern "c" fn luaopen_debug(L: *lua_State) c_int;
 
 // Garbage collection
+pub const LUA_GCCOUNT: c_int = 3;
+pub const LUA_GCCOUNTB: c_int = 4;
 pub const LUA_GCSTEP: c_int = 5;
 pub extern "c" fn lua_gc(L: *lua_State, what: c_int, data: c_int) c_int;
 

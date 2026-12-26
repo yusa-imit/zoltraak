@@ -68,6 +68,13 @@ pub const CommandTurn = struct {
     /// Whether a key that has expired stays where it is, for the primary to deal with it. That is
     /// so while a client of a replica runs a command.
     keeps_expired: bool = false,
+    /// Whether what the command does with a key is no use of it: when the key was used last, and
+    /// how often, stays as it was.
+    leaves_no_touch: bool = false,
+    /// Tells the command that runs from others, also from others of the same script. Never zero.
+    command_number: u32 = 1,
+    /// Whether there was too much memory when the command started, and no key could go.
+    has_no_room: bool = false,
     /// The client of the command that runs. Null if there is none.
     client: ?Client = null,
     /// The commands that wait, the longest first.
@@ -180,6 +187,8 @@ pub const CommandTurn = struct {
             self.clock.go();
             self.may_wait = false;
             self.keeps_expired = false;
+            self.leaves_no_touch = false;
+            self.has_no_room = false;
             self.client = null;
             if (self.passToWait()) return;
         }

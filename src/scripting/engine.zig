@@ -107,6 +107,13 @@ pub const Engine = struct {
         self.gpa.destroy(self);
     }
 
+    /// How much memory Lua has, which it does not get from `gpa`.
+    pub fn memoryBytes(self: *const Engine) u64 {
+        const kilobytes = lua.lua_gc(self.state, lua.LUA_GCCOUNT, 0);
+        const rest = lua.lua_gc(self.state, lua.LUA_GCCOUNTB, 0);
+        return @as(u64, @intCast(kilobytes)) * 1024 + @as(u64, @intCast(rest));
+    }
+
     fn prepare(self: *Engine) !void {
         const state = self.state;
         _ = lua.luaJIT_setmode(state, 0, lua.LUAJIT_MODE_ENGINE);
