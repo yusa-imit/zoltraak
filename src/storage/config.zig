@@ -5,6 +5,7 @@ const notifications = @import("notifications.zig");
 const numbers = @import("../utils/numbers.zig");
 const OutputLimits = @import("../network/output_limits.zig").OutputLimits;
 const ReplicasNeeded = @import("replication.zig").ReplicasNeeded;
+const SyncMode = @import("aof.zig").SyncMode;
 
 /// Alias pairs for CONFIG parameters.
 /// When setting one parameter, its peer is automatically synced.
@@ -101,6 +102,8 @@ pub const Config = struct {
     output_limits: OutputLimits = .{},
     /// How many replicas there have to be for a command that writes.
     replicas_needed: ReplicasNeeded = .{},
+    /// What `appendfsync` says.
+    sync_mode: SyncMode = .everysec,
     /// After how many seconds a client goes that does nothing. 0 stands for never.
     idle_max_s: u32 = 0,
 
@@ -147,8 +150,8 @@ pub const Config = struct {
             .{ .name = "bind", .value = .{ .string = bind }, .read_only = true },
 
             // Persistence
-            .{ .name = "save", .value = .{ .string = "900 1 300 10 60 10000" }, .read_only = false },
-            .{ .name = "appendonly", .value = .{ .bool = false }, .read_only = false },
+            .{ .name = "save", .value = .{ .string = "" }, .read_only = false },
+            .{ .name = "appendonly", .value = .{ .bool = true }, .read_only = false },
             .{ .name = "appendfsync", .value = .{ .string = "everysec" }, .read_only = false },
 
             // Database
@@ -549,6 +552,8 @@ pub const Config = struct {
             std.mem.eql(u8, name, "min-slaves-max-lag"))
         {
             self.replicas_needed.lag_max_s = std.math.lossyCast(u32, value.int);
+        } else if (std.mem.eql(u8, name, "appendfsync")) {
+            self.sync_mode = std.meta.stringToEnum(SyncMode, value.string).?; // `parseText` knows
         } else if (std.mem.eql(u8, name, "timeout")) {
             self.idle_max_s = std.math.lossyCast(u32, value.int);
         }
@@ -672,12 +677,20 @@ pub const Config = struct {
         value.deinit(self.allocator);
     }
 
+    /// Whether the change would keep less of the data, or keep it otherwise, than the server can.
+    /// It writes every change to its log and makes a snapshot only when it is told to.
+    fn isAgainstLog(name: []const u8, text: []const u8) bool {
+        if (std.mem.eql(u8, name, "save")) return text.len > 0;
+        return std.mem.eql(u8, name, "appendonly") and std.ascii.eqlIgnoreCase(text, "no");
+    }
+
     /// The value that `text` stands for, of the type that the parameter has.
     fn parse(self: *Config, name: []const u8, text: []const u8) !ConfigValue {
         const meta = for (self.metadata.items) |*meta| {
             if (std.mem.eql(u8, meta.name, name)) break meta;
         } else return error.UnknownParameter;
         if (meta.read_only) return error.ReadOnlyParameter;
+        if (isAgainstLog(name, text)) return error.LogsEveryChange;
         const current = self.params.get(name) orelse return error.UnknownParameter;
         return switch (current) {
             .string => .{ .string = try self.parseText(name, text) },
@@ -697,9 +710,7 @@ pub const Config = struct {
             return std.fmt.allocPrint(self.allocator, "{f}", .{limits});
         }
         if (std.mem.eql(u8, name, "appendfsync")) {
-            for ([_][]const u8{ "always", "everysec", "no" }) |mode| {
-                if (std.mem.eql(u8, text, mode)) break;
-            } else return error.InvalidValue;
+            if (std.meta.stringToEnum(SyncMode, text) == null) return error.InvalidValue;
         }
         return self.allocator.dupe(u8, text);
     }

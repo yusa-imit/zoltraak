@@ -111,6 +111,15 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - `min-replicas-to-write` and `min-replicas-max-lag` refuse writes while too few replicas keep up,
   `timeout` ends the connections of clients that do nothing, and `tcp-keepalive` says when the system
   asks whether a client is still there. `CONFIG SET` took all of them, and nothing changed.
+- `appendfsync` works. Nothing brought the append-only file to the disk before the server stopped, so
+  a power failure could take back minutes of writes. With `everysec`, the default, it is about a
+  second. With `always` a reply waits until the change is on the disk, and so does one to a client
+  that has read it. If the disk does not take what the server writes, the server makes a new file
+  with everything, and until that works no data can be changed.
+- `SAVE`, `BGREWRITEAOF` and the like bring the name of the new file to the disk too. After a power
+  failure the old file could be back.
+- `WAITAOF 1 0 <timeout>` waits until the changes are on the disk. It said so without looking. To wait
+  for replicas is an error, since they do not say what is on theirs.
 - `WAIT` counts the replicas that have the writes of the client. It was always 0. With a timeout of
   0 it waits as long as it takes.
 - A replica refuses to be the primary of another one, with an error. It gave it its data, but

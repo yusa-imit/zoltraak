@@ -12,6 +12,7 @@ const Writer = writer_mod.Writer;
 const Storage = storage_mod.Storage;
 const ReplicationState = repl_mod.ReplicationState;
 const Role = repl_mod.Role;
+const Aof = @import("../storage/aof.zig").Aof;
 const Persistence = persistence_mod.Persistence;
 
 /// How often WAIT looks at the offsets of the replicas.
@@ -279,101 +280,39 @@ pub fn cmdWait(
 
 /// WAITAOF numlocal numreplicas timeout
 ///
-/// Blocks the client until all previous write commands are acknowledged as fsynced to AOF
-/// of the local Redis and/or at least the specified number of replicas.
-///
-/// Returns an array of two integers:
-/// [0] Number of local Redises (0 or 1) that fsynced all writes
-/// [1] Number of replicas that fsynced all writes
-///
-/// Available since Redis 7.2.0
-/// Time complexity: O(1)
-/// ACL categories: @slow, @blocking, @connection
+/// Wait until all that this server has written is on its disk, if `numlocal` is 1. Replies with how
+/// many servers have it there: this one, and replicas. Replicas do not say what is on theirs, so
+/// nobody can wait for them.
 pub fn cmdWaitaof(
-    allocator: std.mem.Allocator,
+    gpa: std.mem.Allocator,
     repl: *ReplicationState,
-    aof: ?*@import("../storage/aof.zig").Aof,
+    aof: ?*Aof,
     args: []const []const u8,
 ) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len != 4) {
-        return w.writeError("ERR wrong number of arguments for 'waitaof' command");
-    }
-
-    const numlocal = numbers.parseInt(u32, args[1]) catch {
-        return w.writeError("ERR numlocal is not an integer or out of range");
-    };
-
-    const numreplicas = numbers.parseInt(u32, args[2]) catch {
-        return w.writeError("ERR numreplicas is not an integer or out of range");
-    };
-
-    const timeout_ms = numbers.parseInt(u64, args[3]) catch {
-        return w.writeError("ERR timeout is not an integer or out of range");
-    };
-
-    // Validate numlocal (must be 0 or 1)
-    if (numlocal > 1) {
-        return w.writeError("ERR numlocal should be 0 or 1");
-    }
-
-    // Cannot execute WAITAOF on replicas
+    if (args.len != 4) return refuse(gpa, "ERR wrong number of arguments for 'waitaof' command");
+    const local_count = numbers.parseInt(u32, args[1]) catch 2;
+    if (local_count > 1) return refuse(gpa, "ERR value is out of range, must be between 0 and 1");
+    const replicas_count = numbers.parseInt(u32, args[2]) catch
+        return refuse(gpa, "ERR value is out of range, must be positive");
+    _ = numbers.parseInt(u64, args[3]) catch
+        return refuse(gpa, "ERR timeout is not an integer or out of range");
     if (repl.role != .primary) {
-        return w.writeError("ERR WAITAOF cannot be used with replica instances. Please also note that since Redis 4.0 if a replica is configured to be writable (which is not the default) writes to replicas are just local and are not propagated.");
+        return refuse(gpa, "ERR WAITAOF cannot be used with replica instances. " ++
+            "Writes to a replica are not possible.");
     }
-
-    // Check AOF availability
-    const local_fsynced: u32 = if (numlocal == 1) blk: {
-        if (aof == null) {
-            return w.writeError("ERR WAITAOF cannot be used when numlocal is set but appendonly is disabled");
-        }
-        // Stub: In a full implementation, we would track AOF fsync offset and wait for it
-        // For now, if AOF is enabled and numlocal=1, assume immediate fsync (optimistic)
-        break :blk 1;
-    } else 0;
-
-    // Replica fsync acknowledgment
-    // Stub: In a full implementation, replicas would send AOF fsync ACKs via replication stream
-    // For now, treat this like WAIT — check if replicas are caught up with replication offset
-    var replicas_fsynced: u32 = 0;
-
-    if (numreplicas > 0) {
-        const target = repl.repl_offset;
-        var has_asked = false;
-        const interval_ms = poll_interval_ms;
-        var wait = command_turn.Wait.initPolling(repl.turn, repl.io, timeout_ms, interval_ms);
-        defer wait.deinit();
-        while (true) {
-            replicas_fsynced = 0;
-            for (repl.replicas.items) |r| {
-                if (r.state == .online and r.repl_offset >= target) {
-                    replicas_fsynced += 1;
-                }
-            }
-
-            if (replicas_fsynced >= numreplicas) break;
-            if (!has_asked) repl.askReplicas();
-            has_asked = true;
-            const wake = try wait.next();
-            switch (wake) {
-                .changed => {},
-                .timed_out => break,
-                .unblocked, .became_replica => return w.writeError(wake.message()),
-            }
-        }
+    if (replicas_count > 0) {
+        return refuse(gpa, "ERR WAITAOF cannot wait for replicas, " ++
+            "since they do not say what is on their disk");
     }
+    if (local_count == 1) if (aof) |log| {
+        // If this fails, the reply only goes out once a new file is on the disk
+        log.syncTo(log.written_count.load(.monotonic)) catch log.invalidate();
+    };
+    return std.fmt.allocPrint(gpa, "*2\r\n:{d}\r\n:0\r\n", .{local_count});
+}
 
-    // Return [local_fsynced, replicas_fsynced] as array
-    // RESP array format: *2\r\n:N\r\n:M\r\n
-    var buf = std.ArrayList(u8).empty;
-    defer buf.deinit(allocator);
-    const buf_writer = ListWriter.init(&buf, allocator);
-
-    try buf_writer.print("*2\r\n:{d}\r\n:{d}\r\n", .{ local_fsynced, replicas_fsynced });
-
-    return buf.toOwnedSlice(allocator);
+fn refuse(gpa: std.mem.Allocator, message: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(gpa, "-{s}\r\n", .{message});
 }
 
 // ── FAILOVER ─────────────────────────────────────────────────────────────────

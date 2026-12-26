@@ -5455,20 +5455,20 @@ test "CONFIG SET - boolean parameter" {
     defer client.deinit();
 
     // Set with yes
-    const set_yes = try client.sendCommand(&[_][]const u8{ "CONFIG", "SET", "appendonly", "yes" });
+    const set_yes = try client.sendCommand(&[_][]const u8{ "CONFIG", "SET", "activerehashing", "yes" });
     defer testing.allocator.free(set_yes);
     try testing.expectEqualStrings("+OK\r\n", set_yes);
 
-    const get_yes = try client.sendCommand(&[_][]const u8{ "CONFIG", "GET", "appendonly" });
+    const get_yes = try client.sendCommand(&[_][]const u8{ "CONFIG", "GET", "activerehashing" });
     defer testing.allocator.free(get_yes);
     try testing.expect(std.mem.indexOf(u8, get_yes, "yes") != null);
 
     // Set with no
-    const set_no = try client.sendCommand(&[_][]const u8{ "CONFIG", "SET", "appendonly", "no" });
+    const set_no = try client.sendCommand(&[_][]const u8{ "CONFIG", "SET", "activerehashing", "no" });
     defer testing.allocator.free(set_no);
     try testing.expectEqualStrings("+OK\r\n", set_no);
 
-    const get_no = try client.sendCommand(&[_][]const u8{ "CONFIG", "GET", "appendonly" });
+    const get_no = try client.sendCommand(&[_][]const u8{ "CONFIG", "GET", "activerehashing" });
     defer testing.allocator.free(get_no);
     try testing.expect(std.mem.indexOf(u8, get_no, "no") != null);
 }

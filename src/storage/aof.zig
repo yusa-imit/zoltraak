@@ -18,11 +18,23 @@
 
 const std = @import("std");
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
-const Persistence = @import("persistence.zig").Persistence;
+const persistence = @import("persistence.zig");
+const Persistence = persistence.Persistence;
 const Storage = @import("memory.zig").Storage;
 
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
+
+/// The setting `appendfsync`: when a change is on the disk, so that it survives a power failure. If
+/// only the server ends, no change is lost whatever this says.
+pub const SyncMode = enum {
+    /// Before the client gets the reply.
+    always,
+    /// About a second later at most.
+    everysec,
+    /// When the system thinks fit, which can take half a minute.
+    no,
+};
 
 /// In the directory where the server was started.
 pub const default_path = "appendonly.aof";
@@ -53,6 +65,15 @@ pub const Aof = struct {
     dirty: bool = false,
     /// The last `commit` failed. Until one succeeds the server refuses to change data.
     failing: bool = false,
+    /// Counts what `commit` has written. Changed only by whoever has the turn.
+    written_count: std.atomic.Value(u64) = .init(0),
+    /// How much of that is on the disk.
+    synced_count: std.atomic.Value(u64) = .init(0),
+    /// Held to sync the file, and to replace it. Whoever has it does not wait for the turn.
+    sync_mutex: std.Io.Mutex = .init,
+    /// The system could not bring the file to the disk. It forgets what it could not write, so the
+    /// next sync would succeed without that. Only a new file helps.
+    sync_failed: bool = false,
 
     /// Start a new file at `path` with a snapshot of `databases`. A file that is there already is
     /// replaced once the new one is on the disk. `path` must outlive the result.
@@ -61,6 +82,8 @@ pub const Aof = struct {
         errdefer gpa.destroy(self);
         self.* = .{ .gpa = gpa, .io = io, .path = path, .file = undefined, .file_len = 0 };
         self.file = try self.writeBase(databases);
+        errdefer self.file.close(io);
+        try persistence.syncDirectoryOf(io, path);
         return self;
     }
 
@@ -76,6 +99,8 @@ pub const Aof = struct {
         if (try file.length(io) != file_len) try file.setLength(io, file_len);
         const self = try gpa.create(Aof);
         self.* = .{ .gpa = gpa, .io = io, .path = path, .file = file, .file_len = file_len };
+        // The server that has written it may have ended before that was on the disk
+        self.written_count.raw = 1;
         return self;
     }
 
@@ -135,7 +160,7 @@ pub const Aof = struct {
         self.dirty = false;
         const result = if (self.stale) self.rewrite(databases) else self.writePending();
         result catch |err| {
-            if (!self.failing) std.log.err("could not write to {s}: {t}", .{ self.path, err });
+            if (!self.failing) std.log.warn("could not write to {s}: {t}", .{ self.path, err });
             self.failing = true;
             return err;
         };
@@ -153,17 +178,49 @@ pub const Aof = struct {
         const bytes = self.pending.items[if (single) multi.len else 0..];
         try self.file.writePositionalAll(self.io, bytes, self.file_len);
         self.file_len += bytes.len;
+        _ = self.written_count.fetchAdd(1, .release);
         self.written();
+    }
+
+    /// Return when all that `written_count` stood for when it was `count` is on the disk. It need
+    /// not be the turn of whoever calls this. Several who do so at once share one sync.
+    ///
+    /// After an error the file is worth nothing any more: see `invalidate`.
+    pub fn syncTo(self: *Aof, count: u64) !void {
+        if (self.synced_count.load(.acquire) >= count) return;
+        self.sync_mutex.lockUncancelable(self.io);
+        defer self.sync_mutex.unlock(self.io);
+        if (self.synced_count.load(.acquire) >= count) return;
+        if (self.sync_failed) return error.SyncFailed;
+        const protection = self.io.swapCancelProtection(.blocked);
+        defer _ = self.io.swapCancelProtection(protection);
+        const count_now = self.written_count.load(.acquire);
+        self.file.sync(self.io) catch |err| {
+            std.log.warn("could not sync {s}: {t}", .{ self.path, err });
+            self.sync_failed = true;
+            return error.SyncFailed;
+        };
+        self.synced_count.store(count_now, .release);
     }
 
     /// Replace the file with a snapshot of `databases`. Commands that run later go to the new one.
     pub fn rewrite(self: *Aof, databases: []Storage) !void {
         const file = try self.writeBase(databases);
+        self.sync_mutex.lockUncancelable(self.io);
+        defer self.sync_mutex.unlock(self.io);
         self.file.close(self.io);
         self.file = file;
         self.database = null;
         self.time_ms = null;
+        const count = self.written_count.load(.monotonic) + 1;
+        self.written_count.store(count, .release);
+        // If the old file comes back after a power failure, nothing that follows counts
+        self.stale = true;
+        self.sync_failed = true;
+        try persistence.syncDirectoryOf(self.io, self.path);
         self.stale = false;
+        self.sync_failed = false;
+        self.synced_count.store(count, .release);
         self.written();
     }
 
@@ -175,7 +232,8 @@ pub const Aof = struct {
     }
 
     /// Write a file that holds nothing but a snapshot, put it at `path` and return it open. Until
-    /// the rename the old file is as it was.
+    /// the rename the old file is as it was. The new one is on the disk under its name only after
+    /// `syncDirectoryOf`.
     fn writeBase(self: *Aof, databases: []Storage) !std.Io.File {
         const io = self.io;
         const snapshot = try Persistence.saveToBytes(databases, self.gpa);

@@ -215,6 +215,8 @@ fn findProblem(
         error.UnknownParameter => "there is no such setting",
         error.ReadOnlyParameter => "can't set immutable config",
         error.InvalidValue => "the setting cannot have this value",
+        error.LogsEveryChange => "the server writes every change to its append-only file, " ++
+            "and makes a snapshot only for SAVE",
     };
     return null;
 }
