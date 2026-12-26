@@ -344,24 +344,24 @@ fn hpersist(call: *Call) !void {
     const names = try parseNames(call, 2);
     const hash = try find(call) orelse return replyWithSame(call, names.len, -2);
     try call.reply.array(names.len);
+    var has_changed = false;
+    // A name may come twice, so each one counts before the next is looked at
     for (names) |name| {
-        const field = get(call, hash, name);
-        const answer: i64 = if (field) |found| if (found.expires_at == null) -1 else 1 else -2;
+        const is_there = get(call, hash, name) != null;
+        const is_persisted = persist(call, hash, name);
+        has_changed = has_changed or is_persisted;
+        const answer: i64 = if (is_persisted) 1 else if (is_there) -1 else -2;
         try call.reply.integer(answer);
     }
-    if (persist(call, hash, names)) noteChange(call, "hpersist");
+    if (has_changed) noteChange(call, "hpersist");
 }
 
-/// Returns whether any of the fields would have expired.
-fn persist(call: *Call, hash: *HashFields, names: []const []const u8) bool {
-    var has_changed = false;
-    for (names) |name| {
-        const field = get(call, hash, name) orelse continue;
-        if (field.expires_at == null) continue;
-        assert(hash.expire(name, null, call.storage.nowMs()));
-        has_changed = true;
-    }
-    return has_changed;
+/// Returns whether there is such a field that would have expired.
+fn persist(call: *Call, hash: *HashFields, name: []const u8) bool {
+    const field = get(call, hash, name) orelse return false;
+    if (field.expires_at == null) return false;
+    assert(hash.expire(name, null, call.storage.nowMs()));
+    return true;
 }
 
 /// HTTL key FIELDS numfields field [field ...]
@@ -475,7 +475,11 @@ fn hgetex(call: *Call) !void {
     for (names) |name| try replyWithValue(call, get(call, hash, name));
     switch (options.expiry) {
         .none, .keep => {},
-        .persist => if (persist(call, hash, names)) noteChange(call, "hpersist"),
+        .persist => {
+            var has_changed = false;
+            for (names) |name| has_changed = persist(call, hash, name) or has_changed;
+            if (has_changed) noteChange(call, "hpersist");
+        },
         .at_ms => |expires_at| {
             const now_ms = call.storage.nowMs();
             const is_over = expires_at <= now_ms;

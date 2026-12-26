@@ -120,7 +120,7 @@ test "fields expire by themselves" {
         .{ "HPEXPIREAT h 9999999999999 XX FIELDS 1 a", "[1]" },
         .{ "HEXPIRETIME h FIELDS 1 a", "[10000000000]" },
         .{ "HPEXPIRETIME h FIELDS 1 a", "[9999999999999]" },
-        .{ "HPERSIST h FIELDS 3 a a none", "[1 1 -2]" },
+        .{ "HPERSIST h FIELDS 3 a a none", "[1 -1 -2]" },
         .{ "HPERSIST h FIELDS 1 a", "[-1]" },
         .{ "HSET h b 4", "0" },
         .{ "HTTL h FIELDS 1 b", "[-1]" },

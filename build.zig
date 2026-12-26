@@ -421,7 +421,7 @@ pub fn build(b: *std.Build) void {
     const run_scan_cursor_tests = b.addRunArtifact(scan_cursor_tests);
     test_step.dependOn(&run_scan_cursor_tests.step);
 
-    // HRANDFIELD empty-array fix + TTL round-to-nearest (Iteration 338)
+    // TTL round-to-nearest (Iteration 338)
     const iter338_tests = b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("tests/test_iter338.zig"),
