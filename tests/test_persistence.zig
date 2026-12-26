@@ -208,7 +208,7 @@ test "persistence: save and load cuckoo filter" {
     defer storage.deinit();
 
     var cf = try memory.CuckooFilterValue.init(allocator, 100, 4, 500, 2);
-    try cf.add(1_000, "hello");
+    try cf.add("hello");
     const key_copy = try allocator.dupe(u8, "mycuckoo");
     try storage.data.put(key_copy, Value{ .cuckoo = cf });
 

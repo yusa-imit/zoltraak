@@ -253,8 +253,8 @@ pub fn cmdTopkCount(allocator: std.mem.Allocator, storage: *Storage, args: []pro
             },
         };
 
-        const cnt = topk.count(item);
-        try results.append(allocator, protocol.RespValue{ .integer = @intCast(cnt) });
+        const count = std.math.lossyCast(i64, topk.count(item));
+        try results.append(allocator, protocol.RespValue{ .integer = count });
     }
 
     const results_slice = try results.toOwnedSlice(allocator);
@@ -422,7 +422,8 @@ pub fn cmdTopkList(allocator: std.mem.Allocator, storage: *Storage, args: []prot
             const item_copy = try allocator.dupe(u8, topk_item.item);
             errdefer allocator.free(item_copy);
             try results.append(allocator, protocol.RespValue{ .bulk_string = item_copy });
-            try results.append(allocator, protocol.RespValue{ .integer = @intCast(topk_item.count) });
+            const count = std.math.lossyCast(i64, topk_item.count);
+            try results.append(allocator, protocol.RespValue{ .integer = count });
         }
     } else {
         // Return [item1, item2, item3, ...]

@@ -12,6 +12,7 @@ const cluster_mod = @import("storage/cluster.zig");
 const command_table = @import("commands/command_table.zig");
 const write_commands = @import("commands/write_commands.zig");
 const resp3_nulls = @import("network/resp3_nulls.zig");
+const listener_mod = @import("network/listener.zig");
 const stream_io = @import("network/stream_io.zig");
 const clock = @import("utils/clock.zig");
 
@@ -656,11 +657,8 @@ pub const Server = struct {
 
     fn listen(self: *Server) !std.Io.net.Server {
         const address = try std.Io.net.IpAddress.parse(self.config.host, self.config.port);
-        return address.listen(self.io, .{
-            .reuse_address = true,
-            // How many clients may connect at the same moment
-            .kernel_backlog = @intCast(@min(self.setting("tcp-backlog", 511), 1 << 16)),
-        });
+        const backlog = @min(self.setting("tcp-backlog", 511), 1 << 16);
+        return listener_mod.listen(address, @intCast(backlog));
     }
 
     /// A setting that is a number, at least 0.

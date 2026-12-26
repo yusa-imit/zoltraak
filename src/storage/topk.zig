@@ -380,7 +380,7 @@ pub const TopKValue = struct {
                 min_count = @min(min_count, 1);
             } else if (cell.fingerprint == fingerprint) {
                 // Same fingerprint, increment
-                cell.counter += 1;
+                cell.counter +|= 1;
                 min_count = @min(min_count, cell.counter);
             } else {
                 // Different fingerprint, probabilistic decay
@@ -516,7 +516,7 @@ pub const TopKValue = struct {
         const hashes = murmurHash3(item);
         const fingerprint: u8 = @truncate(hashes.h1 % 256);
 
-        var min_count: u64 = std.math.maxInt(u64);
+        var min_count: ?u64 = null;
         for (0..self.depth) |d| {
             const h1 = hashes.h1 % self.width;
             const h2 = hashes.h2 % self.width;
@@ -524,16 +524,10 @@ pub const TopKValue = struct {
 
             const cell = &self.hash_table[d][bucket_idx];
             if (cell.fingerprint == fingerprint) {
-                min_count = @min(min_count, cell.counter);
+                min_count = @min(min_count orelse cell.counter, cell.counter);
             }
         }
-
-        // If item not found in hash table, return 0
-        if (min_count == std.math.maxInt(u64)) {
-            return 0;
-        }
-
-        return min_count;
+        return min_count orelse 0;
     }
 
     /// Increment an item's count by a specified increment

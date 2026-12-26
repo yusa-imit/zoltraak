@@ -259,6 +259,15 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   line in it is wrong. Users were gone after a restart.
 - `AUTH` without a password being set is an error, as in Redis. It answered `OK` to any password.
 - After `CONFIG SET requirepass`, every new connection has to log in, and so does one after `RESET`.
+- Commands of modules that ended the server or kept it from ever answering again do not any more:
+  `TS.RANGE` and `TS.MRANGE` with `+`, an option after `LABELS` in `TS.CREATE`, `TS.ADD` and others,
+  `CF.ADD` to a filter with full buckets, `TDIGEST.MERGE` into one of its sources, and counts in
+  `TOPK.ADD` that do not fit in 64 bits.
+- `--port` takes every port up to 65535 and says what is wrong with other numbers. The server ended
+  with a trace, also for a port over 55535.
+- A second server with the same port ends and says why. Both ran, and the system gave each client to
+  one of the two.
+- A cuckoo filter keeps every item that was added. One that was moved for another was lost.
 - `CLIENT TRACKING` with `BCAST` tells about every key with one of the prefixes. It told nobody.
   Clients also hear of keys that have expired and of `FLUSHALL`, and `REDIRECT` sends what a client
   in RESP2 can read. Options that do not fit together are an error.
