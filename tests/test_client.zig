@@ -684,6 +684,21 @@ test "CLIENT tells about clients and ends them" {
         \\> closed
         \\2 PING
         \\> PONG
+        // Whoever has been ended is gone at once
+        \\1 MULTI
+        \\> OK
+        \\1 CLIENT KILL ID ID2
+        \\> QUEUED
+        \\1 CLIENT KILL ID ID2
+        \\> QUEUED
+        \\1 CLIENT LIST ID ID2
+        \\> QUEUED
+        \\1 EXEC
+        \\> [1 0 ]
+        \\2 closed
+        \\> closed
+        \\2 PING
+        \\> PONG
         \\1 CLIENT KILL TYPE normal
         \\> 1
         \\2 closed

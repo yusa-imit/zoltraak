@@ -36,7 +36,8 @@ pub fn restoreUsers(server: *Server) !void {
     var problems: std.Io.Writer.Allocating = .init(arena);
     const storage = &server.databases[0];
     const registry = &server.client_registry;
-    const is_loaded = acl.loadFile(arena, storage, registry, path, &problems.writer) catch |err| {
+    const writer = &problems.writer;
+    const is_loaded = acl.loadFile(arena, storage, registry, null, path, writer) catch |err| {
         std.log.err("could not read the users from {s}: {t}", .{ path, err });
         return err;
     };

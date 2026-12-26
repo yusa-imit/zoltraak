@@ -213,7 +213,7 @@ fn kill(call: *Call) !void {
     for (try registry.snapshot(call.arena)) |*known| {
         if (filter.spares_caller and known.id == call.client.id) continue;
         if (!filter.accepts(known, now_ms)) continue;
-        try registry.markClientForKill(known.id);
+        try registry.markClientForKill(known.id, call.client.id);
         killed_count += 1;
     }
     if (!is_old_form) return call.reply.integer(killed_count);

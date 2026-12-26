@@ -56,6 +56,8 @@ pub const Client = struct {
     last_command: []const u8 = "NULL",
     /// The link of a replica to its primary.
     is_primary: bool = false,
+    /// Another client has ended it. It is gone for all, though its connection may not know yet.
+    has_ended: bool = false,
     protocol: RespProtocol = .RESP2,
     silence: Silence = .none,
     is_kept_from_eviction: bool = false,
@@ -426,7 +428,7 @@ pub const ClientRegistry = struct {
     }
 
     /// End the connections of a user, whom nobody has afterwards.
-    pub fn endUser(self: *ClientRegistry, user: *acl.User) !void {
+    pub fn endUser(self: *ClientRegistry, user: *acl.User, caller_id: ?u64) !void {
         self.lock();
         defer self.unlock();
         try self.killed_clients.ensureUnusedCapacity(@intCast(self.clients.count()));
@@ -434,6 +436,7 @@ pub const ClientRegistry = struct {
             if (client.user != user) continue;
             client.user = null;
             client.is_logged_in = false;
+            client.has_ended = client.id != caller_id;
             self.killed_clients.putAssumeCapacity(client.id, {});
         }
     }
@@ -444,19 +447,22 @@ pub const ClientRegistry = struct {
     pub fn snapshot(self: *ClientRegistry, arena: Allocator) ![]const Client {
         self.lock();
         defer self.unlock();
-        const clients = try arena.dupe(Client, self.clients.values());
-        std.mem.sortUnstable(Client, clients, {}, struct {
+        var clients: std.ArrayList(Client) = try .initCapacity(arena, self.clients.count());
+        for (self.clients.values()) |client| {
+            if (!client.has_ended) clients.appendAssumeCapacity(client);
+        }
+        std.mem.sortUnstable(Client, clients.items, {}, struct {
             fn lessThan(_: void, a: Client, b: Client) bool {
                 return a.id < b.id;
             }
         }.lessThan);
-        for (clients) |*client| {
+        for (clients.items) |*client| {
             inline for (.{ "name", "lib_name", "lib_ver", "addr", "laddr" }) |name| {
                 @field(client, name) = try arena.dupe(u8, @field(client, name));
             }
             client.pushes = .empty;
         }
-        return clients;
+        return clients.items;
     }
 
     pub fn find(self: *ClientRegistry, arena: Allocator, client_id: u64) !?Client {
@@ -464,10 +470,13 @@ pub const ClientRegistry = struct {
         return null;
     }
 
-    pub fn markClientForKill(self: *ClientRegistry, client_id: u64) !void {
+    /// End a client. The caller is there until it has the reply.
+    pub fn markClientForKill(self: *ClientRegistry, client_id: u64, caller_id: u64) !void {
         self.lock();
         defer self.unlock();
-        if (self.clients.contains(client_id)) try self.killed_clients.put(client_id, {});
+        const client = self.clients.getPtr(client_id) orelse return;
+        try self.killed_clients.put(client_id, {});
+        client.has_ended = client_id != caller_id;
     }
 
     /// A client that CLIENT KILL has marked and nobody has asked for yet.

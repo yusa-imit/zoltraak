@@ -146,7 +146,7 @@ fn endForbiddenListening(call: *Call, user: *acl.User) !void {
         for ([_]Kind{ .channel, .shard, .pattern }) |kind| {
             for (call.client.pubsub.namesOf(id, kind)) |channel| {
                 if (user.mayListen(channel, kind == .pattern)) continue;
-                try registry.markClientForKill(id);
+                try registry.markClientForKill(id, call.client.id);
                 continue :next;
             }
         }
@@ -162,7 +162,7 @@ fn deleteUser(call: *Call) !void {
     var count: usize = 0;
     for (call.words[2..]) |name| {
         const user = users.get(name) orelse continue;
-        try call.client.session.client_registry.endUser(user);
+        try call.client.session.client_registry.endUser(user, call.client.id);
         users.remove(user);
         count += 1;
     }
@@ -324,7 +324,7 @@ fn load(call: *Call) !void {
         return call.fail(no_file_message, .{});
     var problems: Io.Writer.Allocating = .init(call.arena);
     const registry = call.client.session.client_registry;
-    if (!try loadFile(call.arena, call.storage, registry, path, &problems.writer)) {
+    if (!try loadFile(call.arena, call.storage, registry, call.client.id, path, &problems.writer)) {
         return call.fail("ERR {s}", .{problems.written()});
     }
     try call.reply.ok();
@@ -337,6 +337,7 @@ pub fn loadFile(
     arena: std.mem.Allocator,
     storage: *memory.Storage,
     registry: *ClientRegistry,
+    caller_id: ?u64,
     path: []const u8,
     problems: *Io.Writer,
 ) !bool {
@@ -353,7 +354,7 @@ pub fn loadFile(
     };
     errdefer read.deinit();
     for (try users.sorted(arena)) |user| {
-        if (user != users.default) try registry.endUser(user);
+        if (user != users.default) try registry.endUser(user, caller_id);
     }
     users.replace(&read);
     return true;
