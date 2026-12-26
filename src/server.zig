@@ -663,7 +663,7 @@ pub const Server = struct {
     fn listen(self: *Server) !std.Io.net.Server {
         const address = try std.Io.net.IpAddress.parse(self.config.host, self.config.port);
         const backlog = @min(self.setting("tcp-backlog", 511), 1 << 16);
-        return listener_mod.listen(address, @intCast(backlog));
+        return listener_mod.listen(self.io, address, @intCast(backlog));
     }
 
     /// A setting that is a number, at least 0.
