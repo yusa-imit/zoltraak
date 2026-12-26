@@ -3577,7 +3577,7 @@ fn cmdSet(allocator: std.mem.Allocator, storage: *Storage, args: []const RespVal
     // Execute SET
     const was_new = !storage.exists(key);
     try storage.set(key, value, final_expires_at);
-    assert(storage.exists(key)); // Postcondition: SET always leaves the key present.
+    if (final_expires_at == null) assert(storage.exists(key)); // Else it may be gone at once.
 
     // Notify clients about key invalidation (generate messages and cleanup tracking)
     client_cmds.notifyInvalidation(client_registry, key, client_id, allocator) catch |err| {

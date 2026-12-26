@@ -58,6 +58,9 @@ pub const CommandTurn = struct {
     /// Whether the command that runs may give the turn away to wait. Not if it is part of a
     /// transaction or a script, nor if it has run before, on the primary or before a restart.
     may_wait: bool = false,
+    /// Whether a key that has expired stays where it is, for the primary to deal with it. That is
+    /// so while a client of a replica runs a command.
+    keeps_expired: bool = false,
     /// The client of the command that runs. Null if there is none.
     client: ?Client = null,
     /// The commands that wait, the longest first.
@@ -149,6 +152,7 @@ pub const CommandTurn = struct {
         assert(self.is_taken);
         self.clock.go();
         self.may_wait = false;
+        self.keeps_expired = false;
         self.client = null;
         if (self.passToWait()) return;
 
@@ -382,6 +386,7 @@ pub const Wait = struct {
 
     /// Without the turn until someone passes it on to this wait or `duration_ms` is over.
     fn giveTurn(self: *Wait, turn: *CommandTurn, duration_ms: i64) Io.Cancelable!void {
+        const keeps_expired = turn.keeps_expired;
         self.event = .unset;
         self.state.store(.waiting, .release);
         turn.pass();
@@ -402,6 +407,7 @@ pub const Wait = struct {
         }
         turn.startCommand(self.client);
         turn.may_wait = true;
+        turn.keeps_expired = keeps_expired;
         result catch |err| switch (err) {
             error.Timeout => {},
             error.Canceled => return error.Canceled,

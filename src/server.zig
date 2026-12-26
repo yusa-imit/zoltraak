@@ -888,6 +888,7 @@ pub const Server = struct {
         if (self.aof) |aof| if (aof.failing) aof.commit(self.databases) catch {};
 
         self.turn.startCommand(.{ .id = source.id, .stream = source.stream });
+        self.turn.keeps_expired = self.repl.role == .replica;
         const result = commands.executeCommand(
             arena,
             storage,
