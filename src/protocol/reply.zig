@@ -84,6 +84,12 @@ pub const Reply = struct {
         try self.bytes.print(self.gpa, "*{d}\r\n", .{len});
     }
 
+    /// An array that the client has not asked for with a command, or that says it listens now.
+    pub fn push(self: *Reply, len: u64) Allocator.Error!void {
+        const kind: u8 = if (self.is_resp3) '>' else '*';
+        try self.bytes.print(self.gpa, "{c}{d}\r\n", .{ kind, len });
+    }
+
     pub fn set(self: *Reply, len: u64) Allocator.Error!void {
         const kind: u8 = if (self.is_resp3) '~' else '*';
         try self.bytes.print(self.gpa, "{c}{d}\r\n", .{ kind, len });
@@ -104,8 +110,8 @@ const testing = std.testing;
 
 test "the two protocols have different words for the same" {
     for ([_][]const u8{
-        "+OK\r\n:-5\r\n:1\r\n$4\r\na\r\nb\r\n$3\r\n1.5\r\n$-1\r\n*-1\r\n*1\r\n*2\r\n*2\r\n",
-        "+OK\r\n:-5\r\n:1\r\n$4\r\na\r\nb\r\n,1.5\r\n_\r\n_\r\n*1\r\n~2\r\n%1\r\n",
+        "+OK\r\n:-5\r\n:1\r\n$4\r\na\r\nb\r\n$3\r\n1.5\r\n$-1\r\n*-1\r\n*1\r\n*1\r\n*2\r\n*2\r\n",
+        "+OK\r\n:-5\r\n:1\r\n$4\r\na\r\nb\r\n,1.5\r\n_\r\n_\r\n*1\r\n>1\r\n~2\r\n%1\r\n",
     }, [_]bool{ false, true }) |bytes_expected, is_resp3| {
         var reply: Reply = .{ .gpa = testing.allocator, .is_resp3 = is_resp3 };
         defer reply.deinit();
@@ -117,6 +123,7 @@ test "the two protocols have different words for the same" {
         try reply.nothing();
         try reply.noArray();
         try reply.array(1);
+        try reply.push(1);
         try reply.set(2);
         try reply.map(1);
         try testing.expectEqualStrings(bytes_expected, reply.bytes.items);

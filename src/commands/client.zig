@@ -93,6 +93,11 @@ pub const ClientInfo = struct {
     /// Local server address this client connected to (e.g., "127.0.0.1:6379")
     laddr: []const u8,
 
+    /// Whether the client gets messages that others publish.
+    pub fn listens(self: *const ClientInfo) bool {
+        return self.sub_count + self.psub_count + self.ssub_count > 0;
+    }
+
     /// Deinitialize and free resources
     pub fn deinit(self: *ClientInfo, allocator: std.mem.Allocator) void {
         if (self.authenticated_user) |user| {
@@ -611,7 +616,7 @@ pub const ClientRegistry = struct {
         var it = self.clients.valueIterator();
         while (it.next()) |info| {
             // Determine client type based on subscription state
-            const is_pubsub = (info.sub_count + info.psub_count + info.ssub_count) > 0;
+            const is_pubsub = info.listens();
             const client_type = if (is_pubsub) "pubsub" else "normal";
 
             // Apply type filter: "normal" | "pubsub" | "replica" | "master"
@@ -654,7 +659,7 @@ pub const ClientRegistry = struct {
                     name_str,
                     age_sec,
                     idle_sec,
-                    info.flags,
+                    if (is_pubsub) "P" else info.flags,
                     info.selected_db,
                     info.sub_count,
                     info.psub_count,
@@ -692,7 +697,7 @@ pub const ClientRegistry = struct {
         for (ids) |target_id| {
             const info = self.clients.get(target_id) orelse continue;
 
-            const is_pubsub = (info.sub_count + info.psub_count + info.ssub_count) > 0;
+            const is_pubsub = info.listens();
             const client_type = if (is_pubsub) "pubsub" else "normal";
 
             const age_sec = @divFloor(now - info.connected_at, 1000);
@@ -717,7 +722,7 @@ pub const ClientRegistry = struct {
                     name_str,
                     age_sec,
                     idle_sec,
-                    info.flags,
+                    if (is_pubsub) "P" else info.flags,
                     info.selected_db,
                     info.sub_count,
                     info.psub_count,
@@ -1565,7 +1570,7 @@ fn cmdClientInfo(
     var buf = std.ArrayList(u8).empty;
     defer buf.deinit(allocator);
 
-    const is_pubsub = (info.sub_count + info.psub_count + info.ssub_count) > 0;
+    const is_pubsub = info.listens();
     const client_type = if (is_pubsub) "pubsub" else "normal";
 
     // Redis 7.x full CLIENT INFO format (same as CLIENT LIST line for this client)
@@ -1577,7 +1582,7 @@ fn cmdClientInfo(
         name_str,
         age_sec,
         idle_sec,
-        info.flags,
+        if (is_pubsub) "P" else info.flags,
         info.selected_db,
         info.sub_count,
         info.psub_count,
@@ -1848,14 +1853,13 @@ fn cmdClientKill(
             continue;
         }
 
-        // Apply USER filter (we don't have ACL yet, so only "default" user)
         if (filter.user) |user| {
-            if (!std.mem.eql(u8, user, "default")) continue;
+            if (!std.mem.eql(u8, user, info.authenticated_user orelse "default")) continue;
         }
 
-        // Apply TYPE filter (currently all clients are "normal")
         if (filter.type) |t| {
-            if (!std.ascii.eqlIgnoreCase(t, "normal")) continue;
+            const type_actual = if (info.listens()) "pubsub" else "normal";
+            if (!std.ascii.eqlIgnoreCase(t, type_actual)) continue;
         }
 
         // Apply MAXAGE filter

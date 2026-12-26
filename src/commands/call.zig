@@ -12,6 +12,7 @@ const command_turn = @import("../storage/command_turn.zig");
 const memory = @import("../storage/memory.zig");
 const notifications = @import("../storage/notifications.zig");
 const numbers = @import("../utils/numbers.zig");
+const PubSub = @import("../storage/pubsub.zig").PubSub;
 const Reply = @import("../protocol/reply.zig").Reply;
 
 const Allocator = std.mem.Allocator;
@@ -22,8 +23,19 @@ pub const wrong_type_message =
 
 pub const Command = *const fn (*Call) anyerror!void;
 
+/// Who has sent a command.
+pub const Client = struct {
+    id: u64,
+    is_resp3: bool,
+    /// Whether EXEC runs the command.
+    is_in_exec: bool,
+    /// What this client and all others listen to.
+    pubsub: *PubSub,
+};
+
 pub const Call = struct {
     arena: Allocator,
+    client: Client,
     /// The database of the client, which is one of `databases`.
     storage: *Storage,
     databases: []Storage,
@@ -231,16 +243,17 @@ pub fn run(
     databases: []Storage,
     storage: *Storage,
     words: []const []const u8,
-    is_resp3: bool,
+    client: Client,
 ) !Outcome {
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     var call: Call = .{
         .arena = arena_state.allocator(),
+        .client = client,
         .storage = storage,
         .databases = databases,
         .words = words,
-        .reply = .{ .gpa = gpa, .is_resp3 = is_resp3 },
+        .reply = .{ .gpa = gpa, .is_resp3 = client.is_resp3 },
     };
     defer call.reply.deinit();
     command(&call) catch |err| switch (err) {

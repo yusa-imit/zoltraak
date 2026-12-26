@@ -224,30 +224,6 @@ pub fn build(b: *std.Build) void {
     const run_cf_info_tests = b.addRunArtifact(cf_info_tests);
     integration_test_step.dependOn(&run_cf_info_tests.step);
 
-    // Pattern-based Pub/Sub integration tests
-    const pattern_pubsub_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_pattern_pubsub.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-
-    const run_pattern_pubsub_tests = b.addRunArtifact(pattern_pubsub_tests);
-    integration_test_step.dependOn(&run_pattern_pubsub_tests.step);
-
-    // JSON keyspace notifications integration tests (Iteration 256)
-    const json_notification_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_json_notifications.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-
-    const run_json_notification_tests = b.addRunArtifact(json_notification_tests);
-    integration_test_step.dependOn(&run_json_notification_tests.step);
-
     // TUI snapshot tests (sailor v1.5.0)
     const tui_snapshot_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -1675,6 +1651,22 @@ pub fn build(b: *std.Build) void {
     const run_geo_tests = b.addRunArtifact(geo_tests);
     test_step.dependOn(&run_geo_tests.step);
 
+    // What clients get that listen to channels
+    const pubsub_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_pubsub.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(pubsub_tests, target);
+
+    const run_pubsub_tests = b.addRunArtifact(pubsub_tests);
+    test_step.dependOn(&run_pubsub_tests.step);
+
     // What clients hear of the changes of keys
     const events_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -2706,16 +2698,6 @@ pub fn build(b: *std.Build) void {
     });
     const run_vector_ops_tests = b.addRunArtifact(vector_ops_tests);
     integration_test_step.dependOn(&run_vector_ops_tests.step);
-
-    const keyspace_notif_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_keyspace_notifications.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-    const run_keyspace_notif_tests = b.addRunArtifact(keyspace_notif_tests);
-    integration_test_step.dependOn(&run_keyspace_notif_tests.step);
 
     const eviction_tests = b.addTest(.{
         .root_module = b.createModule(.{

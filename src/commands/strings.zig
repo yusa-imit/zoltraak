@@ -95,7 +95,8 @@ const calls: std.StaticStringMap(call_mod.Command) = .initComptime(
     string_values.commands ++ bits.commands ++ sets.commands ++ lists.commands ++
         sorted_sets.commands ++ geo_cmds.commands ++ hashes.commands ++ hyperloglogs.commands ++
         keys_cmds.commands ++ object_cmds.commands ++ scans.commands ++ sort_cmds.commands ++
-        streams.commands ++ stream_groups.commands ++ stream_info.commands,
+        streams.commands ++ stream_groups.commands ++ stream_info.commands ++
+        pubsub_cmds.commands,
 );
 
 /// Get the RESP protocol version for a client (defaults to RESP2 if not found)
@@ -699,36 +700,11 @@ pub fn executeCommand(
         }
     }
 
-    // ── Subscription mode guard ───────────────────────────────────────────────
-    // When a client has active subscriptions, only pub/sub-related commands and
-    // PING/RESET/QUIT are allowed. All other commands return an error matching Redis behavior.
+    // What EXEC runs has passed this when it was queued
+    if (!tx.is_in_exec and !pubsub_cmds.mayRunWhileListening(cmd_upper) and
+        ps.isSubscriber(subscriber_id) and client_registry.getProtocol(client_id) != .RESP3)
     {
-        const total_subs = ps.channelCount(subscriber_id) +
-            ps.patternCount(subscriber_id) +
-            ps.shardedChannelCount(subscriber_id);
-        if (total_subs > 0) {
-            const allowed_in_sub_mode =
-                std.mem.eql(u8, cmd_upper, "SUBSCRIBE") or
-                std.mem.eql(u8, cmd_upper, "UNSUBSCRIBE") or
-                std.mem.eql(u8, cmd_upper, "PSUBSCRIBE") or
-                std.mem.eql(u8, cmd_upper, "PUNSUBSCRIBE") or
-                std.mem.eql(u8, cmd_upper, "SSUBSCRIBE") or
-                std.mem.eql(u8, cmd_upper, "SUNSUBSCRIBE") or
-                std.mem.eql(u8, cmd_upper, "PING") or
-                std.mem.eql(u8, cmd_upper, "RESET") or
-                std.mem.eql(u8, cmd_upper, "QUIT");
-            if (!allowed_in_sub_mode) {
-                var w = Writer.init(allocator);
-                defer w.deinit();
-                var buf: [192]u8 = undefined;
-                const msg = std.fmt.bufPrint(
-                    &buf,
-                    "ERR Can't call '{s}' in subscription mode",
-                    .{cmd_name},
-                ) catch "ERR Command not allowed in subscription mode";
-                return w.writeError(msg);
-            }
-        }
+        return refuseWhileListening(allocator, words);
     }
 
     // ── Transaction command handling ──────────────────────────────────────────
@@ -763,7 +739,7 @@ pub fn executeCommand(
     }
 
     // When inside a MULTI block, queue all other commands and return +QUEUED.
-    if (tx.active) {
+    if (should_queue) {
         // Re-encode the parsed command to RESP bytes for queuing.
         // MUST use tx.allocator (not the per-request arena allocator) because
         // qc.data lives until tx.reset() frees it with tx.allocator. Using the
@@ -801,15 +777,13 @@ pub fn executeCommand(
             break :blk try module_cmd.cmdfunc(allocator, storage, array);
         }
         if (calls.get(cmd_upper)) |command| {
-            const is_resp3 = client_registry.getProtocol(client_id) == .RESP3;
-            const outcome = try call_mod.run(
-                allocator,
-                command,
-                databases,
-                storage,
-                words,
-                is_resp3,
-            );
+            const client: call_mod.Client = .{
+                .id = subscriber_id,
+                .is_resp3 = client_registry.getProtocol(client_id) == .RESP3,
+                .is_in_exec = tx.is_in_exec,
+                .pubsub = ps,
+            };
+            const outcome = try call_mod.run(allocator, command, databases, storage, words, client);
             has_changed = outcome.has_changed;
             break :blk outcome.reply;
         }
@@ -864,45 +838,6 @@ pub fn executeCommand(
                 };
             }
             break :blk try cluster_cmds.cmdReadwrite(allocator, args, storage, null, client_id);
-        }
-        // String commands
-        else if (std.mem.eql(u8, cmd_upper, "PING")) {
-            // A subscriber gets an array, because in RESP2 it takes everything else for a message
-            const sub_count = ps.channelCount(subscriber_id) +
-                ps.patternCount(subscriber_id) +
-                ps.shardedChannelCount(subscriber_id);
-            if (sub_count > 0 and getClientProtocol(client_registry, client_id) == .RESP2) {
-                break :blk try pubsub_mod.buildPingFrame(allocator, if (words.len > 1) words[1] else "");
-            }
-            break :blk try cmdPing(allocator, array);
-        }
-        // Pub/Sub commands
-        else if (std.mem.eql(u8, cmd_upper, "SUBSCRIBE")) {
-            const resp_version: u8 = if (getClientProtocol(client_registry, client_id) == RespProtocol.RESP3) 3 else 2;
-            break :blk try pubsub_cmds.cmdSubscribe(allocator, ps, array, subscriber_id, resp_version);
-        } else if (std.mem.eql(u8, cmd_upper, "UNSUBSCRIBE")) {
-            const resp_version: u8 = if (getClientProtocol(client_registry, client_id) == RespProtocol.RESP3) 3 else 2;
-            break :blk try pubsub_cmds.cmdUnsubscribe(allocator, ps, array, subscriber_id, resp_version);
-        } else if (std.mem.eql(u8, cmd_upper, "PSUBSCRIBE")) {
-            const resp_version: u8 = if (getClientProtocol(client_registry, client_id) == RespProtocol.RESP3) 3 else 2;
-            break :blk try pubsub_cmds.cmdPsubscribe(allocator, ps, array, subscriber_id, resp_version);
-        } else if (std.mem.eql(u8, cmd_upper, "PUNSUBSCRIBE")) {
-            const resp_version: u8 = if (getClientProtocol(client_registry, client_id) == RespProtocol.RESP3) 3 else 2;
-            break :blk try pubsub_cmds.cmdPunsubscribe(allocator, ps, array, subscriber_id, resp_version);
-        } else if (std.mem.eql(u8, cmd_upper, "PUBLISH")) {
-            break :blk try pubsub_cmds.cmdPublish(allocator, ps, array);
-        } else if (std.mem.eql(u8, cmd_upper, "PUBSUB")) {
-            break :blk try cmdPubsub(allocator, ps, array);
-        }
-        // Sharded Pub/Sub (Redis 7.0+)
-        else if (std.mem.eql(u8, cmd_upper, "SSUBSCRIBE")) {
-            const resp_version: u8 = if (getClientProtocol(client_registry, client_id) == RespProtocol.RESP3) 3 else 2;
-            break :blk try pubsub_cmds.cmdSsubscribe(allocator, ps, array, subscriber_id, resp_version);
-        } else if (std.mem.eql(u8, cmd_upper, "SUNSUBSCRIBE")) {
-            const resp_version: u8 = if (getClientProtocol(client_registry, client_id) == RespProtocol.RESP3) 3 else 2;
-            break :blk try pubsub_cmds.cmdSunsubscribe(allocator, ps, array, subscriber_id, resp_version);
-        } else if (std.mem.eql(u8, cmd_upper, "SPUBLISH")) {
-            break :blk try pubsub_cmds.cmdSpublish(allocator, ps, array);
         }
         // Server / persistence commands
         else if (std.mem.eql(u8, cmd_upper, "SAVE")) {
@@ -2678,21 +2613,14 @@ pub fn executeCommand(
         }
     };
 
-    // Update CLIENT LIST sub/psub/ssub counts after pub/sub command changes subscriptions.
-    // These counts are used by CLIENT LIST and CLIENT INFO to report subscription state.
-    if (std.mem.eql(u8, cmd_upper, "SUBSCRIBE") or
-        std.mem.eql(u8, cmd_upper, "UNSUBSCRIBE") or
-        std.mem.eql(u8, cmd_upper, "PSUBSCRIBE") or
-        std.mem.eql(u8, cmd_upper, "PUNSUBSCRIBE") or
-        std.mem.eql(u8, cmd_upper, "SSUBSCRIBE") or
-        std.mem.eql(u8, cmd_upper, "SUNSUBSCRIBE"))
-    {
-        client_registry.updateSubCounts(
-            client_id,
-            @intCast(ps.channelCount(subscriber_id)),
-            @intCast(ps.patternCount(subscriber_id)),
-            @intCast(ps.shardedChannelCount(subscriber_id)),
-        );
+    for ([_][]const u8{ "SUBSCRIBE", "HELLO", "RESET" }) |ending| {
+        // How much a client listens to may have changed, or its protocol
+        if (std.mem.endsWith(u8, cmd_upper, ending)) {
+            noteListener(client_registry, client_id, ps, subscriber_id);
+        }
+    }
+    if (std.mem.endsWith(u8, cmd_upper, "PUBLISH")) {
+        if (repl) |r| try publishToReplicas(allocator, r, storage, databases, words);
     }
 
     if (is_write_cmd) {
@@ -2714,7 +2642,8 @@ pub fn executeCommand(
 
 /// These run at once in a MULTI block too. A wrong use of them does not spoil the block.
 fn runsInBlock(name: []const u8) bool {
-    for ([_][]const u8{ "MULTI", "EXEC", "DISCARD", "WATCH" }) |candidate| {
+    const candidates = [_][]const u8{ "MULTI", "EXEC", "DISCARD", "WATCH", "RESET", "QUIT" };
+    for (candidates) |candidate| {
         if (std.mem.eql(u8, name, candidate)) return true;
     }
     return false;
@@ -2789,15 +2718,63 @@ fn recordWrite(
     if (aof == null and !replicas) return;
     // Not the database that the client has selected: a transaction or script stays in the one
     // where it started
-    const database: u16 = for (databases, 0..) |*candidate, index| {
-        if (candidate == storage) break @intCast(index);
-    } else unreachable;
+    const database = numberOf(storage, databases);
     if (aof) |a| a.append(database, storage.nowMs(), words);
     if (replicas) {
         var w = Writer.init(arena);
         const bytes = try w.writeArrayOfBulkStrings(words);
         repl.?.propagate(database, storage.nowMs(), bytes);
     }
+}
+
+/// Whoever listens at a replica gets messages too. They change nothing, so the log has none.
+fn publishToReplicas(
+    gpa: std.mem.Allocator,
+    repl: *ReplicationState,
+    storage: *const Storage,
+    databases: []const Storage,
+    words: []const []const u8,
+) !void {
+    if (repl.role != .primary or repl.replicas.items.len == 0) return;
+    var w = Writer.init(gpa);
+    defer w.deinit();
+    const bytes = try w.writeArrayOfBulkStrings(words);
+    defer gpa.free(bytes);
+    repl.propagate(numberOf(storage, databases), storage.nowMs(), bytes);
+}
+
+fn numberOf(storage: *const Storage, databases: []const Storage) u16 {
+    for (databases, 0..) |*candidate, index| {
+        if (candidate == storage) return @intCast(index);
+    }
+    unreachable;
+}
+
+/// In RESP2 a client that listens takes every answer for a message.
+fn refuseWhileListening(gpa: std.mem.Allocator, words: []const []const u8) ![]const u8 {
+    const info = command_table.find(words[0]) orelse return replyUnknownCommand(gpa, words);
+    const is_exec = std.mem.eql(u8, info.name, "exec");
+    const start = if (is_exec) "EXECABORT Transaction discarded because of:" else "ERR";
+    return std.fmt.allocPrint(gpa, "-{s} Can't execute '{s}': only (P|S)SUBSCRIBE / " ++
+        "(P|S)UNSUBSCRIBE / PING / QUIT / RESET are allowed in this context\r\n", .{
+        start, info.name,
+    });
+}
+
+/// Note for CLIENT LIST to how much a client listens, and for messages which protocol it speaks.
+fn noteListener(
+    registry: *ClientRegistry,
+    client_id: u64,
+    ps: *PubSub,
+    subscriber_id: u64,
+) void {
+    ps.setProtocol(subscriber_id, registry.getProtocol(client_id) == .RESP3);
+    registry.updateSubCounts(
+        client_id,
+        @intCast(ps.namesOf(subscriber_id, .channel).len),
+        @intCast(ps.namesOf(subscriber_id, .pattern).len),
+        @intCast(ps.namesOf(subscriber_id, .shard).len),
+    );
 }
 
 fn announceChange(
@@ -2883,6 +2860,7 @@ fn cmdExec(
 
     // We need a fresh TxState for recursive execution (EXEC cannot be nested)
     var inner_tx = TxState.init(allocator);
+    inner_tx.is_in_exec = true;
     defer inner_tx.deinit();
 
     var executed: usize = 0;
@@ -2955,27 +2933,6 @@ fn extractBulkStrings(allocator: std.mem.Allocator, args: []const RespValue) ![]
     return result;
 }
 
-/// PING [message]
-/// Returns PONG or echoes the message
-fn cmdPing(allocator: std.mem.Allocator, args: []const RespValue) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len == 1) {
-        // No argument: return +PONG\r\n
-        return w.writeSimpleString("PONG");
-    } else if (args.len == 2) {
-        // With argument: return bulk string
-        const message = switch (args[1]) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR wrong number of arguments for 'ping' command"),
-        };
-        return w.writeBulkString(message);
-    } else {
-        return w.writeError("ERR wrong number of arguments for 'ping' command");
-    }
-}
-
 /// SAVE — synchronous snapshot of every database to dump.rdb
 /// Returns +OK on success, -ERR on failure
 fn cmdSave(allocator: std.mem.Allocator, databases: []Storage) ![]const u8 {
@@ -3027,43 +2984,6 @@ fn rewriteAof(gpa: std.mem.Allocator, databases: []Storage, aof: ?*Aof) !void {
     created.close();
 }
 
-/// PUBSUB subcommand [args...]
-/// Routes to CHANNELS, NUMSUB, NUMPAT, or HELP sub-commands.
-fn cmdPubsub(allocator: std.mem.Allocator, ps: *PubSub, args: []const RespValue) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (args.len < 2) {
-        return w.writeError("ERR wrong number of arguments for 'pubsub' command");
-    }
-
-    const sub_name = switch (args[1]) {
-        .bulk_string => |s| s,
-        else => return w.writeError("ERR invalid subcommand"),
-    };
-
-    const sub_upper = try std.ascii.allocUpperString(allocator, sub_name);
-    defer allocator.free(sub_upper);
-
-    if (std.mem.eql(u8, sub_upper, "CHANNELS")) {
-        return pubsub_cmds.cmdPubsubChannels(allocator, ps, args);
-    } else if (std.mem.eql(u8, sub_upper, "NUMSUB")) {
-        return pubsub_cmds.cmdPubsubNumsub(allocator, ps, args);
-    } else if (std.mem.eql(u8, sub_upper, "NUMPAT")) {
-        return pubsub_cmds.cmdPubsubNumpat(allocator, ps);
-    } else if (std.mem.eql(u8, sub_upper, "SHARDCHANNELS")) {
-        return pubsub_cmds.cmdPubsubShardchannels(allocator, ps, args);
-    } else if (std.mem.eql(u8, sub_upper, "SHARDNUMSUB")) {
-        return pubsub_cmds.cmdPubsubShardnumsub(allocator, ps, args);
-    } else if (std.mem.eql(u8, sub_upper, "HELP")) {
-        return pubsub_cmds.cmdPubsubHelp(allocator);
-    } else {
-        var buf: [128]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "ERR unknown subcommand '{s}'", .{sub_name}) catch "ERR unknown subcommand";
-        return w.writeError(msg);
-    }
-}
-
 // Helper functions
 
 /// Convert a slice of RespValue to a slice of string slices.
@@ -3078,111 +2998,4 @@ fn arrayToStrings(allocator: std.mem.Allocator, args: []const RespValue) ![]cons
         };
     }
     return result;
-}
-
-// ── Multi-key string commands ─────────────────────────────────────────────────
-
-// Embedded unit tests
-
-test "commands - PING no argument" {
-    const allocator = std.testing.allocator;
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "PING" },
-    };
-
-    const result = try cmdPing(allocator, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("+PONG\r\n", result);
-}
-
-test "commands - PING with message" {
-    const allocator = std.testing.allocator;
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "PING" },
-        RespValue{ .bulk_string = "hello" },
-    };
-
-    const result = try cmdPing(allocator, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("$5\r\nhello\r\n", result);
-}
-
-test "commands - PING too many arguments" {
-    const allocator = std.testing.allocator;
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "PING" },
-        RespValue{ .bulk_string = "arg1" },
-        RespValue{ .bulk_string = "arg2" },
-    };
-
-    const result = try cmdPing(allocator, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("-ERR wrong number of arguments for 'ping' command\r\n", result);
-}
-
-test "commands - executeCommand dispatches PING" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-    var ps = PubSub.init(allocator);
-    defer ps.deinit();
-    var tx = TxState.init(allocator);
-    defer tx.deinit();
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "PING" },
-    };
-    const cmd = RespValue{ .array = &args };
-
-    const result = try executeCommand(allocator, storage, cmd, null, &ps, 0, &tx, null, 6379, null, null);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("+PONG\r\n", result);
-}
-
-test "commands - executeCommand case insensitive" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-    var ps = PubSub.init(allocator);
-    defer ps.deinit();
-    var tx = TxState.init(allocator);
-    defer tx.deinit();
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "ping" },
-    };
-    const cmd = RespValue{ .array = &args };
-
-    const result = try executeCommand(allocator, storage, cmd, null, &ps, 0, &tx, null, 6379, null, null);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("+PONG\r\n", result);
-}
-
-test "commands - executeCommand unknown command" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io);
-    defer storage.deinit();
-    var ps = PubSub.init(allocator);
-    defer ps.deinit();
-    var tx = TxState.init(allocator);
-    defer tx.deinit();
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "UNKNOWN" },
-    };
-    const cmd = RespValue{ .array = &args };
-
-    const result = try executeCommand(allocator, storage, cmd, null, &ps, 0, &tx, null, 6379, null, null);
-    defer allocator.free(result);
-
-    const expected = "-ERR unknown command 'UNKNOWN'\r\n";
-    try std.testing.expectEqualStrings(expected, result);
 }

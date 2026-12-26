@@ -160,77 +160,26 @@ test "shouldNotify - individual flags" {
     try std.testing.expect(!shouldNotify(flags, .keyevent));
 }
 
-/// Assert `subscriber_id` holds exactly one pending RESP2 frame for `message` on `channel`.
-fn expect_frame_delivered(
-    gpa: std.mem.Allocator,
-    ps: *PubSub,
-    subscriber_id: u64,
-    channel: []const u8,
-    message: []const u8,
-) !void {
-    const frame = try pubsub_mod.buildMessageFrame(gpa, channel, message, 2);
-    defer gpa.free(frame);
-
-    const pending = ps.pendingMessages(subscriber_id);
-    try std.testing.expectEqual(@as(usize, 1), pending.len);
-    try std.testing.expectEqualStrings(frame, pending[0]);
-}
-
-test "publishNotification - keyspace only" {
-    const allocator = std.testing.allocator;
-    var ps = PubSub.init(allocator);
-    defer ps.deinit();
-
-    _ = try ps.subscribe(1, "__keyspace@0__:mykey");
-    _ = try ps.subscribe(2, "__keyevent@0__:set");
-
-    const flags = @backingInt(NotificationFlag.keyspace);
-    try publishNotification(allocator, &ps, 0, "mykey", "set", flags);
-
-    try expect_frame_delivered(allocator, &ps, 1, "__keyspace@0__:mykey", "set");
-    try std.testing.expectEqual(@as(usize, 0), ps.pendingMessages(2).len);
-}
-
-test "publishNotification - keyevent only" {
-    const allocator = std.testing.allocator;
-    var ps = PubSub.init(allocator);
-    defer ps.deinit();
-
-    _ = try ps.subscribe(1, "__keyspace@0__:mykey");
-    _ = try ps.subscribe(2, "__keyevent@0__:set");
-
-    const flags = @backingInt(NotificationFlag.keyevent);
-    try publishNotification(allocator, &ps, 0, "mykey", "set", flags);
-
-    try std.testing.expectEqual(@as(usize, 0), ps.pendingMessages(1).len);
-    try expect_frame_delivered(allocator, &ps, 2, "__keyevent@0__:set", "mykey");
-}
-
-test "publishNotification - both keyspace and keyevent" {
-    const allocator = std.testing.allocator;
-    var ps = PubSub.init(allocator);
-    defer ps.deinit();
-
-    _ = try ps.subscribe(1, "__keyspace@3__:mykey");
-    _ = try ps.subscribe(2, "__keyevent@3__:del");
-
-    const flags = @backingInt(NotificationFlag.keyspace) | @backingInt(NotificationFlag.keyevent);
-    try publishNotification(allocator, &ps, 3, "mykey", "del", flags);
-
-    try expect_frame_delivered(allocator, &ps, 1, "__keyspace@3__:mykey", "del");
-    try expect_frame_delivered(allocator, &ps, 2, "__keyevent@3__:del", "mykey");
-}
-
-test "publishNotification - no flags publishes nothing" {
-    const allocator = std.testing.allocator;
-    var ps = PubSub.init(allocator);
-    defer ps.deinit();
-
-    _ = try ps.subscribe(1, "__keyspace@0__:mykey");
-    _ = try ps.subscribe(2, "__keyevent@0__:set");
-
-    try publishNotification(allocator, &ps, 0, "mykey", "set", 0);
-
-    try std.testing.expectEqual(@as(usize, 0), ps.pendingMessages(1).len);
-    try std.testing.expectEqual(@as(usize, 0), ps.pendingMessages(2).len);
+test "a change is told to who listens to the key and to who listens to the event" {
+    const gpa = std.testing.allocator;
+    var pubsub = PubSub.init(gpa);
+    defer pubsub.deinit();
+    try pubsub.subscribe(1, .channel, "__keyspace@3__:k", false);
+    try pubsub.subscribe(2, .channel, "__keyevent@3__:del", false);
+    const to_key = "*3\r\n$7\r\nmessage\r\n$16\r\n__keyspace@3__:k\r\n$3\r\ndel\r\n";
+    const to_event = "*3\r\n$7\r\nmessage\r\n$18\r\n__keyevent@3__:del\r\n$1\r\nk\r\n";
+    for ([_]struct { []const u8, []const u8, []const u8 }{
+        .{ "Kg", to_key, "" },
+        .{ "Eg", "", to_event },
+        .{ "KEg", to_key, to_event },
+        .{ "", "", "" },
+    }) |case| {
+        const flags, const key_expected, const event_expected = case;
+        const parsed = parseNotificationFlags(flags);
+        try publishNotification(gpa, &pubsub, 3, "k", "del", parsed);
+        try std.testing.expectEqualStrings(key_expected, pubsub.messages(1));
+        try std.testing.expectEqualStrings(event_expected, pubsub.messages(2));
+        pubsub.drain(1);
+        pubsub.drain(2);
+    }
 }
