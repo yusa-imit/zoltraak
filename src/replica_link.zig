@@ -1,0 +1,359 @@
+//! The link of a replica to its primary, on the side of the replica.
+//!
+//! A task connects, takes the data of the primary in place of its own, and applies the commands
+//! that the primary sends from then on. When the link ends, for whatever reason, the task begins
+//! again after a second, with all data anew. It goes on like that until someone cancels it, which
+//! REPLICAOF does, and the end of the server.
+//!
+//! The task has the turn only while it replaces the data and for one command at a time, so nobody
+//! waits for a primary that is slow or does not answer. Until the data is there, clients read what
+//! the replica had before, and see in INFO and ROLE that the link is down.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Io = std.Io;
+const Stream = Io.net.Stream;
+
+const clock = @import("utils/clock.zig");
+const commands = @import("commands/strings.zig");
+const protocol = @import("protocol/parser.zig");
+const reply_line = @import("network/reply_line.zig");
+const RequestReader = @import("network/request.zig").RequestReader;
+const Persistence = @import("storage/persistence.zig").Persistence;
+const replid_len = @import("storage/replication.zig").REPLID_LEN;
+const Server = @import("server.zig").Server;
+const stream_io = @import("network/stream_io.zig");
+
+/// How long to wait before the next try.
+const pause: Io.Duration = .fromSeconds(1);
+
+/// How often the primary learns how much the replica has, and not only when it asks.
+const ack_interval_ms = 1000;
+
+/// Memory that is kept from one command to the next.
+const arena_kept_max = 64 * 1024;
+
+/// Begin, if this server is a replica and has not begun yet. Whoever calls this has the turn, or
+/// no client is connected yet.
+pub fn start(server: *Server) void {
+    const repl = &server.repl;
+    if (repl.follower != null or repl.role != .replica) return;
+    const host = server.allocator.dupe(u8, repl.primary_host orelse return) catch {
+        return std.log.warn("Replication: out of memory, the next command tries again", .{});
+    };
+    repl.follower = server.io.concurrent(run, .{ server, host, repl.primary_port }) catch {
+        server.allocator.free(host);
+        return std.log.warn("Replication: no task for it, the next command tries again", .{});
+    };
+}
+
+fn run(server: *Server, host: []const u8, port: u16) void {
+    defer server.allocator.free(host);
+    var err_logged: ?anyerror = null;
+    while (true) {
+        follow(server, host, port) catch |err| {
+            if (err == error.Canceled) return;
+            // Not every second while the primary is not there
+            const is_news = @as(?anyerror, err) != err_logged or server.repl.link == .up;
+            if (is_news) std.log.warn(
+                "Replication: no link to the primary {s}:{d}: {t}. Trying again every second.",
+                .{ host, port, err },
+            );
+            err_logged = err;
+        };
+        setState(server, .down) catch return;
+        server.io.sleep(pause, .awake) catch return;
+    }
+}
+
+const State = @import("storage/replication.zig").LinkState;
+
+fn setState(server: *Server, state: State) Io.Cancelable!void {
+    try server.turn.take();
+    defer server.turn.pass();
+    server.repl.link = state;
+}
+
+/// One link from its beginning to its end, which is always an error.
+fn follow(server: *Server, host: []const u8, port: u16) !noreturn {
+    const io = server.io;
+    try setState(server, .connecting);
+    const stream = try connect(io, host, port);
+    defer stream.close(io);
+
+    var arena_state: std.heap.ArenaAllocator = .init(server.allocator);
+    defer arena_state.deinit();
+    var primary: Primary = .{
+        .server = server,
+        .stream = stream,
+        .wait = seconds(@max(1, server.setting("repl-timeout", 60))),
+    };
+    try primary.shakeHands(arena_state.allocator());
+    try setState(server, .syncing);
+    try primary.takeData(arena_state.allocator());
+    _ = arena_state.reset(.free_all);
+    try primary.applyCommands(&arena_state);
+}
+
+fn connect(io: Io, host: []const u8, port: u16) !Stream {
+    if (Io.net.IpAddress.parse(host, port)) |address| {
+        return address.connect(io, .{ .mode = .stream });
+    } else |_| {
+        const name = try Io.net.HostName.init(host);
+        return name.connect(io, port, .{ .mode = .stream });
+    }
+}
+
+fn seconds(count: u64) Io.Timeout {
+    const raw: Io.Duration = .fromSeconds(@intCast(@min(count, std.math.maxInt(i32))));
+    return .{ .duration = .{ .raw = raw, .clock = .awake } };
+}
+
+/// The primary, as long as one link to it lasts.
+const Primary = struct {
+    server: *Server,
+    stream: Stream,
+    /// How long it may send nothing. It sends a PING now and then if there is nothing else.
+    wait: Io.Timeout,
+
+    /// Send a command and return the line that answers it, without its end.
+    fn ask(self: *Primary, arena: Allocator, words: []const []const u8) ![]const u8 {
+        var request: std.ArrayList(u8) = .empty;
+        try request.print(arena, "*{d}\r\n", .{words.len});
+        for (words) |word| try request.print(arena, "${d}\r\n{s}\r\n", .{ word.len, word });
+        try stream_io.write_all(self.server.io, self.stream, request.items);
+        return self.line(arena);
+    }
+
+    fn line(self: *Primary, arena: Allocator) ![]const u8 {
+        const io = self.server.io;
+        const text = try reply_line.read_reply_line(io, arena, self.stream, self.wait);
+        return std.mem.trimEnd(u8, text, "\r\n");
+    }
+
+    fn expectOk(self: *Primary, arena: Allocator, words: []const []const u8) !void {
+        const reply = try self.ask(arena, words);
+        if (std.mem.eql(u8, reply, "+OK")) return;
+        std.log.warn("Replication: the primary answers {s} with: {s}", .{ words[0], reply });
+        return error.HandshakeFailed;
+    }
+
+    /// Say who we are.
+    fn shakeHands(self: *Primary, arena: Allocator) !void {
+        const config = self.server.state.config;
+        const user = try config.getAsString(arena, "masteruser") orelse "";
+        const password = try config.getAsString(arena, "masterauth") orelse "";
+        if (user.len > 0) {
+            try self.expectOk(arena, &.{ "AUTH", user, password });
+        } else if (password.len > 0) {
+            try self.expectOk(arena, &.{ "AUTH", password });
+        }
+        const pong = try self.ask(arena, &.{"PING"});
+        if (!std.mem.eql(u8, pong, "+PONG")) {
+            std.log.warn("Replication: the primary answers PING with: {s}", .{pong});
+            return error.HandshakeFailed;
+        }
+        const port = try std.fmt.allocPrint(arena, "{d}", .{self.server.config.port});
+        try self.expectOk(arena, &.{ "REPLCONF", "listening-port", port });
+        try self.expectOk(arena, &.{ "REPLCONF", "capa", "eof", "capa", "psync2" });
+    }
+
+    /// Ask for all data and put it in the place of ours.
+    fn takeData(self: *Primary, arena: Allocator) !void {
+        const reply = try self.ask(arena, &.{ "PSYNC", "?", "-1" });
+        const start_point = StartPoint.parse(reply) orelse {
+            std.log.warn("Replication: the primary answers PSYNC with: {s}", .{reply});
+            return error.HandshakeFailed;
+        };
+        const header = try self.line(arena);
+        if (header.len < 2 or header[0] != '$') return error.HandshakeFailed;
+        const len = std.fmt.parseInt(usize, header[1..], 10) catch return error.HandshakeFailed;
+        const snapshot = try arena.alloc(u8, len);
+        var received: usize = 0;
+        while (received < len) {
+            const rest = snapshot[received..];
+            const count = try stream_io.read_some_timeout(
+                self.server.io,
+                self.stream,
+                rest,
+                self.wait,
+            );
+            if (count == 0) return error.PrimaryClosedConnection;
+            received += count;
+        }
+        try self.replaceData(snapshot, start_point);
+        std.log.info("Replication: got {d} bytes of data from the primary", .{len});
+    }
+
+    fn replaceData(self: *Primary, snapshot: []const u8, start_point: StartPoint) !void {
+        // Better old data than none
+        try Persistence.check(snapshot);
+        const server = self.server;
+        const databases = server.databases;
+        try server.turn.take();
+        defer server.turn.pass();
+        const protection = server.io.swapCancelProtection(.blocked);
+        defer _ = server.io.swapCancelProtection(protection);
+
+        for (databases) |*storage| storage.destroyAll(.now);
+        errdefer for (databases) |*storage| storage.destroyAll(.now);
+        defer {
+            server.state.tracking.everythingChanged();
+            server.turn.everythingChanged();
+            if (server.aof) |aof| {
+                aof.invalidate();
+                // It logs a failure, and the next call tries again
+                aof.commit(databases) catch {};
+            }
+        }
+        _ = try Persistence.loadFromBytes(databases, snapshot);
+        server.repl.replid = start_point.replid;
+        server.repl.repl_offset = start_point.offset;
+        server.repl.applied_until_ms = null;
+        server.repl.heard_ms = clock.awake_ms(server.io);
+        server.repl.link = .up;
+    }
+
+    /// Apply what the primary sends until the link ends.
+    fn applyCommands(self: *Primary, arena_state: *std.heap.ArenaAllocator) !noreturn {
+        const server = self.server;
+        const io = server.io;
+        const registry = &server.client_registry;
+        var addr_buf: [64]u8 = undefined;
+        const addr = try std.fmt.bufPrint(&addr_buf, "{f}", .{self.stream.socket.address});
+        const handle = self.stream.socket.handle;
+        const client_id = try registry.registerPrimaryLink(addr, handle, "");
+        defer registry.unregisterClient(client_id);
+        var tx = commands.TxState.init(server.allocator);
+        defer tx.deinit();
+
+        var requests = RequestReader.init(server.allocator);
+        defer requests.deinit();
+        var link: Link = .{ .heard_ms = clock.awake_ms(io), .told_ms = clock.awake_ms(io) };
+        try self.acknowledge();
+        while (true) {
+            if (try self.read(&requests, &link)) {
+                const unread_len = requests.unreadLen();
+                try self.applyArrived(arena_state, &requests, &tx, client_id, &link);
+                try server.turn.take();
+                defer server.turn.pass();
+                const len = unread_len - requests.unreadLen();
+                server.repl.repl_offset += @intCast(len);
+                server.repl.heard_ms = link.heard_ms;
+                if (link.time_ms) |time| server.repl.applied_until_ms = time;
+            }
+            const now_ms = clock.awake_ms(io);
+            if (!link.is_asked and now_ms - link.told_ms < ack_interval_ms) continue;
+            link.is_asked = false;
+            link.told_ms = now_ms;
+            try self.acknowledge();
+        }
+    }
+
+    const Link = struct {
+        /// When the commands that follow ran on the primary
+        time_ms: ?i64 = null,
+        /// When something has arrived last
+        heard_ms: i64,
+        /// When the primary has learned last how much has arrived
+        told_ms: i64,
+        /// The primary wants to know now
+        is_asked: bool = false,
+    };
+
+    /// Returns false if nothing has arrived for a while.
+    fn read(self: *Primary, requests: *RequestReader, link: *Link) !bool {
+        const io = self.server.io;
+        const buffer = try requests.space();
+        const interval: Io.Timeout = .{
+            .duration = .{ .raw = .fromMilliseconds(ack_interval_ms), .clock = .awake },
+        };
+        const len = stream_io.read_some_timeout(io, self.stream, buffer, interval) catch |err| {
+            if (err != error.Timeout) return err;
+            const silent_ms = clock.awake_ms(io) - link.heard_ms;
+            if (silent_ms < self.wait.duration.raw.toMilliseconds()) return false;
+            return error.PrimaryIsSilent;
+        };
+        if (len == 0) return error.PrimaryClosedConnection;
+        requests.advance(len);
+        link.heard_ms = clock.awake_ms(io);
+        return true;
+    }
+
+    fn applyArrived(
+        self: *Primary,
+        arena_state: *std.heap.ArenaAllocator,
+        requests: *RequestReader,
+        tx: *commands.TxState,
+        client_id: u64,
+        link: *Link,
+    ) !void {
+        while (try requests.next(arena_state.allocator())) |words| {
+            defer _ = arena_state.reset(.{ .retain_with_limit = arena_kept_max });
+            if (words.len == 3 and isWord(words[0], "REPLCONF")) {
+                // Only `TIME <Unix ms>` and `GETACK *` ever come
+                link.is_asked = link.is_asked or isWord(words[1], "GETACK");
+                if (!isWord(words[1], "TIME")) continue;
+                link.time_ms = std.fmt.parseInt(i64, words[2].bulk_string, 10) catch null;
+                continue;
+            }
+            const arena = arena_state.allocator();
+            const command: protocol.RespValue = .{ .array = words };
+            const time_ms = link.time_ms;
+            const reply = try self.server.applyCommand(arena, command, tx, client_id, time_ms);
+            if (std.mem.startsWith(u8, reply, "-")) {
+                std.log.warn("Replication: a command of the primary failed: {s}", .{reply});
+            }
+        }
+    }
+
+    fn isWord(value: protocol.RespValue, word: []const u8) bool {
+        return std.ascii.eqlIgnoreCase(value.bulk_string, word);
+    }
+
+    /// Tell the primary how much has arrived and is applied.
+    fn acknowledge(self: *Primary) !void {
+        var text_buf: [32]u8 = undefined;
+        const offset = self.server.repl.repl_offset; // Only this task changes it
+        const text = std.fmt.bufPrint(&text_buf, "{d}", .{offset}) catch unreachable; // 20 digits
+        var ack_buf: [96]u8 = undefined;
+        const format = "*3\r\n$8\r\nREPLCONF\r\n$3\r\nACK\r\n${d}\r\n{s}\r\n";
+        const ack = std.fmt.bufPrint(&ack_buf, format, .{ text.len, text }) catch
+            unreachable; // 40 bytes and the number
+        try stream_io.write_all_timeout(self.server.io, self.stream, ack, self.wait);
+    }
+};
+
+/// Where the commands of the primary begin that the snapshot does not have.
+const StartPoint = struct {
+    replid: [replid_len]u8,
+    offset: i64,
+
+    /// From `+FULLRESYNC <replication ID> <offset>`.
+    fn parse(reply: []const u8) ?StartPoint {
+        var words = std.mem.splitScalar(u8, reply, ' ');
+        if (!std.mem.eql(u8, words.first(), "+FULLRESYNC")) return null;
+        const replid = words.next() orelse return null;
+        if (replid.len != replid_len) return null;
+        const offset = std.fmt.parseInt(i64, words.next() orelse return null, 10) catch return null;
+        if (offset < 0 or words.next() != null) return null;
+        return .{ .replid = replid[0..replid_len].*, .offset = offset };
+    }
+};
+
+test "the start point in the reply to PSYNC" {
+    const replid: [replid_len]u8 = @splat('a');
+    const start_point = StartPoint.parse("+FULLRESYNC " ++ replid ++ " 12").?;
+    try std.testing.expectEqualStrings(&replid, &start_point.replid);
+    try std.testing.expectEqual(12, start_point.offset);
+    for ([_][]const u8{
+        "",
+        "+CONTINUE",
+        "-NOMASTERLINK Can't SYNC while not connected with my master",
+        "+FULLRESYNC " ++ replid,
+        "+FULLRESYNC " ++ replid ++ " -1",
+        "+FULLRESYNC " ++ replid ++ " x",
+        "+FULLRESYNC " ++ replid ++ " 1 2",
+        "+FULLRESYNC short 1",
+    }) |reply| try std.testing.expectEqual(null, StartPoint.parse(reply));
+}

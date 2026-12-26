@@ -144,9 +144,7 @@ pub const Config = struct {
 
         errdefer {
             config.params.deinit();
-            for (config.metadata.items) |*meta| {
-                meta.deinit(allocator);
-            }
+            for (config.metadata.items) |*meta| meta.deinit(allocator);
             config.metadata.deinit(allocator);
         }
 
@@ -316,6 +314,7 @@ pub const Config = struct {
             .{ .name = "requirepass", .value = .{ .string = "" }, .read_only = false }, // Password required for AUTH (empty = no password)
             .{ .name = "protected-mode", .value = .{ .bool = true }, .read_only = false }, // Protected mode (blocks connections from non-loopback when no password set)
             .{ .name = "masterauth", .value = .{ .string = "" }, .read_only = false }, // Password to authenticate against primary
+            .{ .name = "masteruser", .value = .{ .string = "" }, .read_only = false },
             .{ .name = "aclfile", .value = .{ .string = "" }, .read_only = true }, // The file with the users, from --aclfile
             .{ .name = "acllog-max-len", .value = .{ .int = 128 }, .read_only = false }, // Max entries in ACL log
             .{ .name = "enable-protected-configs", .value = .{ .string = "no" }, .read_only = false }, // Allow setting protected configs via CONFIG SET

@@ -1,8 +1,8 @@
 const std = @import("std");
 const assert = std.debug.assert;
+const clock = @import("../utils/clock.zig");
 const persistence_mod = @import("persistence.zig");
 const memory_mod = @import("memory.zig");
-const stream_io = @import("../network/stream_io.zig");
 const CommandTurn = @import("command_turn.zig").CommandTurn;
 const Outbox = @import("../network/outbox.zig").Outbox;
 
@@ -25,6 +25,16 @@ const RDB_TYPE_EOF: u8 = 0xFF;
 pub const Role = enum {
     primary,
     replica,
+};
+
+/// The link of a replica to its primary (see `replica_link.zig`).
+pub const LinkState = enum {
+    /// There is none. The replica tries again in a moment.
+    down,
+    connecting,
+    /// The data of the primary is on its way.
+    syncing,
+    up,
 };
 
 /// Connection state of a connected replica.
@@ -59,7 +69,8 @@ pub const FailoverState = enum {
 pub const ReplicaInfo = struct {
     /// TCP stream to the replica
     stream: std.Io.net.Stream,
-    /// What goes to the replica. It owns `stream`. Null only in tests that send nothing.
+    /// What goes to the replica. It belongs to the task that serves the connection, which calls
+    /// `removeReplica` before it destroys it. Null only in tests that send nothing.
     outbox: ?*Outbox = null,
     /// How many bytes may wait to be sent, the snapshot not counted. Null for any number.
     backlog_max: ?u64 = null,
@@ -69,8 +80,18 @@ pub const ReplicaInfo = struct {
     port: u16,
     /// Bytes the replica has acknowledged
     repl_offset: i64,
+    /// When it has done so last. Null until then: replicas of older versions never do.
+    heard_ms: ?i64 = null,
     /// Current handshake / sync state
     state: ReplicaState,
+
+    /// Where the replica is, without its port.
+    pub fn ip(self: *const ReplicaInfo, buffer: *[64]u8) []const u8 {
+        const text = std.fmt.bufPrint(buffer, "{f}", .{self.stream.socket.address}) catch
+            return "unknown";
+        const host = text[0 .. std.mem.findScalarLast(u8, text, ':') orelse text.len];
+        return std.mem.trim(u8, host, "[]");
+    }
 };
 
 /// Central replication state shared across all connections.
@@ -99,10 +120,13 @@ pub const ReplicationState = struct {
     /// Primary port (0 when role == .primary)
     primary_port: u16,
 
-    /// TCP stream to primary (replica-side only)
-    primary_stream: ?std.Io.net.Stream,
+    /// How far the replica has got (replica-side only)
+    link: LinkState = .down,
 
-    /// Task that applies what arrives on `primary_stream` (replica-side only)
+    /// When the primary has sent something last (replica-side only)
+    heard_ms: i64 = 0,
+
+    /// Task that links to the primary and applies what it sends (replica-side only)
     follower: ?std.Io.Future(void) = null,
 
     /// Database that the replicas have selected; null when they still have to be told
@@ -113,12 +137,12 @@ pub const ReplicationState = struct {
     /// (primary-side only)
     propagated_time_ms: ?i64 = null,
 
+    /// When the replicas have got the last PING (primary-side only)
+    pinged_ms: i64 = 0,
+
     /// All commands that the primary ran before this time have run here too. Null until it has
     /// told one (replica-side only)
     applied_until_ms: ?i64 = null,
-
-    /// Whether the replica-to-primary link is healthy
-    primary_link_up: bool,
 
     /// Where WAIT lets other clients run their commands. Null outside a server.
     turn: ?*CommandTurn = null,
@@ -149,8 +173,6 @@ pub const ReplicationState = struct {
             .replicas = std.ArrayList(ReplicaInfo).empty,
             .primary_host = null,
             .primary_port = 0,
-            .primary_stream = null,
-            .primary_link_up = false,
             .failover_state = .no_failover,
             .failover_target_host = null,
             .failover_target_port = 0,
@@ -178,8 +200,6 @@ pub const ReplicationState = struct {
             .replicas = std.ArrayList(ReplicaInfo).empty,
             .primary_host = try allocator.dupe(u8, host),
             .primary_port = port,
-            .primary_stream = null,
-            .primary_link_up = false,
             .failover_state = .no_failover,
             .failover_target_host = null,
             .failover_target_port = 0,
@@ -193,10 +213,9 @@ pub const ReplicationState = struct {
 
     /// Free all owned memory.
     pub fn deinit(self: *ReplicationState) void {
-        for (self.replicas.items) |replica| if (replica.outbox) |outbox| outbox.destroy();
         self.replicas.deinit(self.allocator);
 
-        self.disconnectPrimary();
+        self.stopFollowing();
 
         // Free heap strings
         if (self.primary_host) |h| {
@@ -209,29 +228,84 @@ pub const ReplicationState = struct {
 
     // ── Primary helpers ───────────────────────────────────────────────────
 
-    /// Register a newly connected replica. Once it has synced, `outbox` belongs to this, which
-    /// destroys it when the replica is gone (see `keepsReplica`).
-    pub fn addReplica(self: *ReplicationState, outbox: *Outbox, backlog_max: ?u64) !void {
+    /// Register the client that `outbox` leads to as a replica, which it is once it has synced (see
+    /// `keepsReplica`). It listens for clients at `port`.
+    pub fn addReplica(
+        self: *ReplicationState,
+        outbox: *Outbox,
+        port: u16,
+        backlog_max: ?u64,
+    ) !void {
         try self.replicas.append(self.allocator, ReplicaInfo{
             .stream = outbox.stream,
             .outbox = outbox,
             .backlog_max = backlog_max,
-            .port = 0,
+            .port = port,
             .repl_offset = 0,
             .state = .handshake,
         });
     }
 
-    /// Decide who owns `outbox` after PSYNC: this if the replica has synced, and then it returns
-    /// true. Otherwise the caller still does, and the replica is forgotten.
+    /// Whether PSYNC has made a replica of the client. If not, it is forgotten.
     pub fn keepsReplica(self: *ReplicationState, outbox: *Outbox) bool {
+        const replica = self.findReplica(outbox) orelse return false;
+        if (replica.state == .online) return true;
+        self.removeReplica(outbox);
+        return false;
+    }
+
+    fn findReplica(self: *ReplicationState, outbox: *Outbox) ?*ReplicaInfo {
+        for (self.replicas.items) |*replica| if (replica.outbox == outbox) return replica;
+        return null;
+    }
+
+    /// Forget a replica whose connection ends.
+    pub fn removeReplica(self: *ReplicationState, outbox: *Outbox) void {
         for (self.replicas.items, 0..) |replica, i| {
             if (replica.outbox != outbox) continue;
-            if (replica.state == .online) return true;
             _ = self.replicas.swapRemove(i);
-            return false;
+            return;
         }
-        return false;
+    }
+
+    /// End the connections of all replicas.
+    pub fn dropReplicas(self: *ReplicationState) void {
+        for (self.replicas.items) |replica| if (replica.outbox) |outbox| outbox.disconnect();
+        self.replicas.clearRetainingCapacity();
+    }
+
+    /// A replica has all bytes of the stream up to `offset`.
+    pub fn noteAcknowledged(self: *ReplicationState, outbox: *Outbox, offset: i64) void {
+        const replica = self.findReplica(outbox) orelse return;
+        replica.repl_offset = @min(offset, self.repl_offset);
+        replica.heard_ms = clock.awake_ms(self.io);
+    }
+
+    /// Ask all replicas how much they have, for those who wait for it.
+    pub fn askReplicas(self: *ReplicationState) void {
+        self.sendToReplicas("*3\r\n$8\r\nREPLCONF\r\n$6\r\nGETACK\r\n$1\r\n*\r\n");
+    }
+
+    /// Give up replicas that have said nothing for so long. Their machine may be gone.
+    pub fn dropSilentReplicas(self: *ReplicationState, now_ms: i64, silence_max_ms: u64) void {
+        var i = self.replicas.items.len;
+        while (i > 0) {
+            i -= 1;
+            const replica = self.replicas.items[i];
+            const heard_ms = replica.heard_ms orelse continue;
+            if (now_ms - heard_ms <= silence_max_ms) continue;
+            std.log.warn("Replication: a replica says nothing any more", .{});
+            if (replica.outbox) |outbox| outbox.disconnect();
+            _ = self.replicas.swapRemove(i);
+        }
+    }
+
+    /// Show the replicas that the link is there. They give it up when nothing comes for long.
+    pub fn pingReplicas(self: *ReplicationState, now_ms: i64, period_ms: u64) void {
+        if (self.role != .primary or self.replicas.items.len == 0) return;
+        if (now_ms - self.pinged_ms < period_ms) return;
+        self.pinged_ms = now_ms;
+        self.sendToReplicas("*1\r\n$4\r\nPING\r\n");
     }
 
     /// Mark a replica as fully synced: from now on it gets every write command. Its own link
@@ -316,7 +390,7 @@ pub const ReplicationState = struct {
             outbox.flush();
             if (outbox.isBroken()) {
                 std.log.warn("Replication: lost a replica", .{});
-                outbox.destroy();
+                outbox.disconnect();
                 _ = self.replicas.swapRemove(i);
                 continue;
             }
@@ -354,133 +428,12 @@ pub const ReplicationState = struct {
 
     // ── Replica helpers ───────────────────────────────────────────────────
 
-    /// End the task that applies the commands of the primary. It has to be gone before anyone
-    /// closes the stream or the databases that it works on.
+    /// End the task that links to the primary. It has to be gone before anyone changes which
+    /// primary that is, or destroys the databases that it works on.
     pub fn stopFollowing(self: *ReplicationState) void {
         if (self.follower) |*follower| follower.cancel(self.io);
         self.follower = null;
-    }
-
-    /// Drop the link to the primary, if there is one.
-    pub fn disconnectPrimary(self: *ReplicationState) void {
-        self.stopFollowing();
-        if (self.primary_stream) |stream| stream.close(self.io);
-        self.primary_stream = null;
-        self.primary_link_up = false;
-    }
-
-    /// Perform the full replica handshake with the primary and load the
-    /// initial RDB snapshot, which replaces everything in `databases`.
-    ///
-    /// Steps:
-    ///   1. TCP connect
-    ///   2. PING -> +PONG
-    ///   3. REPLCONF listening-port <my_port> -> +OK
-    ///   4. REPLCONF capa eof capa psync2 -> +OK
-    ///   5. PSYNC ? -1 -> +FULLRESYNC <replid> <offset>
-    ///   6. Receive $<len>\r\n<rdb_body>
-    ///   7. Load RDB into the databases
-    pub fn connectToPrimary(
-        self: *ReplicationState,
-        databases: []Storage,
-        my_port: u16,
-    ) !void {
-        const host = self.primary_host orelse return error.NoPrimaryConfigured;
-        const io = self.io;
-
-        // 1. TCP connect
-        const address = try std.Io.net.IpAddress.parseIp4(host, self.primary_port);
-        const stream = try address.connect(io, .{ .mode = .stream });
-        errdefer stream.close(io);
-
-        var read_buf: [4096]u8 = undefined;
-
-        // 2. PING
-        try stream_io.write_all(io, stream, "*1\r\n$4\r\nPING\r\n");
-        const pong_len = try stream_io.read_some(io, stream, &read_buf);
-        if (pong_len == 0) return error.PrimaryClosedConnection;
-        const pong = read_buf[0..pong_len];
-        if (!std.mem.startsWith(u8, pong, "+PONG")) {
-            std.log.warn("Replication: expected +PONG from primary, got: {s}", .{pong});
-            return error.HandshakeFailed;
-        }
-
-        // 3. REPLCONF listening-port
-        var cmd_buf: [256]u8 = undefined;
-        const replconf_port = try std.fmt.bufPrint(
-            &cmd_buf,
-            "*3\r\n$8\r\nREPLCONF\r\n$14\r\nlistening-port\r\n${d}\r\n{d}\r\n",
-            .{ digitCount(my_port), my_port },
-        );
-        try stream_io.write_all(io, stream, replconf_port);
-        const ok1_len = try stream_io.read_some(io, stream, &read_buf);
-        if (ok1_len == 0) return error.PrimaryClosedConnection;
-        if (!std.mem.startsWith(u8, read_buf[0..ok1_len], "+OK")) {
-            return error.HandshakeFailed;
-        }
-
-        // 4. REPLCONF capa eof capa psync2
-        const replconf_capa =
-            "*5\r\n$8\r\nREPLCONF\r\n$4\r\ncapa\r\n$3\r\neof\r\n$4\r\ncapa\r\n$6\r\npsync2\r\n";
-        try stream_io.write_all(io, stream, replconf_capa);
-        const ok2_len = try stream_io.read_some(io, stream, &read_buf);
-        if (ok2_len == 0) return error.PrimaryClosedConnection;
-        if (!std.mem.startsWith(u8, read_buf[0..ok2_len], "+OK")) {
-            return error.HandshakeFailed;
-        }
-
-        // 5. PSYNC ? -1  (request full sync)
-        try stream_io.write_all(io, stream, "*3\r\n$5\r\nPSYNC\r\n$1\r\n?\r\n$2\r\n-1\r\n");
-
-        // Read FULLRESYNC response (may be multi-line; read until we find \r\n)
-        const fr_len = try readLine(io, stream, &read_buf);
-        const fr = read_buf[0..fr_len];
-        if (!std.mem.startsWith(u8, fr, "+FULLRESYNC ")) {
-            std.log.warn("Replication: expected +FULLRESYNC, got: {s}", .{fr});
-            return error.HandshakeFailed;
-        }
-        // Parse replid from "+FULLRESYNC <replid> <offset>\r\n"
-        const after_prefix = fr["+FULLRESYNC ".len..];
-        if (after_prefix.len >= REPLID_LEN) {
-            @memcpy(&self.replid, after_prefix[0..REPLID_LEN]);
-        }
-        const offset_start = std.mem.findScalarLast(u8, fr, ' ').? + 1;
-        const offset_text = std.mem.trimEnd(u8, fr[offset_start..], "\r\n");
-        const offset = try std.fmt.parseInt(i64, offset_text, 10);
-
-        // 6. Receive RDB: $<len>\r\n<body>
-        const rdb_header_len = try readLine(io, stream, &read_buf);
-        const rdb_header = read_buf[0..rdb_header_len];
-        if (rdb_header.len < 2 or rdb_header[0] != '$') {
-            return error.HandshakeFailed;
-        }
-        const rdb_size_str = std.mem.trimEnd(u8, rdb_header[1..], "\r\n");
-        const rdb_size = try std.fmt.parseInt(usize, rdb_size_str, 10);
-
-        // Read exactly rdb_size bytes
-        const rdb_data = try std.heap.page_allocator.alloc(u8, rdb_size);
-        defer std.heap.page_allocator.free(rdb_data);
-        var rdb_received: usize = 0;
-        while (rdb_received < rdb_size) {
-            const n = try stream_io.read_some(io, stream, rdb_data[rdb_received..]);
-            if (n == 0) return error.PrimaryClosedConnection;
-            rdb_received += n;
-        }
-
-        // 7. Load RDB into the databases
-        for (databases) |*storage| storage.destroyAll(.now);
-        _ = try Persistence.loadFromBytes(databases, rdb_data);
-        databases[0].server.tracking.everythingChanged();
-        if (databases[0].turn) |turn| turn.everythingChanged();
-
-        self.primary_stream = stream;
-        self.primary_link_up = true;
-        self.applied_until_ms = null;
-        self.repl_offset = offset;
-
-        std.log.info("Replication: connected to primary {s}:{d}, RDB loaded ({d} bytes)", .{
-            host, self.primary_port, rdb_size,
-        });
+        self.link = .down;
     }
 };
 
@@ -504,19 +457,6 @@ fn digitCount(n: u16) usize {
     var v = n;
     while (v > 0) : (v /= 10) count += 1;
     return count;
-}
-
-/// Read bytes from `stream` until `\n` is found or `buf` is full.
-/// Returns the number of bytes read (including the newline).
-fn readLine(io: std.Io, stream: std.Io.net.Stream, buf: []u8) !usize {
-    var total: usize = 0;
-    while (total < buf.len) {
-        const n = try stream_io.read_some(io, stream, buf[total .. total + 1]);
-        if (n == 0) return error.EndOfStream;
-        total += n;
-        if (buf[total - 1] == '\n') break;
-    }
-    return total;
 }
 
 // ── Embedded unit tests ───────────────────────────────────────────────────────

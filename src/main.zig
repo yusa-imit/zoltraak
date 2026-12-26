@@ -328,6 +328,7 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("storage/eviction.zig");
     _ = @import("storage/notifications.zig");
     _ = @import("network/reply_line.zig");
+    _ = @import("replica_link.zig");
     _ = @import("utils/clock.zig");
     _ = @import("utils/list_writer.zig");
     _ = @import("utils/bits.zig");

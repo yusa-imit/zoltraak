@@ -43,9 +43,6 @@ const line_wait_max_us: i64 = 500;
 /// Longest timeout of a blocking command: about 30 years. Redis takes more, no client waits for it.
 const timeout_max_ms: f64 = 1e12;
 
-/// What a client is told whose command ended by CLIENT UNBLOCK with ERROR.
-pub const unblocked_message = "UNBLOCKED client unblocked via CLIENT UNBLOCK";
-
 pub const CommandTurn = struct {
     io: Io,
     /// Held for `is_taken` and all that has to do with the line, never while waiting.
@@ -344,9 +341,18 @@ pub const CommandTurn = struct {
     /// End the wait of a client (CLIENT UNBLOCK). Returns whether it was waiting.
     pub fn unblock(self: *CommandTurn, client_id: u64, mode: UnblockMode) bool {
         const wait = self.findWait(client_id) orelse return false;
-        if (wait.unblocked == null) wait.unblocked = mode;
-        wait.makeReady();
+        wait.end(if (mode == .error_mode) .unblocked else .timed_out);
         return true;
+    }
+
+    /// End all waits. They could take data that belongs to the primary now, which this server would
+    /// have to get back from it.
+    pub fn becomeReplica(self: *CommandTurn) void {
+        var node = self.waits.first;
+        while (node) |current| : (node = current.next) {
+            const wait: *Wait = @fieldParentPtr("node", current);
+            wait.end(.became_replica);
+        }
     }
 
     /// Have the wait of a client look now whether that is still connected.
@@ -381,8 +387,19 @@ pub const Wake = enum {
     changed,
     /// Answer that there was nothing.
     timed_out,
-    /// Answer with the error `unblocked_message`.
+    /// CLIENT UNBLOCK with ERROR has ended the wait. Answer with `message`.
     unblocked,
+    /// REPLICAOF has ended the wait. Answer with `message`.
+    became_replica,
+
+    pub fn message(self: Wake) []const u8 {
+        return switch (self) {
+            .changed, .timed_out => unreachable,
+            .unblocked => "UNBLOCKED client unblocked via CLIENT UNBLOCK",
+            .became_replica => "UNBLOCKED force unblock from blocking operation, " ++
+                "instance state changed (master -> replica?)",
+        };
+    }
 };
 
 /// The wait of one command for its keys. It must not move once `next` has been called.
@@ -402,7 +419,7 @@ pub const Wait = struct {
     listed: bool = false,
     /// Whether the command has to run again. Changed only by whoever has the turn.
     ready: bool = false,
-    unblocked: ?UnblockMode = null,
+    ended: ?Wake = null,
     state: std.atomic.Value(State) = .init(.running),
     event: Io.Event = .unset,
 
@@ -458,8 +475,7 @@ pub const Wait = struct {
             if (self.ready) {
                 self.ready = false;
                 turn.ready_count -= 1;
-                const mode = self.unblocked orelse return .changed;
-                return if (mode == .error_mode) .unblocked else .timed_out;
+                return self.ended orelse .changed;
             }
             const rest_ms = self.restMs();
             if (rest_ms <= 0) return .timed_out;
@@ -475,6 +491,11 @@ pub const Wait = struct {
     /// Whether the command has waited, so that a key of another type is no error any more.
     pub fn hasWaited(self: *const Wait) bool {
         return self.listed;
+    }
+
+    fn end(self: *Wait, wake: Wake) void {
+        if (self.ended == null) self.ended = wake;
+        self.makeReady();
     }
 
     fn makeReady(self: *Wait) void {

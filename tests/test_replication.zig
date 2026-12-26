@@ -89,9 +89,6 @@ test "every write command has the same result on a replica" {
     var replica: Node = undefined;
     try replica.start_with(gpa, primary.port);
     defer replica.stop();
-    // It answers once it has the data of the primary, which has none yet
-    try replica.run(&.{.{ "DBSIZE", ":0\r\n" }});
-
     const client = try primary.connect();
     {
         defer client.close(testing.io);
@@ -110,15 +107,7 @@ test "every write command has the same result on a replica" {
     try primary.run(&.{.{ "SET last 1", "+OK\r\n" }});
     try replica.wait_for(&.{"GET last"}, "$1\r\n1\r\n");
 
-    const primary_client = try primary.connect();
-    defer primary_client.close(testing.io);
-    const expected = try stored_data.read(primary_client);
-    defer testing.allocator.free(expected);
-    const replica_client = try replica.connect();
-    defer replica_client.close(testing.io);
-    const actual = try stored_data.read(replica_client);
-    defer testing.allocator.free(actual);
-    try testing.expectEqualStrings(expected, actual);
+    try expect_same_data(&primary, &replica);
 }
 
 test "a blocking command that ran on the primary does not block its replica" {
@@ -247,7 +236,14 @@ test "REPLICAOF replaces the data, moves to another primary, and NO ONE ends it"
     var command_buf: [64]u8 = undefined;
     for ([_]*Node{ &first, &second }, [_][]const u8{ "first", "second" }) |primary, name| {
         const replicaof = try std.fmt.bufPrint(&command_buf, "REPLICAOF 127.0.0.1 {d}", .{primary.port});
-        try replica.run(&.{ .{ replicaof, "+OK\r\n" }, .{ "GET own", "$-1\r\n" }, .{ "SELECT 1", "+OK\r\n" }, .{ "GET own", "$-1\r\n" } });
+        try replica.run(&.{.{ replicaof, "+OK\r\n" }});
+        try replica.wait_for_link(true);
+        try replica.run(&.{
+            .{ replicaof, "+OK Already connected to specified master\r\n" },
+            .{ "GET own", "$-1\r\n" },
+            .{ "SELECT 1", "+OK\r\n" },
+            .{ "GET own", "$-1\r\n" },
+        });
         var reply_buf: [32]u8 = undefined;
         const reply = try std.fmt.bufPrint(&reply_buf, "${d}\r\n{s}\r\n", .{ name.len, name });
         try replica.run(&.{.{ "GET from", reply }});
@@ -260,8 +256,9 @@ test "REPLICAOF replaces the data, moves to another primary, and NO ONE ends it"
     try replica.run(&.{ .{ "GET from", "$6\r\nsecond\r\n" }, .{ "REPLICAOF NO ONE", "+OK\r\n" }, .{ "SET from me", "+OK\r\n" } });
     try second.run(&.{ .{ "SET from old", "+OK\r\n" }, .{ "SET from old", "+OK\r\n" } });
     try replica.run(&.{.{ "GET from", "$2\r\nme\r\n" }});
-    try testing.expectEqual(@as(usize, 0), first.server.repl.replicas.items.len);
-    try testing.expectEqual(@as(usize, 0), second.server.repl.replicas.items.len);
+    for ([_]*Node{ &first, &second }) |primary| {
+        try primary.wait_for(&.{"WAIT 0 0"}, ":0\r\n");
+    }
 }
 
 test "a client that PSYNC turns away is not registered as a replica" {
@@ -324,11 +321,193 @@ test "a replica keeps its data and goes on serving when the primary stops" {
 
     primary.stop();
     primary_runs = false;
-    for (0..poll_count_max) |_| {
-        if (!replica.link_is_up()) break;
-        try testing.io.sleep(.fromMilliseconds(10), .awake);
-    } else return error.LinkStillUp;
+    try replica.wait_for_link(false);
     try replica.run(&.{.{ "GET s", "$1\r\n1\r\n" }});
+}
+
+test "a replica links again when it has lost its primary, and misses nothing" {
+    var primary: Node = undefined;
+    try primary.start(null);
+    defer primary.stop();
+    var replica: Node = undefined;
+    try replica.start(primary.port);
+    defer replica.stop();
+
+    const client = try primary.connect();
+    defer client.close(testing.io);
+    var batches_count: u32 = 0;
+    for (0..3) |_| {
+        while (!replica.link_is_up()) : (batches_count += 1) try write_batch(client, batches_count);
+        for (0..10) |_| {
+            try write_batch(client, batches_count);
+            batches_count += 1;
+        }
+        {
+            // Commands are on their way now
+            primary.server.turn.takeUncancelable();
+            defer primary.server.turn.pass();
+            try testing.expectEqual(1, primary.server.repl.replicas.items.len);
+            primary.server.repl.dropReplicas();
+        }
+        try replica.wait_for_link(false);
+    }
+    var reply_buf: [32]u8 = undefined;
+    const sum = batches_count * batch_len;
+    const reply = try std.fmt.bufPrint(&reply_buf, "${d}\r\n{d}\r\n:1\r\n", .{
+        std.fmt.count("{d}", .{sum}), sum,
+    });
+    try exchange(client, "SET last 1\r\nWAIT 1 0\r\n", "+OK\r\n:1\r\n");
+    try exchange(client, "GET sum\r\nWAIT 1 0\r\n", reply);
+    try expect_same_data(&primary, &replica);
+}
+
+test "WAIT counts the replicas that have the writes of the client" {
+    var primary: Node = undefined;
+    try primary.start(null);
+    defer primary.stop();
+    try primary.run(&.{
+        .{ "WAIT 0 0", ":0\r\n" },
+        .{ "WAIT 1 20", ":0\r\n" },
+    });
+    var replica: Node = undefined;
+    try replica.start(primary.port);
+    var replica_runs = true;
+    defer if (replica_runs) replica.stop();
+    try primary.run(&.{
+        .{ "SET s 1", "+OK\r\n" },
+        .{ "WAIT 1 0", ":1\r\n" },
+        .{ "WAIT 2 20", ":1\r\n" },
+    });
+    try replica.run(&.{.{ "GET s", "$1\r\n1\r\n" }});
+    {
+        // Nothing gets to the replica meanwhile
+        replica.server.turn.takeUncancelable();
+        defer replica.server.turn.pass();
+        try primary.run(&.{ .{ "SET s 2", "+OK\r\n" }, .{ "WAIT 1 20", ":0\r\n" } });
+    }
+    try primary.run(&.{ .{ "INCR s", ":3\r\n" }, .{ "WAIT 1 0", ":1\r\n" } });
+
+    replica.stop();
+    replica_runs = false;
+    // The primary notices without a write
+    try primary.wait_for(&.{"WAIT 0 0"}, ":0\r\n");
+}
+
+test "REPLICAOF with a primary that does not answer holds up nobody" {
+    const address = try Io.net.IpAddress.parse("127.0.0.1", 0);
+    var silent = try address.listen(testing.io, .{});
+    defer silent.deinit(testing.io);
+    var node: Node = undefined;
+    try node.start(null);
+    defer node.stop();
+    try node.run(&.{.{ "SET s 1", "+OK\r\n" }});
+
+    const blocked = try node.connect();
+    defer blocked.close(testing.io);
+    try streams.write_all(blocked, "BLPOP l 0\r\n");
+    try node.wait_for_blocked_client();
+
+    var command_buf: [64]u8 = undefined;
+    const port = silent.socket.address.getPort();
+    const replicaof = try std.fmt.bufPrint(&command_buf, "REPLICAOF localhost {d}", .{port});
+    try node.run(&.{ .{ replicaof, "+OK\r\n" }, .{ "GET s", "$1\r\n1\r\n" } });
+    // An element that comes from the primary must not go to it
+    try expect_reply(blocked, "-UNBLOCKED force unblock from blocking operation, " ++
+        "instance state changed (master -> replica?)\r\n");
+    const link = try silent.accept(testing.io);
+    defer link.close(testing.io);
+    try expect_reply(link, "*1\r\n$4\r\nPING\r\n");
+    try node.run(&.{
+        .{ "GET s", "$1\r\n1\r\n" },
+        .{ "SET s 2", "-READONLY You can't write against a read only replica.\r\n" },
+        .{ "PSYNC ? -1", "-NOMASTERLINK Can't SYNC, a replica passes nothing on\r\n" },
+        .{ "REPLICAOF NO ONE", "+OK\r\n" },
+        .{ "SET s 2", "+OK\r\n" },
+    });
+}
+
+test "primary and replica give each other up when one says nothing any more" {
+    var primary: Node = undefined;
+    try primary.start(null);
+    defer primary.stop();
+    try primary.run(&.{.{ "CONFIG SET repl-timeout 1 repl-ping-replica-period 60", "+OK\r\n" }});
+    const silent = try primary.connect();
+    defer silent.close(testing.io);
+    try streams.write_all(silent, "PSYNC ? -1\r\nREPLCONF ACK 0\r\n");
+    try primary.wait_for(&.{"WAIT 0 0"}, ":1\r\n");
+
+    var replica: Node = undefined;
+    try replica.start(null);
+    defer replica.stop();
+    var command_buf: [64]u8 = undefined;
+    const format = "REPLICAOF 127.0.0.1 {d}";
+    const replicaof = try std.fmt.bufPrint(&command_buf, format, .{primary.port});
+    try replica.run(&.{ .{ "CONFIG SET repl-timeout 1", "+OK\r\n" }, .{ replicaof, "+OK\r\n" } });
+    try replica.wait_for_link(true);
+    try replica.wait_for_link(false);
+    try replica.run(&.{.{ "REPLICAOF NO ONE", "+OK\r\n" }});
+    try primary.wait_for(&.{"WAIT 0 0"}, ":0\r\n");
+}
+
+test "a replica logs in with masterauth" {
+    var primary: Node = undefined;
+    try primary.start(null);
+    defer primary.stop();
+    try primary.run(&.{
+        .{ "ACL SETUSER link on >secret +psync +replconf +ping", "+OK\r\n" },
+        .{ "CONFIG SET requirepass other", "+OK\r\n" },
+        .{ "SET s 1", "+OK\r\n" },
+    });
+    var replica: Node = undefined;
+    try replica.start(null);
+    defer replica.stop();
+    var command_buf: [64]u8 = undefined;
+    const format = "REPLICAOF 127.0.0.1 {d}";
+    const replicaof = try std.fmt.bufPrint(&command_buf, format, .{primary.port});
+    try replica.run(&.{.{ replicaof, "+OK\r\n" }});
+    try testing.io.sleep(.fromMilliseconds(50), .awake);
+    try testing.expect(!replica.link_is_up());
+    // It takes them with its next try
+    try replica.run(&.{.{ "CONFIG SET masteruser link masterauth secret", "+OK\r\n" }});
+    try replica.wait_for_link(true);
+    try replica.run(&.{.{ "GET s", "$1\r\n1\r\n" }});
+}
+
+const batch_len = 100;
+
+/// Send commands and wait for their replies.
+fn write_batch(client: Io.net.Stream, batch_index: u32) !void {
+    var request_buf: [batch_len * 64]u8 = undefined;
+    var request: Io.Writer = .fixed(&request_buf);
+    for (0..batch_len) |i| {
+        const number = batch_index * batch_len + i;
+        try request.print("SET {d} {d}\r\nINCR sum\r\n", .{ number % 777, number });
+    }
+    try streams.write_all(client, request.buffered());
+    try skip_lines(client, 2 * batch_len);
+}
+
+/// Read as many replies that have one line each.
+fn skip_lines(client: Io.net.Stream, count: usize) !void {
+    var rest = count;
+    while (rest > 0) {
+        var buffer: [4096]u8 = undefined;
+        const len = try streams.read_some(client, &buffer);
+        if (len == 0) return error.ConnectionClosed;
+        rest -= std.mem.count(u8, buffer[0..len], "\n");
+    }
+}
+
+fn expect_same_data(primary: *Node, replica: *Node) !void {
+    const primary_client = try primary.connect();
+    defer primary_client.close(testing.io);
+    const expected = try stored_data.read(primary_client);
+    defer testing.allocator.free(expected);
+    const replica_client = try replica.connect();
+    defer replica_client.close(testing.io);
+    const actual = try stored_data.read(replica_client);
+    defer testing.allocator.free(actual);
+    try testing.expectEqualStrings(expected, actual);
 }
 
 /// A server that serves on a task of its own, the way `main` runs it.
@@ -362,7 +541,10 @@ const Node = struct {
                 .serving = undefined,
             };
             self.serving = try testing.io.concurrent(serve, .{self});
-            if (try running_server.is_listening(server, &self.stopped)) return;
+            if (try running_server.is_listening(server, &self.stopped)) {
+                if (primary_port != null) try self.wait_for_link(true);
+                return;
+            }
             if (self.serving.await(testing.io) != error.AddressInUse) return error.NotListening;
             server.deinit();
         }
@@ -383,7 +565,27 @@ const Node = struct {
     fn link_is_up(self: *Node) bool {
         self.server.turn.takeUncancelable();
         defer self.server.turn.pass();
-        return self.server.repl.primary_link_up;
+        return self.server.repl.link == .up;
+    }
+
+    fn wait_for_link(self: *Node, is_up: bool) !void {
+        for (0..poll_count_max) |_| {
+            if (self.link_is_up() == is_up) return;
+            try testing.io.sleep(.fromMilliseconds(10), .awake);
+        }
+        return if (is_up) error.LinkStillDown else error.LinkStillUp;
+    }
+
+    fn wait_for_blocked_client(self: *Node) !void {
+        for (0..poll_count_max) |_| {
+            {
+                self.server.turn.takeUncancelable();
+                defer self.server.turn.pass();
+                if (self.server.turn.waits.first != null) return;
+            }
+            try testing.io.sleep(.fromMilliseconds(1), .awake);
+        }
+        return error.NobodyIsBlocked;
     }
 
     fn connect(self: *Node) !Io.net.Stream {

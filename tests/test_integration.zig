@@ -5230,8 +5230,7 @@ test "WAIT - returns 0 with no connected replicas" {
     var client = try RespClient.init(testing.allocator, "127.0.0.1", 6379);
     defer client.deinit();
 
-    // WAIT 1 replica, 0ms timeout — should return 0 immediately (no replicas)
-    const response = try client.sendCommand(&[_][]const u8{ "WAIT", "1", "0" });
+    const response = try client.sendCommand(&[_][]const u8{ "WAIT", "1", "10" });
     defer testing.allocator.free(response);
 
     try testing.expectEqualStrings(":0\r\n", response);
@@ -5266,25 +5265,25 @@ test "WAIT - zero replicas requested returns 0 immediately" {
 }
 
 test "Replica read-only guard - write commands are rejected on replica" {
-    // We cannot easily test with a real primary in an integration test,
-    // but we can test that REPLICAOF to a non-existent primary demotes
-    // back to primary on failure, so writes are still accepted.
     var server = try TestServer.start(testing.allocator);
     defer server.stop();
 
     var client = try RespClient.init(testing.allocator, "127.0.0.1", 6379);
     defer client.deinit();
 
-    // Attempt to REPLICAOF a non-existent server — should fail gracefully
-    const replicaof_response = try client.sendCommand(&[_][]const u8{ "REPLICAOF", "127.0.0.1", "19999" });
-    defer testing.allocator.free(replicaof_response);
-    // Either ERR (handshake failed) or OK (implementation may accept and background connect)
-    // The server demotes back to primary on connection failure, so writes remain OK.
-
-    // After the failed REPLICAOF, SET should still work (server stayed/returned to primary)
-    const set_response = try client.sendCommand(&[_][]const u8{ "SET", "repkey", "repval" });
-    defer testing.allocator.free(set_response);
-    try testing.expectEqualStrings("+OK\r\n", set_response);
+    // Whether there is a primary or not
+    const commands = [_][]const []const u8{
+        &.{ "REPLICAOF", "127.0.0.1", "19999" },
+        &.{ "SET", "repkey", "repval" },
+        &.{ "REPLICAOF", "NO", "ONE" },
+        &.{ "SET", "repkey", "repval" },
+    };
+    const readonly = "-READONLY You can't write against a read only replica.\r\n";
+    for (commands, [_][]const u8{ "+OK\r\n", readonly, "+OK\r\n", "+OK\r\n" }) |command, reply| {
+        const response = try client.sendCommand(command);
+        defer testing.allocator.free(response);
+        try testing.expectEqualStrings(reply, response);
+    }
 }
 
 // ============================================================================

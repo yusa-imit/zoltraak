@@ -12,6 +12,7 @@ const cluster_mod = @import("storage/cluster.zig");
 const command_table = @import("commands/command_table.zig");
 const memory_limit = @import("commands/memory_limit.zig");
 const write_commands = @import("commands/write_commands.zig");
+const replica_link = @import("replica_link.zig");
 const resp3_nulls = @import("network/resp3_nulls.zig");
 const listener_mod = @import("network/listener.zig");
 const stream_io = @import("network/stream_io.zig");
@@ -423,13 +424,11 @@ pub const Server = struct {
     /// Listen for connections and serve each client on a task of its own.
     /// If this is a replica, the handshake is performed before accepting clients.
     fn start(self: *Server) !void {
-        if (self.repl.role == .replica) try self.takeDataOfPrimary();
-
         var listener = try self.listen();
         defer listener.deinit(self.io);
 
         self.running.store(true, .monotonic);
-        self.followPrimary();
+        replica_link.start(self);
         defer self.repl.stopFollowing();
 
         // Start gossip task if cluster mode is enabled
@@ -539,27 +538,6 @@ pub const Server = struct {
         };
     }
 
-    /// Connect to the primary, whose data replaces that of this replica. If the primary cannot be
-    /// reached, clients can read what the replica had before.
-    fn takeDataOfPrimary(self: *Server) std.Io.Cancelable!void {
-        const host = self.repl.primary_host orelse "?";
-        const port = self.repl.primary_port;
-        std.log.info("Replication: connecting to the primary {s}:{d}", .{ host, port });
-        self.repl.connectToPrimary(self.databases, self.config.port) catch |err| {
-            if (err == error.Canceled) return error.Canceled;
-            // Not as a primary: the next start would replace what clients write now
-            std.log.warn("Replication: could not connect to the primary {s}:{d}: {t}. " ++
-                "REPLICAOF tries again, and REPLICAOF NO ONE lets clients write here.", .{
-                host, port, err,
-            });
-            return;
-        };
-        const aof = self.aof orelse return;
-        aof.invalidate();
-        // It logs a failure, and the next call tries again
-        aof.commit(self.databases) catch {};
-    }
-
     fn startThenSet(self: *Server, stop_event: *std.Io.Event) !void {
         defer stop_event.set(self.io);
         return self.start();
@@ -570,8 +548,12 @@ pub const Server = struct {
     const Connection = struct {
         /// ID in the client registry, and the same one as a subscriber
         id: u64 = 0,
-        /// What goes to the client. Null once the connection belongs to the replication.
-        outbox: ?*Outbox,
+        /// What goes to the client
+        outbox: *Outbox,
+        /// PSYNC has made a replica of it. It gets what others write, and no reply to anything.
+        is_replica: bool = false,
+        /// Where a replica listens for clients. It says so before PSYNC.
+        replica_port: u16 = 0,
         /// CLIENT KILL has ended it, so nothing that the client has sent runs any more.
         killed: bool = false,
         /// Transaction state (MULTI/EXEC/DISCARD/WATCH)
@@ -586,11 +568,9 @@ pub const Server = struct {
         fn deinit(self: *Connection) void {
             self.requests.deinit();
             self.arena.deinit();
-            if (self.outbox) |outbox| {
-                // The server may be stopping. What can go without waiting still goes.
-                outbox.flush();
-                outbox.destroy();
-            }
+            // The server may be stopping. What can go without waiting still goes.
+            self.outbox.flush();
+            self.outbox.destroy();
         }
     };
 
@@ -628,7 +608,7 @@ pub const Server = struct {
             };
         }
         // The client may still have to get replies, even if it sends nothing more
-        if (connection.outbox) |rest| try rest.finish();
+        if (!connection.is_replica) try outbox.finish();
         std.log.info("Client disconnected", .{});
     }
 
@@ -652,7 +632,7 @@ pub const Server = struct {
         const clients_max = self.setting("maxclients", self.config.max_connections);
         if (self.connections.count() >= clients_max) {
             std.log.warn("Refused a client: there are {d} already", .{self.connections.count()});
-            connection.outbox.?.append(too_many_clients, null);
+            connection.outbox.append(too_many_clients, null);
             return false;
         }
         try self.connections.ensureUnusedCapacity(self.allocator, 1);
@@ -670,7 +650,7 @@ pub const Server = struct {
     }
 
     /// A setting that is a number, at least 0.
-    fn setting(self: *Server, name: []const u8, default: u64) u64 {
+    pub fn setting(self: *Server, name: []const u8, default: u64) u64 {
         const config = self.state.config;
         var value = config.get(name) catch return default;
         defer value.deinit(config.allocator);
@@ -683,6 +663,7 @@ pub const Server = struct {
         defer self.turn.pass();
         _ = self.connections.remove(connection.id);
         connection.tx.deinit();
+        self.repl.removeReplica(connection.outbox);
         self.pubsub.remove(connection.id);
         self.client_registry.unregisterClient(connection.id);
         self.state.tracking.disable(connection.id);
@@ -720,7 +701,7 @@ pub const Server = struct {
                         "-ERR Protocol error: {s}\r\n",
                         .{problem},
                     );
-                    connection.outbox.?.append(reply, null);
+                    connection.outbox.append(reply, null);
                     return .disconnect;
                 },
             } orelse {
@@ -728,7 +709,9 @@ pub const Server = struct {
                 return .read_on;
             };
 
-            if (try self.runRequest(connection, words) == .disconnect) return .disconnect;
+            if (connection.is_replica) {
+                try self.hearReplica(connection, words);
+            } else if (try self.runRequest(connection, words) == .disconnect) return .disconnect;
             if (connection.unsent_len >= replies_len_max) self.sendReplies(connection);
             _ = connection.arena.reset(.{ .retain_with_limit = arena_kept_max });
         }
@@ -736,7 +719,9 @@ pub const Server = struct {
 
     /// Send what is ready for the client. This does not wait for a client that reads slowly.
     fn sendReplies(self: *Server, connection: *Connection) void {
-        const outbox = connection.outbox.?;
+        // Replicas have a limit of their own, see `ReplicationState.addReplica`
+        if (connection.is_replica) return;
+        const outbox = connection.outbox;
         outbox.flush();
         connection.unsent_len = 0;
         const backlog_len = outbox.backlogLen();
@@ -747,6 +732,27 @@ pub const Server = struct {
         outbox.disconnect();
     }
 
+    /// A replica only says how much of the stream it has: REPLCONF ACK <offset>.
+    fn hearReplica(
+        self: *Server,
+        connection: *Connection,
+        words: []const protocol.RespValue,
+    ) !void {
+        const texts = try protocol.texts(connection.arena.allocator(), words);
+        if (texts.len != 3 or !std.ascii.eqlIgnoreCase(texts[1], "ACK")) return;
+        const offset = std.fmt.parseInt(i64, texts[2], 10) catch return;
+        try self.turn.take();
+        defer self.turn.pass();
+        self.repl.noteAcknowledged(connection.outbox, offset);
+    }
+
+    /// Before PSYNC a replica says where it listens: REPLCONF listening-port <port>.
+    fn notePort(connection: *Connection, words: []const []const u8) void {
+        if (words.len < 3 or !std.ascii.eqlIgnoreCase(words[0], "REPLCONF")) return;
+        if (!std.ascii.eqlIgnoreCase(words[1], "listening-port")) return;
+        connection.replica_port = std.fmt.parseInt(u16, words[2], 10) catch 0;
+    }
+
     /// Run one command of a client and put its reply after those that wait to be sent.
     fn runRequest(
         self: *Server,
@@ -755,7 +761,7 @@ pub const Server = struct {
     ) !Next {
         const io = self.io;
         const arena = connection.arena.allocator();
-        const outbox = connection.outbox.?;
+        const outbox = connection.outbox;
         const texts = try protocol.texts(arena, words);
         try self.awaitPause(connection, texts);
         try self.turn.takeOrBorrow();
@@ -770,13 +776,11 @@ pub const Server = struct {
         var replica_index: ?usize = null;
         if (is_psync) {
             const backlog_max = self.state.config.outputBufferLimit(.slave);
-            try self.repl.addReplica(outbox, backlog_max);
+            try self.repl.addReplica(outbox, connection.replica_port, backlog_max);
             replica_index = self.repl.replicas.items.len - 1;
         }
-        // After PSYNC the replica gets the commands of others and sends none itself
-        defer if (is_psync and self.repl.keepsReplica(outbox)) {
-            connection.outbox = null;
-        };
+        defer connection.is_replica = is_psync and self.repl.keepsReplica(outbox);
+        notePort(connection, texts);
 
         const database = self.client_registry.getSelectedDb(connection.id);
         const storage = &self.databases[database];
@@ -813,11 +817,11 @@ pub const Server = struct {
         const goes_on = connection.tx.active or std.ascii.eqlIgnoreCase(name, "client");
         if (!goes_on) self.state.tracking.endCommand(connection.id);
 
-        // REPLICAOF has connected to a primary
-        self.followPrimary();
+        // REPLICAOF may have named a primary
+        replica_link.start(self);
         self.deliver(connection);
         const is_quit = std.ascii.eqlIgnoreCase(name, "QUIT");
-        const is_last = is_psync or is_quit or connection.killed;
+        const is_last = is_quit or connection.killed;
         return if (is_last or !self.running.load(.monotonic)) .disconnect else .read_on;
     }
 
@@ -862,7 +866,7 @@ pub const Server = struct {
             target.killed = true;
             // Whoever ends itself still gets the reply
             if (target == source) continue;
-            if (target.outbox) |outbox| outbox.disconnect();
+            target.outbox.disconnect();
             self.turn.checkClient(id);
         }
     }
@@ -884,7 +888,9 @@ pub const Server = struct {
         target: *Connection,
         messages: []const []const u8,
     ) void {
-        const outbox = target.outbox orelse return;
+        // It would take this for a command of its primary
+        if (target.is_replica) return;
+        const outbox = target.outbox;
         // A client that does not read what others send it must not use up the memory
         const backlog_max = self.state.config.outputBufferLimit(.pubsub);
         for (messages) |message| outbox.append(message, backlog_max);
@@ -1004,12 +1010,24 @@ pub const Server = struct {
     const clean_turn_us = 1000;
     const clean_turns_max = 25;
 
+    fn tendReplicas(self: *Server) std.Io.Cancelable!void {
+        try self.turn.take();
+        defer self.turn.pass();
+        if (self.repl.replicas.items.len == 0) return;
+        const now_ms = clock.awake_ms(self.io);
+        const timeout_s = @max(1, self.setting("repl-timeout", 60));
+        self.repl.dropSilentReplicas(now_ms, timeout_s *| 1000);
+        const period_s = @max(1, self.setting("repl-ping-replica-period", 10));
+        self.repl.pingReplicas(now_ms, period_s *| 1000);
+    }
+
     /// Remove keys that have expired, and keys for which there is no room, as long as the server
     /// runs. Has a task of its own.
     fn removeExpired(self: *Server) void {
         var cleaner: Cleaner = .{};
         while (true) {
             self.io.sleep(.fromMilliseconds(clean_interval_ms), .awake) catch return;
+            self.tendReplicas() catch return;
             for (0..clean_turns_max) |_| {
                 self.turn.take() catch return;
                 defer self.turn.pass();
@@ -1054,79 +1072,6 @@ pub const Server = struct {
 
     /// Subscriber ID of the link to the primary, which never subscribes. Clients count from 1.
     const primary_subscriber_id = 0;
-
-    /// If a handshake has connected this server to a primary, start to apply its commands. Whoever
-    /// calls this has the turn, or no client is connected yet.
-    fn followPrimary(self: *Server) void {
-        if (self.repl.follower != null) return;
-        const stream = self.repl.primary_stream orelse return;
-        self.repl.follower = self.io.concurrent(applyPrimaryStream, .{ self, stream }) catch |err| {
-            std.log.warn("Replication: could not start to follow the primary: {any}", .{err});
-            self.repl.disconnectPrimary();
-            return;
-        };
-    }
-
-    /// Apply the commands of the primary until the link ends. Has a task of its own.
-    fn applyPrimaryStream(self: *Server, stream: std.Io.net.Stream) void {
-        self.applyPrimaryCommands(stream) catch |err| {
-            if (err == error.Canceled) return;
-            std.log.warn("Replication: lost the link to the primary: {any}", .{err});
-        };
-        self.turn.take() catch return;
-        defer self.turn.pass();
-        self.repl.primary_link_up = false;
-    }
-
-    fn applyPrimaryCommands(self: *Server, stream: std.Io.net.Stream) !void {
-        const gpa = self.allocator;
-        var addr_buf: [64]u8 = undefined;
-        const addr = try std.fmt.bufPrint(&addr_buf, "{f}", .{stream.socket.address});
-        const handle = stream.socket.handle;
-        const client_id = try self.client_registry.registerPrimaryLink(addr, handle, "");
-        defer self.client_registry.unregisterClient(client_id);
-        var tx = commands.TxState.init(gpa);
-        defer tx.deinit();
-        var arena = std.heap.ArenaAllocator.init(gpa);
-        defer arena.deinit();
-
-        var requests = RequestReader.init(gpa);
-        defer requests.deinit();
-        var time_ms: ?i64 = null;
-        while (true) {
-            const buffer = try requests.space();
-            const len = try stream_io.read_some(self.io, stream, buffer);
-            if (len == 0) return error.PrimaryClosedConnection;
-            const len_before = requests.unreadLen() + len;
-            requests.advance(len);
-
-            while (try requests.next(arena.allocator())) |words| {
-                defer _ = arena.reset(.{ .retain_with_limit = arena_kept_max });
-                if (primaryTime(words)) |time| {
-                    time_ms = time;
-                    continue;
-                }
-                const command: protocol.RespValue = .{ .array = words };
-                const memory = arena.allocator();
-                const reply = try self.applyCommand(memory, command, &tx, client_id, time_ms);
-                if (std.mem.startsWith(u8, reply, "-")) {
-                    std.log.warn("Replication: a command of the primary failed: {s}", .{reply});
-                }
-            }
-            try self.turn.take();
-            defer self.turn.pass();
-            self.repl.repl_offset += @intCast(len_before - requests.unreadLen());
-            if (time_ms) |time| self.repl.applied_until_ms = time;
-        }
-    }
-
-    /// When the commands that follow ran on the primary: REPLCONF TIME <Unix ms>.
-    fn primaryTime(words: []const protocol.RespValue) ?i64 {
-        if (words.len != 3) return null;
-        if (!std.ascii.eqlIgnoreCase(words[0].bulk_string, "REPLCONF")) return null;
-        if (!std.ascii.eqlIgnoreCase(words[1].bulk_string, "TIME")) return null;
-        return std.fmt.parseInt(i64, words[2].bulk_string, 10) catch null;
-    }
 
     /// Run a command that has already run once, on the primary or before a restart, at `time_ms`
     /// if that is known. The link has a client ID from `registerPrimaryLink`.

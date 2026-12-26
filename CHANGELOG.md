@@ -88,7 +88,19 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   read (only the hard limits).
 - `SHUTDOWN` that cannot save answers with an error and leaves the server running.
 - A replica that does not read delays neither its primary nor the clients. It is cut off when more
-  than 256 MB wait for it (the limit for `slave`). It does not connect again by itself.
+  than 256 MB wait for it (the limit for `slave`).
+- A replica links to its primary again when it has lost it, and gets all data anew. It kept what it
+  had and never got anything more, until someone sent `REPLICAOF`. It gives up a primary that has
+  said nothing for `repl-timeout` seconds, and the primary such a replica.
+- `REPLICAOF` answers at once and holds up nobody, also if there is no primary at the address or
+  it says nothing. `INFO` and `ROLE` tell how far the link is. The primary may be given by name,
+  and `masterauth` and the new setting `masteruser` log in to it.
+- A server that becomes a replica ends the blocking commands of its clients with an error. They took
+  elements that came from the primary later.
+- `WAIT` counts the replicas that have the writes of the client. It was always 0. With a timeout of
+  0 it waits as long as it takes.
+- A replica refuses to be the primary of another one, with an error. It gave it its data, but
+  nothing that came later.
 - 47 more commands that change data survive a restart and reach the replicas, among them
   `ZREMRANGEBYRANK`, `HEXPIRE`, `SORT ... STORE`, `XREADGROUP`, `BRPOPLPUSH`, `SWAPDB`,
   `JSON.SET` and `TS.ADD`. Replicas now refuse them from their own clients. Functions, search

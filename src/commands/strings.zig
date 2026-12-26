@@ -537,10 +537,7 @@ pub fn executeCommand(
             if (repl) |r| {
                 const str_args = try arrayToStrings(allocator, array);
                 defer allocator.free(str_args);
-                const reply = try repl_cmds.cmdReplicaof(allocator, databases, r, str_args, my_port);
-                // The data of the primary has taken the place of ours
-                if (r.primary_link_up) if (aof) |a| a.invalidate();
-                break :blk reply;
+                break :blk try repl_cmds.cmdReplicaof(allocator, r, str_args);
             }
             var w = Writer.init(allocator);
             defer w.deinit();
