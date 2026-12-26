@@ -60,7 +60,7 @@ pub fn cmdClusterSlots(
     var w = Writer.init(allocator);
     defer w.deinit();
 
-    const cluster = &storage.cluster;
+    const cluster = storage.cluster;
     var response = try std.ArrayList(RespValue).initCapacity(allocator, 16);
     defer {
         for (response.items) |item| {
@@ -189,7 +189,7 @@ pub fn cmdClusterNodes(
     var nodes_buf = try std.ArrayList(u8).initCapacity(allocator, 1024);
     defer nodes_buf.deinit(allocator);
 
-    const cluster = &storage.cluster;
+    const cluster = storage.cluster;
     const writer = ListWriter.init(&nodes_buf, allocator);
 
     // Iterate all nodes and format each one
@@ -293,7 +293,7 @@ pub fn cmdClusterInfo(
     var info_buf = try std.ArrayList(u8).initCapacity(allocator, 512);
     defer info_buf.deinit(allocator);
 
-    const cluster = &storage.cluster;
+    const cluster = storage.cluster;
     const state_str = switch (cluster.state) {
         .ok => "ok",
         .fail => "fail",
@@ -1585,7 +1585,7 @@ pub fn cmdClusterSaveConfig(
     }
 
     // Save configuration to nodes.conf
-    storage.cluster.saveConfig(storage.cluster_config_path) catch |err| {
+    storage.cluster.saveConfig(storage.server.cluster_config_path) catch |err| {
         var buf: [256]u8 = undefined;
         const msg = switch (err) {
             error.NoSpaceLeft => "ERR Could not save config: No space left on device",
@@ -1633,7 +1633,7 @@ pub fn cmdClusterBumpEpoch(
     };
 
     // Auto-save config after bumping
-    storage.cluster.saveConfig(storage.cluster_config_path) catch |err| {
+    storage.cluster.saveConfig(storage.server.cluster_config_path) catch |err| {
         // Log error but don't fail the command - epoch was already bumped
         std.log.warn("Failed to save config after BUMPEPOCH: {}", .{err});
     };
@@ -1697,7 +1697,7 @@ pub fn cmdClusterSetConfigEpoch(
     };
 
     // Auto-save config after setting epoch
-    storage.cluster.saveConfig(storage.cluster_config_path) catch |err| {
+    storage.cluster.saveConfig(storage.server.cluster_config_path) catch |err| {
         // Log error but don't fail the command - epoch was already set
         std.log.warn("Failed to save config after SET-CONFIG-EPOCH: {}", .{err});
     };
@@ -3331,7 +3331,7 @@ pub fn cmdClusterShards(
         return w.writeError("ERR wrong number of arguments for 'cluster|shards' command");
     }
 
-    const cluster = &storage.cluster;
+    const cluster = storage.cluster;
 
     // Collect shards from cluster state
     const shards = try cluster.collectShards(allocator);
@@ -3975,7 +3975,7 @@ pub fn cmdClusterLinks(
         return w.writeError("ERR wrong number of arguments for 'cluster|links' command");
     }
 
-    const cluster = &storage.cluster;
+    const cluster = storage.cluster;
 
     // Collect links from cluster state
     const links = try cluster.collectLinks(allocator);
@@ -4140,7 +4140,7 @@ pub fn cmdClusterCountFailureReports(
         return w.writeError("ERR wrong number of arguments for 'cluster|count-failure-reports' command");
     }
 
-    const cluster = &storage.cluster;
+    const cluster = storage.cluster;
 
     // Check if cluster is enabled
     if (!cluster.enabled) {
@@ -4197,7 +4197,7 @@ pub fn cmdClusterReset(
         return w.writeError("ERR wrong number of arguments for 'cluster|reset' command");
     }
 
-    const cluster = &storage.cluster;
+    const cluster = storage.cluster;
 
     // Check if cluster is enabled
     if (!cluster.enabled) {
@@ -4608,7 +4608,7 @@ test "Storage config cluster-enabled defaults to no" {
     defer storage.deinit();
 
     // CONFIG GET cluster-enabled should return "no" for standalone server
-    const val = storage.config.getAsString("cluster-enabled") catch null;
+    const val = storage.config.getAsString(allocator, "cluster-enabled") catch null;
     defer if (val) |v| allocator.free(v);
     try std.testing.expect(val != null);
     try std.testing.expectEqualStrings("no", val.?);
@@ -4619,7 +4619,7 @@ test "Storage config cluster-node-timeout defaults to 15000" {
     const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    const val = storage.config.getAsString("cluster-node-timeout") catch null;
+    const val = storage.config.getAsString(allocator, "cluster-node-timeout") catch null;
     defer if (val) |v| allocator.free(v);
     try std.testing.expect(val != null);
     try std.testing.expectEqualStrings("15000", val.?);

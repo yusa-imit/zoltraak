@@ -95,8 +95,8 @@ test "LATENCY LATEST - with events" {
     defer script_store.deinit();
 
     // Record some events
-    try storage.latency_monitor.recordEvent(.command, 1000);
-    try storage.latency_monitor.recordEvent(.fork, 5000);
+    try storage.server.latency_monitor.recordEvent(.command, 1000);
+    try storage.server.latency_monitor.recordEvent(.fork, 5000);
 
     const args = [_][]const u8{"LATEST"};
     const result = try execLatency(
@@ -131,8 +131,8 @@ test "LATENCY HISTORY - specific event" {
     defer script_store.deinit();
 
     // Record events
-    try storage.latency_monitor.recordEvent(.aof_write, 500);
-    try storage.latency_monitor.recordEvent(.aof_write, 1500);
+    try storage.server.latency_monitor.recordEvent(.aof_write, 500);
+    try storage.server.latency_monitor.recordEvent(.aof_write, 1500);
 
     const args = [_][]const u8{ "HISTORY", "aof-write" };
     const result = try execLatency(
@@ -199,8 +199,8 @@ test "LATENCY RESET - specific events" {
     defer script_store.deinit();
 
     // Record events
-    try storage.latency_monitor.recordEvent(.command, 1000);
-    try storage.latency_monitor.recordEvent(.fork, 5000);
+    try storage.server.latency_monitor.recordEvent(.command, 1000);
+    try storage.server.latency_monitor.recordEvent(.fork, 5000);
 
     const args = [_][]const u8{ "RESET", "command" };
     const result = try execLatency(
@@ -234,8 +234,8 @@ test "LATENCY RESET - all events" {
     defer script_store.deinit();
 
     // Record events
-    try storage.latency_monitor.recordEvent(.command, 1000);
-    try storage.latency_monitor.recordEvent(.fork, 5000);
+    try storage.server.latency_monitor.recordEvent(.command, 1000);
+    try storage.server.latency_monitor.recordEvent(.fork, 5000);
 
     const args = [_][]const u8{"RESET"};
     const result = try execLatency(
@@ -269,8 +269,8 @@ test "LATENCY GRAPH - event with data" {
     defer script_store.deinit();
 
     // Record events
-    try storage.latency_monitor.recordEvent(.fork, 5000);
-    try storage.latency_monitor.recordEvent(.fork, 3000);
+    try storage.server.latency_monitor.recordEvent(.fork, 5000);
+    try storage.server.latency_monitor.recordEvent(.fork, 3000);
 
     const args = [_][]const u8{ "GRAPH", "fork" };
     const result = try execLatency(
@@ -305,9 +305,9 @@ test "LATENCY HISTOGRAM - command histograms" {
     defer script_store.deinit();
 
     // Record command latencies
-    try storage.latency_monitor.recordCommandLatency("GET", 100);
-    try storage.latency_monitor.recordCommandLatency("GET", 200);
-    try storage.latency_monitor.recordCommandLatency("SET", 150);
+    try storage.server.latency_monitor.recordCommandLatency("GET", 100);
+    try storage.server.latency_monitor.recordCommandLatency("GET", 200);
+    try storage.server.latency_monitor.recordCommandLatency("SET", 150);
 
     const args = [_][]const u8{"HISTOGRAM"};
     const result = try execLatency(
@@ -374,7 +374,7 @@ test "LATENCY DOCTOR - high latency detected" {
     defer script_store.deinit();
 
     // Record high latency event (>10ms = 10000us)
-    try storage.latency_monitor.recordEvent(.aof_fsync_always, 50000); // 50ms
+    try storage.server.latency_monitor.recordEvent(.aof_fsync_always, 50000); // 50ms
 
     const args = [_][]const u8{"DOCTOR"};
     const result = try execLatency(

@@ -28,13 +28,9 @@ fn notifyZsetEvent(
     key: []const u8,
     event_name: []const u8,
 ) void {
-    const config_value = storage.config.getAsString("notify-keyspace-events") catch return;
-    const config_str = config_value orelse return;
-    const flags = notifications_mod.parseNotificationFlags(config_str);
-
-    if (!notifications_mod.shouldNotify(flags, .sorted_set)) return;
-
-    notifications_mod.publishNotification(allocator, pubsub_state, db_index, key, event_name, flags) catch {};
+    const config = storage.config;
+    const event = event_name;
+    notifications_mod.notify(allocator, config, pubsub_state, db_index, .sorted_set, key, event);
 }
 
 /// Publish keyspace notification for generic commands (e.g., del)
@@ -46,13 +42,9 @@ fn notifyGenericEvent(
     key: []const u8,
     event_name: []const u8,
 ) void {
-    const config_value = storage.config.getAsString("notify-keyspace-events") catch return;
-    const config_str = config_value orelse return;
-    const flags = notifications_mod.parseNotificationFlags(config_str);
-
-    if (!notifications_mod.shouldNotify(flags, .generic)) return;
-
-    notifications_mod.publishNotification(allocator, pubsub_state, db_index, key, event_name, flags) catch {};
+    const config = storage.config;
+    const event = event_name;
+    notifications_mod.notify(allocator, config, pubsub_state, db_index, .generic, key, event);
 }
 
 /// Parse score from string, supporting +inf and -inf.

@@ -2,7 +2,7 @@
 //
 // When requirepass is configured, unauthenticated clients must authenticate
 // before running commands. AUTH with the requirepass value succeeds and
-// marks the client as authenticated. AUTH, HELLO, PING, QUIT, RESET
+// marks the client as authenticated. AUTH, HELLO, QUIT, RESET
 // are always allowed without authentication.
 const std = @import("std");
 const testing = std.testing;
@@ -198,7 +198,7 @@ test "iter349 - NOAUTH returned for unauthenticated client when requirepass set"
     try testing.expect(std.mem.startsWith(u8, result, "-NOAUTH"));
 }
 
-test "iter349 - PING allowed without auth even when requirepass set" {
+test "iter349 - PING needs auth when requirepass set" {
     const allocator = testing.allocator;
     var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
@@ -213,12 +213,10 @@ test "iter349 - PING allowed without auth even when requirepass set" {
     var ps = PubSub.init(allocator);
     defer ps.deinit();
 
-    // PING must work without auth
     const result = try execCmd(allocator, storage, &registry, client_id, &ps, &.{"PING"});
     defer allocator.free(result);
 
-    try testing.expect(!std.mem.startsWith(u8, result, "-NOAUTH"));
-    try testing.expect(std.mem.startsWith(u8, result, "+PONG"));
+    try testing.expect(std.mem.startsWith(u8, result, "-NOAUTH"));
 }
 
 test "iter349 - no NOAUTH when requirepass is empty" {

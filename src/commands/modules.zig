@@ -74,7 +74,7 @@ pub fn cmdModuleLoad(
     const module_args = if (args.len > 3) args[3..] else &[_][]const u8{};
 
     // Try to load the module
-    storage.module_store.loadModule(path, module_args) catch |err| {
+    storage.server.modules.loadModule(path, module_args) catch |err| {
         var w = Writer.init(allocator);
         defer w.deinit();
 
@@ -114,7 +114,7 @@ pub fn cmdModuleUnload(
     const name = args[2];
 
     // Try to unload the module
-    storage.module_store.unloadModule(name) catch |err| {
+    storage.server.modules.unloadModule(name) catch |err| {
         var w = Writer.init(allocator);
         defer w.deinit();
 
@@ -147,7 +147,7 @@ pub fn cmdModuleList(
         return try w.writeError("ERR wrong number of arguments for 'module|list' command");
     }
 
-    const modules = try storage.module_store.listModules();
+    const modules = try storage.server.modules.listModules();
     defer allocator.free(modules);
 
     var w = Writer.init(allocator);

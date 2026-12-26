@@ -237,8 +237,7 @@ test "REPLICAOF replaces the data, moves to another primary, and NO ONE ends it"
 
 test "a client that PSYNC turns away is not registered as a replica" {
     var primary: Node = undefined;
-    // Not the testing allocator: every command without a login leaks a copy of the password
-    try primary.start_with(std.heap.smp_allocator, null);
+    try primary.start(null);
     defer primary.stop();
     try primary.run(&.{.{ "CONFIG SET requirepass secret", "+OK\r\n" }});
     try primary.run(&.{.{ "PSYNC ? -1", "-NOAUTH Authentication required.\r\n" }});
@@ -286,9 +285,14 @@ const Node = struct {
             .replicaof_host = if (primary_port != null) "127.0.0.1" else null,
             .replicaof_port = primary_port orelse 0,
         });
-        errdefer server.deinit();
         self.* = .{ .server = server, .port = port, .stop_event = .unset, .serving = undefined };
-        self.serving = try testing.io.concurrent(serve, .{self});
+        self.serving = testing.io.concurrent(serve, .{self}) catch |err| {
+            server.deinit();
+            return err;
+        };
+        errdefer self.stop();
+        // A replica tries to reach its primary only once
+        (try self.connect()).close(testing.io);
     }
 
     fn serve(self: *Node) anyerror!void {

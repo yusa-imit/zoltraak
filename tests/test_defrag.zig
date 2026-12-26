@@ -123,7 +123,7 @@ test "defrag task not running when disabled" {
     defer storage.deinit();
 
     // activedefrag defaults to false
-    const stats = storage.defrag_task.getStats();
+    const stats = storage.server.defrag_task.getStats();
     try testing.expect(!stats.is_running);
 }
 
@@ -133,7 +133,7 @@ test "defrag task stats" {
     var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    const stats = storage.defrag_task.getStats();
+    const stats = storage.server.defrag_task.getStats();
     try testing.expectEqual(@as(usize, 0), stats.keys_scanned);
     try testing.expectEqual(@as(usize, 0), stats.keys_defragmented);
     try testing.expectEqual(@as(usize, 0), stats.bytes_freed);
@@ -146,15 +146,15 @@ test "defrag task reset stats" {
     defer storage.deinit();
 
     // Manually set some stats
-    storage.defrag_task.mutex.lockUncancelable(storage.defrag_task.io);
-    storage.defrag_task.keys_scanned = 100;
-    storage.defrag_task.keys_defragmented = 10;
-    storage.defrag_task.bytes_freed = 1024;
-    storage.defrag_task.mutex.unlock(storage.defrag_task.io);
+    storage.server.defrag_task.mutex.lockUncancelable(storage.server.defrag_task.io);
+    storage.server.defrag_task.keys_scanned = 100;
+    storage.server.defrag_task.keys_defragmented = 10;
+    storage.server.defrag_task.bytes_freed = 1024;
+    storage.server.defrag_task.mutex.unlock(storage.server.defrag_task.io);
 
-    storage.defrag_task.resetStats();
+    storage.server.defrag_task.resetStats();
 
-    const stats = storage.defrag_task.getStats();
+    const stats = storage.server.defrag_task.getStats();
     try testing.expectEqual(@as(usize, 0), stats.keys_scanned);
     try testing.expectEqual(@as(usize, 0), stats.keys_defragmented);
     try testing.expectEqual(@as(usize, 0), stats.bytes_freed);

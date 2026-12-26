@@ -26,26 +26,9 @@ fn notifyKeyspaceEvent(
     event_flag: notifications_mod.NotificationFlag,
     event_name: []const u8,
 ) void {
-    // Get notification flags from config
-    const config_value = storage.config.getAsString("notify-keyspace-events") catch return;
-    const config_str = config_value orelse return;
-
-    const flags = notifications_mod.parseNotificationFlags(config_str);
-
-    // Check if this event type should fire
-    if (!notifications_mod.shouldNotify(flags, event_flag)) {
-        return;
-    }
-
-    // Publish notification (ignore errors — notifications are non-critical)
-    notifications_mod.publishNotification(
-        allocator,
-        pubsub_state,
-        db_index,
-        key,
-        event_name,
-        flags,
-    ) catch {};
+    const config = storage.config;
+    const event = event_name;
+    notifications_mod.notify(allocator, config, pubsub_state, db_index, event_flag, key, event);
 }
 
 // ── TTL family ────────────────────────────────────────────────────────────────

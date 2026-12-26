@@ -143,7 +143,7 @@ test "SENTINEL FLUSHCONFIG: writes config to file" {
     try storage.sentinel.monitorMaster("mymaster", "127.0.0.1", 6379, 2);
 
     // Override config path for test
-    storage.sentinel_config_path = "test_flush.conf";
+    storage.server.sentinel_config_path = "test_flush.conf";
 
     // Run command
     const args = [_][]const u8{ "SENTINEL", "FLUSHCONFIG" };

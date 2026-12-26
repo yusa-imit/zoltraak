@@ -189,13 +189,13 @@ test "MEMORY tracking with key operations" {
     defer storage.deinit();
 
     // Initial state
-    const initial_dataset = storage.memory_tracker.dataset_bytes;
+    const initial_dataset = storage.server.memory_tracker.dataset_bytes;
 
     // Set a key
     _ = try storage.set("testkey", "testvalue", null);
 
     // Dataset should increase
-    try std.testing.expect(storage.memory_tracker.dataset_bytes >= initial_dataset);
+    try std.testing.expect(storage.server.memory_tracker.dataset_bytes >= initial_dataset);
 
     // Get stats
     const stats_args = [_][]const u8{"stats"};

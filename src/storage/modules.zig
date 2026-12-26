@@ -1,6 +1,7 @@
 const std = @import("std");
 const RespValue = @import("../protocol/parser.zig").RespValue;
 const Storage = @import("memory.zig").Storage;
+const ServerState = @import("server_state.zig").ServerState;
 const clock = @import("../utils/clock.zig");
 
 /// Module initialization context passed to RedisModule_OnLoad
@@ -524,11 +525,8 @@ pub const ModuleStore = struct {
     hooks: std.ArrayList(ModuleHook),
     timers: ModuleTimerStore,
     global_lock: GlobalLock,
-    /// Back-pointer to the owning Storage, used by getUsedMemoryRatio() to read
-    /// the live maxmemory config and current memory usage. Set by Storage.init()
-    /// once the Storage pointer is stable (null until then, matching the
-    /// pubsub_state deferred-wiring pattern elsewhere in Storage).
-    storage: ?*Storage = null,
+    /// The server that has the modules, for getUsedMemoryRatio(). Null outside of one.
+    server: ?*ServerState = null,
 
     /// Initialize a new ModuleStore
     ///
@@ -547,7 +545,6 @@ pub const ModuleStore = struct {
             .hooks = std.ArrayList(ModuleHook).empty,
             .timers = ModuleTimerStore.init(allocator, io),
             .global_lock = GlobalLock.init(io),
-            .storage = null,
         };
     }
 
@@ -982,19 +979,20 @@ pub const ModuleStore = struct {
 
     /// Get ratio of used memory to maxmemory limit
     /// Redis module ABI: float RedisModule_GetUsedMemoryRatio()
-    /// Returns 0.0 if no limit configured, no owning Storage is wired up yet,
+    /// Returns 0.0 if no limit configured, no server is wired up yet,
     /// or maxmemory is unparseable/non-positive; otherwise used/limit.
     pub fn getUsedMemoryRatio(self: *ModuleStore) f32 {
-        const storage = self.storage orelse return 0.0;
+        const server = self.server orelse return 0.0;
 
-        const maxmemory_str = storage.config.getAsString("maxmemory") catch return 0.0;
-        defer if (maxmemory_str) |s| storage.allocator.free(s);
+        const config = server.config;
+        const maxmemory_str = config.getAsString(self.allocator, "maxmemory") catch return 0.0;
+        defer if (maxmemory_str) |s| self.allocator.free(s);
         const maxmemory_str_val = maxmemory_str orelse return 0.0;
 
         const maxmemory = std.fmt.parseInt(i64, maxmemory_str_val, 10) catch return 0.0;
         if (maxmemory <= 0) return 0.0; // 0 (or negative) = unlimited
 
-        const current: f64 = @floatFromInt(storage.memory_tracker.current_allocated);
+        const current: f64 = @floatFromInt(server.memory_tracker.current_allocated);
         const limit: f64 = @floatFromInt(maxmemory);
         return @floatCast(current / limit);
     }

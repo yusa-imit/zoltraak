@@ -4,6 +4,7 @@
 const std = @import("std");
 const pubsub_mod = @import("pubsub.zig");
 const PubSub = pubsub_mod.PubSub;
+const Config = @import("config.zig").Config;
 
 /// Keyspace notification event types
 /// Redis CONFIG SET notify-keyspace-events flags
@@ -72,6 +73,22 @@ pub fn parseNotificationFlags(config_str: []const u8) u16 {
 /// Check if a specific notification type should fire
 pub fn shouldNotify(flags: u16, event_flag: NotificationFlag) bool {
     return (flags & @backingInt(event_flag)) != 0;
+}
+
+/// Tell the subscribers what has happened to a key, if `notify-keyspace-events` wants it.
+pub fn notify(
+    gpa: std.mem.Allocator,
+    config: *const Config,
+    pubsub: *PubSub,
+    database: u32,
+    class: NotificationFlag,
+    key: []const u8,
+    event: []const u8,
+) void {
+    const flags = config.notification_flags;
+    if (!shouldNotify(flags, class)) return;
+    // Without memory, whoever listens misses this one
+    publishNotification(gpa, pubsub, database, key, event, flags) catch {};
 }
 
 /// Publish keyspace notification to pub/sub channels

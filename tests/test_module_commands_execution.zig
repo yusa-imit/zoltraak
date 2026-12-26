@@ -41,7 +41,7 @@ test "module command execution - basic flow" {
     defer storage.deinit();
 
     // Register a mock module command
-    try storage.module_store.registerCommand(
+    try storage.server.modules.registerCommand(
         "testmod",
         "TESTCMD",
         mockCommandHandler,
@@ -52,7 +52,7 @@ test "module command execution - basic flow" {
     );
 
     // Verify command is registered
-    const cmd = storage.module_store.getCommand("TESTCMD");
+    const cmd = storage.server.modules.getCommand("TESTCMD");
     try testing.expect(cmd != null);
     try testing.expectEqualStrings("TESTCMD", cmd.?.name);
     try testing.expectEqualStrings("testmod", cmd.?.module_name);
@@ -68,7 +68,7 @@ test "module command execution - override built-in" {
     defer storage.deinit();
 
     // Register a module command with same name as built-in (PING)
-    try storage.module_store.registerCommand(
+    try storage.server.modules.registerCommand(
         "testmod",
         "PING",
         mockCommandHandler,
@@ -79,7 +79,7 @@ test "module command execution - override built-in" {
     );
 
     // Verify module command is found instead of built-in
-    const cmd = storage.module_store.getCommand("PING");
+    const cmd = storage.server.modules.getCommand("PING");
     try testing.expect(cmd != null);
     try testing.expectEqualStrings("testmod", cmd.?.module_name);
 }
@@ -94,7 +94,7 @@ test "module command execution - with arguments" {
     defer storage.deinit();
 
     // Register command
-    try storage.module_store.registerCommand(
+    try storage.server.modules.registerCommand(
         "testmod",
         "MYCMD",
         mockCommandHandler,
@@ -105,7 +105,7 @@ test "module command execution - with arguments" {
     );
 
     // Execute command with arguments
-    const cmd = storage.module_store.getCommand("MYCMD").?;
+    const cmd = storage.server.modules.getCommand("MYCMD").?;
     const args = [_]RespValue{
         RespValue{ .bulk_string = "MYCMD" },
         RespValue{ .bulk_string = "arg1" },
@@ -131,7 +131,7 @@ test "module command execution - case insensitive" {
     defer storage.deinit();
 
     // Register with uppercase
-    try storage.module_store.registerCommand(
+    try storage.server.modules.registerCommand(
         "testmod",
         "MYCMD",
         mockCommandHandler,
@@ -142,9 +142,9 @@ test "module command execution - case insensitive" {
     );
 
     // Lookup with different cases
-    try testing.expect(storage.module_store.getCommand("MYCMD") != null);
-    try testing.expect(storage.module_store.getCommand("mycmd") != null);
-    try testing.expect(storage.module_store.getCommand("MyCmd") != null);
+    try testing.expect(storage.server.modules.getCommand("MYCMD") != null);
+    try testing.expect(storage.server.modules.getCommand("mycmd") != null);
+    try testing.expect(storage.server.modules.getCommand("MyCmd") != null);
 }
 
 /// Test error when command doesn't exist
@@ -157,7 +157,7 @@ test "module command execution - command not found" {
     defer storage.deinit();
 
     // No commands registered
-    const cmd = storage.module_store.getCommand("NONEXISTENT");
+    const cmd = storage.server.modules.getCommand("NONEXISTENT");
     try testing.expect(cmd == null);
 }
 
@@ -171,20 +171,20 @@ test "module command execution - unload removes commands" {
     defer storage.deinit();
 
     // Register multiple commands from same module
-    try storage.module_store.registerCommand("testmod", "CMD1", mockCommandHandler, "readonly", 0, 0, 0);
-    try storage.module_store.registerCommand("testmod", "CMD2", mockCommandHandler, "readonly", 0, 0, 0);
-    try storage.module_store.registerCommand("othermod", "CMD3", mockCommandHandler, "readonly", 0, 0, 0);
+    try storage.server.modules.registerCommand("testmod", "CMD1", mockCommandHandler, "readonly", 0, 0, 0);
+    try storage.server.modules.registerCommand("testmod", "CMD2", mockCommandHandler, "readonly", 0, 0, 0);
+    try storage.server.modules.registerCommand("othermod", "CMD3", mockCommandHandler, "readonly", 0, 0, 0);
 
     // Verify all registered
-    try testing.expect(storage.module_store.getCommand("CMD1") != null);
-    try testing.expect(storage.module_store.getCommand("CMD2") != null);
-    try testing.expect(storage.module_store.getCommand("CMD3") != null);
+    try testing.expect(storage.server.modules.getCommand("CMD1") != null);
+    try testing.expect(storage.server.modules.getCommand("CMD2") != null);
+    try testing.expect(storage.server.modules.getCommand("CMD3") != null);
 
     // Remove testmod commands
-    storage.module_store.removeModuleCommands("testmod");
+    storage.server.modules.removeModuleCommands("testmod");
 
     // Verify testmod commands removed, othermod command remains
-    try testing.expect(storage.module_store.getCommand("CMD1") == null);
-    try testing.expect(storage.module_store.getCommand("CMD2") == null);
-    try testing.expect(storage.module_store.getCommand("CMD3") != null);
+    try testing.expect(storage.server.modules.getCommand("CMD1") == null);
+    try testing.expect(storage.server.modules.getCommand("CMD2") == null);
+    try testing.expect(storage.server.modules.getCommand("CMD3") != null);
 }

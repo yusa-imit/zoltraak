@@ -2005,6 +2005,22 @@ pub fn build(b: *std.Build) void {
     const run_bad_input_tests = b.addRunArtifact(bad_input_tests);
     test_step.dependOn(&run_bad_input_tests.step);
 
+    // What the databases of a server share, over TCP
+    const databases_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_databases.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(databases_tests, target);
+
+    const run_databases_tests = b.addRunArtifact(databases_tests);
+    test_step.dependOn(&run_databases_tests.step);
+
     // Keys that have expired, over TCP and in a snapshot
     const expired_keys_tests = b.addTest(.{
         .root_module = b.createModule(.{

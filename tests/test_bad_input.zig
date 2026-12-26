@@ -2,17 +2,14 @@
 
 const std = @import("std");
 const testing = std.testing;
+const answers = @import("answers.zig");
 const running_server = @import("running_server.zig");
 const stored_data = @import("stored_data.zig");
-const zoltraak = @import("zoltraak");
 
-const Io = std.Io;
-const RespValue = zoltraak.protocol.RespValue;
 const Running = running_server.Running;
 
-/// Commands and what Redis answers, as `writeReply` writes it. Of an error only the start counts.
-/// Each of these ended the server, or was answered with something else.
-const cases = [_][2][]const u8{
+/// What Redis answers. Each of these ended the server, or was answered with something else.
+const cases = [_]answers.Case{
     // An empty key is a key
     .{ "APPEND  a", "1" },
     .{ "TTL ", "-1" },
@@ -107,40 +104,7 @@ test "input at the limits is answered as Redis does" {
     defer running.deinit();
     const client = try running.connect();
     defer client.close(testing.io);
-    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena_state.deinit();
-
-    var wrong_count: usize = 0;
-    for (cases) |case| {
-        defer _ = arena_state.reset(.retain_capacity);
-        const reply = try stored_data.send(client, arena_state.allocator(), case[0]);
-        var text: Io.Writer.Allocating = .init(arena_state.allocator());
-        try writeReply(&text.writer, reply);
-        const answer = text.written();
-        const is_prefix = reply == .error_string or answer.len > 60 or case[1].len == 1;
-        const compared = if (is_prefix) answer[0..@min(answer.len, case[1].len)] else answer;
-        if (std.mem.eql(u8, case[1], compared)) continue;
-        wrong_count += 1;
-        const start = answer[0..@min(answer.len, 100)];
-        std.debug.print("{s}: {s} and not {s}\n", .{ case[0], start, case[1] });
-    }
-    try testing.expectEqual(0, wrong_count);
-}
-
-fn writeReply(writer: *Io.Writer, reply: RespValue) !void {
-    switch (reply) {
-        .integer => |number| try writer.print("{d}", .{number}),
-        .simple_string, .bulk_string, .error_string => |text| try writer.writeAll(text),
-        .array => |items| {
-            try writer.writeByte('[');
-            for (items, 0..) |item, i| {
-                if (i > 0) try writer.writeByte(' ');
-                try writeReply(writer, item);
-            }
-            try writer.writeByte(']');
-        },
-        else => try writer.writeAll("nil"),
-    }
+    try answers.expect(client, &cases);
 }
 
 /// These stop the server, wait, change the connection, or write files where the test runs.

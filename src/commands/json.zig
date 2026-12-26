@@ -49,15 +49,9 @@ fn notifyJsonEvent(
     key: []const u8,
     event_name: []const u8,
 ) void {
-    const config_value = storage.config.getAsString("notify-keyspace-events") catch return;
-    const config_str = config_value orelse return;
-    const flags = notifications_mod.parseNotificationFlags(config_str);
-
-    if (!notifications_mod.shouldNotify(flags, .module)) return;
-
-    notifications_mod.publishNotification(allocator, pubsub_state, db_index, key, event_name, flags) catch |err| {
-        std.log.warn("Failed to publish keyspace notification for key '{s}': {}", .{ key, err });
-    };
+    const config = storage.config;
+    const event = event_name;
+    notifications_mod.notify(allocator, config, pubsub_state, db_index, .module, key, event);
 }
 
 /// JSON.SET key path value [NX|XX]

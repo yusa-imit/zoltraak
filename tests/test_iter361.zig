@@ -7,7 +7,7 @@
 //   SETNX   → fires "set" on __keyevent@{db}__:set only when key was set (returned 1)
 //
 // Also fixes a pre-existing memory leak in notifyKeyspaceEvent where the
-// string returned by config.getAsString("notify-keyspace-events") was
+// string returned by config.getAsString(allocator, "notify-keyspace-events") was
 // never freed.
 
 const std = @import("std");
