@@ -1023,4 +1023,3 @@ test "COMMAND LIST FILTERBY MODULE - returns empty (built-in commands have no mo
     defer allocator.free(result);
     try std.testing.expectEqualStrings("*0\r\n", result);
 }
-
