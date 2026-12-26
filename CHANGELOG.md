@@ -100,6 +100,14 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   entries, and the idempotent producers of `XADD`. The format is now version 2. Version 1 is
   still read, but an older version of the server cannot read the new files.
 - `DEBUG RELOAD` no longer overwrites `dump.rdb`.
+- A key that has expired is not there, for every command. Only some commands looked at the time, so
+  `HSET`, `RPUSH`, `SADD`, `ZADD`, `PFADD` and others wrote to the old value, which was gone at the
+  next read, and `LRANGE`, `DEL`, `RENAME`, `SUNIONSTORE` and others still found it.
+- `SET` with a time that has passed (`EXAT`, `PXAT`) deletes the key. It ended the server.
+- `XADD ... NOMKSTREAM` for a key that is missing leaves none behind. It left one without a value,
+  and the next command for it could end the server.
+- A client that reads an expired key on a replica does not delete it there. The primary may have
+  changed it in time, and that change was made to an empty key instead.
 
 ### Changed
 

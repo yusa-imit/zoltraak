@@ -456,7 +456,8 @@ fn putValue(storage: *Storage, key: []const u8, value: Value) !void {
 fn readHash(reader: *Reader, storage: *Storage, key: []const u8, expires_at: ?i64) !void {
     for (0..try reader.int(u32)) |_| {
         const field = try reader.blob();
-        _ = try storage.hset(key, &.{field}, &.{try reader.blob()}, expires_at);
+        // The key itself expires only after this, so that it is there until all is read
+        _ = try storage.hset(key, &.{field}, &.{try reader.blob()}, null);
         if (reader.version < version_groups) continue;
         const field_expires_at = try reader.expiry() orelse continue;
 
@@ -465,6 +466,9 @@ fn readHash(reader: *Reader, storage: *Storage, key: []const u8, expires_at: ?i6
         const hash = &storage.data.getPtr(key).?.hash;
         hash.data.getPtr(field).?.expires_at = field_expires_at;
     }
+    storage.mutex.lockUncancelable(storage.io);
+    defer storage.mutex.unlock(storage.io);
+    if (storage.data.getPtr(key)) |value| value.hash.expires_at = expires_at;
 }
 
 fn readStream(reader: *Reader, gpa: Allocator, expires_at: ?i64) !Value.StreamValue {

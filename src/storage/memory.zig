@@ -35,6 +35,7 @@ pub const Config = config_mod.Config;
 pub const TlsConfig = tls_config_mod.TlsConfig;
 pub const BlockingQueue = blocking_mod.BlockingQueue;
 const CommandTurn = @import("command_turn.zig").CommandTurn;
+const KeyMap = @import("key_map.zig").KeyMap;
 pub const BlockedClient = blocking_mod.BlockedClient;
 pub const ACLStore = acl_mod.ACLStore;
 pub const BlockedXreadgroupClient = blocking_mod.BlockedXreadgroupClient;
@@ -877,7 +878,7 @@ pub const HotkeyTracker = struct {
 pub const Storage = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    data: std.StringHashMap(Value),
+    data: KeyMap,
     config: *Config,
     tls_config: TlsConfig, // TLS/SSL configuration (Phase 10)
     acl: ?*ACLStore, // ACL user management
@@ -1026,7 +1027,7 @@ pub const Storage = struct {
         storage.* = Storage{
             .allocator = allocator,
             .io = io,
-            .data = std.StringHashMap(Value).init(allocator),
+            .data = .init(allocator),
             .config = cfg,
             .tls_config = tls_config,
             .acl = acl_store,
@@ -1633,6 +1634,37 @@ pub const Storage = struct {
         return self.data.remove(key);
     }
 
+    /// Remove a key that has expired and free its value. The caller holds the lock.
+    pub fn expireEntry(self: *Storage, entry: KeyMap.Entry) void {
+        const key = entry.key_ptr.*;
+        const value = entry.value_ptr.*;
+        if (self.pubsub_state) |pubsub| {
+            const flags = self.notification_flags.load(.monotonic);
+            if (flags != 0 and notifications_mod.shouldNotify(flags, .expired)) {
+                // Index 0: a storage does not know which database it is.
+                notifications_mod.publishNotification(
+                    self.allocator,
+                    pubsub,
+                    0,
+                    key,
+                    "expired",
+                    flags,
+                ) catch {}; // Whoever listens misses this one.
+            }
+        }
+        self.cleanupLfuTracking(key);
+        self.lru_clock.remove(key);
+        self.data.removeByPtr(entry.key_ptr);
+        _ = self.expired_keys.fetchAdd(1, .monotonic);
+        if (self.lazy_expire.load(.acquire)) {
+            self.submitLazyfreeOrFree(key, value);
+        } else {
+            self.allocator.free(key);
+            var owned = value;
+            owned.deinit(self.allocator);
+        }
+    }
+
     /// Helper to delete a key and fire evicted notification
     /// Fires evicted event before deletion if notifications are enabled and pubsub available
     /// When lazyfree-lazy-eviction is enabled, the value is freed asynchronously.
@@ -2026,7 +2058,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-        if (entry.value_ptr.isExpired(self.nowMs())) return null;
 
         return switch (entry.value_ptr.*) {
             .set => |sv| sv.encoding,
@@ -2041,17 +2072,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-
-        // Check expiration
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            assert(!self.data.contains(key)); // Postcondition: expired key is truly gone.
-            return null;
-        }
 
         const value_type = std.meta.activeTag(entry.value_ptr.*);
         // Postcondition: a non-null result always names the tag of the live entry —
@@ -2068,15 +2088,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return null;
-        }
 
         return switch (entry.value_ptr.*) {
             .string => |s| {
@@ -2113,7 +2124,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-        if (entry.value_ptr.isExpired(self.nowMs())) return null;
 
         const hv = switch (entry.value_ptr.*) {
             .hash => |*h| h,
@@ -2137,7 +2147,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-        if (entry.value_ptr.isExpired(self.nowMs())) return null;
 
         const sv = switch (entry.value_ptr.*) {
             .set => |*s| s,
@@ -2162,7 +2171,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-        if (entry.value_ptr.isExpired(self.nowMs())) return null;
 
         const zv = switch (entry.value_ptr.*) {
             .sorted_set => |*z| z,
@@ -2185,7 +2193,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-        if (entry.value_ptr.isExpired(self.nowMs())) return null;
 
         const lv = switch (entry.value_ptr.*) {
             .list => |*l| l,
@@ -2207,7 +2214,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-        if (entry.value_ptr.isExpired(self.nowMs())) return null;
 
         const lv = switch (entry.value_ptr.*) {
             .list => |*l| l,
@@ -2229,7 +2235,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-        if (entry.value_ptr.isExpired(self.nowMs())) return null;
 
         const sv = switch (entry.value_ptr.*) {
             .stream => |*s| s,
@@ -2292,8 +2297,21 @@ pub const Storage = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        const count_before = self.data.count();
+        // Such a key is gone at once.
+        if (expires_at) |exp| if (exp <= self.nowMs()) {
+            if (self.data.fetchRemove(key)) |kv| {
+                self.allocator.free(kv.key);
+                var old_value = kv.value;
+                old_value.deinit(self.allocator);
+            }
+            self.bumpKeyVersionLocked(key);
+            self.incrementDirty(1);
+            return;
+        };
+
+        self.data.removeExpired(key);
         const existed_before = self.data.contains(key);
+        const count_before = self.data.count();
 
         // Copy value
         const owned_value = try self.allocator.dupe(u8, value);
@@ -2358,31 +2376,16 @@ pub const Storage = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        const now = self.nowMs();
-
         // Phase 1: Check conditions (NX or XX)
         if (nx_flag) {
             // NX: fail if ANY key exists
             for (keys) |key| {
-                const entry = self.data.getEntry(key);
-                if (entry) |e| {
-                    // Key exists and not expired
-                    if (!e.value_ptr.isExpired(now)) {
-                        return false;
-                    }
-                }
+                if (self.data.contains(key)) return false;
             }
         } else if (xx_flag) {
             // XX: fail if ANY key doesn't exist
             for (keys) |key| {
-                const entry = self.data.getEntry(key);
-                if (entry) |e| {
-                    if (e.value_ptr.isExpired(now)) {
-                        return false; // Expired = doesn't exist
-                    }
-                } else {
-                    return false; // Doesn't exist
-                }
+                if (!self.data.contains(key)) return false;
             }
         }
 
@@ -2396,25 +2399,7 @@ pub const Storage = struct {
             if (keepttl_flag) {
                 // Keep existing TTL if key exists
                 if (self.data.getEntry(key)) |entry| {
-                    if (!entry.value_ptr.isExpired(now)) {
-                        final_expires_at = switch (entry.value_ptr.*) {
-                            .string => |s| s.expires_at,
-                            .list => |l| l.expires_at,
-                            .set => |s| s.expires_at,
-                            .hash => |h| h.expires_at,
-                            .sorted_set => |z| z.expires_at,
-                            .stream => |st| st.expires_at,
-                            .hyperloglog => |hll| hll.expires_at,
-                            .json => |j| j.expires_at,
-                            .timeseries => |ts| ts.expires_at,
-                            .bloom => |b| b.expires_at,
-                            .cuckoo => |c| c.expires_at,
-                            .count_min_sketch => null, // CMS doesn't support expiration
-                            .top_k => |tk| tk.expires_at,
-                            .t_digest => null, // T-Digest doesn't support expiration yet
-                            .vector_set => null, // Vector sets don't support expiration yet
-                        };
-                    }
+                    final_expires_at = entry.value_ptr.getExpiration();
                 }
             }
 
@@ -2457,43 +2442,6 @@ pub const Storage = struct {
             return null;
         };
 
-        // Check expiration
-        const now = self.nowMs();
-        if (entry.value_ptr.isExpired(now)) {
-            // Fire expired event before deletion (if notifications enabled and pubsub available)
-            if (self.pubsub_state) |pubsub| {
-                const flags = self.notification_flags.load(.monotonic);
-                if (flags != 0 and notifications_mod.shouldNotify(flags, .expired)) {
-                    notifications_mod.publishNotification(
-                        self.allocator,
-                        pubsub,
-                        0, // db_index - currently always 0
-                        key,
-                        "expired",
-                        flags,
-                    ) catch {}; // Fire-and-forget in hot path
-                }
-            }
-
-            // Expired - remove from hashmap then free key+value (sync or async)
-            const owned_key = entry.key_ptr.*;
-            const value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            if (self.lazy_expire.load(.acquire)) {
-                // lazyfree-lazy-expire: defer freeing to background thread
-                self.submitLazyfreeOrFree(owned_key, value);
-            } else {
-                self.allocator.free(owned_key);
-                var v = value;
-                v.deinit(self.allocator);
-            }
-            _ = self.keyspace_misses.fetchAdd(1, .monotonic);
-            _ = self.expired_keys.fetchAdd(1, .monotonic);
-            assert(!self.data.contains(key)); // Postcondition: expired key is truly gone.
-            return null;
-        }
-        assert(!entry.value_ptr.isExpired(now)); // Negative space: the branch above was not taken.
-
         // Check type — only strings count as hits for the GET command path
         return switch (entry.value_ptr.*) {
             .string => |s| blk: {
@@ -2512,10 +2460,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            return null;
-        }
 
         return switch (entry.value_ptr.*) {
             .string => |s| .{ .value = s.data, .expires_at = s.expires_at },
@@ -2553,40 +2497,10 @@ pub const Storage = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        const entry = self.data.getEntry(key) orelse {
+        _ = self.data.getEntry(key) orelse {
             _ = self.keyspace_misses.fetchAdd(1, .monotonic);
             return false;
         };
-
-        // Check expiration
-        const now = self.nowMs();
-        if (entry.value_ptr.isExpired(now)) {
-            // Fire expired event before deletion (if notifications enabled and pubsub available)
-            if (self.pubsub_state) |pubsub| {
-                const flags = self.notification_flags.load(.monotonic);
-                if (flags != 0 and notifications_mod.shouldNotify(flags, .expired)) {
-                    notifications_mod.publishNotification(
-                        self.allocator,
-                        pubsub,
-                        0, // db_index - currently always 0
-                        key,
-                        "expired",
-                        flags,
-                    ) catch {}; // Fire-and-forget in hot path
-                }
-            }
-
-            // Expired - delete and return false
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            _ = self.keyspace_misses.fetchAdd(1, .monotonic);
-            assert(!self.data.contains(key)); // Postcondition: expired key is truly gone.
-            return false;
-        }
-        assert(!entry.value_ptr.isExpired(now)); // Negative space: the branch above was not taken.
 
         _ = self.keyspace_hits.fetchAdd(1, .monotonic);
         return true;
@@ -2612,30 +2526,10 @@ pub const Storage = struct {
             }
         }
 
-        // Remove expired keys and fire notifications
         for (expired_keys.items) |key| {
-            if (self.data.fetchRemove(key)) |kv| {
-                // Fire expired event before deletion (if notifications enabled and pubsub available)
-                if (self.pubsub_state) |pubsub| {
-                    const flags = self.notification_flags.load(.monotonic);
-                    if (flags != 0 and notifications_mod.shouldNotify(flags, .expired)) {
-                        notifications_mod.publishNotification(
-                            self.allocator,
-                            pubsub,
-                            0, // db_index - currently always 0
-                            key,
-                            "expired",
-                            flags,
-                        ) catch continue; // Skip notification on error, continue deletion
-                    }
-                }
-
-                self.allocator.free(kv.key);
-                var value = kv.value;
-                value.deinit(self.allocator);
-                _ = self.expired_keys.fetchAdd(1, .monotonic);
-                count += 1;
-            }
+            // The key belongs to the entry that goes.
+            if (self.data.contains(key)) continue;
+            count += 1;
         }
 
         return count;
@@ -3646,16 +3540,6 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return false;
 
-        // Check expiration
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return false;
-        }
-
         switch (entry.value_ptr.*) {
             .set => |*set_val| {
                 switch (set_val.encoding) {
@@ -3684,16 +3568,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-
-        // Check expiration
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return null;
-        }
 
         switch (entry.value_ptr.*) {
             .set => |*set_val| {
@@ -3741,16 +3615,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-
-        // Check expiration
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return null;
-        }
 
         switch (entry.value_ptr.*) {
             .set => |set_val| {
@@ -3877,16 +3741,6 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        // Check expiration
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return null;
-        }
-
         switch (entry.value_ptr.*) {
             .hash => |*hash_val| {
                 const field_val = hash_val.data.get(field) orelse return null;
@@ -3958,16 +3812,6 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        // Check expiration
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return null;
-        }
-
         switch (entry.value_ptr.*) {
             .hash => |*hash_val| {
                 const field_count = hash_val.data.count();
@@ -4011,16 +3855,6 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        // Check expiration
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return null;
-        }
-
         switch (entry.value_ptr.*) {
             .hash => |*hash_val| {
                 const field_count = hash_val.data.count();
@@ -4050,16 +3884,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-
-        // Check expiration
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return null;
-        }
 
         switch (entry.value_ptr.*) {
             .hash => |*hash_val| {
@@ -4105,16 +3929,6 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return false;
 
-        // Check expiration
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return false;
-        }
-
         switch (entry.value_ptr.*) {
             .hash => |*hash_val| {
                 return hash_val.data.contains(field);
@@ -4133,16 +3947,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-
-        // Check expiration
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return null;
-        }
 
         switch (entry.value_ptr.*) {
             .hash => |hash_val| return hash_val.data.count(),
@@ -4375,16 +4179,6 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        // Check expiration
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return null;
-        }
-
         switch (entry.value_ptr.*) {
             .sorted_set => |*zset| {
                 const len = zset.sorted_list.items.len;
@@ -4462,16 +4256,6 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        // Check expiration
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return null;
-        }
-
         switch (entry.value_ptr.*) {
             .sorted_set => |*zset| {
                 var result_members: std.ArrayList(Value.ScoredMember) = .empty;
@@ -4548,16 +4332,6 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        // Check expiration
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return null;
-        }
-
         switch (entry.value_ptr.*) {
             .sorted_set => |*zset| return zset.members.get(member),
             else => return null,
@@ -4574,16 +4348,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-
-        // Check expiration
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return null;
-        }
 
         switch (entry.value_ptr.*) {
             .sorted_set => |*zset| return zset.members.count(),
@@ -4819,15 +4583,6 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return 0;
 
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return 0;
-        }
-
         switch (entry.value_ptr.*) {
             .hash => |*hash_val| {
                 if (hash_val.data.get(field)) |field_val| {
@@ -4865,15 +4620,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return null;
-        }
 
         switch (entry.value_ptr.*) {
             .hash => |*hash_val| {
@@ -4979,15 +4725,6 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return 0;
 
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return 0;
-        }
-
         switch (entry.value_ptr.*) {
             .hash => |*hash_val| {
                 const nx_flag = (options & 1) != 0; // NX: set expiry only if field has no expiry
@@ -5030,15 +4767,6 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return 0;
 
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return 0;
-        }
-
         switch (entry.value_ptr.*) {
             .hash => |*hash_val| {
                 var count: usize = 0;
@@ -5076,17 +4804,6 @@ pub const Storage = struct {
             for (result) |*r| r.* = -2;
             return result;
         };
-
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            // Key expired - all fields return -2
-            for (result) |*r| r.* = -2;
-            return result;
-        }
 
         switch (entry.value_ptr.*) {
             .hash => |*hash_val| {
@@ -5151,16 +4868,6 @@ pub const Storage = struct {
             for (result) |*r| r.* = -2;
             return result;
         };
-
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            for (result) |*r| r.* = -2;
-            return result;
-        }
 
         switch (entry.value_ptr.*) {
             .hash => |*hash_val| {
@@ -5227,17 +4934,6 @@ pub const Storage = struct {
             for (values) |*v| v.* = null;
             return values;
         };
-
-        // Check key expiration
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            for (values) |*v| v.* = null;
-            return values;
-        }
 
         switch (entry.value_ptr.*) {
             .hash => |*hash_val| {
@@ -5307,17 +5003,6 @@ pub const Storage = struct {
             return values;
         };
 
-        // Check key expiration
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            for (values) |*v| v.* = null;
-            return values;
-        }
-
         switch (entry.value_ptr.*) {
             .hash => |*hash_val| {
                 // Get values and update expiration
@@ -5370,81 +5055,71 @@ pub const Storage = struct {
         const entry = self.data.getEntry(key);
 
         if (entry) |kv_entry| {
-            // Check key expiration
-            if (kv_entry.value_ptr.isExpired(self.nowMs())) {
-                const owned_key = kv_entry.key_ptr.*;
-                var value = kv_entry.value_ptr.*;
-                _ = self.removeKeyCleanup(key);
-                self.allocator.free(owned_key);
-                value.deinit(self.allocator);
-                // Fall through to create new hash
-            } else {
-                switch (kv_entry.value_ptr.*) {
-                    .hash => |*hash_val| {
-                        // Validate FNX/FXX conditions
-                        if (fnx) {
-                            // FNX: all fields must NOT exist
-                            for (fields) |field| {
-                                if (hash_val.data.contains(field)) {
-                                    // At least one field exists, fail
-                                    return 0;
-                                }
+            switch (kv_entry.value_ptr.*) {
+                .hash => |*hash_val| {
+                    // Validate FNX/FXX conditions
+                    if (fnx) {
+                        // FNX: all fields must NOT exist
+                        for (fields) |field| {
+                            if (hash_val.data.contains(field)) {
+                                // At least one field exists, fail
+                                return 0;
                             }
                         }
+                    }
 
-                        if (fxx) {
-                            // FXX: all fields must exist
-                            for (fields) |field| {
-                                if (!hash_val.data.contains(field)) {
-                                    // At least one field doesn't exist, fail
-                                    return 0;
-                                }
+                    if (fxx) {
+                        // FXX: all fields must exist
+                        for (fields) |field| {
+                            if (!hash_val.data.contains(field)) {
+                                // At least one field doesn't exist, fail
+                                return 0;
                             }
                         }
+                    }
 
-                        // All conditions met - set the fields
-                        for (fields, 0..) |field, i| {
-                            const is_new = !hash_val.data.contains(field);
+                    // All conditions met - set the fields
+                    for (fields, 0..) |field, i| {
+                        const is_new = !hash_val.data.contains(field);
 
-                            // Determine field expiration
-                            const field_expiration = if (keep_ttl and !is_new)
-                                // KEEPTTL: preserve existing expiration for updated fields
-                                hash_val.data.get(field).?.expires_at
-                            else
-                                // Use provided expiration (or null for new fields when keep_ttl is true)
-                                expires_at_ms;
+                        // Determine field expiration
+                        const field_expiration = if (keep_ttl and !is_new)
+                            // KEEPTTL: preserve existing expiration for updated fields
+                            hash_val.data.get(field).?.expires_at
+                        else
+                            // Use provided expiration (or null for new fields when keep_ttl is true)
+                            expires_at_ms;
 
-                            if (is_new) {
-                                // New field - duplicate both
-                                const owned_field = try self.allocator.dupe(u8, field);
-                                errdefer self.allocator.free(owned_field);
+                        if (is_new) {
+                            // New field - duplicate both
+                            const owned_field = try self.allocator.dupe(u8, field);
+                            errdefer self.allocator.free(owned_field);
 
-                                const owned_value = try self.allocator.dupe(u8, values[i]);
-                                errdefer self.allocator.free(owned_value);
+                            const owned_value = try self.allocator.dupe(u8, values[i]);
+                            errdefer self.allocator.free(owned_value);
 
-                                try hash_val.data.put(owned_field, Value.FieldValue{
-                                    .data = owned_value,
-                                    .expires_at = if (keep_ttl) null else field_expiration,
-                                });
-                            } else {
-                                // Existing field - free old value, set new one
-                                const old_field_val = hash_val.data.get(field).?;
-                                self.allocator.free(old_field_val.data);
+                            try hash_val.data.put(owned_field, Value.FieldValue{
+                                .data = owned_value,
+                                .expires_at = if (keep_ttl) null else field_expiration,
+                            });
+                        } else {
+                            // Existing field - free old value, set new one
+                            const old_field_val = hash_val.data.get(field).?;
+                            self.allocator.free(old_field_val.data);
 
-                                const owned_value = try self.allocator.dupe(u8, values[i]);
-                                errdefer self.allocator.free(owned_value);
+                            const owned_value = try self.allocator.dupe(u8, values[i]);
+                            errdefer self.allocator.free(owned_value);
 
-                                try hash_val.data.put(field, Value.FieldValue{
-                                    .data = owned_value,
-                                    .expires_at = field_expiration,
-                                });
-                            }
+                            try hash_val.data.put(field, Value.FieldValue{
+                                .data = owned_value,
+                                .expires_at = field_expiration,
+                            });
                         }
+                    }
 
-                        return 1;
-                    },
-                    else => return error.WrongType,
-                }
+                    return 1;
+                },
+                else => return error.WrongType,
             }
         }
 
@@ -5508,15 +5183,6 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return null;
-        }
-
         switch (entry.value_ptr.*) {
             .sorted_set => |*zset| {
                 for (zset.sorted_list.items, 0..) |item, idx| {
@@ -5544,15 +5210,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return null;
-        }
 
         switch (entry.value_ptr.*) {
             .sorted_set => |*zset| return zset.members.get(member),
@@ -5654,15 +5311,6 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return 0;
 
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return 0;
-        }
-
         switch (entry.value_ptr.*) {
             .sorted_set => |*zset| {
                 var count: usize = 0;
@@ -5696,7 +5344,6 @@ pub const Storage = struct {
 
         for (keys) |key| {
             const entry = self.data.getEntry(key) orelse continue;
-            if (entry.value_ptr.isExpired(self.nowMs())) continue;
             switch (entry.value_ptr.*) {
                 .set => |*set_val| {
                     switch (set_val.encoding) {
@@ -5754,9 +5401,6 @@ pub const Storage = struct {
                 // Key missing = empty set, intersection is empty
                 return try allocator.alloc([]const u8, 0);
             };
-            if (entry.value_ptr.isExpired(self.nowMs())) {
-                return try allocator.alloc([]const u8, 0);
-            }
             switch (entry.value_ptr.*) {
                 .set => |*sv| {
                     candidates = sv;
@@ -5782,8 +5426,6 @@ pub const Storage = struct {
 
                     for (keys[1..]) |key| {
                         const entry = self.data.getEntry(key) orelse continue :outer;
-                        const now = self.nowMs();
-                        if (entry.value_ptr.isExpired(now)) continue :outer;
                         switch (entry.value_ptr.*) {
                             .set => |*sv| {
                                 if (!(try sv.contains(member))) continue :outer;
@@ -5800,8 +5442,6 @@ pub const Storage = struct {
                     const member = member_ptr.*;
                     for (keys[1..]) |key| {
                         const entry = self.data.getEntry(key) orelse continue :outer;
-                        const now = self.nowMs();
-                        if (entry.value_ptr.isExpired(now)) continue :outer;
                         switch (entry.value_ptr.*) {
                             .set => |*sv| {
                                 if (!(try sv.contains(member))) continue :outer;
@@ -5836,9 +5476,6 @@ pub const Storage = struct {
         const first_entry = self.data.getEntry(keys[0]) orelse {
             return try allocator.alloc([]const u8, 0);
         };
-        if (first_entry.value_ptr.isExpired(self.nowMs())) {
-            return try allocator.alloc([]const u8, 0);
-        }
 
         const first_set = switch (first_entry.value_ptr.*) {
             .set => |*sv| sv,
@@ -5848,7 +5485,6 @@ pub const Storage = struct {
         // Validate remaining keys are sets
         for (keys[1..]) |key| {
             const entry = self.data.getEntry(key) orelse continue;
-            if (entry.value_ptr.isExpired(self.nowMs())) continue;
             switch (entry.value_ptr.*) {
                 .set => {},
                 else => return error.WrongType,
@@ -5868,7 +5504,6 @@ pub const Storage = struct {
 
                     for (keys[1..]) |key| {
                         const entry = self.data.getEntry(key) orelse continue;
-                        if (entry.value_ptr.isExpired(self.nowMs())) continue;
                         switch (entry.value_ptr.*) {
                             .set => |*sv| {
                                 if (try sv.contains(member)) continue :outer;
@@ -5885,7 +5520,6 @@ pub const Storage = struct {
                     const member = member_ptr.*;
                     for (keys[1..]) |key| {
                         const entry = self.data.getEntry(key) orelse continue;
-                        if (entry.value_ptr.isExpired(self.nowMs())) continue;
                         switch (entry.value_ptr.*) {
                             .set => |*sv| {
                                 if (try sv.contains(member)) continue :outer;
@@ -6028,17 +5662,6 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return false;
 
-        // Lazily delete expired key
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            assert(!self.data.contains(key)); // Postcondition: expired key is truly gone.
-            return false;
-        }
-
         const current_exp = entry.value_ptr.getExpiration();
 
         // NX: only set if no current expiry
@@ -6103,16 +5726,6 @@ pub const Storage = struct {
         const entry = self.data.getEntry(key) orelse return -2;
         const now = self.nowMs();
 
-        if (entry.value_ptr.isExpired(now)) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            assert(!self.data.contains(key)); // Postcondition: expired key is truly gone.
-            return -2;
-        }
-
         const exp = entry.value_ptr.getExpiration() orelse return -1;
         const ttl = exp - now;
         // Postcondition: a key that is not expired always reports a strictly positive
@@ -6138,20 +5751,12 @@ pub const Storage = struct {
         var current_exp: ?i64 = null;
 
         if (self.data.getEntry(key)) |entry| {
-            if (entry.value_ptr.isExpired(self.nowMs())) {
-                const owned_key = entry.key_ptr.*;
-                var value = entry.value_ptr.*;
-                _ = self.removeKeyCleanup(key);
-                self.allocator.free(owned_key);
-                value.deinit(self.allocator);
-            } else {
-                switch (entry.value_ptr.*) {
-                    .string => |*sv| {
-                        current = std.fmt.parseInt(i64, sv.data, 10) catch return error.NotInteger;
-                        current_exp = sv.expires_at;
-                    },
-                    else => return error.WrongType,
-                }
+            switch (entry.value_ptr.*) {
+                .string => |*sv| {
+                    current = std.fmt.parseInt(i64, sv.data, 10) catch return error.NotInteger;
+                    current_exp = sv.expires_at;
+                },
+                else => return error.WrongType,
             }
         }
 
@@ -6203,24 +5808,16 @@ pub const Storage = struct {
         var current_exp: ?i64 = null;
 
         if (self.data.getEntry(key)) |entry| {
-            if (entry.value_ptr.isExpired(self.nowMs())) {
-                const owned_key = entry.key_ptr.*;
-                var value = entry.value_ptr.*;
-                _ = self.removeKeyCleanup(key);
-                self.allocator.free(owned_key);
-                value.deinit(self.allocator);
-            } else {
-                switch (entry.value_ptr.*) {
-                    .string => |*sv| {
-                        const parsed = std.fmt.parseFloat(f64, sv.data) catch return error.NotFloat;
-                        if (std.math.isNan(parsed) or std.math.isInf(parsed)) {
-                            return error.NanOrInfinity;
-                        }
-                        current = parsed;
-                        current_exp = sv.expires_at;
-                    },
-                    else => return error.WrongType,
-                }
+            switch (entry.value_ptr.*) {
+                .string => |*sv| {
+                    const parsed = std.fmt.parseFloat(f64, sv.data) catch return error.NotFloat;
+                    if (std.math.isNan(parsed) or std.math.isInf(parsed)) {
+                        return error.NanOrInfinity;
+                    }
+                    current = parsed;
+                    current_exp = sv.expires_at;
+                },
+                else => return error.WrongType,
             }
         }
 
@@ -6267,28 +5864,20 @@ pub const Storage = struct {
         const MAX_STRING_BYTES: usize = 512 * 1024 * 1024;
 
         if (self.data.getEntry(key)) |entry| {
-            if (entry.value_ptr.isExpired(self.nowMs())) {
-                const owned_key = entry.key_ptr.*;
-                var value = entry.value_ptr.*;
-                _ = self.removeKeyCleanup(key);
-                self.allocator.free(owned_key);
-                value.deinit(self.allocator);
-            } else {
-                switch (entry.value_ptr.*) {
-                    .string => |*sv| {
-                        // Build new string = existing + suffix
-                        const new_len = sv.data.len + suffix.len;
-                        if (new_len > MAX_STRING_BYTES) return error.StringTooLarge;
-                        const new_buf = try self.allocator.alloc(u8, new_len);
-                        errdefer self.allocator.free(new_buf);
-                        @memcpy(new_buf[0..sv.data.len], sv.data);
-                        @memcpy(new_buf[sv.data.len..], suffix);
-                        self.allocator.free(sv.data);
-                        sv.data = new_buf;
-                        return new_len;
-                    },
-                    else => return error.WrongType,
-                }
+            switch (entry.value_ptr.*) {
+                .string => |*sv| {
+                    // Build new string = existing + suffix
+                    const new_len = sv.data.len + suffix.len;
+                    if (new_len > MAX_STRING_BYTES) return error.StringTooLarge;
+                    const new_buf = try self.allocator.alloc(u8, new_len);
+                    errdefer self.allocator.free(new_buf);
+                    @memcpy(new_buf[0..sv.data.len], sv.data);
+                    @memcpy(new_buf[sv.data.len..], suffix);
+                    self.allocator.free(sv.data);
+                    sv.data = new_buf;
+                    return new_len;
+                },
+                else => return error.WrongType,
             }
         }
 
@@ -6310,15 +5899,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return null;
-        }
 
         switch (entry.value_ptr.*) {
             .string => |sv| {
@@ -6345,15 +5925,6 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return null;
-        }
-
         switch (entry.value_ptr.*) {
             .string => |*sv| {
                 const result = try self.allocator.dupe(u8, sv.data);
@@ -6379,15 +5950,6 @@ pub const Storage = struct {
 
         // Check source exists
         const src_entry = self.data.getEntry(key) orelse return error.NoSuchKey;
-
-        if (src_entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = src_entry.key_ptr.*;
-            var value = src_entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return error.NoSuchKey;
-        }
 
         // Same-key rename is a no-op; skip to avoid use-after-free when fetchRemove
         // removes the entry that src_entry references.
@@ -6429,25 +5991,7 @@ pub const Storage = struct {
         // Check source exists
         const src_entry = self.data.getEntry(key) orelse return error.NoSuchKey;
 
-        if (src_entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = src_entry.key_ptr.*;
-            var value = src_entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return error.NoSuchKey;
-        }
-
-        // If destination exists and is not expired, return false
-        if (self.data.getEntry(newkey)) |dst| {
-            if (!dst.value_ptr.isExpired(self.nowMs())) return false;
-            // Destination is expired — remove it
-            const owned_key = dst.key_ptr.*;
-            var value = dst.value_ptr.*;
-            _ = self.data.remove(newkey);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-        }
+        if (self.data.contains(newkey)) return false;
 
         // Move value
         const src_value = src_entry.value_ptr.*;
@@ -6476,8 +6020,6 @@ pub const Storage = struct {
     /// Same as dumpValue but assumes the caller already holds self.mutex.
     fn dumpValueLocked(self: *Storage, allocator: std.mem.Allocator, key: []const u8) !?[]u8 {
         const entry = self.data.get(key) orelse return null;
-        const now = self.nowMs();
-        if (entry.isExpired(now)) return null;
 
         // Use the persistence module's RDB serialization format
         var buf = std.ArrayList(u8).empty;
@@ -6683,10 +6225,7 @@ pub const Storage = struct {
 
         // Check if key exists
         if (!replace) {
-            if (self.data.get(key)) |existing| {
-                const now = self.nowMs();
-                if (!existing.isExpired(now)) return error.KeyAlreadyExists;
-            }
+            if (self.data.contains(key)) return error.KeyAlreadyExists;
         }
 
         // Parse and create value based on type
@@ -6938,15 +6477,9 @@ pub const Storage = struct {
 
         // Check source exists and is not expired
         const src_entry = self.data.get(source) orelse return error.NoSuchKey;
-        const now = self.nowMs();
-        if (src_entry.isExpired(now)) return error.NoSuchKey;
 
         // Check destination
-        if (!replace) {
-            if (self.data.get(destination)) |dst| {
-                if (!dst.isExpired(now)) return false;
-            }
-        }
+        if (!replace and self.data.contains(destination)) return false;
 
         // Deep copy the value
         var copied_value = try self.deepCopyValue(src_entry);
@@ -6982,8 +6515,6 @@ pub const Storage = struct {
 
             // Check source exists and is not expired
             const src_entry = self.data.get(source_key) orelse return error.NoSuchKey;
-            const now = self.nowMs();
-            if (src_entry.isExpired(now)) return error.NoSuchKey;
 
             // Deep copy using destination storage's allocator
             copied_value = try deepCopyValueWithAllocator(dest.allocator, src_entry);
@@ -6995,15 +6526,9 @@ pub const Storage = struct {
         defer dest.mutex.unlock(dest.io);
 
         // Check destination
-        if (!replace) {
-            if (dest.data.get(dest_key)) |dst| {
-                const now = self.nowMs();
-                if (!dst.isExpired(now)) {
-                    // Destination exists and is not expired, return false and clean up copied value
-                    copied_value.deinit(dest.allocator);
-                    return false;
-                }
-            }
+        if (!replace and dest.data.contains(dest_key)) {
+            copied_value.deinit(dest.allocator);
+            return false;
         }
 
         // Remove old destination if exists
@@ -7187,12 +6712,10 @@ pub const Storage = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        const now = self.nowMs();
         var count: usize = 0;
 
         for (keys) |key| {
-            const value = self.data.get(key) orelse continue;
-            if (value.isExpired(now)) continue;
+            if (!self.data.contains(key)) continue;
             count += 1;
             self.lru_clock.tick();
             self.lru_clock.touch(key) catch {};
@@ -7372,15 +6895,6 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return null;
-        }
-
         switch (entry.value_ptr.*) {
             .set => |*set_val| {
                 // For intset, promote to hashmap for SPOP (random selection is simpler with hashmap)
@@ -7450,15 +6964,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return null;
-        }
 
         switch (entry.value_ptr.*) {
             .set => |*set_val| {
@@ -7546,15 +7051,6 @@ pub const Storage = struct {
         // Verify source
         const src_entry = self.data.getEntry(source) orelse return false;
 
-        if (src_entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = src_entry.key_ptr.*;
-            var value = src_entry.value_ptr.*;
-            _ = self.data.remove(source);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return false;
-        }
-
         switch (src_entry.value_ptr.*) {
             .set => {},
             else => return error.WrongType,
@@ -7565,12 +7061,7 @@ pub const Storage = struct {
 
         // Check destination type (if it exists)
         if (self.data.getEntry(destination)) |dst_entry| {
-            if (!dst_entry.value_ptr.isExpired(self.nowMs())) {
-                switch (dst_entry.value_ptr.*) {
-                    .set => {},
-                    else => return error.WrongType,
-                }
-            }
+            if (dst_entry.value_ptr.* != .set) return error.WrongType;
         }
 
         // Remove from source
@@ -7601,33 +7092,24 @@ pub const Storage = struct {
 
         // Insert into destination
         if (self.data.getEntry(destination)) |dst_entry| {
-            if (dst_entry.value_ptr.isExpired(self.nowMs())) {
-                const owned_key = dst_entry.key_ptr.*;
-                var value = dst_entry.value_ptr.*;
-                _ = self.data.remove(destination);
-                self.allocator.free(owned_key);
-                value.deinit(self.allocator);
-                // fall through to create new
-            } else {
-                switch (dst_entry.value_ptr.*) {
-                    .set => |*dst_set| {
-                        // member already owned; if destination already has it, free the dup
-                        if (try dst_set.contains(owned_member)) {
-                            self.allocator.free(owned_member);
-                        } else {
-                            // Need to promote to hashmap for adding string
-                            if (dst_set.encoding == .intset) {
-                                try dst_set.promoteToHashmap(self.allocator);
-                            }
-                            try dst_set.data.hashmap.put(owned_member, {});
-                        }
-                        return true;
-                    },
-                    else => {
+            switch (dst_entry.value_ptr.*) {
+                .set => |*dst_set| {
+                    // member already owned; if destination already has it, free the dup
+                    if (try dst_set.contains(owned_member)) {
                         self.allocator.free(owned_member);
-                        return error.WrongType;
-                    },
-                }
+                    } else {
+                        // Need to promote to hashmap for adding string
+                        if (dst_set.encoding == .intset) {
+                            try dst_set.promoteToHashmap(self.allocator);
+                        }
+                        try dst_set.data.hashmap.put(owned_member, {});
+                    }
+                    return true;
+                },
+                else => {
+                    self.allocator.free(owned_member);
+                    return error.WrongType;
+                },
             }
         }
 
@@ -7669,16 +7151,6 @@ pub const Storage = struct {
             @memset(result, false);
             return result;
         };
-
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            @memset(result, false);
-            return result;
-        }
 
         switch (entry.value_ptr.*) {
             .set => |*set_val| {
@@ -7726,15 +7198,6 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return null;
-        }
-
         switch (entry.value_ptr.*) {
             .sorted_set => |*zset| {
                 const pop_count = @min(count, zset.sorted_list.items.len);
@@ -7781,15 +7244,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return null;
-        }
 
         switch (entry.value_ptr.*) {
             .sorted_set => |*zset| {
@@ -7843,16 +7297,6 @@ pub const Storage = struct {
             return result;
         };
 
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            @memset(result, null);
-            return result;
-        }
-
         switch (entry.value_ptr.*) {
             .sorted_set => |*zset| {
                 for (members, 0..) |member, i| {
@@ -7882,15 +7326,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return null;
-        }
 
         switch (entry.value_ptr.*) {
             .sorted_set => |*zset| {
@@ -7960,15 +7395,6 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return null;
-        }
-
         switch (entry.value_ptr.*) {
             .sorted_set => |*zset| {
                 const len = zset.sorted_list.items.len;
@@ -8035,15 +7461,6 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return null;
-        }
-
         switch (entry.value_ptr.*) {
             .sorted_set => |*zset| {
                 var result_list: std.ArrayList(Value.ScoredMember) = .empty;
@@ -8107,7 +7524,6 @@ pub const Storage = struct {
 
         for (keys) |key| {
             const entry = self.data.getEntry(key) orelse continue;
-            if (entry.value_ptr.isExpired(self.nowMs())) continue;
             switch (entry.value_ptr.*) {
                 .sorted_set => |*zset| {
                     var it = zset.members.iterator();
@@ -8170,9 +7586,6 @@ pub const Storage = struct {
                 // Key missing = empty set, intersection is empty
                 return try allocator.alloc(Value.ScoredMember, 0);
             };
-            if (entry.value_ptr.isExpired(self.nowMs())) {
-                return try allocator.alloc(Value.ScoredMember, 0);
-            }
             switch (entry.value_ptr.*) {
                 .sorted_set => |*zs| {
                     first_zset = zs;
@@ -8197,7 +7610,6 @@ pub const Storage = struct {
             // Check in all remaining keys
             for (keys[1..]) |key| {
                 const entry = self.data.getEntry(key) orelse continue :outer;
-                if (entry.value_ptr.isExpired(self.nowMs())) continue :outer;
                 switch (entry.value_ptr.*) {
                     .sorted_set => |*zs| {
                         if (zs.members.get(member)) |score| {
@@ -8256,9 +7668,6 @@ pub const Storage = struct {
         const first_entry = self.data.getEntry(keys[0]) orelse {
             return try allocator.alloc(Value.ScoredMember, 0);
         };
-        if (first_entry.value_ptr.isExpired(self.nowMs())) {
-            return try allocator.alloc(Value.ScoredMember, 0);
-        }
 
         const first_zset = switch (first_entry.value_ptr.*) {
             .sorted_set => |*zs| zs,
@@ -8268,7 +7677,6 @@ pub const Storage = struct {
         // Validate remaining keys are sorted sets
         for (keys[1..]) |key| {
             const entry = self.data.getEntry(key) orelse continue;
-            if (entry.value_ptr.isExpired(self.nowMs())) continue;
             switch (entry.value_ptr.*) {
                 .sorted_set => {},
                 else => return error.WrongType,
@@ -8287,7 +7695,6 @@ pub const Storage = struct {
             // Check if member exists in any of the remaining sets
             for (keys[1..]) |key| {
                 const entry = self.data.getEntry(key) orelse continue;
-                if (entry.value_ptr.isExpired(self.nowMs())) continue;
                 switch (entry.value_ptr.*) {
                     .sorted_set => |*zs| {
                         if (zs.members.contains(member)) continue :outer;
@@ -8425,15 +7832,6 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return 0;
 
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return 0;
-        }
-
         switch (entry.value_ptr.*) {
             .sorted_set => |*zset| {
                 const len = @as(i64, @intCast(zset.sorted_list.items.len));
@@ -8506,15 +7904,6 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return 0;
 
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return 0;
-        }
-
         switch (entry.value_ptr.*) {
             .sorted_set => |*zset| {
                 // Collect members to remove
@@ -8574,15 +7963,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return 0;
-
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return 0;
-        }
 
         switch (entry.value_ptr.*) {
             .sorted_set => |*zset| {
@@ -8650,15 +8030,6 @@ pub const Storage = struct {
             return try allocator.alloc([]const u8, 0);
         };
 
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return try allocator.alloc([]const u8, 0);
-        }
-
         switch (entry.value_ptr.*) {
             .sorted_set => |*zset| {
                 // Parse min/max
@@ -8710,15 +8081,6 @@ pub const Storage = struct {
             return try allocator.alloc([]const u8, 0);
         };
 
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return try allocator.alloc([]const u8, 0);
-        }
-
         switch (entry.value_ptr.*) {
             .sorted_set => |*zset| {
                 // Parse min/max
@@ -8768,15 +8130,6 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return 0;
 
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return 0;
-        }
-
         switch (entry.value_ptr.*) {
             .sorted_set => |*zset| {
                 const min_info = try parseLexRange(min);
@@ -8812,15 +8165,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(source) orelse return 0;
-
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.data.remove(source);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return 0;
-        }
 
         switch (entry.value_ptr.*) {
             .sorted_set => |*zset| {
@@ -8927,9 +8271,6 @@ pub const Storage = struct {
 
         // Get first set as baseline
         const first_entry = self.data.getEntry(keys[0]) orelse return 0;
-        if (first_entry.value_ptr.isExpired(self.nowMs())) {
-            return 0;
-        }
 
         const first_zset = switch (first_entry.value_ptr.*) {
             .sorted_set => |*z| z,
@@ -8949,11 +8290,6 @@ pub const Storage = struct {
                     in_all = false;
                     break;
                 };
-
-                if (entry.value_ptr.isExpired(self.nowMs())) {
-                    in_all = false;
-                    break;
-                }
 
                 switch (entry.value_ptr.*) {
                     .sorted_set => |*zset| {
@@ -8993,15 +8329,6 @@ pub const Storage = struct {
             return try allocator.dupe(u8, "");
         };
 
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return try allocator.dupe(u8, "");
-        }
-
         switch (entry.value_ptr.*) {
             .string => |*sv| {
                 const slen = @as(i64, @intCast(sv.data.len));
@@ -9037,32 +8364,23 @@ pub const Storage = struct {
         const required_len = offset + value.len;
 
         if (self.data.getEntry(key)) |entry| {
-            if (entry.value_ptr.isExpired(self.nowMs())) {
-                const owned_key = entry.key_ptr.*;
-                var old_value = entry.value_ptr.*;
-                _ = self.removeKeyCleanup(key);
-                self.allocator.free(owned_key);
-                old_value.deinit(self.allocator);
-                // Fall through to create new
-            } else {
-                switch (entry.value_ptr.*) {
-                    .string => |*sv| {
-                        const new_len = @max(sv.data.len, required_len);
-                        // Allocate a mutable buffer to perform the overwrite
-                        const new_buf = try self.allocator.alloc(u8, new_len);
-                        @memcpy(new_buf[0..sv.data.len], sv.data);
-                        if (new_len > sv.data.len) {
-                            @memset(new_buf[sv.data.len..], 0);
-                        }
-                        if (value.len > 0) {
-                            @memcpy(new_buf[offset .. offset + value.len], value);
-                        }
-                        self.allocator.free(sv.data);
-                        sv.data = new_buf;
-                        return sv.data.len;
-                    },
-                    else => return error.WrongType,
-                }
+            switch (entry.value_ptr.*) {
+                .string => |*sv| {
+                    const new_len = @max(sv.data.len, required_len);
+                    // Allocate a mutable buffer to perform the overwrite
+                    const new_buf = try self.allocator.alloc(u8, new_len);
+                    @memcpy(new_buf[0..sv.data.len], sv.data);
+                    if (new_len > sv.data.len) {
+                        @memset(new_buf[sv.data.len..], 0);
+                    }
+                    if (value.len > 0) {
+                        @memcpy(new_buf[offset .. offset + value.len], value);
+                    }
+                    self.allocator.free(sv.data);
+                    sv.data = new_buf;
+                    return sv.data.len;
+                },
+                else => return error.WrongType,
             }
         }
 
@@ -9099,43 +8417,34 @@ pub const Storage = struct {
         const required_len = byte_offset + 1;
 
         if (self.data.getEntry(key)) |entry| {
-            if (entry.value_ptr.isExpired(self.nowMs())) {
-                const owned_key = entry.key_ptr.*;
-                var old_value = entry.value_ptr.*;
-                _ = self.removeKeyCleanup(key);
-                self.allocator.free(owned_key);
-                old_value.deinit(self.allocator);
-                // Fall through to create new
-            } else {
-                switch (entry.value_ptr.*) {
-                    .string => |*sv| {
-                        // Expand if necessary
-                        if (sv.data.len < required_len) {
-                            const new_buf = try self.allocator.alloc(u8, required_len);
-                            @memcpy(new_buf[0..sv.data.len], sv.data);
-                            @memset(new_buf[sv.data.len..], 0);
-                            self.allocator.free(sv.data);
-                            sv.data = new_buf;
-                        }
+            switch (entry.value_ptr.*) {
+                .string => |*sv| {
+                    // Expand if necessary
+                    if (sv.data.len < required_len) {
+                        const new_buf = try self.allocator.alloc(u8, required_len);
+                        @memcpy(new_buf[0..sv.data.len], sv.data);
+                        @memset(new_buf[sv.data.len..], 0);
+                        self.allocator.free(sv.data);
+                        sv.data = new_buf;
+                    }
 
-                        // Get original bit value
-                        const byte = sv.data[byte_offset];
-                        const original_bit: u1 = @intCast((byte >> (7 - bit_offset)) & 1);
+                    // Get original bit value
+                    const byte = sv.data[byte_offset];
+                    const original_bit: u1 = @intCast((byte >> (7 - bit_offset)) & 1);
 
-                        // Set new bit value
-                        const new_byte = if (value == 1)
-                            byte | (@as(u8, 1) << (7 - bit_offset))
-                        else
-                            byte & ~(@as(u8, 1) << (7 - bit_offset));
+                    // Set new bit value
+                    const new_byte = if (value == 1)
+                        byte | (@as(u8, 1) << (7 - bit_offset))
+                    else
+                        byte & ~(@as(u8, 1) << (7 - bit_offset));
 
-                        // Modify in place (cast away const)
-                        const mutable_data: []u8 = @constCast(sv.data);
-                        mutable_data[byte_offset] = new_byte;
+                    // Modify in place (cast away const)
+                    const mutable_data: []u8 = @constCast(sv.data);
+                    mutable_data[byte_offset] = new_byte;
 
-                        return original_bit;
-                    },
-                    else => return error.WrongType,
-                }
+                    return original_bit;
+                },
+                else => return error.WrongType,
             }
         }
 
@@ -9170,10 +8479,6 @@ pub const Storage = struct {
         const bit_offset: u3 = @intCast(offset % 8);
 
         if (self.data.get(key)) |value| {
-            if (value.isExpired(self.nowMs())) {
-                return 0;
-            }
-
             switch (value) {
                 .string => |sv| {
                     if (byte_offset >= sv.data.len) {
@@ -9202,10 +8507,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         if (self.data.get(key)) |value| {
-            if (value.isExpired(self.nowMs())) {
-                return 0;
-            }
-
             switch (value) {
                 .string => |sv| {
                     if (sv.data.len == 0) return 0;
@@ -9298,8 +8599,6 @@ pub const Storage = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        const now = self.nowMs();
-
         // Collect source string data
         var max_len: usize = 0;
         var src_data = try self.allocator.alloc(?[]const u8, srckeys.len);
@@ -9307,16 +8606,12 @@ pub const Storage = struct {
 
         for (srckeys, 0..) |srckey, i| {
             if (self.data.get(srckey)) |value| {
-                if (value.isExpired(now)) {
-                    src_data[i] = null;
-                } else {
-                    switch (value) {
-                        .string => |sv| {
-                            src_data[i] = sv.data;
-                            max_len = @max(max_len, sv.data.len);
-                        },
-                        else => return error.WrongType,
-                    }
+                switch (value) {
+                    .string => |sv| {
+                        src_data[i] = sv.data;
+                        max_len = @max(max_len, sv.data.len);
+                    },
+                    else => return error.WrongType,
                 }
             } else {
                 src_data[i] = null;
@@ -9478,20 +8773,12 @@ pub const Storage = struct {
 
         // Store result
         if (self.data.getEntry(destkey)) |entry| {
-            if (entry.value_ptr.isExpired(now)) {
-                const owned_key = entry.key_ptr.*;
-                var old_value = entry.value_ptr.*;
-                _ = self.data.remove(destkey);
-                self.allocator.free(owned_key);
-                old_value.deinit(self.allocator);
-            } else {
-                var old_value = entry.value_ptr.*;
-                old_value.deinit(self.allocator);
-                entry.value_ptr.* = Value{
-                    .string = .{ .data = result, .expires_at = null },
-                };
-                return result_len;
-            }
+            var old_value = entry.value_ptr.*;
+            old_value.deinit(self.allocator);
+            entry.value_ptr.* = Value{
+                .string = .{ .data = result, .expires_at = null },
+            };
+            return result_len;
         }
 
         // Create new entry
@@ -9525,13 +8812,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         if (self.data.get(key)) |value| {
-            if (value.isExpired(self.nowMs())) {
-                // Expired key - treat as non-existent
-                // If searching for 0, first bit (position 0) is 0
-                // If searching for 1, not found
-                return if (bit == 0) 0 else -1;
-            }
-
             switch (value) {
                 .string => |sv| {
                     if (sv.data.len == 0) {
@@ -9707,17 +8987,21 @@ pub const Storage = struct {
 
         const now = self.nowMs();
 
-        // Get or create stream
-        const entry = try self.data.getOrPut(key);
-        if (!entry.found_existing) {
-            // Stream doesn't exist
-            if (opts.nomkstream) {
-                // NOMKSTREAM: return null without creating
-                return null;
-            }
+        const is_new = !self.data.contains(key);
+        if (is_new and opts.nomkstream) return null;
+        // Without the entry that was to be added, there is no stream either.
+        errdefer if (is_new) if (self.data.fetchRemove(key)) |kv| {
+            self.allocator.free(kv.key);
+            var value = kv.value;
+            value.deinit(self.allocator);
+        };
 
-            const owned_key = try self.allocator.dupe(u8, key);
-            entry.key_ptr.* = owned_key;
+        const owned_key = if (is_new) try self.allocator.dupe(u8, key) else key;
+        const entry = self.data.getOrPut(owned_key) catch |err| {
+            if (is_new) self.allocator.free(owned_key);
+            return err;
+        };
+        if (is_new) {
             entry.value_ptr.* = Value{
                 .stream = .{
                     .entries = std.ArrayList(Value.StreamEntry).empty,
@@ -9728,22 +9012,6 @@ pub const Storage = struct {
                     .max_deleted_entry_id = .{ .ms = 0, .seq = 0 },
                 },
             };
-        } else {
-            // Check expiration
-            if (entry.value_ptr.isExpired(now)) {
-                var value = entry.value_ptr.*;
-                value.deinit(self.allocator);
-                entry.value_ptr.* = Value{
-                    .stream = .{
-                        .entries = std.ArrayList(Value.StreamEntry).empty,
-                        .last_id = null,
-                        .expires_at = expires_at,
-                        .consumer_groups = std.StringHashMap(Value.ConsumerGroup).init(self.allocator),
-                        .entries_added = 0,
-                        .max_deleted_entry_id = .{ .ms = 0, .seq = 0 },
-                    },
-                };
-            }
         }
 
         switch (entry.value_ptr.*) {
@@ -9833,15 +9101,6 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return null;
-        }
-
         switch (entry.value_ptr.*) {
             .stream => |*stream_val| return stream_val.entries.items.len,
             else => return error.WrongType,
@@ -9856,10 +9115,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            return null;
-        }
 
         return switch (entry.value_ptr.*) {
             .stream => |*stream_val| stream_val.last_id,
@@ -9882,15 +9137,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return null;
-        }
 
         switch (entry.value_ptr.*) {
             .stream => |*stream_val| {
@@ -9944,15 +9190,6 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return null;
 
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return null;
-        }
-
         switch (entry.value_ptr.*) {
             .stream => |*stream_val| {
                 // Parse start/end (note: start is max, end is min in XREVRANGE)
@@ -10004,15 +9241,6 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return 0;
 
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return 0;
-        }
-
         switch (entry.value_ptr.*) {
             .stream => |*stream_val| {
                 // Parse IDs to delete
@@ -10062,15 +9290,6 @@ pub const Storage = struct {
     ) !usize {
         const entry = self.data.getEntry(key) orelse return 0;
 
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return 0;
-        }
-
         switch (entry.value_ptr.*) {
             .stream => |*stream_val| {
                 const current_len = stream_val.entries.items.len;
@@ -10106,15 +9325,6 @@ pub const Storage = struct {
             return error.InvalidStreamId;
 
         const entry = self.data.getEntry(key) orelse return 0;
-
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            const owned_key = entry.key_ptr.*;
-            var value = entry.value_ptr.*;
-            _ = self.removeKeyCleanup(key);
-            self.allocator.free(owned_key);
-            value.deinit(self.allocator);
-            return 0;
-        }
 
         switch (entry.value_ptr.*) {
             .stream => |*stream_val| {
@@ -10199,10 +9409,6 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return error.NoKey;
 
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            return error.NoKey;
-        }
-
         switch (entry.value_ptr.*) {
             .stream => |*stream_val| {
                 // Check if group already exists
@@ -10263,10 +9469,6 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return false;
 
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            return false;
-        }
-
         switch (entry.value_ptr.*) {
             .stream => |*stream_val| {
                 if (stream_val.consumer_groups.fetchRemove(group_name)) |kv| {
@@ -10292,10 +9494,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return error.NoKey;
-
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            return error.NoKey;
-        }
 
         switch (entry.value_ptr.*) {
             .stream => |*stream_val| {
@@ -10335,10 +9533,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return error.NoKey;
-
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            return error.NoKey;
-        }
 
         switch (entry.value_ptr.*) {
             .stream => |*stream_val| {
@@ -10381,10 +9575,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return error.NoKey;
-
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            return error.NoKey;
-        }
 
         switch (entry.value_ptr.*) {
             .stream => |*stream_val| {
@@ -10431,10 +9621,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return null;
-
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            return null;
-        }
 
         switch (entry.value_ptr.*) {
             .stream => |*stream_val| {
@@ -10540,10 +9726,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return 0;
-
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            return 0;
-        }
 
         switch (entry.value_ptr.*) {
             .stream => |*stream_val| {
@@ -10667,13 +9849,6 @@ pub const Storage = struct {
             }
             return try result.toOwnedSlice(allocator);
         };
-
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            for (ids) |_| {
-                try result.append(allocator, -1);
-            }
-            return try result.toOwnedSlice(allocator);
-        }
 
         switch (entry.value_ptr.*) {
             .stream => |*stream_val| {
@@ -10808,13 +9983,6 @@ pub const Storage = struct {
             return try result.toOwnedSlice(allocator);
         };
 
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            for (ids) |_| {
-                try result.append(allocator, -1);
-            }
-            return try result.toOwnedSlice(allocator);
-        }
-
         switch (entry.value_ptr.*) {
             .stream => |*stream_val| {
                 for (ids) |id_str| {
@@ -10911,10 +10079,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return error.NoKey;
-
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            return error.NoKey;
-        }
 
         switch (entry.value_ptr.*) {
             .stream => |*stream_val| {
@@ -11073,10 +10237,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return error.NoKey;
-
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            return error.NoKey;
-        }
 
         switch (entry.value_ptr.*) {
             .stream => |*stream_val| {
@@ -11244,10 +10404,6 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return error.NoSuchKey;
 
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            return error.NoSuchKey;
-        }
-
         switch (entry.value_ptr.*) {
             .stream => |*stream_val| {
                 const group_ptr = stream_val.consumer_groups.getPtr(group_name) orelse return error.NoSuchGroup;
@@ -11324,10 +10480,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return error.NoSuchKey;
-
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            return error.NoSuchKey;
-        }
 
         switch (entry.value_ptr.*) {
             .stream => |*stream_val| {
@@ -11418,10 +10570,6 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse return error.NoSuchKey;
-
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            return error.NoSuchKey;
-        }
 
         switch (entry.value_ptr.*) {
             .stream => |*stream_val| {
@@ -11741,10 +10889,6 @@ pub const Storage = struct {
 
         const entry = self.data.getEntry(key) orelse return error.NoGroup;
 
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            return error.NoGroup;
-        }
-
         switch (entry.value_ptr.*) {
             .stream => |*stream_val| {
                 const group_ptr = stream_val.consumer_groups.getPtr(group_name) orelse return error.NoGroup;
@@ -11809,10 +10953,6 @@ pub const Storage = struct {
             // Key not found - return empty array (different from CONSUMERS which returns NOGROUP)
             return try allocator.dupe(u8, "*0\r\n");
         };
-
-        if (entry.value_ptr.isExpired(self.nowMs())) {
-            return try allocator.dupe(u8, "*0\r\n");
-        }
 
         switch (entry.value_ptr.*) {
             .stream => |*stream_val| {
@@ -11900,8 +11040,6 @@ pub const Storage = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
-        const now = self.nowMs();
-
         // Get or create stream
         const entry = try self.data.getOrPut(key);
         if (!entry.found_existing) {
@@ -11936,58 +11074,29 @@ pub const Storage = struct {
                 },
             };
         } else {
-            // Check expiration
-            if (entry.value_ptr.isExpired(now)) {
-                var value = entry.value_ptr.*;
-                value.deinit(self.allocator);
+            // Update existing stream
+            switch (entry.value_ptr.*) {
+                .stream => |*stream_val| {
+                    // Parse new_last_id ($ means use current last_id, or 0-0 for empty streams)
+                    const parsed_id = if (std.mem.eql(u8, new_last_id, "$"))
+                        stream_val.last_id orelse Value.StreamId{ .ms = 0, .seq = 0 }
+                    else
+                        try Value.StreamId.parse(self.nowMs(), new_last_id, null);
 
-                // Parse new_last_id ($ means 0-0 for empty streams)
-                const parsed_id = if (std.mem.eql(u8, new_last_id, "$"))
-                    Value.StreamId{ .ms = 0, .seq = 0 }
-                else
-                    try Value.StreamId.parse(self.nowMs(), new_last_id, null);
+                    stream_val.last_id = parsed_id;
 
-                // Parse max_deleted_id if provided
-                const parsed_max_deleted = if (max_deleted_id) |mdid|
-                    try Value.StreamId.parse(self.nowMs(), mdid, null)
-                else
-                    Value.StreamId{ .ms = 0, .seq = 0 };
+                    // Update entries_added if provided
+                    if (entries_added) |ea| {
+                        stream_val.entries_added = ea;
+                    }
 
-                entry.value_ptr.* = Value{
-                    .stream = .{
-                        .entries = std.ArrayList(Value.StreamEntry).empty,
-                        .last_id = parsed_id,
-                        .expires_at = null,
-                        .consumer_groups = std.StringHashMap(Value.ConsumerGroup).init(self.allocator),
-                        .entries_added = entries_added orelse 0,
-                        .max_deleted_entry_id = parsed_max_deleted,
-                    },
-                };
-            } else {
-                // Update existing stream
-                switch (entry.value_ptr.*) {
-                    .stream => |*stream_val| {
-                        // Parse new_last_id ($ means use current last_id, or 0-0 for empty streams)
-                        const parsed_id = if (std.mem.eql(u8, new_last_id, "$"))
-                            stream_val.last_id orelse Value.StreamId{ .ms = 0, .seq = 0 }
-                        else
-                            try Value.StreamId.parse(self.nowMs(), new_last_id, null);
-
-                        stream_val.last_id = parsed_id;
-
-                        // Update entries_added if provided
-                        if (entries_added) |ea| {
-                            stream_val.entries_added = ea;
-                        }
-
-                        // Update max_deleted_entry_id if provided
-                        if (max_deleted_id) |mdid| {
-                            stream_val.max_deleted_entry_id =
-                                try Value.StreamId.parse(self.nowMs(), mdid, null);
-                        }
-                    },
-                    else => return error.WrongType,
-                }
+                    // Update max_deleted_entry_id if provided
+                    if (max_deleted_id) |mdid| {
+                        stream_val.max_deleted_entry_id =
+                            try Value.StreamId.parse(self.nowMs(), mdid, null);
+                    }
+                },
+                else => return error.WrongType,
             }
         }
     }
@@ -12018,11 +11127,6 @@ pub const Storage = struct {
         // At least one parameter must be provided (validated by caller)
         // Stream must exist (no implicit creation)
         const entry = self.data.getEntry(key) orelse return error.NoSuchKey;
-
-        const now = self.nowMs();
-        if (entry.value_ptr.isExpired(now)) {
-            return error.NoSuchKey;
-        }
 
         switch (entry.value_ptr.*) {
             .stream => |*stream_val| {

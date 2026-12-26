@@ -1989,6 +1989,22 @@ pub fn build(b: *std.Build) void {
     const run_command_turn_tests = b.addRunArtifact(command_turn_tests);
     test_step.dependOn(&run_command_turn_tests.step);
 
+    // Keys that have expired, over TCP and in a snapshot
+    const expired_keys_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_expired_keys.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(expired_keys_tests, target);
+
+    const run_expired_keys_tests = b.addRunArtifact(expired_keys_tests);
+    test_step.dependOn(&run_expired_keys_tests.step);
+
     // Many clients at the same time, over TCP
     const connections_tests = b.addTest(.{
         .root_module = b.createModule(.{
