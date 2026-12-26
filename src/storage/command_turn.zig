@@ -62,6 +62,8 @@ pub const CommandTurn = struct {
     /// Whether the command that runs may give the turn away to wait. Not if it is part of a
     /// transaction or a script, nor if it has run before, on the primary or before a restart.
     may_wait: bool = false,
+    /// When the command that runs would have begun if it had never given the turn away.
+    started_us: i64 = 0,
     /// Whether a key that has expired stays where it is, for the primary to deal with it. That is
     /// so while a client of a replica runs a command.
     keeps_expired: bool = false,
@@ -239,6 +241,8 @@ pub const CommandTurn = struct {
     /// Let those who stand in line have the turn, and take it back.
     pub fn lend(self: *CommandTurn) void {
         assert(self.is_taken and self.is_lent);
+        const started_us = self.started_us;
+        defer self.started_us = started_us;
         var place: Place = .{ .may_borrow = true };
         {
             self.mutex.lockUncancelable(self.io);
@@ -520,6 +524,7 @@ pub const Wait = struct {
     /// Without the turn until someone passes it on to this wait or `duration_ms` is over.
     fn giveTurn(self: *Wait, turn: *CommandTurn, duration_ms: i64) Io.Cancelable!void {
         const keeps_expired = turn.keeps_expired;
+        const ran_us = clock.awake_us(self.io) - turn.started_us;
         self.event = .unset;
         self.state.store(.waiting, .release);
         turn.pass();
@@ -541,6 +546,7 @@ pub const Wait = struct {
         turn.startCommand(self.client);
         turn.may_wait = true;
         turn.keeps_expired = keeps_expired;
+        turn.started_us = clock.awake_us(self.io) - ran_us;
         result catch |err| switch (err) {
             error.Timeout => {},
             error.Canceled => return error.Canceled,

@@ -632,7 +632,7 @@ pub const Server = struct {
         const clients_max = self.setting("maxclients", self.config.max_connections);
         if (self.connections.count() >= clients_max) {
             std.log.warn("Refused a client: there are {d} already", .{self.connections.count()});
-            connection.outbox.append(too_many_clients, null);
+            connection.outbox.append(too_many_clients, .none);
             return false;
         }
         try self.connections.ensureUnusedCapacity(self.allocator, 1);
@@ -701,7 +701,7 @@ pub const Server = struct {
                         "-ERR Protocol error: {s}\r\n",
                         .{problem},
                     );
-                    connection.outbox.append(reply, null);
+                    connection.outbox.append(reply, .none);
                     return .disconnect;
                 },
             } orelse {
@@ -724,12 +724,7 @@ pub const Server = struct {
         const outbox = connection.outbox;
         outbox.flush();
         connection.unsent_len = 0;
-        const backlog_len = outbox.backlogLen();
-        if (backlog_len <= replies_len_max) return;
-        const len_max = self.state.config.outputBufferLimit(.normal) orelse return;
-        if (backlog_len <= len_max) return;
-        std.log.warn("Disconnected a client that has not read {d} bytes", .{backlog_len});
-        outbox.disconnect();
+        outbox.enforce(self.state.config.output_limits.normal);
     }
 
     /// A replica only says how much of the stream it has: REPLCONF ACK <offset>.
@@ -775,8 +770,8 @@ pub const Server = struct {
         const is_psync = std.ascii.eqlIgnoreCase(name, "PSYNC");
         var replica_index: ?usize = null;
         if (is_psync) {
-            const backlog_max = self.state.config.outputBufferLimit(.slave);
-            try self.repl.addReplica(outbox, connection.replica_port, backlog_max);
+            const limit = self.state.config.output_limits.slave;
+            try self.repl.addReplica(outbox, connection.replica_port, limit);
             replica_index = self.repl.replicas.items.len - 1;
         }
         defer connection.is_replica = is_psync and self.repl.keepsReplica(outbox);
@@ -784,7 +779,7 @@ pub const Server = struct {
 
         const database = self.client_registry.getSelectedDb(connection.id);
         const storage = &self.databases[database];
-        const start_us = clock.awake_us(io);
+        self.turn.started_us = clock.awake_us(io);
         var reply = self.runCommand(arena, storage, .{ .array = words }, .{
             .tx = &connection.tx,
             .stream = outbox.stream,
@@ -798,7 +793,7 @@ pub const Server = struct {
                 break :blk "-ERR Internal server error\r\n";
             },
         };
-        const elapsed_us: u64 = @intCast(@max(0, clock.awake_us(io) - start_us));
+        const elapsed_us: u64 = @intCast(@max(0, clock.awake_us(io) - self.turn.started_us));
         self.recordStats(storage, words, reply, elapsed_us);
         const has_to_stop = self.shutdown_state.isRequested() and self.running.load(.monotonic);
         if (has_to_stop) self.performShutdown() catch {
@@ -811,7 +806,7 @@ pub const Server = struct {
         // What a client listens to is told with a message and not with a reply
         const is_message = std.ascii.endsWithIgnoreCase(name, "subscribe") and reply[0] != '-';
         if (!self.client_registry.endReply(connection.id) or is_message) {
-            outbox.append(reply, null);
+            outbox.append(reply, .none);
             connection.unsent_len += reply.len;
         }
         const goes_on = connection.tx.active or std.ascii.eqlIgnoreCase(name, "client");
@@ -892,8 +887,8 @@ pub const Server = struct {
         if (target.is_replica) return;
         const outbox = target.outbox;
         // A client that does not read what others send it must not use up the memory
-        const backlog_max = self.state.config.outputBufferLimit(.pubsub);
-        for (messages) |message| outbox.append(message, backlog_max);
+        const limit = self.state.config.output_limits.pubsub;
+        for (messages) |message| outbox.append(message, limit);
         if (target != source) outbox.flush();
     }
 

@@ -97,6 +97,15 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   and `masterauth` and the new setting `masteruser` log in to it.
 - A server that becomes a replica ends the blocking commands of its clients with an error. They took
   elements that came from the primary later.
+- `client-output-buffer-limit` has its soft limits: a client is cut off that has had too much to read
+  for some seconds. `CONFIG SET` changes only the classes that it names, and refuses what makes no
+  sense.
+- `CONFIG SET maxmemory 1g` is 1,000,000,000 bytes, as in Redis, and `1gb` is 1,073,741,824. Both
+  were the latter.
+- `CONFIG SET` with several settings changes none of them if one is wrong. It changed those before
+  it.
+- The time that a blocking command waits does not count as time that it runs, as in
+  `INFO commandstats`.
 - `WAIT` counts the replicas that have the writes of the client. It was always 0. With a timeout of
   0 it waits as long as it takes.
 - A replica refuses to be the primary of another one, with an error. It gave it its data, but

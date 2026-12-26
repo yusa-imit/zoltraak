@@ -30,6 +30,26 @@ pub fn parseCount(text: []const u8) std.fmt.ParseIntError!usize {
     return @intCast(@min(value, count_max));
 }
 
+/// Read a number of bytes with or without a unit. As in Redis `1k` is 1000 and `1kb` is 1024.
+pub fn parseSize(text: []const u8) error{InvalidSize}!u63 {
+    const digits = text[0 .. std.mem.findNone(u8, text, "0123456789") orelse text.len];
+    const number = std.fmt.parseInt(u63, digits, 10) catch return error.InvalidSize;
+    const units = [_][]const u8{ "", "k", "m", "g", "t" };
+    var decimal: u63 = 1;
+    var binary: u63 = 1;
+    for (units) |unit| {
+        const rest = text[digits.len..];
+        if (std.ascii.startsWithIgnoreCase(rest, unit)) {
+            const scale = if (rest.len == unit.len) decimal else binary;
+            const is_end = rest.len == unit.len or std.ascii.eqlIgnoreCase(rest[unit.len..], "b");
+            if (is_end) return std.math.mul(u63, number, scale) catch error.InvalidSize;
+        }
+        decimal *= 1000;
+        binary *= 1024;
+    }
+    return error.InvalidSize;
+}
+
 /// Room for the sign, 17 digits, the point, up to 6 zeros or an exponent.
 pub const double_text_max = 32;
 
@@ -201,4 +221,37 @@ test "a time out of range is an error" {
     try testing.expectError(error.InvalidExpire, expiryMs(0, max, 1000));
     try testing.expectError(error.InvalidExpire, expiryMs(1, max, 1));
     try testing.expectError(error.InvalidExpire, expiryMs(0, std.math.minInt(i64), 1000));
+}
+
+test "sizes with units" {
+    const sizes = [_]struct { []const u8, ?u63 }{
+        .{ "0", 0 },
+        .{ "1024", 1024 },
+        .{ "5b", 5 },
+        .{ "100k", 100_000 },
+        .{ "100KB", 102_400 },
+        .{ "1m", 1_000_000 },
+        .{ "1mB", 1 << 20 },
+        .{ "1g", 1_000_000_000 },
+        .{ "2gb", 2 << 30 },
+        .{ "1tb", 1 << 40 },
+        .{ "", null },
+        .{ "kb", null },
+        .{ "-1", null },
+        .{ "+5", null },
+        .{ "1.5gb", null },
+        .{ "1xb", null },
+        .{ "1kbb", null },
+        .{ "1 kb", null },
+        .{ "9223372036854775807", std.math.maxInt(u63) },
+        .{ "9223372036854775808", null },
+        .{ "9000000tb", null },
+    };
+    for (sizes) |size| {
+        const expected = size[1] orelse {
+            try std.testing.expectError(error.InvalidSize, parseSize(size[0]));
+            continue;
+        };
+        try std.testing.expectEqual(expected, try parseSize(size[0]));
+    }
 }
