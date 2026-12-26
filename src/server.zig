@@ -1017,7 +1017,7 @@ pub const Server = struct {
     /// Returns whether there are probably more. Whoever calls this has the turn.
     fn removeSomeExpired(self: *Server, cleaner: *Cleaner) bool {
         // Nothing may change while CLIENT PAUSE holds back what writes
-        if (self.client_registry.isPaused(true)) return false;
+        if (self.client_registry.isPaused(true) or !self.state.active_expire_enabled) return false;
         self.turn.startCommand(null);
         const is_primary = self.repl.role == .primary;
         // What the primary did to a key before it expired may be still on the way to a replica
