@@ -12,6 +12,7 @@ const testing = std.testing;
 const zoltraak = @import("zoltraak");
 
 const Aof = zoltraak.aof.Aof;
+const Rewrite = zoltraak.aof.Rewrite;
 const Directory = zoltraak.aof_directory.Directory;
 const Io = std.Io;
 const RespValue = zoltraak.protocol.RespValue;
@@ -41,6 +42,8 @@ const Stats = struct {
     /// Images without the last commands, which no sync had covered.
     short_count: u32 = 0,
     rewrite_count: u32 = 0,
+    /// Those with commands of clients in between.
+    background_count: u32 = 0,
     sync_failure_count: u32 = 0,
     full_count: u32 = 0,
     refused_count: u32 = 0,
@@ -63,6 +66,9 @@ const Run = struct {
     is_in_doubt: bool = false,
     /// There may be a whole snapshot with commands that are not in the log.
     is_rewriting: bool = false,
+    /// A rewrite that others do not wait for, and whether its snapshot is written.
+    begun: ?Rewrite = null,
+    is_written: bool = false,
     base: u32 = 0,
     stats: *Stats,
 
@@ -156,6 +162,7 @@ const Run = struct {
         self.logged_count = count;
         self.safe_count = count;
         const aof = server.aof.?;
+        defer self.dropRewrite();
         for (0..self.prng.random().uintAtMost(u32, command_count_max)) |_| {
             self.act(server, aof) catch |err| return self.excuse(err);
         }
@@ -217,8 +224,38 @@ const Run = struct {
                 self.fio.plan.after_calls = self.fio.write_calls + random.uintLessThan(u32, 4);
                 self.fio.plan.write = .zero;
             },
+            7...9 => self.stepRewrite(server, aof) catch |err| {
+                self.dropRewrite();
+                if (self.fio.plan.write == .none) return err;
+                self.fio.plan.write = .none;
+            },
             else => try self.runNext(server, aof),
         }
+    }
+
+    /// Do a third of a rewrite, as `Server.rewriteLogOnce` does while clients go on.
+    fn stepRewrite(self: *Run, server: *Server, aof: *Aof) !void {
+        const begun = self.begun orelse {
+            if (aof.failing or aof.stale) return;
+            self.begun = try aof.beginRewrite(server.databases);
+            self.is_written = false;
+            return;
+        };
+        if (!self.is_written) {
+            try aof.writeRewrite(begun);
+            self.is_written = true;
+            return;
+        }
+        const is_used = try aof.finishRewrite(begun);
+        self.dropRewrite();
+        if (!is_used) return;
+        self.safe_count = self.logged_count;
+        self.stats.background_count += 1;
+    }
+
+    fn dropRewrite(self: *Run) void {
+        if (self.begun) |begun| begun.deinit();
+        self.begun = null;
     }
 
     fn runNext(self: *Run, server: *Server, aof: *Aof) !void {
@@ -395,6 +432,7 @@ test "a power cut takes nothing that was on the disk for sure" {
     // The cases that the test is about have come up
     try testing.expect(stats.short_count > seed_count);
     try testing.expect(stats.rewrite_count > seed_count / 10);
+    try testing.expect(stats.background_count > seed_count / 20);
     try testing.expect(stats.sync_failure_count > seed_count / 20);
     try testing.expect(stats.full_count > seed_count / 10);
     try testing.expect(stats.refused_count < stats.image_count / 4);

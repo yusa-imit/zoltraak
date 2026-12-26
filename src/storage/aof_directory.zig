@@ -57,6 +57,8 @@ pub const Start = struct {
     time_ms: i64,
     /// A checkpoint names it. Else its snapshot may not be whole, or not on the disk.
     has_checkpoint: bool = false,
+    /// Known once the snapshot has been read.
+    snapshot_len: u64 = 0,
 };
 
 pub const Place = struct { segment_index: u32, offset: u64 };

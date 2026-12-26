@@ -459,6 +459,8 @@ pub const Server = struct {
         defer cleaning.cancel(self.io);
         var syncing = try self.io.concurrent(syncEverySecond, .{self});
         defer syncing.cancel(self.io);
+        var rewriting = try self.io.concurrent(rewriteLog, .{self});
+        defer rewriting.cancel(self.io);
         var clients: std.Io.Group = .init;
         defer clients.cancel(self.io);
         while (self.running.load(.monotonic)) {
@@ -761,6 +763,71 @@ pub const Server = struct {
         }
     }
 
+    /// Let a new snapshot take the place of the log once that has grown too long, or when
+    /// BGREWRITEAOF wants it. Has a task of its own.
+    fn rewriteLog(self: *Server) void {
+        const aof = self.aof orelse return;
+        var next_us: i64 = 0;
+        while (true) {
+            aof.wanted.waitTimeout(self.io, .{ .duration = .{
+                .raw = .fromSeconds(1),
+                .clock = .awake,
+            } }) catch |err| switch (err) {
+                error.Timeout => {},
+                error.Canceled => return,
+            };
+            const is_time = clock.awake_us(self.io) >= next_us;
+            self.rewriteLogOnce(aof, is_time) catch |err| {
+                if (err == error.Canceled) return;
+                std.log.warn("could not make a new snapshot for the log: {t}", .{err});
+                // Such as a full disk, which does not change at once
+                next_us = clock.awake_us(self.io) + rewrite_pause_us;
+            };
+        }
+    }
+
+    /// Whoever calls this must not have the turn: others go on while the snapshot is written.
+    fn rewriteLogOnce(self: *Server, aof: *Aof, may_be_unasked: bool) !void {
+        const begun = try self.beginRewrite(aof, may_be_unasked) orelse return;
+        defer begun.deinit();
+        const result = aof.writeRewrite(begun);
+        // Most of what the end has to bring to the disk, so that the others wait less for it
+        const is_synced = self.syncChanges(aof.end());
+
+        self.turn.takeUncancelable();
+        defer self.turn.pass();
+        const progress = &aof.progress;
+        progress.last_us = clock.awake_us(self.io) - progress.since_us.?;
+        progress.since_us = null;
+        errdefer progress.has_failed = true;
+        try result;
+        if (!is_synced) return error.SyncFailed;
+        const is_used = try aof.finishRewrite(begun);
+        progress.has_failed = false;
+        if (!is_used) return;
+        std.log.info("the log starts again with a snapshot of {d} bytes, made in {d} ms", .{
+            begun.snapshot.len, @divFloor(progress.last_us.?, 1000),
+        });
+    }
+
+    /// Returns null if there is nothing to do.
+    fn beginRewrite(self: *Server, aof: *Aof, may_be_unasked: bool) !?aof_mod.Rewrite {
+        try self.turn.take();
+        defer self.turn.pass();
+        const progress = &aof.progress;
+        const is_wanted = progress.is_wanted;
+        progress.is_wanted = false;
+        aof.wanted.reset();
+        // Each command tries to repair such a log, with a snapshot if need be
+        if (aof.failing or aof.stale) return null;
+        const is_over = may_be_unasked and aof.isOver(self.state.config.rewrite_limits);
+        if (!is_wanted and !is_over) return null;
+        errdefer progress.has_failed = true;
+        const begun = try aof.beginRewrite(self.databases);
+        progress.since_us = clock.awake_us(self.io);
+        return begun;
+    }
+
     /// Keep replies back until what they tell of is on the disk, if `appendfsync` says so. That
     /// holds for what others have changed too: a client may have read it.
     fn holdReplies(self: *Server, connection: *Connection) void {
@@ -1054,6 +1121,8 @@ pub const Server = struct {
 
     /// How often to look for keys that have expired.
     const clean_interval_ms = 100;
+    /// How long to wait after a snapshot for the log has failed, unless a client asks for one.
+    const rewrite_pause_us = 60_000_000;
 
     /// How long to look for them before clients get the turn, and how often then to take it again
     /// if there are many.

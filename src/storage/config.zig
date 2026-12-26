@@ -9,6 +9,7 @@ const notifications = @import("notifications.zig");
 const settings = @import("settings.zig");
 const OutputLimits = @import("../network/output_limits.zig").OutputLimits;
 const ReplicasNeeded = @import("replication.zig").ReplicasNeeded;
+const RewriteLimits = @import("aof.zig").RewriteLimits;
 const SyncMode = @import("aof.zig").SyncMode;
 
 const Allocator = std.mem.Allocator;
@@ -51,6 +52,8 @@ pub const Config = struct {
     time_limits: TimeLimits = .{},
     /// What `appendfsync` says.
     sync_mode: SyncMode = .everysec,
+    /// When the log gets a new snapshot.
+    rewrite_limits: RewriteLimits = .{},
     /// After how many seconds a client goes that does nothing. 0 stands for never.
     idle_max_s: u32 = 0,
     frees_later: FreesLater = .{},
@@ -176,6 +179,8 @@ pub const Config = struct {
     /// Settings that have a field too.
     const Kept = enum {
         appendfsync,
+        @"auto-aof-rewrite-min-size",
+        @"auto-aof-rewrite-percentage",
         @"client-output-buffer-limit",
         @"latency-monitor-threshold",
         @"lazyfree-lazy-eviction",
@@ -202,6 +207,8 @@ pub const Config = struct {
         // `parse` has let only values through that fit
         switch (std.meta.stringToEnum(Kept, name) orelse return) {
             .appendfsync => self.sync_mode = std.meta.stringToEnum(SyncMode, value.text).?,
+            .@"auto-aof-rewrite-min-size" => self.rewrite_limits.len_min = @intCast(value.number),
+            .@"auto-aof-rewrite-percentage" => self.rewrite_limits.percentage = small(value),
             .@"client-output-buffer-limit" => self.output_limits.change(value.text) catch
                 unreachable, // it comes from such limits
             .@"latency-monitor-threshold" => times.latency_ms = small(value),
@@ -240,6 +247,7 @@ test "a server starts with the values that its fields say" {
     try testing.expectEqual(ReplicasNeeded{}, config.replicas_needed);
     try testing.expectEqual(TimeLimits{}, config.time_limits);
     try testing.expectEqual(SyncMode.everysec, config.sync_mode);
+    try testing.expectEqual(RewriteLimits{}, config.rewrite_limits);
     try testing.expectEqual(FreesLater{}, config.frees_later);
     try testing.expectEqual(7000, config.integer("port"));
     try expectText(config, "bind", "0.0.0.0");

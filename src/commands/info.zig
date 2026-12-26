@@ -8,7 +8,9 @@ const client_mod = @import("client.zig");
 const clock = @import("../utils/clock.zig");
 const system_heap = @import("../utils/system_heap.zig");
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
+const aof_mod = @import("../storage/aof.zig");
 
+const Aof = aof_mod.Aof;
 const Writer = writer_mod.Writer;
 const Map = @import("../storage/key_map.zig").Map;
 const MemoryNumbers = @import("memory.zig").Numbers;
@@ -37,6 +39,7 @@ pub const ServerStats = struct {
     total_commands_processed: u64,
     total_connections_received: u64,
     start_time_seconds: i64,
+    log: ?*const Aof = null,
 };
 
 /// INFO [section]
@@ -82,7 +85,7 @@ pub fn cmdInfo(
         try buildMemorySection(&buf, allocator, storage, databases orelse storage[0..1], repl);
     }
     if (show_all or show_everything or show_default or std.mem.eql(u8, section, "PERSISTENCE")) {
-        try buildPersistenceSection(&buf, allocator, config, storage);
+        try buildPersistenceSection(&buf, allocator, stats.log, storage);
     }
     if (show_all or show_everything or show_default or std.mem.eql(u8, section, "STATS")) {
         try buildStatsSection(&buf, allocator, stats.total_commands_processed, stats.total_connections_received, storage);
@@ -308,7 +311,7 @@ fn writeBytes(bw: ListWriter, name: []const u8, bytes: u64) !void {
 fn buildPersistenceSection(
     buf: *std.ArrayList(u8),
     allocator: std.mem.Allocator,
-    config: ServerConfig,
+    log: ?*const Aof,
     storage: *Storage,
 ) !void {
     const bw = ListWriter.init(buf, allocator);
@@ -326,16 +329,29 @@ fn buildPersistenceSection(
     try bw.writeAll("rdb_current_bgsave_time_sec:-1\r\n");
     try bw.writeAll("rdb_last_cow_size:0\r\n");
 
-    const aof_enabled = if (config.appendonly) "1" else "0";
-    try bw.print("aof_enabled:{s}\r\n", .{aof_enabled});
-    try bw.writeAll("aof_rewrite_in_progress:0\r\n");
-    try bw.writeAll("aof_rewrite_scheduled:0\r\n");
-    try bw.writeAll("aof_last_rewrite_time_sec:-1\r\n");
-    try bw.writeAll("aof_current_rewrite_time_sec:-1\r\n");
-    try bw.writeAll("aof_last_bgrewrite_status:ok\r\n");
-    try bw.writeAll("aof_last_write_status:ok\r\n");
-    try bw.writeAll("aof_last_cow_size:0\r\n");
+    try writeLogFields(bw, log);
     try bw.writeAll("\r\n");
+}
+
+fn writeLogFields(bw: ListWriter, log: ?*const Aof) !void {
+    const progress = if (log) |aof| aof.progress else aof_mod.Progress{};
+    try bw.print("aof_enabled:{d}\r\n", .{@intFromBool(log != null)});
+    try bw.print("aof_rewrite_in_progress:{d}\r\n", .{@intFromBool(progress.since_us != null)});
+    try bw.print("aof_rewrite_scheduled:{d}\r\n", .{@intFromBool(progress.is_wanted)});
+    const last_s = if (progress.last_us) |us| @divFloor(us, 1_000_000) else -1;
+    try bw.print("aof_last_rewrite_time_sec:{d}\r\n", .{last_s});
+    const current_s = if (progress.since_us) |since_us|
+        @divFloor(clock.awake_us(log.?.io) - since_us, 1_000_000)
+    else
+        -1;
+    try bw.print("aof_current_rewrite_time_sec:{d}\r\n", .{current_s});
+    const rewrite_status = if (progress.has_failed) "err" else "ok";
+    try bw.print("aof_last_bgrewrite_status:{s}\r\n", .{rewrite_status});
+    const aof = log orelse return bw.writeAll("aof_last_write_status:ok\r\n");
+    try bw.print("aof_last_write_status:{s}\r\n", .{if (aof.failing) "err" else "ok"});
+    try bw.writeAll("aof_last_cow_size:0\r\n");
+    try bw.print("aof_current_size:{d}\r\n", .{aof.length()});
+    try bw.print("aof_base_size:{d}\r\n", .{aof.base_len});
 }
 
 fn buildStatsSection(

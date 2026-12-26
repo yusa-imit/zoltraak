@@ -542,7 +542,7 @@ pub fn executeCommand(
         } else if (std.mem.eql(u8, cmd_upper, "BGSAVE")) {
             break :blk try cmdBgsave(allocator, databases);
         } else if (std.mem.eql(u8, cmd_upper, "BGREWRITEAOF")) {
-            break :blk try cmdBgrewriteaof(allocator, databases, aof);
+            break :blk try cmdBgrewriteaof(allocator, aof);
         }
         // Replication commands
         else if (std.mem.eql(u8, cmd_upper, "REPLICAOF") or std.mem.eql(u8, cmd_upper, "SLAVEOF")) {
@@ -634,6 +634,7 @@ pub fn executeCommand(
                 .total_commands_processed = state.total_commands_processed.load(.monotonic),
                 .total_connections_received = state.total_connections_received.load(.monotonic),
                 .start_time_seconds = state.start_time_s,
+                .log = aof,
             };
 
             const info_proto = getClientProtocol(client_registry, client_id);
@@ -2430,26 +2431,18 @@ fn cmdBgsave(allocator: std.mem.Allocator, databases: []Storage) ![]const u8 {
     return w.writeSimpleString("Background saving started");
 }
 
-/// BGREWRITEAOF — replace the append-only file by a snapshot of every database. A server that
-/// has none open, as it is a replica, writes one and does not go on with it.
-fn cmdBgrewriteaof(allocator: std.mem.Allocator, databases: []Storage, aof: ?*Aof) ![]const u8 {
+/// BGREWRITEAOF — let a snapshot of every database take the place of the append-only log. The
+/// server does so once this command has ended.
+fn cmdBgrewriteaof(allocator: std.mem.Allocator, aof: ?*Aof) ![]const u8 {
     var w = Writer.init(allocator);
     defer w.deinit();
-
-    rewriteAof(allocator, databases, aof) catch |err| {
-        var buf: [128]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "ERR BGREWRITEAOF failed: {any}", .{err}) catch
-            "ERR BGREWRITEAOF failed";
-        return w.writeError(msg);
-    };
-
+    const log = aof orelse return w.writeError("ERR There is no append only file");
+    if (log.progress.since_us != null) {
+        return w.writeError("ERR Background append only file rewriting already in progress");
+    }
+    log.progress.is_wanted = true;
+    log.wanted.set(log.io);
     return w.writeSimpleString("Background append only file rewriting started");
-}
-
-fn rewriteAof(gpa: std.mem.Allocator, databases: []Storage, aof: ?*Aof) !void {
-    if (aof) |a| return a.rewrite(databases);
-    const created = try Aof.create(gpa, databases[0].io, aof_mod.default_path, databases, .{});
-    created.close();
 }
 
 // Helper functions
