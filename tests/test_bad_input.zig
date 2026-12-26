@@ -95,7 +95,7 @@ const cases = [_]answers.Case{
     .{ "KEYS [bc]", "[]" },
     .{ "CLIENT PAUSE 9223372036854775807", "OK" },
     .{ "CLIENT UNPAUSE", "OK" },
-    .{ "EVAL return^1e300 0", "9223372036854775807" },
+    .{ "EVAL return^1e300 0", "-9223372036854775808" },
 };
 
 test "input at the limits is answered as Redis does" {

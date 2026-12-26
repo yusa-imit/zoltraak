@@ -60,6 +60,7 @@ test "a replica applies the writes of its primary, and the clients of the primar
         .{ "INCR n", "+QUEUED\r\n" },
         .{ "INCR n", "+QUEUED\r\n" },
         .{ "EXEC", "*2\r\n:1\r\n:2\r\n" },
+        .{ "EVAL redis.call('SELECT',5)redis.call('INCR',KEYS[1]) 1 n", "$-1\r\n" },
         .{ "SET last 1", "+OK\r\n" },
     });
 
@@ -71,6 +72,8 @@ test "a replica applies the writes of its primary, and the clients of the primar
         .{ "SELECT 2", "+OK\r\n" },
         .{ "GET s", "$5\r\nother\r\n" },
         .{ "LRANGE l 0 -1", "*3\r\n$1\r\na\r\n$1\r\nb\r\n$1\r\nc\r\n" },
+        .{ "SELECT 5", "+OK\r\n" },
+        .{ "GET n", "$1\r\n1\r\n" },
         .{ "SET s mine", "-READONLY You can't write against a read only replica.\r\n" },
     });
 }

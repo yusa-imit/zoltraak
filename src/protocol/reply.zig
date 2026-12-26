@@ -49,6 +49,12 @@ pub const Reply = struct {
         try self.integer(@intFromBool(value));
     }
 
+    /// Whether something is so, for which RESP2 has only 1 and 0.
+    pub fn boolean(self: *Reply, value: bool) Allocator.Error!void {
+        if (!self.is_resp3) return self.yes(value);
+        try self.bytes.appendSlice(self.gpa, if (value) "#t\r\n" else "#f\r\n");
+    }
+
     pub fn text(self: *Reply, value: []const u8) Allocator.Error!void {
         try self.bytes.print(self.gpa, "${d}\r\n", .{value.len});
         try self.bytes.appendSlice(self.gpa, value);

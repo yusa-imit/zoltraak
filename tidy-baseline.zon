@@ -627,17 +627,6 @@
         .header_missing = true,
     },
     .{
-        .file = "commands/scripting.zig",
-        .long_lines = 15,
-        .debug_print = 0,
-        .time_calls = 0,
-        .catch_unreachable = 0,
-        .else_unreachable = 0,
-        .io_constructed = 0,
-        .usize_wire = 0,
-        .header_missing = true,
-    },
-    .{
         .file = "commands/timeseries.zig",
         .long_lines = 56,
         .debug_print = 0,
@@ -760,7 +749,7 @@
     },
     .{
         .file = "commands/strings.zig",
-        .long_lines = 113,
+        .long_lines = 108,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,

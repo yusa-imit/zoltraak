@@ -48,6 +48,8 @@ pub const TxState = struct {
     has_refused: bool = false,
     /// Whether this is for the commands that EXEC runs, and not for those of a client.
     is_in_exec: bool = false,
+    /// Whether this is for the commands that a script runs. Then `is_in_exec` is set too.
+    is_in_script: bool = false,
 
     pub fn init(allocator: std.mem.Allocator) TxState {
         return TxState{

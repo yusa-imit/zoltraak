@@ -203,7 +203,8 @@ test "a transaction and a script do not wait" {
     const client = try running.connect();
     defer client.close(testing.io);
     try exchange(client, "MULTI\r\nBLPOP queue 0\r\nSET a 1\r\nEXEC\r\n", "+OK\r\n+QUEUED\r\n+QUEUED\r\n*2\r\n*-1\r\n+OK\r\n");
-    try exchange(client, "EVAL \"return redis.call('BLPOP', 'queue', 0)\" 0\r\n", "$-1\r\n");
+    const refusal = "-ERR This Redis command is not allowed from script script: ";
+    try exchange(client, "EVAL \"return redis.call('BLPOP', 'queue', 0)\" 0\r\n", refusal);
 }
 
 test "a client that has gone while it waited takes no data" {
@@ -395,8 +396,12 @@ test "MONITOR shows the commands of others, and a transaction when it runs" {
     var reader = monitor.reader(testing.io, &buffer);
     for ([_][]const u8{ "\"MULTI\"", "\"SET\" \"a\" \"1\"", "\"GET\" \"a\"" }) |command| {
         const line = std.mem.trimEnd(u8, try reader.interface.takeDelimiterInclusive('\n'), "\r\n");
-        try testing.expect(std.mem.startsWith(u8, line, "+"));
         try testing.expect(std.mem.endsWith(u8, line, command));
+        // The time in front has six digits for the microseconds
+        const point = std.mem.findScalar(u8, line, '.').?;
+        _ = try std.fmt.parseInt(u64, line[1..point], 10);
+        for (line[point + 1 ..][0..6]) |digit| try testing.expect(std.ascii.isDigit(digit));
+        try testing.expectStringStartsWith(line[point + 7 ..], " [0 127.0.0.1:");
     }
 }
 

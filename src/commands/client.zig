@@ -1204,7 +1204,7 @@ pub const ClientRegistry = struct {
         self: *ClientRegistry,
         allocator: std.mem.Allocator,
         timestamp_sec: i64,
-        timestamp_usec: i64,
+        timestamp_usec: u64,
         db: u8,
         client_addr: []const u8,
         command_args: []const []const u8,

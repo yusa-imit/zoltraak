@@ -624,102 +624,6 @@ pub fn build(b: *std.Build) void {
     const run_iter366_tests = b.addRunArtifact(iter366_tests);
     test_step.dependOn(&run_iter366_tests.step);
 
-    // Iteration 367: Real Lua scripting unit tests (EVAL/EVALSHA/SCRIPT)
-    const iter367_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter367.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter367_tests, target);
-
-    const run_iter367_tests = b.addRunArtifact(iter367_tests);
-    test_step.dependOn(&run_iter367_tests.step);
-
-    // Iteration 368: EVAL redis.call() integration tests
-    const iter368_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter368.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter368_tests, target);
-
-    const run_iter368_tests = b.addRunArtifact(iter368_tests);
-    test_step.dependOn(&run_iter368_tests.step);
-
-    // Iteration 369: Lua script helper functions (redis.status_reply, redis.error_reply, etc.)
-    const iter369_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter369.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter369_tests, target);
-
-    const run_iter369_tests = b.addRunArtifact(iter369_tests);
-    test_step.dependOn(&run_iter369_tests.step);
-
-    // Iteration 370: cjson.encode/decode table support
-    const iter370_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter370.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter370_tests, target);
-
-    const run_iter370_tests = b.addRunArtifact(iter370_tests);
-    test_step.dependOn(&run_iter370_tests.step);
-
-    // Iteration 371: struct.pack/unpack/size Lua library integration tests
-    const iter371_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter371.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter371_tests, target);
-
-    const run_iter371_tests = b.addRunArtifact(iter371_tests);
-    test_step.dependOn(&run_iter371_tests.step);
-
-    // Iteration 372: table.unpack Lua compat + MONITOR real client address
-    const iter372_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_iter372.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "zoltraak", .module = zoltraak_mod },
-            },
-        }),
-    });
-    link_luajit(iter372_tests, target);
-
-    const run_iter372_tests = b.addRunArtifact(iter372_tests);
-    test_step.dependOn(&run_iter372_tests.step);
-
     // Iteration 373: FCALL/FCALL_RO proper RESP encoding fix
     const iter373_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -1651,6 +1555,22 @@ pub fn build(b: *std.Build) void {
     const run_pubsub_tests = b.addRunArtifact(pubsub_tests);
     test_step.dependOn(&run_pubsub_tests.step);
 
+    // What scripts do, and what others get while one runs
+    const scripts_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_scripts.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(scripts_tests, target);
+
+    const run_scripts_tests = b.addRunArtifact(scripts_tests);
+    test_step.dependOn(&run_scripts_tests.step);
+
     // What clients hear of the changes of keys
     const events_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -1841,42 +1761,6 @@ pub fn build(b: *std.Build) void {
     const run_sailor_v2_13_0_tests = b.addRunArtifact(sailor_v2_13_0_tests);
     test_step.dependOn(&run_sailor_v2_13_0_tests.step);
 
-    // Lua scripting integration tests (Iteration 105)
-    const lua_scripting_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_lua_scripting.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-
-    const run_lua_scripting_tests = b.addRunArtifact(lua_scripting_tests);
-    integration_test_step.dependOn(&run_lua_scripting_tests.step);
-
-    // Lua timeout integration tests (Iteration 111)
-    const lua_timeout_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_lua_timeout.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-
-    const run_lua_timeout_tests = b.addRunArtifact(lua_timeout_tests);
-    integration_test_step.dependOn(&run_lua_timeout_tests.step);
-
-    // SCRIPT KILL integration tests (Iteration 112)
-    const script_kill_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_script_kill.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-
-    const run_script_kill_tests = b.addRunArtifact(script_kill_tests);
-    integration_test_step.dependOn(&run_script_kill_tests.step);
-
     // Snapshots of every database, written and read back
     const persistence_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -1943,18 +1827,6 @@ pub fn build(b: *std.Build) void {
 
     const run_arena_escape_tests = b.addRunArtifact(arena_escape_tests);
     test_step.dependOn(&run_arena_escape_tests.step);
-
-    // Lua libraries integration tests (Iteration 113)
-    const lua_libraries_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_lua_libraries.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-
-    const run_lua_libraries_tests = b.addRunArtifact(lua_libraries_tests);
-    integration_test_step.dependOn(&run_lua_libraries_tests.step);
 
     // ACL dispatcher integration tests (Iteration 117)
     const acl_dispatcher_tests = b.addTest(.{

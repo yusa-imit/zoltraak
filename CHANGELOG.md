@@ -221,6 +221,23 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - `CLIENT KILL TYPE pubsub` ends those that listen, `TYPE normal` leaves them alone, and `USER` goes
   by the name. `CLIENT LIST` shows `flags=P` for them.
 - `RESET` and `QUIT` run at once in a `MULTI` block. They waited for `EXEC`.
+- Scripts see and return the same values as in Redis. In a script the reply for a key that is not
+  there was `nil` and is `false`, so `if redis.call('GET', KEYS[1]) == false` never held. A status
+  is a table with `ok`, numbers lose their fraction, and an error says in which line it came up.
+  `redis.setresp`, `map`, `set`, `double`, `big_number` and `verbatim_string` work.
+- `SELECT` in a script counts for the commands after it and ends with the script. They changed the
+  database that the client had selected.
+- A script cannot change the functions and tables that the next one gets. `KEYS`, `ARGV` and
+  settings of `cjson` do not stay either.
+- `cjson`, `cmsgpack`, `struct` and `bit` have all functions that they have in Redis and give the
+  same bytes. `cjson.decode` returned `nil` for a text that is not JSON.
+- While a script runs for longer than `lua-time-limit`, others get the error `BUSY` instead of no
+  answer. `SCRIPT KILL` ends it, whatever it does, and `SHUTDOWN NOSAVE` ends the server without a
+  trace of the script in the log.
+- Commands that make no sense in a script are refused there: `MULTI`, `SUBSCRIBE`, `BLPOP`, `EVAL`,
+  `CONFIG` and others. After `MULTI` in a script the client was in a transaction. `EVAL_RO`,
+  `EVALSHA_RO` and the flags in `#!lua flags=no-writes` hold.
+- `MONITOR` writes the time as Redis does. There was a `+` in front of the microseconds.
 - `EXEC` runs nothing if a command before it was refused, because of its name or the number of its
   words. It ran the others.
 - `CLIENT TRACKING` notes the keys of every command that reads, and tells about them when any

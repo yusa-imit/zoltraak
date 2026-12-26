@@ -11,6 +11,9 @@
 //! who is awake, which is faster than to wake the first in line each time. But now and then it has
 //! to go to that one, so a client with many commands on the way cannot keep the turn to itself.
 //!
+//! A script that runs for too long lends its turn now and then. Whoever has borrowed it may answer
+//! its client, and can ask the script to end, but may not touch the data. The others keep waiting.
+//!
 //! WATCH needs the same news about keys, so the watching transactions are listed here too.
 //!
 //! Allocation: none. A wait and a transaction live with the task that they belong to.
@@ -53,6 +56,10 @@ pub const CommandTurn = struct {
     line: DoublyLinkedList = .{},
     /// Since when the turn has gone past the first in line.
     passed_since_us: ?i64 = null,
+    /// Whether a script lends the turn. It is held for that until the script ends.
+    is_lent: bool = false,
+    /// Who waits for the end of such a script, the longest first.
+    line_after_script: DoublyLinkedList = .{},
     /// What time it is for the command that runs.
     clock: clock.CommandClock = .{},
     /// Whether the command that runs may give the turn away to wait. Not if it is part of a
@@ -78,35 +85,52 @@ pub const CommandTurn = struct {
         /// Set when the turn has been given to this place, or may be free.
         event: Io.Event = .unset,
         has_turn: bool = false,
+        /// Whether a borrowed turn is enough.
+        may_borrow: bool = false,
     };
 
     pub fn take(self: *CommandTurn) Io.Cancelable!void {
         var place: Place = .{};
-        if (self.takeOrStandInLine(&place)) return;
+        return self.takeFor(&place);
+    }
+
+    /// Take the turn, even if a script only lends it. `isLent` says whether that is so.
+    pub fn takeOrBorrow(self: *CommandTurn) Io.Cancelable!void {
+        var place: Place = .{ .may_borrow = true };
+        return self.takeFor(&place);
+    }
+
+    fn takeFor(self: *CommandTurn, place: *Place) Io.Cancelable!void {
+        if (self.takeOrStandInLine(place)) return;
         while (true) {
             place.event.wait(self.io) catch |err| {
-                self.leaveLine(&place);
+                self.leaveLine(place);
                 return err;
             };
-            if (self.takeInLine(&place)) return;
+            if (self.takeInLine(place)) return;
         }
     }
 
     /// For what has to be done also when the task is canceled.
     pub fn takeUncancelable(self: *CommandTurn) void {
         var place: Place = .{};
-        if (self.takeOrStandInLine(&place)) return;
+        if (!self.takeOrStandInLine(&place)) self.awaitTurn(&place);
+    }
+
+    fn awaitTurn(self: *CommandTurn, place: *Place) void {
         while (true) {
             place.event.waitUncancelable(self.io);
-            if (self.takeInLine(&place)) return;
+            if (self.takeInLine(place)) return;
         }
     }
 
     fn takeOrStandInLine(self: *CommandTurn, place: *Place) bool {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        if (self.is_taken) {
-            self.line.append(&place.node);
+        const has_to_wait = self.is_lent and !place.may_borrow;
+        if (self.is_taken or has_to_wait) {
+            const line = if (has_to_wait) &self.line_after_script else &self.line;
+            line.append(&place.node);
             return false;
         }
         self.is_taken = true;
@@ -120,7 +144,7 @@ pub const CommandTurn = struct {
         defer self.mutex.unlock(self.io);
         if (place.has_turn) return true;
         place.event.reset();
-        if (self.is_taken) return false;
+        if (self.is_taken or (self.is_lent and !place.may_borrow)) return false;
         self.line.remove(&place.node);
         self.passed_since_us = null;
         self.is_taken = true;
@@ -132,7 +156,9 @@ pub const CommandTurn = struct {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
             if (!place.has_turn) {
-                self.line.remove(&place.node);
+                const has_to_wait = self.is_lent and !place.may_borrow;
+                const line = if (has_to_wait) &self.line_after_script else &self.line;
+                line.remove(&place.node);
                 // It may have been woken to take a turn that is free
                 if (!self.is_taken) self.wakeFirst();
                 return;
@@ -150,14 +176,21 @@ pub const CommandTurn = struct {
     /// End the turn. It goes to the longest wait whose data has come, or else to the line.
     pub fn pass(self: *CommandTurn) void {
         assert(self.is_taken);
-        self.clock.go();
-        self.may_wait = false;
-        self.keeps_expired = false;
-        self.client = null;
-        if (self.passToWait()) return;
+        if (!self.is_lent) {
+            self.clock.go();
+            self.may_wait = false;
+            self.keeps_expired = false;
+            self.client = null;
+            if (self.passToWait()) return;
+        }
 
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
+        self.passToLine();
+    }
+
+    /// Whoever calls this holds `mutex`.
+    fn passToLine(self: *CommandTurn) void {
         const node = self.line.first orelse {
             self.is_taken = false;
             return;
@@ -175,6 +208,51 @@ pub const CommandTurn = struct {
             self.is_taken = false;
         }
         place.event.set(self.io);
+    }
+
+    pub fn isLent(self: *const CommandTurn) bool {
+        return self.is_lent;
+    }
+
+    /// The script that has the turn lends it from now on. Whoever needs the data waits for its end.
+    pub fn startLending(self: *CommandTurn) void {
+        assert(self.is_taken and !self.is_lent);
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.is_lent = true;
+        var node = self.line.first;
+        while (node) |current| {
+            node = current.next;
+            const place: *Place = @fieldParentPtr("node", current);
+            if (place.may_borrow) continue;
+            self.line.remove(current);
+            self.line_after_script.append(current);
+        }
+    }
+
+    /// Let those who stand in line have the turn, and take it back.
+    pub fn lend(self: *CommandTurn) void {
+        assert(self.is_taken and self.is_lent);
+        var place: Place = .{ .may_borrow = true };
+        {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            if (self.line.first == null) return;
+            self.line.append(&place.node);
+            self.passToLine();
+        }
+        self.awaitTurn(&place);
+    }
+
+    /// The script that has the turn ends, and it goes on as if it had never lent it.
+    pub fn stopLending(self: *CommandTurn) void {
+        if (!self.is_lent) return;
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.is_lent = false;
+        self.line_after_script.concatByMoving(&self.line);
+        self.line = self.line_after_script;
+        self.line_after_script = .{};
     }
 
     /// Give the turn to the longest wait whose data has come. Returns whether there is one.
