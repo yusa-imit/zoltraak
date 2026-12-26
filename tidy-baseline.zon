@@ -231,28 +231,6 @@
         .header_missing = true,
     },
     .{
-        .file = "storage/memory_tracker.zig",
-        .long_lines = 2,
-        .debug_print = 0,
-        .time_calls = 0,
-        .catch_unreachable = 0,
-        .else_unreachable = 0,
-        .io_constructed = 0,
-        .usize_wire = 0,
-        .header_missing = false,
-    },
-    .{
-        .file = "storage/eviction.zig",
-        .long_lines = 2,
-        .debug_print = 0,
-        .time_calls = 0,
-        .catch_unreachable = 0,
-        .else_unreachable = 0,
-        .io_constructed = 0,
-        .usize_wire = 0,
-        .header_missing = true,
-    },
-    .{
         .file = "storage/timeseries.zig",
         .long_lines = 16,
         .debug_print = 0,
@@ -298,7 +276,7 @@
     },
     .{
         .file = "storage/memory.zig",
-        .long_lines = 32,
+        .long_lines = 20,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -452,7 +430,7 @@
     },
     .{
         .file = "commands/introspection.zig",
-        .long_lines = 21,
+        .long_lines = 16,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -496,7 +474,7 @@
     },
     .{
         .file = "commands/info.zig",
-        .long_lines = 61,
+        .long_lines = 53,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -639,7 +617,7 @@
     },
     .{
         .file = "commands/strings.zig",
-        .long_lines = 91,
+        .long_lines = 90,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -703,7 +681,7 @@
     .{
         .file = "storage/config.zig",
         .name = "setString",
-        .lines = 121,
+        .lines = 109,
     },
     .{
         .file = "storage/jsonpath.zig",
@@ -729,11 +707,6 @@
         .file = "storage/listpack.zig",
         .name = "decodeEntry",
         .lines = 83,
-    },
-    .{
-        .file = "storage/memory.zig",
-        .name = "evictOneKey",
-        .lines = 346,
     },
     .{
         .file = "storage/bloom.zig",

@@ -355,8 +355,8 @@ pub fn cmdDebug(
         const dump = try value_codec.dump(allocator, value, storage.nowMs());
         defer allocator.free(dump);
         const text = try std.fmt.allocPrint(allocator, format, .{
-            object.encodingOf(storage, value),           dump.len,
-            storage.lru_clock.getIdleTime(key) orelse 0, typeName(value),
+            object.encodingOf(storage, value), dump.len,
+            object.idleSeconds(storage, key),  typeName(value),
         });
         defer allocator.free(text);
         if (protocol_version == 3) return try w.writeVerbatimString("txt", text);

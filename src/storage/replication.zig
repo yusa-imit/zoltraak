@@ -291,6 +291,15 @@ pub const ReplicationState = struct {
         }
     }
 
+    /// How much there is that the replicas have yet to get.
+    pub fn waitingBytes(self: *const ReplicationState) u64 {
+        var sum: u64 = 0;
+        for (self.replicas.items) |replica| if (replica.outbox) |outbox| {
+            sum += outbox.backlogLen();
+        };
+        return sum;
+    }
+
     fn sendToReplicas(self: *ReplicationState, data: []const u8) void {
         self.repl_offset += @intCast(data.len);
 

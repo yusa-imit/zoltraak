@@ -5,7 +5,6 @@ const config_mod = @import("config.zig");
 const blocking_mod = @import("blocking.zig");
 const slowlog_mod = @import("slowlog.zig");
 const latency_mod = @import("latency.zig");
-const memory_tracker_mod = @import("memory_tracker.zig");
 const heavykeeper_mod = @import("heavykeeper.zig");
 const cluster_mod = @import("cluster.zig");
 const sentinel_mod = @import("sentinel.zig");
@@ -20,7 +19,6 @@ const tdigest_mod = @import("tdigest.zig");
 const vector_mod = @import("vector.zig");
 const notifications_mod = @import("notifications.zig");
 const pubsub_mod = @import("pubsub.zig");
-const eviction_mod = @import("eviction.zig");
 const lazyfree_mod = @import("lazyfree.zig");
 const defrag_mod = @import("defrag.zig");
 const tls_config_mod = @import("tls_config.zig");
@@ -48,7 +46,6 @@ pub const BlockedClient = blocking_mod.BlockedClient;
 pub const BlockedXreadgroupClient = blocking_mod.BlockedXreadgroupClient;
 pub const SlowLog = slowlog_mod.SlowLog;
 pub const LatencyMonitor = latency_mod.LatencyMonitor;
-pub const MemoryTracker = memory_tracker_mod.MemoryTracker;
 pub const ClusterState = cluster_mod.ClusterState;
 pub const SentinelState = sentinel_mod.SentinelState;
 pub const SearchStore = search_mod.SearchStore;
@@ -59,9 +56,6 @@ pub const CountMinSketchValue = cms_mod.CountMinSketchValue;
 pub const TopKValue = topk_mod.TopKValue;
 pub const TDigestValue = tdigest_mod.TDigestValue;
 pub const VectorSetValue = vector_mod.VectorSetValue;
-pub const LRUClock = eviction_mod.LRUClock;
-pub const LFUCounter = eviction_mod.LFUCounter;
-pub const EvictionPolicy = eviction_mod.EvictionPolicy;
 pub const LazyFreeTask = lazyfree_mod.LazyFreeTask;
 pub const DefragTask = defrag_mod.DefragTask;
 pub const ModuleStore = modules_mod.ModuleStore;
@@ -263,46 +257,6 @@ comptime {
     assert(@sizeOf(Value) <= 208);
 }
 
-/// Estimate memory usage in bytes for a stored key/value pair, including
-/// key and entry overhead. Shared by MEMORY USAGE and CLUSTER SLOT-STATS
-/// (memory-bytes metric) so both report consistent numbers.
-pub fn estimateValueMemory(key: []const u8, value: *const Value) usize {
-    const key_overhead: usize = 48; // HashMap entry overhead
-    const ttl_overhead: usize = 8; // Optional i64
-    const data_size: usize = switch (value.*) {
-        .string => |s| s.data.len + 24, // String struct + data
-        .list => |l| l.data.count() * (@sizeOf([]const u8) + 32) + 64, // ArrayList + items
-        .set => |s| s.data.count() * 64 + 128,
-        .hash => |h| h.data.storedCount() * 128 + 128,
-        .sorted_set => |zs| zs.data.count() * 160 + 256, // Member + score + indices
-        .stream => |s| s.data.entries.count() * 256 + 512, // Entry struct + metadata
-        .hyperloglog => @sizeOf(HyperLogLog.Registers),
-        .json => 512, // JSON tree * 6 bits
-        .timeseries => |ts| ts.samples.items.len * 16 + 512, // DataPoint + metadata
-        .bloom => |bf| blk: {
-            var total: usize = 256; // Bloom struct overhead
-            for (bf.filters.items) |filter| {
-                total += filter.bits.len;
-            }
-            break :blk total;
-        },
-        .cuckoo => |cf| blk: {
-            var total: usize = 256; // Cuckoo struct overhead
-            for (cf.filters.items) |filter| {
-                for (filter.buckets) |bucket| {
-                    total += bucket.fingerprints.len;
-                }
-            }
-            break :blk total;
-        },
-        .count_min_sketch => |cms| 256 + (cms.depth * cms.width * @sizeOf(u64)), // struct + counters
-        .top_k => |tk| 256 + (tk.depth * tk.width * (@sizeOf(u8) + @sizeOf(u64))) + (tk.k * 64), // struct + hash table + heap
-        .t_digest => |td| 256 + (td.centroids.items.len * (@sizeOf(f64) + @sizeOf(u64))), // struct + centroids
-        .vector_set => |vs| 256 + (vs.vectors.count() * vs.dimensionality * @sizeOf(f32)), // struct + vectors
-    };
-    return key.len + key_overhead + ttl_overhead + data_size;
-}
-
 /// HotkeyTracker tracks frequently accessed keys for monitoring
 /// Phase 1: State management infrastructure (complete)
 /// Phase 2: HeavyKeeper probabilistic top-K tracking (current)
@@ -456,9 +410,6 @@ pub const Storage = struct {
     bloom_load_contexts: std.StringHashMap(*bloom_mod.BloomFilterValue.LoadContext), // Load contexts for BF.LOADCHUNK
     mutex: std.Io.Mutex,
     blocking_queue: BlockingQueue, // Clients blocked on XREAD/XREADGROUP BLOCK
-    lru_clock: LRUClock, // LRU clock for eviction policies
-    lfu_counter: LFUCounter, // LFU counter for eviction policies
-    lfu_last_access: std.AutoHashMap(u64, i64), // LFU last access timestamps in milliseconds (key hash -> time_ms)
     pubsub_state: ?*pubsub_mod.PubSub, // Optional pubsub state for firing notifications (set by server after init)
     /// How the commands of a server take turns. Null outside a server.
     turn: ?*CommandTurn = null,
@@ -493,9 +444,6 @@ pub const Storage = struct {
             .bloom_load_contexts = .init(allocator),
             .mutex = .init,
             .blocking_queue = BlockingQueue.init(allocator),
-            .lru_clock = LRUClock.init(allocator),
-            .lfu_counter = LFUCounter.init(allocator, io),
-            .lfu_last_access = .init(allocator),
             .pubsub_state = null,
         };
         assert(storage.data.count() == 0);
@@ -507,9 +455,6 @@ pub const Storage = struct {
         "search",
         "cuckoo_load_contexts",
         "bloom_load_contexts",
-        "lru_clock",
-        "lfu_counter",
-        "lfu_last_access",
     };
 
     /// Exchange the keys of two databases (SWAPDB).
@@ -540,14 +485,6 @@ pub const Storage = struct {
     /// Get the total count of evicted keys (thread-safe atomic read)
     pub fn getEvictedKeysCount(self: *Storage) u64 {
         return self.server.evicted_keys.load(.monotonic);
-    }
-
-    /// Increment the evicted keys counter atomically
-    fn incrementEvictedKeys(self: *Storage) void {
-        var current = self.server.evicted_keys.load(.monotonic);
-        while (!self.server.evicted_keys.compareAndSwapWeak(current, current + 1, .monotonic, .monotonic)) |new_current| {
-            current = new_current;
-        }
     }
 
     /// Update lazyfree flags from config values.
@@ -699,68 +636,6 @@ pub const Storage = struct {
         return result.toOwnedSlice(allocator);
     }
 
-    /// Record the last access time for a key (in milliseconds) for LFU decay tracking
-    /// Should be called when a key is accessed
-    pub fn setKeyAccessTime(self: *Storage, key: []const u8, time_ms: i64) !void {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const key_hash = std.hash_map.hashString(key);
-        try self.lfu_last_access.put(key_hash, time_ms);
-    }
-
-    /// Apply LFU decay to a key's frequency counter based on elapsed time.
-    /// Decay formula: counter -= (current_time_ms - last_access_time_ms) / (lfu_decay_time * 60000)
-    /// Counter is clamped to minimum of 0
-    pub fn applyLfuDecay(self: *Storage, key: []const u8) !void {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        // Get last access time for this key
-        const key_hash = std.hash_map.hashString(key);
-        const last_access_ms = self.lfu_last_access.get(key_hash) orelse {
-            // If not tracked, just skip decay
-            return;
-        };
-
-        const now_ms = self.nowMs();
-        const time_elapsed_ms = now_ms - last_access_ms;
-
-        // If time_elapsed is negative or zero, no decay
-        if (time_elapsed_ms <= 0) {
-            return;
-        }
-
-        // Get lfu-decay-time from config (in minutes, default 1)
-        const decay_time_str = (self.config.getAsString(self.allocator, "lfu-decay-time") catch null);
-        defer if (decay_time_str) |s| self.allocator.free(s);
-
-        const decay_time_minutes: i64 = if (decay_time_str) |s|
-            numbers.parseInt(i64, s) catch 1
-        else
-            1; // Default to 1 minute
-
-        // Convert decay time to milliseconds
-        const decay_time_ms = decay_time_minutes * 60 * 1000;
-        if (decay_time_ms <= 0) {
-            return; // Decay time not properly configured
-        }
-
-        // Get current counter
-        const current_counter = self.lfu_counter.getCounter(key);
-
-        // Calculate decay: counter_decrease = elapsed_ms / decay_time_ms
-        const decay_amount: u8 = @intCast(std.math.min(
-            current_counter,
-            @as(u32, @intCast(time_elapsed_ms / decay_time_ms)),
-        ));
-
-        // Apply decay: never go below 0
-        const new_counter: u8 = current_counter - decay_amount;
-
-        try self.lfu_counter.counters.put(key, new_counter);
-    }
-
     fn freeLoadContexts(self: *Storage) void {
         var cuckoo_it = self.cuckoo_load_contexts.iterator();
         while (cuckoo_it.next()) |entry| {
@@ -795,105 +670,11 @@ pub const Storage = struct {
         self.freeLoadContexts();
         freeKeys(self.allocator, &self.data.map);
         self.blocking_queue.deinit();
-        self.lru_clock.deinit();
-        self.lfu_counter.deinit();
-        self.lfu_last_access.deinit();
         self.* = undefined;
-    }
-
-    /// Check if memory limit is exceeded and evict keys if needed
-    /// Returns error.OOM if noeviction policy and memory limit reached
-    /// This should be called before write commands that grow memory
-    pub fn checkMemoryLimitAndEvict(self: *Storage, command_name: []const u8) !void {
-        assert(command_name.len > 0); // Precondition: callers always pass a real command name.
-
-        // Get maxmemory config (0 = unlimited)
-        const maxmemory_str = self.config.getAsString(self.allocator, "maxmemory") catch return; // Continue if not set
-        defer if (maxmemory_str) |s| self.allocator.free(s);
-
-        if (maxmemory_str == null) return; // No limit configured
-
-        const maxmemory_i64 = numbers.parseInt(i64, maxmemory_str.?) catch return;
-        if (maxmemory_i64 <= 0) return; // 0 or negative = unlimited
-        const maxmemory: usize = @intCast(maxmemory_i64);
-
-        // Get current memory usage
-        const current_memory = self.server.memory_tracker.current_allocated;
-        if (current_memory <= maxmemory) {
-            return; // Memory OK
-        }
-
-        // Get eviction policy
-        const policy_str_owned = self.config.getAsString(self.allocator, "maxmemory-policy") catch {
-            return error.OOM; // Default to noeviction if not set
-        };
-        defer if (policy_str_owned) |s| self.allocator.free(s);
-
-        const policy_str = policy_str_owned orelse {
-            return error.OOM; // No policy configured, default to noeviction
-        };
-
-        const policy = EvictionPolicy.parse(policy_str) orelse {
-            return error.OOM; // Invalid policy string
-        };
-
-        // Check if this command grows memory
-        if (!eviction_mod.isMemoryGrowingCommand(command_name)) {
-            return; // Commands that don't grow memory (GET, DEL, etc.) are always allowed
-        }
-
-        // Handle noeviction policy
-        if (policy == .noeviction) {
-            return error.OOM; // Return error immediately
-        }
-
-        // Attempt to evict keys until memory is under limit
-        const max_evictions: usize = 100; // Safety limit to prevent infinite loop
-        var evictions: usize = 0;
-
-        while (evictions < max_evictions) {
-            // Recheck memory after each eviction
-            const current = self.server.memory_tracker.current_allocated;
-            if (current <= maxmemory) {
-                assert(evictions <= max_evictions); // Postcondition: eviction loop stayed in bound.
-                return; // Success!
-            }
-
-            // Try to evict one key
-            const evicted_before = self.getEvictedKeysCount();
-            const evicted = try self.evictOneKey(policy);
-            if (!evicted) {
-                // No more keys can be evicted
-                return error.OOM;
-            }
-
-            evictions += 1;
-            // Two independent counters (local loop count, storage-wide stat) agree.
-            assert(self.getEvictedKeysCount() == evicted_before + 1);
-        }
-
-        // If we exhausted max_evictions and memory still high, return error
-        assert(evictions == max_evictions); // Postcondition: only this path exits at the bound.
-        return error.OOM;
-    }
-
-    /// Helper to remove LFU tracking for a key by its string value
-    /// Must be called before key is freed
-    inline fn cleanupLfuTracking(self: *Storage, key: []const u8) void {
-        const key_hash = std.hash_map.hashString(key);
-        _ = self.lfu_last_access.remove(key_hash);
-    }
-
-    /// Drop what the database keeps about a key beside its value.
-    pub fn forgetKey(self: *Storage, key: []const u8) void {
-        self.cleanupLfuTracking(key);
-        self.lfu_counter.remove(key);
-        self.lru_clock.remove(key);
     }
 
     /// Remove a key and free it with its value.
     pub fn destroyKey(self: *Storage, key: []const u8) void {
-        self.forgetKey(key);
         var kv = self.data.map.fetchRemove(key) orelse return;
         self.allocator.free(kv.key);
         kv.value.deinit(self.allocator);
@@ -908,7 +689,6 @@ pub const Storage = struct {
 
     /// Remove a key, and let another thread free its value.
     pub fn destroyKeyLater(self: *Storage, key: []const u8) void {
-        self.forgetKey(key);
         const kv = self.data.map.fetchRemove(key) orelse return;
         self.allocator.free(kv.key);
         self.server.lazyfree_task.submit(.{ .value = kv.value });
@@ -917,9 +697,6 @@ pub const Storage = struct {
     /// Remove all keys, and free them at once or let another thread do it.
     pub fn destroyAll(self: *Storage, when: enum { now, later }) void {
         var keys = self.data.takeAll();
-        self.lru_clock.clear();
-        self.lfu_last_access.clearRetainingCapacity();
-        self.lfu_counter.clear();
         if (when == .later) return self.server.lazyfree_task.submit(.{ .keys = keys });
         freeKeys(self.allocator, &keys);
     }
@@ -942,7 +719,6 @@ pub const Storage = struct {
         const owned_key = try gpa.dupe(u8, target_key);
         errdefer gpa.free(owned_key);
         target.destroyKey(target_key);
-        self.forgetKey(key);
         gpa.free(try self.data.map.moveTo(key, &target.data.map, owned_key));
         target.notify(.new, "new", target_key);
     }
@@ -965,367 +741,24 @@ pub const Storage = struct {
         if (is_lazy) self.destroyKeyLater(key) else self.destroyKey(key);
     }
 
-    /// Helper to delete a key and fire evicted notification
-    /// Fires evicted event before deletion if notifications are enabled and pubsub available
-    /// When lazyfree-lazy-eviction is enabled, the value is freed asynchronously.
-    /// Returns true if key was deleted, false otherwise
-    fn deleteKeyWithEvictionNotification(self: *Storage, key: []const u8) bool {
-        if (!self.data.contains(key)) return false;
+    /// Remove a key to make room for others, and free its value.
+    pub fn evictKey(self: *Storage, key: []const u8) void {
         self.notify(.evicted, "evicted", key);
         self.server.tracking.keyChanged(key, tracking.nobody);
-        self.incrementEvictedKeys(); // Increment evicted counter
+        if (self.turn) |turn| turn.keysChanged(self, &.{key});
+        _ = self.server.evicted_keys.fetchAdd(1, .monotonic);
         const is_lazy = self.server.lazy_eviction.load(.acquire);
         if (is_lazy) self.destroyKeyLater(key) else self.destroyKey(key);
-        return true;
     }
 
-    /// Evict a single key according to the eviction policy
-    /// Returns true if a key was evicted, false if no candidates available
-    fn evictOneKey(self: *Storage, policy: EvictionPolicy) !bool {
-        // Get configurable sample size from maxmemory-samples config (default 5, range 1-10)
-        const samples_str = (self.config.getAsString(self.allocator, "maxmemory-samples") catch null);
-        defer if (samples_str) |s| self.allocator.free(s);
-
-        const sample_size: usize = if (samples_str) |s| std.fmt.parseInt(usize, s, 10) catch 5 else 5;
-
-        switch (policy) {
-            .noeviction => return false, // Should not be called with noeviction
-            .allkeys_lru => {
-                // Sample N keys and find LRU
-                var candidates = std.ArrayList([]const u8).empty;
-                defer candidates.deinit();
-
-                var it = self.data.keyIterator();
-                var count: usize = 0;
-                while (it.next()) |key_ptr| : (count += 1) {
-                    if (count >= sample_size) break;
-                    try candidates.append(key_ptr.*);
-                }
-
-                if (candidates.items.len == 0) {
-                    return false; // No keys to evict
-                }
-
-                // Find key with max idle time (oldest LRU)
-                var oldest_key: ?[]const u8 = null;
-                var max_idle: u32 = 0;
-
-                for (candidates.items) |key| {
-                    const idle_time = self.lru_clock.getIdleTime(key) orelse 0;
-                    if (oldest_key == null or idle_time > max_idle) {
-                        oldest_key = key;
-                        max_idle = idle_time;
-                    }
-                }
-
-                if (oldest_key) |key| {
-                    // Delete the key with eviction notification
-                    if (self.deleteKeyWithEvictionNotification(key)) {
-                        self.lru_clock.remove(key);
-                        return true;
-                    }
-                }
-
-                return false;
-            },
-            .volatile_lru => {
-                // Sample N keys with TTL and find LRU
-                var candidates = std.ArrayList([]const u8).empty;
-                defer candidates.deinit();
-
-                var it = self.data.iterator();
-                var count: usize = 0;
-                while (it.next()) |entry| {
-                    // Only consider keys with expiration
-                    const has_expiry = switch (entry.value_ptr.*) {
-                        .string => |s| s.expires_at != null,
-                        .list => |l| l.expires_at != null,
-                        .set => |s| s.expires_at != null,
-                        .sorted_set => |ss| ss.expires_at != null,
-                        .hash => |h| h.expires_at != null,
-                        .stream => |s| s.expires_at != null,
-                        .hyperloglog => |hll| hll.expires_at != null,
-                        .json => |j| j.expires_at != null,
-                        .timeseries => |ts| ts.expires_at != null,
-                        .bloom_filter => |bf| bf.expires_at != null,
-                        .cuckoo_filter => |cf| cf.expires_at != null,
-                        .count_min_sketch => |cms| cms.expires_at != null,
-                        .topk => |tk| tk.expires_at != null,
-                        .tdigest => |td| td.expires_at != null,
-                        .vector_set => |vs| vs.expires_at != null,
-                    };
-
-                    if (has_expiry) {
-                        try candidates.append(entry.key_ptr.*);
-                        count += 1;
-                        if (count >= sample_size) break;
-                    }
-                }
-
-                if (candidates.items.len == 0) {
-                    return false; // No keys with TTL
-                }
-
-                // Find key with max idle time
-                var oldest_key: ?[]const u8 = null;
-                var max_idle: u32 = 0;
-
-                for (candidates.items) |key| {
-                    const idle_time = self.lru_clock.getIdleTime(key) orelse 0;
-                    if (oldest_key == null or idle_time > max_idle) {
-                        oldest_key = key;
-                        max_idle = idle_time;
-                    }
-                }
-
-                if (oldest_key) |key| {
-                    if (self.deleteKeyWithEvictionNotification(key)) {
-                        self.lru_clock.remove(key);
-                        self.lfu_counter.remove(key);
-                        return true;
-                    }
-                }
-
-                return false;
-            },
-            .allkeys_lfu => {
-                // Sample N keys and find LFU (lowest frequency)
-                var candidates = std.ArrayList([]const u8).empty;
-                defer candidates.deinit();
-
-                var it = self.data.keyIterator();
-                var count: usize = 0;
-                while (it.next()) |key_ptr| : (count += 1) {
-                    if (count >= sample_size) break;
-                    try candidates.append(key_ptr.*);
-                }
-
-                if (candidates.items.len == 0) {
-                    return false;
-                }
-
-                // Find key with lowest frequency
-                var lfu_key: ?[]const u8 = null;
-                var min_freq: u8 = 255;
-
-                for (candidates.items) |key| {
-                    const freq = self.lfu_counter.getCounter(key);
-                    if (lfu_key == null or freq < min_freq) {
-                        lfu_key = key;
-                        min_freq = freq;
-                    }
-                }
-
-                if (lfu_key) |key| {
-                    if (self.deleteKeyWithEvictionNotification(key)) {
-                        self.lru_clock.remove(key);
-                        self.lfu_counter.remove(key);
-                        return true;
-                    }
-                }
-
-                return false;
-            },
-            .volatile_lfu => {
-                // Sample N keys with TTL and find LFU
-                var candidates = std.ArrayList([]const u8).empty;
-                defer candidates.deinit();
-
-                var it = self.data.iterator();
-                var count: usize = 0;
-                while (it.next()) |entry| {
-                    const has_expiry = switch (entry.value_ptr.*) {
-                        .string => |s| s.expires_at != null,
-                        .list => |l| l.expires_at != null,
-                        .set => |s| s.expires_at != null,
-                        .sorted_set => |ss| ss.expires_at != null,
-                        .hash => |h| h.expires_at != null,
-                        .stream => |s| s.expires_at != null,
-                        .hyperloglog => |hll| hll.expires_at != null,
-                        .json => |j| j.expires_at != null,
-                        .timeseries => |ts| ts.expires_at != null,
-                        .bloom_filter => |bf| bf.expires_at != null,
-                        .cuckoo_filter => |cf| cf.expires_at != null,
-                        .count_min_sketch => |cms| cms.expires_at != null,
-                        .topk => |tk| tk.expires_at != null,
-                        .tdigest => |td| td.expires_at != null,
-                        .vector_set => |vs| vs.expires_at != null,
-                    };
-
-                    if (has_expiry) {
-                        try candidates.append(entry.key_ptr.*);
-                        count += 1;
-                        if (count >= sample_size) break;
-                    }
-                }
-
-                if (candidates.items.len == 0) {
-                    return false;
-                }
-
-                // Find key with lowest frequency
-                var lfu_key: ?[]const u8 = null;
-                var min_freq: u8 = 255;
-
-                for (candidates.items) |key| {
-                    const freq = self.lfu_counter.getCounter(key);
-                    if (lfu_key == null or freq < min_freq) {
-                        lfu_key = key;
-                        min_freq = freq;
-                    }
-                }
-
-                if (lfu_key) |key| {
-                    if (self.deleteKeyWithEvictionNotification(key)) {
-                        self.lru_clock.remove(key);
-                        self.lfu_counter.remove(key);
-                        return true;
-                    }
-                }
-
-                return false;
-            },
-            .allkeys_random => {
-                // Sample N keys and pick one randomly
-                var candidates = std.ArrayList([]const u8).empty;
-                defer candidates.deinit();
-
-                var it = self.data.keyIterator();
-                var count: usize = 0;
-                while (it.next()) |key_ptr| : (count += 1) {
-                    if (count >= sample_size) break;
-                    try candidates.append(key_ptr.*);
-                }
-
-                if (candidates.items.len == 0) {
-                    return false;
-                }
-
-                // Pick a random key
-                var prng = std.Random.DefaultPrng.init(@bitCast(clock.unix_ns(self.io)));
-                const rand = prng.random();
-                const idx = rand.intRangeAtMost(usize, 0, candidates.items.len - 1);
-                const key = candidates.items[idx];
-
-                if (self.deleteKeyWithEvictionNotification(key)) {
-                    self.lru_clock.remove(key);
-                    self.lfu_counter.remove(key);
-                    return true;
-                }
-
-                return false;
-            },
-            .volatile_random => {
-                // Sample N keys with TTL and pick one randomly
-                var candidates = std.ArrayList([]const u8).empty;
-                defer candidates.deinit();
-
-                var it = self.data.iterator();
-                var count: usize = 0;
-                while (it.next()) |entry| {
-                    const has_expiry = switch (entry.value_ptr.*) {
-                        .string => |s| s.expires_at != null,
-                        .list => |l| l.expires_at != null,
-                        .set => |s| s.expires_at != null,
-                        .sorted_set => |ss| ss.expires_at != null,
-                        .hash => |h| h.expires_at != null,
-                        .stream => |s| s.expires_at != null,
-                        .hyperloglog => |hll| hll.expires_at != null,
-                        .json => |j| j.expires_at != null,
-                        .timeseries => |ts| ts.expires_at != null,
-                        .bloom_filter => |bf| bf.expires_at != null,
-                        .cuckoo_filter => |cf| cf.expires_at != null,
-                        .count_min_sketch => |cms| cms.expires_at != null,
-                        .topk => |tk| tk.expires_at != null,
-                        .tdigest => |td| td.expires_at != null,
-                        .vector_set => |vs| vs.expires_at != null,
-                    };
-
-                    if (has_expiry) {
-                        try candidates.append(entry.key_ptr.*);
-                        count += 1;
-                        if (count >= sample_size) break;
-                    }
-                }
-
-                if (candidates.items.len == 0) {
-                    return false;
-                }
-
-                // Pick a random key
-                var prng = std.Random.DefaultPrng.init(@bitCast(clock.unix_ns(self.io)));
-                const rand = prng.random();
-                const idx = rand.intRangeAtMost(usize, 0, candidates.items.len - 1);
-                const key = candidates.items[idx];
-
-                if (self.deleteKeyWithEvictionNotification(key)) {
-                    self.lru_clock.remove(key);
-                    self.lfu_counter.remove(key);
-                    return true;
-                }
-
-                return false;
-            },
-            .volatile_ttl => {
-                // Sample N keys with TTL and evict one with soonest expiration
-                var candidates = std.ArrayList(struct { key: []const u8, ttl: i64 }).empty;
-                defer candidates.deinit();
-
-                const now_ms = self.nowMs();
-                var it = self.data.iterator();
-                var count: usize = 0;
-                while (it.next()) |entry| {
-                    const expires_at: ?i64 = switch (entry.value_ptr.*) {
-                        .string => |s| s.expires_at,
-                        .list => |l| l.expires_at,
-                        .set => |s| s.expires_at,
-                        .sorted_set => |ss| ss.expires_at,
-                        .hash => |h| h.expires_at,
-                        .stream => |s| s.expires_at,
-                        .hyperloglog => |hll| hll.expires_at,
-                        .json => |j| j.expires_at,
-                        .timeseries => |ts| ts.expires_at,
-                        .bloom_filter => |bf| bf.expires_at,
-                        .cuckoo_filter => |cf| cf.expires_at,
-                        .count_min_sketch => |cms| cms.expires_at,
-                        .topk => |tk| tk.expires_at,
-                        .tdigest => |td| td.expires_at,
-                        .vector_set => |vs| vs.expires_at,
-                    };
-
-                    if (expires_at) |exp| {
-                        try candidates.append(.{ .key = entry.key_ptr.*, .ttl = exp - now_ms });
-                        count += 1;
-                        if (count >= sample_size) break;
-                    }
-                }
-
-                if (candidates.items.len == 0) {
-                    return false;
-                }
-
-                // Find key with soonest expiration (lowest TTL)
-                var soonest_key: ?[]const u8 = null;
-                var min_ttl: i64 = std.math.maxInt(i64);
-
-                for (candidates.items) |candidate| {
-                    if (soonest_key == null or candidate.ttl < min_ttl) {
-                        soonest_key = candidate.key;
-                        min_ttl = candidate.ttl;
-                    }
-                }
-
-                if (soonest_key) |key| {
-                    if (self.deleteKeyWithEvictionNotification(key)) {
-                        self.lru_clock.remove(key);
-                        self.lfu_counter.remove(key);
-                        return true;
-                    }
-                }
-
-                return false;
-            },
+    /// A command has come across a key.
+    pub fn noteUse(self: *Storage, slot: *Map.Slot) void {
+        if (self.turn) |turn| {
+            // To look for a key more than once in a command is one use
+            if (turn.leaves_no_touch or slot.use.command == turn.command_number) return;
+            slot.use.command = turn.command_number;
         }
+        slot.use.note(&self.config.limits, self.nowMs(), self.server.random());
     }
 
     /// Get string value for key
@@ -1703,23 +1136,6 @@ pub const Storage = struct {
     pub fn incrementDirty(self: *Storage, n: u64) void {
         _ = self.server.dirty_count.fetchAdd(n, .monotonic);
     }
-
-    /// Update peak memory usage if current > stored peak (called from INFO memory section)
-    pub fn updatePeakMemory(self: *Storage, current_bytes: usize) void {
-        var current_peak = self.server.peak_memory.load(.monotonic);
-        while (current_bytes > current_peak) {
-            if (self.server.peak_memory.cmpxchgWeak(current_peak, current_bytes, .monotonic, .monotonic)) |updated| {
-                current_peak = updated;
-            } else {
-                break;
-            }
-        }
-    }
-
-    /// Get peak memory usage in bytes
-    pub fn getPeakMemory(self: *const Storage) usize {
-        return self.server.peak_memory.load(.monotonic);
-    }
 };
 
 // Embedded unit tests
@@ -1828,156 +1244,6 @@ test "keyspace notifications - expired flag required" {
     // Expired event should not fire (flag not enabled)
     const result = storage.get("key1");
     try std.testing.expect(result == null);
-}
-
-test "keyspace notifications - evicted event infrastructure" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Enable evicted notifications
-    try storage.config.set("notify-keyspace-events", "Ee");
-
-    // Verify infrastructure is properly configured
-    const flags = storage.config.notification_flags;
-    try std.testing.expect(notifications_mod.shouldNotify(flags, .evicted));
-
-    // Set a key to verify eviction paths work
-    try storage.set("test_key", "test_value", null);
-    try std.testing.expect(storage.get("test_key") != null);
-}
-
-test "LFU decay - counter decreases over time" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Set lfu-decay-time to 1 minute
-    try storage.config.set(allocator, "lfu-decay-time", "1");
-
-    // Set a key and increment its LFU counter
-    try storage.set("key1", "value1", null);
-    try storage.lfu_counter.increment("key1");
-    try storage.lfu_counter.increment("key1");
-    try storage.lfu_counter.increment("key1");
-
-    const initial_counter = storage.lfu_counter.getCounter("key1");
-    try std.testing.expect(initial_counter > 0);
-
-    // Manually set last access time to 61 seconds ago (decay_time = 1 minute = 60 seconds)
-    const now_ms = Storage.getCurrentTimestamp(std.testing.io);
-    const old_time_ms = now_ms - (61 * 1000); // 61 seconds ago
-    try storage.setKeyAccessTime("key1", old_time_ms);
-
-    // Apply decay
-    try storage.applyLfuDecay("key1");
-
-    const decayed_counter = storage.lfu_counter.getCounter("key1");
-    // Counter should have decreased by at least 1
-    try std.testing.expect(decayed_counter < initial_counter);
-}
-
-test "LFU decay - respects lfu_decay_time config" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Create two keys
-    try storage.set("key_fast_decay", "value1", null);
-    try storage.set("key_slow_decay", "value2", null);
-
-    // Set counter to 10 for both
-    try storage.lfu_counter.counters.put("key_fast_decay", 10);
-    try storage.lfu_counter.counters.put("key_slow_decay", 10);
-
-    const now_ms = Storage.getCurrentTimestamp(std.testing.io);
-    const old_time_ms = now_ms - (5 * 60 * 1000); // 5 minutes ago
-
-    // Fast decay: lfu_decay_time = 1 minute
-    try storage.config.set(allocator, "lfu-decay-time", "1");
-    try storage.setKeyAccessTime("key_fast_decay", old_time_ms);
-    try storage.applyLfuDecay("key_fast_decay");
-    const fast_decay_counter = storage.lfu_counter.getCounter("key_fast_decay");
-
-    // Slow decay: lfu_decay_time = 10 minutes
-    try storage.config.set(allocator, "lfu-decay-time", "10");
-    try storage.setKeyAccessTime("key_slow_decay", old_time_ms);
-    try storage.applyLfuDecay("key_slow_decay");
-    const slow_decay_counter = storage.lfu_counter.getCounter("key_slow_decay");
-
-    // Fast decay should have decayed more than slow decay
-    try std.testing.expect(fast_decay_counter < slow_decay_counter);
-}
-
-test "LFU decay - counter never goes negative" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.config.set(allocator, "lfu-decay-time", "1");
-
-    try storage.set("key1", "value1", null);
-    // Set counter to 1
-    try storage.lfu_counter.counters.put("key1", 1);
-
-    const now_ms = Storage.getCurrentTimestamp(std.testing.io);
-    // Simulate 10 decay periods (10 minutes with 1 minute decay_time)
-    const very_old_time_ms = now_ms - (10 * 60 * 1000);
-    try storage.setKeyAccessTime("key1", very_old_time_ms);
-
-    try storage.applyLfuDecay("key1");
-
-    const final_counter = storage.lfu_counter.getCounter("key1");
-    // Counter should never be negative
-    try std.testing.expect(final_counter >= 0);
-    // Counter should be 0 after sufficient decay
-    try std.testing.expectEqual(@as(u8, 0), final_counter);
-}
-
-test "LFU decay - recent access prevents decay" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.config.set(allocator, "lfu-decay-time", "1");
-
-    try storage.set("key1", "value1", null);
-    try storage.lfu_counter.counters.put("key1", 5);
-
-    // Set access time to NOW
-    const now_ms = Storage.getCurrentTimestamp(std.testing.io);
-    try storage.setKeyAccessTime("key1", now_ms);
-
-    const initial_counter = storage.lfu_counter.getCounter("key1");
-    try storage.applyLfuDecay("key1");
-    const after_decay = storage.lfu_counter.getCounter("key1");
-
-    // Counter should be unchanged when accessed recently
-    try std.testing.expectEqual(initial_counter, after_decay);
-}
-
-test "LFU decay - multiple periods accumulate" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.config.set(allocator, "lfu-decay-time", "1");
-
-    try storage.set("key1", "value1", null);
-    try storage.lfu_counter.counters.put("key1", 10);
-
-    const now_ms = Storage.getCurrentTimestamp(std.testing.io);
-    // Simulate 5 minutes elapsed with 1 minute decay_time
-    const old_time_ms = now_ms - (5 * 60 * 1000);
-    try storage.setKeyAccessTime("key1", old_time_ms);
-
-    try storage.applyLfuDecay("key1");
-
-    const decayed_counter = storage.lfu_counter.getCounter("key1");
-    // With decay_time=1 min and elapsed=5 min, counter should decrease by ~5
-    // (formula: counter -= elapsed_ms / (decay_time_ms))
-    // This test allows some margin for rounding
-    try std.testing.expect(decayed_counter <= 5);
 }
 
 // ===== HOTKEY TRACKER TESTS =====
@@ -2525,42 +1791,6 @@ test "storage - dirty_count increments on hset()" {
 }
 
 // ── Tiger Style assertion baseline: lifecycle/stats/introspection coverage ──
-
-test "storage - checkMemoryLimitAndEvict allows writes when maxmemory is unlimited (default)" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Default maxmemory is 0 (unlimited). Pretend memory usage is enormous;
-    // the unlimited config must still let a memory-growing command through.
-    storage.server.memory_tracker.current_allocated = 1_000_000_000;
-    try storage.checkMemoryLimitAndEvict("SET");
-}
-
-test "storage - checkMemoryLimitAndEvict allows non-memory-growing commands over the limit" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.config.set("maxmemory", "1");
-    storage.server.memory_tracker.current_allocated = 1_000_000;
-
-    // GET does not grow memory, so it is always allowed regardless of policy
-    // or how far over the (fake) limit current usage is.
-    try storage.checkMemoryLimitAndEvict("GET");
-}
-
-test "storage - checkMemoryLimitAndEvict returns OOM under noeviction policy when over the limit" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.config.set("maxmemory", "1");
-    try storage.config.set("maxmemory-policy", "noeviction");
-    storage.server.memory_tracker.current_allocated = 1_000_000;
-
-    try std.testing.expectError(error.OOM, storage.checkMemoryLimitAndEvict("SET"));
-}
 
 test "storage - getUptimeSeconds reflects elapsed time since server_start_time" {
     const allocator = std.testing.allocator;

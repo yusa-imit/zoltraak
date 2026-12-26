@@ -293,6 +293,24 @@ test "a replica gives up what has expired once its primary has" {
     try primary.run(&.{.{ "DBSIZE", ":1\r\n" }});
 }
 
+test "keys go from a replica when they have to go from its primary, and only then" {
+    var primary: Node = undefined;
+    try primary.start(null);
+    defer primary.stop();
+    var replica: Node = undefined;
+    try replica.start(primary.port);
+    defer replica.stop();
+    try primary.run(&.{ .{ "SET a 1", "+OK\r\n" }, .{ "SET b 1", "+OK\r\n" } });
+    try replica.wait_for(&.{"DBSIZE"}, ":2\r\n");
+    const policy = "CONFIG SET maxmemory-policy allkeys-lru maxmemory 1";
+    try replica.run(&.{ .{ policy, "+OK\r\n" }, .{ "GET a", "$1\r\n1\r\n" } });
+    // It takes what its primary sends, too
+    try primary.run(&.{.{ "SET c 1", "+OK\r\n" }});
+    try replica.wait_for(&.{"DBSIZE"}, ":3\r\n");
+    try primary.run(&.{ .{ policy, "+OK\r\n" }, .{ "PING", "+PONG\r\n" } });
+    try replica.wait_for(&.{"DBSIZE"}, ":0\r\n");
+}
+
 test "a replica keeps its data and goes on serving when the primary stops" {
     var primary: Node = undefined;
     try primary.start(null);

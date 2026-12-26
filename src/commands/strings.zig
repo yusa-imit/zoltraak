@@ -55,6 +55,8 @@ const topk_cmds = @import("topk.zig");
 const tdigest_cmds = @import("tdigest.zig");
 const vector_cmds = @import("vectors.zig");
 const utility_cmds = @import("utility.zig");
+const memory_cmds = @import("memory.zig");
+const memory_limit = @import("memory_limit.zig");
 const write_cmds = @import("write_commands.zig");
 const hotkeys_cmds = @import("hotkeys.zig");
 const modules_cmds = @import("modules.zig");
@@ -93,7 +95,8 @@ const calls: std.StaticStringMap(call_mod.Command) = .initComptime(
         keys_cmds.commands ++ object_cmds.commands ++ scans.commands ++ sort_cmds.commands ++
         streams.commands ++ stream_groups.commands ++ stream_info.commands ++
         pubsub_cmds.commands ++ scripting_cmds.commands ++ function_cmds.commands ++
-        auth_cmds.commands ++ acl_cmds.commands ++ client_cmds.commands ++ monitor.commands,
+        auth_cmds.commands ++ acl_cmds.commands ++ client_cmds.commands ++ monitor.commands ++
+        memory_cmds.commands,
 );
 
 /// Get the RESP protocol version for a client (defaults to RESP2 if not found)
@@ -353,6 +356,16 @@ pub fn executeCommand(
         }
     }
 
+    // What a script or EXEC runs has passed this before it started
+    const has_limit = storage.config.limits.bytes_max > 0;
+    if (has_limit and !tx.is_in_exec and !is_lent and !client_registry.isPrimaryLink(client_id)) {
+        const room = memory_limit.makeRoom(databases, aof, repl);
+        if (storage.turn) |turn| turn.has_no_room = room == .full;
+        if (room == .full and memory_limit.mustRefuse(words, tx)) {
+            return refuseCommand(allocator, tx, cmd_upper, memory_limit.message);
+        }
+    }
+
     // What EXEC runs has passed this when it was queued
     if (!tx.is_in_exec and !pubsub_cmds.mayRunWhileListening(cmd_upper) and
         ps.isSubscriber(subscriber_id) and client_registry.getProtocol(client_id) != .RESP3)
@@ -403,6 +416,8 @@ pub fn executeCommand(
         errdefer tx.allocator.free(encoded);
         try tx.enqueue(encoded);
         tx.may_write = tx.may_write or write_cmds.mayReplicate(words);
+        const info = command_table.findCalled(words);
+        if (info != null and info.?.hasFlag("denyoom")) tx.may_need_memory = true;
 
         // Update multi_count to reflect newly queued command
         client_registry.updateTxCounts(client_id, @intCast(tx.queue.items.len), @intCast(tx.watched_keys.items.len));
@@ -418,6 +433,11 @@ pub fn executeCommand(
         var w = Writer.init(allocator);
         defer w.deinit();
         return w.writeError(aof_failing_message);
+    }
+
+    if (storage.turn) |turn| {
+        turn.leaves_no_touch = leavesNoTouch(words[0], client_registry.leavesNoTouch(client_id));
+        turn.command_number = @max(1, turn.command_number +% 1);
     }
 
     // Execute command
@@ -712,12 +732,7 @@ pub fn executeCommand(
             }
         }
         // Server introspection commands
-        else if (std.mem.eql(u8, cmd_upper, "MEMORY")) {
-            const args = try extractBulkStrings(allocator, array[1..]);
-            defer allocator.free(args);
-            const protocol_version = getClientProtocol(client_registry, client_id);
-            break :blk try introspection_cmds.cmdMemory(allocator, storage, args, protocol_version);
-        } else if (std.mem.eql(u8, cmd_upper, "SLOWLOG")) {
+        else if (std.mem.eql(u8, cmd_upper, "SLOWLOG")) {
             const args = try extractBulkStrings(allocator, array[1..]);
             defer allocator.free(args);
             const protocol_version = getClientProtocol(client_registry, client_id);
@@ -2028,13 +2043,13 @@ pub fn executeCommand(
         }
     }
     if (std.mem.endsWith(u8, cmd_upper, "PUBLISH")) {
-        if (repl) |r| try publishToReplicas(allocator, r, storage, databases, words);
+        try write_cmds.passOn(storage, null, repl, words);
     }
 
     if (is_write_cmd) {
         if (has_changed orelse write_cmds.repliesWithChange(cmd_upper, response)) {
             const name = cmd_upper;
-            try recordWrite(allocator, name, array, response, storage, databases, tx, aof, repl, client_id);
+            try recordWrite(allocator, name, array, response, storage, tx, aof, repl, client_id);
         }
         if (repl) |r| {
             // WAIT goes by the offset after the last write of its client
@@ -2045,6 +2060,22 @@ pub fn executeCommand(
     }
 
     return response;
+}
+
+/// Commands that only ask about a key are no use of it.
+const commands_without_touch = std.StaticStringMapWithEql(
+    void,
+    std.static_string_map.eqlAsciiIgnoreCase,
+).initComptime(.{
+    .{"exists"}, .{"type"},   .{"ttl"},   .{"pttl"},   .{"expiretime"}, .{"pexpiretime"},
+    .{"scan"},   .{"object"}, .{"debug"}, .{"memory"},
+});
+
+/// Whether a command counts for no key as a use. `is_client_quiet` is CLIENT NO-TOUCH, which still
+/// lets a client say so of a key by TOUCH.
+fn leavesNoTouch(name: []const u8, is_client_quiet: bool) bool {
+    if (is_client_quiet) return !std.ascii.eqlIgnoreCase(name, "touch");
+    return commands_without_touch.has(name);
 }
 
 /// These run at once in a MULTI block too. A wrong use of them does not spoil the block.
@@ -2167,7 +2198,6 @@ fn recordWrite(
     command: []const RespValue,
     reply: []const u8,
     storage: *Storage,
-    databases: []const Storage,
     tx: *TxState,
     aof: ?*Aof,
     repl: ?*ReplicationState,
@@ -2185,39 +2215,9 @@ fn recordWrite(
     const words = try write_cmds.record(arena, storage, name, command, reply) orelse return;
 
     if (observed or cached) try announceChange(arena, storage, tx, name, words, reply, client_id);
-    if (aof == null and !replicas) return;
     // Not the database that the client has selected: a transaction or script stays in the one
     // where it started
-    const database = numberOf(storage, databases);
-    if (aof) |a| a.append(database, storage.nowMs(), words);
-    if (replicas) {
-        var w = Writer.init(arena);
-        const bytes = try w.writeArrayOfBulkStrings(words);
-        repl.?.propagate(database, storage.nowMs(), bytes);
-    }
-}
-
-/// Whoever listens at a replica gets messages too. They change nothing, so the log has none.
-fn publishToReplicas(
-    gpa: std.mem.Allocator,
-    repl: *ReplicationState,
-    storage: *const Storage,
-    databases: []const Storage,
-    words: []const []const u8,
-) !void {
-    if (repl.role != .primary or repl.replicas.items.len == 0) return;
-    var w = Writer.init(gpa);
-    defer w.deinit();
-    const bytes = try w.writeArrayOfBulkStrings(words);
-    defer gpa.free(bytes);
-    repl.propagate(numberOf(storage, databases), storage.nowMs(), bytes);
-}
-
-fn numberOf(storage: *const Storage, databases: []const Storage) u16 {
-    for (databases, 0..) |*candidate, index| {
-        if (candidate == storage) return @intCast(index);
-    }
-    unreachable;
+    try write_cmds.passOn(storage, aof, repl, words);
 }
 
 /// In RESP2 a client that listens takes every answer for a message.

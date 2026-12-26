@@ -172,7 +172,7 @@ pub const Writer = struct {
         }
         assert(values.items.len == strings.len);
 
-        return self.writeArray(try values.toOwnedSlice(self.allocator));
+        return self.writeArray(values.items);
     }
 
     // RESP3-specific write methods

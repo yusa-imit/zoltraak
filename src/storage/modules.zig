@@ -979,22 +979,15 @@ pub const ModuleStore = struct {
 
     /// Get ratio of used memory to maxmemory limit
     /// Redis module ABI: float RedisModule_GetUsedMemoryRatio()
-    /// Returns 0.0 if no limit configured, no server is wired up yet,
-    /// or maxmemory is unparseable/non-positive; otherwise used/limit.
+    /// Returns 0.0 if there is no limit or no server yet; otherwise used/limit.
     pub fn getUsedMemoryRatio(self: *ModuleStore) f32 {
         const server = self.server orelse return 0.0;
 
-        const config = server.config;
-        const maxmemory_str = config.getAsString(self.allocator, "maxmemory") catch return 0.0;
-        defer if (maxmemory_str) |s| self.allocator.free(s);
-        const maxmemory_str_val = maxmemory_str orelse return 0.0;
-
-        const maxmemory = std.fmt.parseInt(i64, maxmemory_str_val, 10) catch return 0.0;
-        if (maxmemory <= 0) return 0.0; // 0 (or negative) = unlimited
-
-        const current: f64 = @floatFromInt(server.memory_tracker.current_allocated);
-        const limit: f64 = @floatFromInt(maxmemory);
-        return @floatCast(current / limit);
+        const bytes_max = server.config.limits.bytes_max;
+        if (bytes_max == 0) return 0.0;
+        const used: f64 = @floatFromInt(server.memory.used());
+        const limit: f64 = @floatFromInt(bytes_max);
+        return @floatCast(used / limit);
     }
 
     /// Remove all commands registered by a module

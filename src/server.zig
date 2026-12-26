@@ -10,6 +10,7 @@ const repl_mod = @import("storage/replication.zig");
 const client_mod = @import("commands/client.zig");
 const cluster_mod = @import("storage/cluster.zig");
 const command_table = @import("commands/command_table.zig");
+const memory_limit = @import("commands/memory_limit.zig");
 const write_commands = @import("commands/write_commands.zig");
 const resp3_nulls = @import("network/resp3_nulls.zig");
 const listener_mod = @import("network/listener.zig");
@@ -332,14 +333,15 @@ pub const Server = struct {
 
     /// Initialize a new server instance.
     /// If `config.replicaof_host` is set, the server starts as a replica.
-    pub fn init(allocator: std.mem.Allocator, io: std.Io, config: Config) !*Server {
+    pub fn init(gpa: std.mem.Allocator, io: std.Io, config: Config) !*Server {
         assert(config.host.len > 0);
 
+        const state = try ServerState.create(gpa, io, config.port, config.host);
+        errdefer state.destroy();
+        // All that the server needs counts as its memory
+        const allocator = state.gpa;
         const server = try allocator.create(Server);
         errdefer allocator.destroy(server);
-
-        const state = try ServerState.create(allocator, io, config.port, config.host);
-        errdefer state.destroy();
         const num_databases: u16 = 16;
         const databases = try allocator.alloc(Storage, num_databases);
         errdefer allocator.free(databases);
@@ -390,6 +392,7 @@ pub const Server = struct {
 
         assert(server.num_databases == num_databases);
         assert(server.databases.len == server.num_databases);
+        state.start_bytes = state.memory.used();
         return server;
     }
 
@@ -409,12 +412,12 @@ pub const Server = struct {
             db.deinitInPlace();
         }
         self.allocator.free(self.databases);
-        self.state.destroy();
         self.pubsub.deinit();
         self.repl.deinit();
         self.client_registry.deinit();
-        const allocator = self.allocator;
-        allocator.destroy(self);
+        const state = self.state;
+        self.allocator.destroy(self);
+        state.destroy(); // The allocator ends with it
     }
 
     /// Listen for connections and serve each client on a task of its own.
@@ -1001,7 +1004,8 @@ pub const Server = struct {
     const clean_turn_us = 1000;
     const clean_turns_max = 25;
 
-    /// Remove keys that have expired, as long as the server runs. Has a task of its own.
+    /// Remove keys that have expired, and keys for which there is no room, as long as the server
+    /// runs. Has a task of its own.
     fn removeExpired(self: *Server) void {
         var cleaner: Cleaner = .{};
         while (true) {
@@ -1016,6 +1020,7 @@ pub const Server = struct {
 
     /// Returns whether there are probably more. Whoever calls this has the turn.
     fn removeSomeExpired(self: *Server, cleaner: *Cleaner) bool {
+        self.state.memory.notePeak();
         // Nothing may change while CLIENT PAUSE holds back what writes
         if (self.client_registry.isPaused(true)) return false;
         self.turn.startCommand(null);
@@ -1033,8 +1038,9 @@ pub const Server = struct {
             if (step.is_end) break true;
         } else false;
         if (is_primary) self.tellOfExpired();
+        const room = memory_limit.makeRoom(self.databases, self.aof, &self.repl);
         self.deliver(null);
-        return removed_count > 0 and !is_end;
+        return room == .shrinking or (removed_count > 0 and !is_end);
     }
 
     /// Tell replicas until when they have all commands, so that they remove keys that have expired

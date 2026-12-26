@@ -7,9 +7,12 @@
 
 const std = @import("std");
 const command_table = @import("command_table.zig");
+const Aof = @import("../storage/aof.zig").Aof;
 const Parser = @import("../protocol/parser.zig").Parser;
+const ReplicationState = @import("../storage/replication.zig").ReplicationState;
 const RespValue = @import("../protocol/parser.zig").RespValue;
 const Storage = @import("../storage/memory.zig").Storage;
+const Writer = @import("../protocol/writer.zig").Writer;
 
 const Allocator = std.mem.Allocator;
 
@@ -55,6 +58,25 @@ const write_commands = nameSet(names);
 const may_replicate = std.StaticStringMap(void).initComptime(.{
     .{"eval"}, .{"evalsha"}, .{"fcall"}, .{"pfcount"}, .{"publish"}, .{"spublish"},
 });
+
+/// Hand a command that has changed the data to the log and the replicas, for them to run it too.
+/// The log need not know of messages, which change nothing.
+pub fn passOn(
+    storage: *const Storage,
+    aof: ?*Aof,
+    repl: ?*ReplicationState,
+    words: []const []const u8,
+) !void {
+    const time_ms = storage.nowMs();
+    if (aof) |log| log.append(storage.index, time_ms, words);
+    const replicas = repl orelse return;
+    if (replicas.role != .primary or replicas.replicas.items.len == 0) return;
+    var w = Writer.init(storage.allocator);
+    defer w.deinit();
+    const bytes = try w.writeArrayOfBulkStrings(words);
+    defer storage.allocator.free(bytes);
+    replicas.propagate(storage.index, time_ms, bytes);
+}
 
 /// Whether CLIENT PAUSE WRITE holds a command back.
 pub fn mayReplicate(words: []const []const u8) bool {

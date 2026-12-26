@@ -13,6 +13,7 @@ const clock = @import("../utils/clock.zig");
 const cluster_mod = @import("cluster.zig");
 const memory = @import("memory.zig");
 const AclLog = @import("acl_log.zig").Log;
+const CountedMemory = @import("counted_memory.zig").CountedMemory;
 const ScriptStore = @import("../scripting/scripts.zig").ScriptStore;
 const Tracking = @import("tracking.zig").Tracking;
 const Users = @import("acl.zig").Users;
@@ -21,6 +22,10 @@ const Allocator = std.mem.Allocator;
 const Atomic = std.atomic.Value;
 
 pub const ServerState = struct {
+    /// Everything that the server has is from here, but for this itself.
+    memory: *CountedMemory,
+    /// How much it had before there was any key or client.
+    start_bytes: u64 = 0,
     gpa: Allocator,
     io: std.Io,
     /// The settings of CONFIG SET.
@@ -45,7 +50,6 @@ pub const ServerState = struct {
     hotkey_tracker: ?*memory.HotkeyTracker = null,
     lazyfree_task: memory.LazyFreeTask,
     defrag_task: memory.DefragTask,
-    memory_tracker: memory.MemoryTracker,
     /// DEBUG SET-ACTIVE-EXPIRE.
     active_expire_enabled: bool = true,
     /// Whether what has expired, been evicted or been replaced is freed by `lazyfree_task`. These
@@ -54,6 +58,8 @@ pub const ServerState = struct {
     lazy_eviction: Atomic(bool) = .init(false),
     lazy_server_del: Atomic(bool) = .init(false),
 
+    /// For what need not be hard to guess.
+    random_source: std.Random.DefaultPrng,
     /// 40 hex digits that are others at every start.
     run_id: [40]u8,
     start_time_s: i64,
@@ -67,7 +73,6 @@ pub const ServerState = struct {
     keyspace_misses: Atomic(u64) = .init(0),
     expired_keys: Atomic(u64) = .init(0),
     evicted_keys: Atomic(u64) = .init(0),
-    peak_memory: Atomic(usize) = .init(0),
     command_stats_mutex: std.Io.Mutex = .init,
     /// By the name of the command.
     command_stats: std.StringHashMapUnmanaged(memory.CommandStatEntry) = .empty,
@@ -76,8 +81,12 @@ pub const ServerState = struct {
     error_stats: std.StringHashMapUnmanaged(u64) = .empty,
 
     /// `port` and `bind` are where the server listens.
-    pub fn create(gpa: Allocator, io: std.Io, port: u16, bind: []const u8) !*ServerState {
+    pub fn create(parent: Allocator, io: std.Io, port: u16, bind: []const u8) !*ServerState {
         assert(bind.len > 0);
+        const counted = try parent.create(CountedMemory);
+        errdefer parent.destroy(counted);
+        counted.* = .{ .parent = parent };
+        const gpa = counted.allocator();
         const self = try gpa.create(ServerState);
         errdefer gpa.destroy(self);
 
@@ -94,6 +103,7 @@ pub const ServerState = struct {
         var defrag_task = try memory.DefragTask.init(gpa, io);
         errdefer defrag_task.deinit();
         self.* = .{
+            .memory = counted,
             .gpa = gpa,
             .io = io,
             .config = config,
@@ -110,7 +120,7 @@ pub const ServerState = struct {
             .latency_monitor = latency_monitor,
             .lazyfree_task = lazyfree_task,
             .defrag_task = defrag_task,
-            .memory_tracker = .init(),
+            .random_source = .init(seed(io)),
             .run_id = randomId(io),
             .start_time_s = clock.unix_s(io),
         };
@@ -146,7 +156,9 @@ pub const ServerState = struct {
         freeCounters(gpa, &self.command_stats);
         freeCounters(gpa, &self.error_stats);
         self.config.deinit();
+        const counted = self.memory;
         gpa.destroy(self);
+        counted.parent.destroy(counted);
     }
 
     fn freeCounters(gpa: Allocator, counters: anytype) void {
@@ -172,6 +184,16 @@ pub const ServerState = struct {
         cluster.state = .ok;
         cluster.current_epoch = 1;
         try cluster.assignSlots(node, 0, cluster_mod.CLUSTER_SLOTS - 1);
+    }
+
+    pub fn random(self: *ServerState) std.Random {
+        return self.random_source.random();
+    }
+
+    fn seed(io: std.Io) u64 {
+        var bytes: [8]u8 = undefined;
+        io.random(&bytes);
+        return @bitCast(bytes);
     }
 
     fn randomId(io: std.Io) [40]u8 {
