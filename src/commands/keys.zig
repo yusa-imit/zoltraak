@@ -4,6 +4,7 @@ const std = @import("std");
 const glob = @import("../utils/glob.zig");
 const memory = @import("../storage/memory.zig");
 const numbers = @import("../utils/numbers.zig");
+const system_heap = @import("../utils/system_heap.zig");
 const value_codec = @import("../storage/value_codec.zig");
 const Call = @import("call.zig").Call;
 const Command = @import("call.zig").Command;
@@ -150,6 +151,7 @@ fn dbsize(call: *Call) !void {
 fn flushdb(call: *Call) !void {
     const is_lazy = try parseFlush(call);
     call.storage.destroyAll(if (is_lazy) .later else .now);
+    if (!is_lazy) system_heap.giveBack();
     call.has_changed = true;
     try call.reply.ok();
 }
@@ -158,6 +160,7 @@ fn flushdb(call: *Call) !void {
 fn flushall(call: *Call) !void {
     const is_lazy = try parseFlush(call);
     for (call.databases) |*storage| storage.destroyAll(if (is_lazy) .later else .now);
+    if (!is_lazy) system_heap.giveBack();
     call.has_changed = true;
     try call.reply.ok();
 }

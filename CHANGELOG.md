@@ -305,6 +305,9 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   setting and grew on.
 - `OBJECT IDLETIME` and `OBJECT FREQ` tell how a key is used, `RESTORE` sets it, and
   `CLIENT NO-TOUCH` keeps it. They always said 0.
+- An optimized build uses the memory of deleted keys again. The process grew with each key that
+  came and went as long as others of the same age stayed. `FLUSHALL`, `FLUSHDB` and `MEMORY PURGE`
+  give free memory back to the system.
 - `INFO memory`, `MEMORY STATS` and `MEMORY USAGE` tell how much memory there is. The numbers were
   made up: the memory of the process was said to be twice that of the keys, and a set of 300
   integers fifteen times as big as it is.
