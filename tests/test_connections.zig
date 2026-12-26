@@ -208,6 +208,68 @@ test "a transaction and a script do not wait" {
     try exchange(client, "EVAL \"return redis.call('BLPOP', 'queue', 0)\" 0\r\n", refusal);
 }
 
+test "replies do not wait for a command after them that waits" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    const waiting = [_][]const u8{
+        "BLPOP queue 0",
+        "XREAD BLOCK 0 STREAMS news $",
+        "WAIT 1 0",
+    };
+    for (waiting) |command| {
+        try write_all(client, "INCR n\r\nDEL n\r\n");
+        try write_all(client, command);
+        try exchange(client, "\r\n", ":1\r\n:1\r\n");
+        const other = try running.connect();
+        defer other.close(testing.io);
+        try wait_until_blocked(&running, 1);
+        try exchange(other, "CLIENT UNBLOCK 1 ERROR\r\n", ":1\r\n");
+        try expect_reply(client, "-UNBLOCKED client unblocked via CLIENT UNBLOCK\r\n");
+    }
+}
+
+test "timeout ends the connection of a client that does nothing" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    const idle = try running.connect();
+    defer idle.close(testing.io);
+    const blocked = try running.connect();
+    defer blocked.close(testing.io);
+    const subscribed = try running.connect();
+    defer subscribed.close(testing.io);
+    const halfway = try running.connect();
+    defer halfway.close(testing.io);
+    const watching = try running.connect();
+    defer watching.close(testing.io);
+    try write_all(blocked, "BLPOP queue 0\r\n");
+    try exchange(subscribed, "SUBSCRIBE news\r\n", "*3\r\n$9\r\nsubscribe\r\n$4\r\nnews\r\n:1\r\n");
+    try exchange(watching, "MONITOR\r\n", "+OK\r\n");
+    try wait_until_blocked(&running, 1);
+    try exchange(client, "CONFIG SET timeout 1\r\n", "+OK\r\n");
+
+    // Whoever sends anything is not idle, also if it is no whole command yet
+    try write_all(halfway, "ECHO ");
+    for (0..25) |_| {
+        try testing.io.sleep(.fromMilliseconds(100), .awake);
+        try exchange(client, "PING\r\n", "+PONG\r\n");
+        try write_all(halfway, "x");
+    }
+    try expect_disconnected(idle);
+    try exchange(halfway, "\r\n", "$25\r\n" ++ repeat('x', 25) ++ "\r\n");
+    try exchange(client, "PUBLISH news a\r\nRPUSH queue job\r\n", ":1\r\n:1\r\n");
+    try expect_reply(subscribed, "*3\r\n$7\r\nmessage\r\n$4\r\nnews\r\n$1\r\na\r\n");
+    try expect_reply(blocked, "*2\r\n$5\r\nqueue\r\n$3\r\njob\r\n");
+    // It has done something now, so its time counts anew
+    try exchange(blocked, "PING\r\n", "+PONG\r\n");
+    try wait_until_connected(&running, 5);
+}
+
 test "a client that has gone while it waited takes no data" {
     var running: Running = undefined;
     try running.start();

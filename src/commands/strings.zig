@@ -88,6 +88,9 @@ const RespProtocol = client_cmds.RespProtocol;
 pub const aof_failing_message =
     "MISCONF Errors writing to the append-only file. No data can be changed until that works.";
 
+/// The reply to a command that writes while there are fewer replicas than the settings ask for.
+pub const too_few_replicas_message = "NOREPLICAS Not enough good replicas to write.";
+
 /// The commands that take a `Call`. The others get their arguments one by one.
 const calls: std.StaticStringMap(call_mod.Command) = .initComptime(
     string_values.commands ++ bits.commands ++ sets.commands ++ lists.commands ++
@@ -366,6 +369,13 @@ pub fn executeCommand(
         }
     }
 
+    // What EXEC runs has passed this when it was queued, and a script looks itself
+    if (repl) |r| if (!tx.is_in_exec and !r.hasReplicasToWrite(storage.config.replicas_needed)) {
+        const info = command_table.findCalled(words);
+        const is_write = if (is_exec) tx.has_write else info != null and info.?.hasFlag("write");
+        if (is_write) return refuseCommand(allocator, tx, cmd_upper, too_few_replicas_message);
+    };
+
     // What EXEC runs has passed this when it was queued
     if (!tx.is_in_exec and !pubsub_cmds.mayRunWhileListening(cmd_upper) and
         ps.isSubscriber(subscriber_id) and client_registry.getProtocol(client_id) != .RESP3)
@@ -418,6 +428,7 @@ pub fn executeCommand(
         tx.may_write = tx.may_write or write_cmds.mayReplicate(words);
         const info = command_table.findCalled(words);
         if (info != null and info.?.hasFlag("denyoom")) tx.may_need_memory = true;
+        if (info != null and info.?.hasFlag("write")) tx.has_write = true;
 
         // Update multi_count to reflect newly queued command
         client_registry.updateTxCounts(client_id, @intCast(tx.queue.items.len), @intCast(tx.watched_keys.items.len));

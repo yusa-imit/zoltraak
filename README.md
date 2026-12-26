@@ -109,14 +109,15 @@ be empty), and use `ACL SAVE` after a change. `CONFIG SET requirepass` sets the 
 
 - memory: `maxmemory`, `maxmemory-policy`, `proto-max-bulk-len`, `lazyfree-lazy-user-del`,
   `lazyfree-lazy-user-flush`
-- clients: `maxclients`, `client-output-buffer-limit`, `requirepass`, `acllog-max-len`,
-  `tracking-table-max-keys`, `notify-keyspace-events`
-- replicas: `masterauth`, `masteruser`, `repl-timeout`, `repl-ping-replica-period`
+- clients: `maxclients`, `timeout`, `tcp-keepalive`, `client-output-buffer-limit`, `requirepass`,
+  `acllog-max-len`, `tracking-table-max-keys`, `notify-keyspace-events`
+- replicas: `min-replicas-to-write`, `min-replicas-max-lag`, `masterauth`, `masteruser`,
+  `repl-timeout`, `repl-ping-replica-period`
 - scripts: `lua-time-limit`
 - what `OBJECT ENCODING` says: `set-max-intset-entries`, `list-max-listpack-size` and the like
 
-The others that Redis has, such as `timeout`, `save`, `appendfsync`, `slowlog-log-slower-than` and
-`min-replicas-to-write`, are kept and shown, and do nothing.
+The others that Redis has, such as `save`, `appendfsync` and `slowlog-log-slower-than`, are kept and
+shown, and do nothing.
 
 ## Commands
 

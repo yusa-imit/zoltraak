@@ -95,6 +95,18 @@ pub const ReplicaInfo = struct {
     }
 };
 
+/// The settings `min-replicas-to-write` and `min-replicas-max-lag`.
+pub const ReplicasNeeded = struct {
+    count: u32 = 0,
+    /// A replica that has said nothing for more seconds than this does not count.
+    lag_max_s: u32 = 10,
+
+    /// Whether writes need no replica at all.
+    pub fn isNone(self: ReplicasNeeded) bool {
+        return self.count == 0 or self.lag_max_s == 0;
+    }
+};
+
 /// Central replication state shared across all connections.
 ///
 /// On the primary: tracks connected replicas and the current offset.
@@ -273,6 +285,25 @@ pub const ReplicationState = struct {
     pub fn dropReplicas(self: *ReplicationState) void {
         for (self.replicas.items) |replica| if (replica.outbox) |outbox| outbox.disconnect();
         self.replicas.clearRetainingCapacity();
+    }
+
+    /// Whether as many replicas keep up as there have to be for a command that writes. A replica
+    /// need not have any itself.
+    pub fn hasReplicasToWrite(self: *const ReplicationState, needed: ReplicasNeeded) bool {
+        if (needed.isNone() or self.role != .primary) return true;
+        return self.countGoodReplicas(needed) >= needed.count;
+    }
+
+    /// How many replicas have said lately how much they have.
+    pub fn countGoodReplicas(self: *const ReplicationState, needed: ReplicasNeeded) u32 {
+        const now_ms = clock.awake_ms(self.io);
+        var count: u32 = 0;
+        for (self.replicas.items) |replica| {
+            if (replica.state != .online) continue;
+            const heard_ms = replica.heard_ms orelse continue;
+            if (@divFloor(now_ms - heard_ms, 1000) <= needed.lag_max_s) count += 1;
+        }
+        return count;
     }
 
     /// A replica has all bytes of the stream up to `offset`.
