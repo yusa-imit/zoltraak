@@ -27,7 +27,6 @@ pub const replication_commands = @import("commands/replication.zig");
 pub const sentinel = @import("storage/sentinel.zig");
 pub const client = @import("commands/client.zig");
 pub const modules = @import("storage/modules.zig");
-pub const hyperloglog_commands = @import("commands/hyperloglog.zig");
 pub const streams_commands = @import("commands/streams.zig");
 pub const streams_advanced_commands = @import("commands/streams_advanced.zig");
 pub const keys_commands = @import("commands/keys.zig");
@@ -277,6 +276,7 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("storage/intset.zig");
     _ = @import("storage/set_members.zig");
     _ = @import("storage/sorted_members.zig");
+    _ = @import("storage/hyper_log_log.zig");
     _ = @import("storage/list_elements.zig");
     _ = @import("protocol/reply.zig");
     _ = @import("commands/command_table.zig");

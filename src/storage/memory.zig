@@ -1,7 +1,6 @@
 const std = @import("std");
 const numbers = @import("../utils/numbers.zig");
 const assert = std.debug.assert;
-const zuda = @import("zuda");
 const config_mod = @import("config.zig");
 const blocking_mod = @import("blocking.zig");
 const slowlog_mod = @import("slowlog.zig");
@@ -40,6 +39,7 @@ pub const TlsConfig = tls_config_mod.TlsConfig;
 pub const BlockingQueue = blocking_mod.BlockingQueue;
 const CommandTurn = @import("command_turn.zig").CommandTurn;
 const HashFields = @import("hash_fields.zig").HashFields;
+pub const HyperLogLog = @import("hyper_log_log.zig").HyperLogLog;
 const KeyMap = @import("key_map.zig").KeyMap;
 const ServerState = @import("server_state.zig").ServerState;
 pub const BlockedClient = blocking_mod.BlockedClient;
@@ -131,6 +131,8 @@ pub const ValueType = enum {
 
 /// Value stored in the key-value store with optional expiration
 /// Tagged union supporting multiple Redis data types
+///
+/// The database keeps one for each key, so what is large in it has to be allocated on its own.
 pub const Value = union(ValueType) {
     string: StringValue,
     list: ListValue,
@@ -382,99 +384,12 @@ pub const Value = union(ValueType) {
         }
     };
 
-    /// HyperLogLog value for cardinality estimation
-    /// Uses 16384 registers (14-bit precision, standard Redis configuration)
-    /// Migrated to zuda.containers.probabilistic.HyperLogLog
     pub const HyperLogLogValue = struct {
-        registers: [16384]u8, // Fixed array for Redis wire protocol compatibility (RDB/AOF)
+        data: HyperLogLog,
         expires_at: ?i64,
 
-        pub fn deinit(_: *HyperLogLogValue, _: std.mem.Allocator) void {
-            // Registers are fixed-size array, no dynamic allocation to clean up
-        }
-
-        /// Initialize a new HyperLogLog with all registers set to 0
-        pub fn init() HyperLogLogValue {
-            return HyperLogLogValue{
-                .registers = @splat(0),
-                .expires_at = null,
-            };
-        }
-
-        /// Hash function context for zuda HyperLogLog
-        const HashContext = struct {};
-
-        /// Hash function wrapper for zuda HyperLogLog
-        fn hashFn(_: HashContext, element: []const u8) u64 {
-            return std.hash.Murmur2_64.hash(element);
-        }
-
-        /// Internal type alias for zuda HyperLogLog
-        const ZudaHLL = zuda.containers.probabilistic.HyperLogLog([]const u8, HashContext, hashFn);
-
-        /// Add an element to the HyperLogLog
-        /// Returns true if the register was updated
-        pub fn add(self: *HyperLogLogValue, element: []const u8) bool {
-            const hash = std.hash.Murmur2_64.hash(element);
-
-            // Use first 14 bits for register index (0-16383)
-            const register_index = @as(u16, @truncate(hash & 0x3FFF));
-
-            // Count leading zeros in remaining 50 bits, add 1
-            const remaining = hash >> 14;
-            const leading_zeros = @clz(remaining | 1); // | 1 prevents all-zeros
-            const rank = @as(u8, @intCast(50 - leading_zeros + 1));
-
-            // Update register if new rank is higher (max 6-bit value = 63)
-            const capped_rank = @min(rank, 63);
-            if (capped_rank > self.registers[register_index]) {
-                self.registers[register_index] = capped_rank;
-                return true;
-            }
-            return false;
-        }
-
-        /// Estimate cardinality using zuda's HyperLogLog algorithm
-        pub fn count(self: *const HyperLogLogValue) u64 {
-            // Use zuda's cardinality estimation algorithm
-            // We need to create a temporary zuda HLL and copy our registers
-            // Since we maintain the same register layout, we can use zuda's count logic directly
-
-            // Standard HyperLogLog cardinality estimation (using zuda's algorithm)
-            const m: f64 = 16384.0; // number of registers
-            const alpha: f64 = 0.7213 / (1.0 + 1.079 / m); // bias correction
-
-            var raw_sum: f64 = 0.0;
-            var zero_count: u32 = 0;
-
-            for (self.registers) |register_val| {
-                raw_sum += std.math.pow(f64, 2.0, -@as(f64, @floatFromInt(register_val)));
-                if (register_val == 0) zero_count += 1;
-            }
-
-            var estimate = alpha * m * m / raw_sum;
-
-            // Small range correction (LinearCounting) - matches zuda's algorithm
-            if (estimate <= 2.5 * m) {
-                if (zero_count > 0) {
-                    const zeros_float: f64 = @floatFromInt(zero_count);
-                    estimate = m * @log(m / zeros_float);
-                }
-            }
-            // Large range correction (for hash collisions beyond 2^32) - matches zuda's algorithm
-            else if (estimate > (1.0 / 30.0) * std.math.pow(f64, 2.0, 32.0)) {
-                estimate = -std.math.pow(f64, 2.0, 32.0) * @log(1.0 - estimate / std.math.pow(f64, 2.0, 32.0));
-            }
-
-            return @intFromFloat(@max(0, @round(estimate)));
-        }
-
-        /// Merge another HyperLogLog into this one
-        /// Takes the maximum value for each register
-        pub fn merge(self: *HyperLogLogValue, other: *const HyperLogLogValue) void {
-            for (&self.registers, other.registers) |*reg, other_reg| {
-                reg.* = @max(reg.*, other_reg);
-            }
+        pub fn deinit(self: *HyperLogLogValue, allocator: std.mem.Allocator) void {
+            self.data.deinit(allocator);
         }
     };
 
@@ -539,6 +454,10 @@ pub const Value = union(ValueType) {
     }
 };
 
+comptime {
+    assert(@sizeOf(Value) <= 208);
+}
+
 /// Estimate memory usage in bytes for a stored key/value pair, including
 /// key and entry overhead. Shared by MEMORY USAGE and CLUSTER SLOT-STATS
 /// (memory-bytes metric) so both report consistent numbers.
@@ -552,7 +471,7 @@ pub fn estimateValueMemory(key: []const u8, value: *const Value) usize {
         .hash => |h| h.data.storedCount() * 128 + 128,
         .sorted_set => |zs| zs.data.count() * 160 + 256, // Member + score + indices
         .stream => |s| s.entries.items.len * 256 + 512, // Entry struct + metadata
-        .hyperloglog => 12304, // 16384 registers
+        .hyperloglog => @sizeOf(HyperLogLog.Registers),
         .json => 512, // JSON tree * 6 bits
         .timeseries => |ts| ts.samples.items.len * 16 + 512, // DataPoint + metadata
         .bloom => |bf| blk: {
@@ -2384,7 +2303,7 @@ pub const Storage = struct {
             .sorted_set => 0x03,
             .hash => 0x04,
             .stream => 0x05,
-            .hyperloglog => 0x06,
+            .hyperloglog => 0x0F,
             .json => 0x07,
             .timeseries => 0x08,
             .bloom => 0x09,
@@ -2447,10 +2366,7 @@ pub const Storage = struct {
                     }
                 }
             },
-            .hyperloglog => |hll| {
-                // Serialize HyperLogLog as raw bytes (16384 bytes for 16384 6-bit registers)
-                try writeBlob(w, &hll.registers);
-            },
+            .hyperloglog => |hll| try writeBlob(w, hll.data.registers),
             .json => |j| {
                 // Serialize JSON to string
                 const json_str = try j.root.stringify(j.allocator);
@@ -2687,17 +2603,15 @@ pub const Storage = struct {
                     .max_deleted_entry_id = .{ .ms = 0, .seq = 0 },
                 } };
             },
-            0x06 => { // HyperLogLog
-                const registers_data = try readBlob(payload, &pos, self.allocator);
-                defer self.allocator.free(registers_data);
-
-                if (registers_data.len != 16384) return error.InvalidDumpPayload;
-
-                var hll = Value.HyperLogLogValue.init();
-                hll.expires_at = expires_at;
-                @memcpy(&hll.registers, registers_data);
-
-                value = Value{ .hyperloglog = hll };
+            // 6 is what it was as long as the ranks were wrong
+            0x06, 0x0F => {
+                const registers = try readBlob(payload, &pos, self.allocator);
+                defer self.allocator.free(registers);
+                var hll = try HyperLogLog.init(self.allocator);
+                errdefer hll.deinit(self.allocator);
+                hll.copyFrom(registers) catch return error.InvalidDumpPayload;
+                if (type_byte == 0x06) hll.repair();
+                value = .{ .hyperloglog = .{ .data = hll, .expires_at = expires_at } };
             },
             0x07 => { // JSON
                 const json_str = try readBlob(payload, &pos, self.allocator);
@@ -2911,12 +2825,8 @@ pub const Storage = struct {
                     .idmp_maxsize = st.idmp_maxsize,
                 } };
             },
-            .hyperloglog => |hll| blk: {
-                // HyperLogLog is a fixed-size array, simple copy
-                var hll_copy = Value.HyperLogLogValue.init();
-                hll_copy.registers = hll.registers;
-                hll_copy.expires_at = hll.expires_at;
-                break :blk Value{ .hyperloglog = hll_copy };
+            .hyperloglog => |hll| .{
+                .hyperloglog = .{ .data = try hll.data.clone(alloc), .expires_at = hll.expires_at },
             },
             .json => |j| blk: {
                 // Deep clone JSON tree

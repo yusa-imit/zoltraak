@@ -276,18 +276,6 @@ pub fn build(b: *std.Build) void {
     const run_stream_notification_tests = b.addRunArtifact(stream_notification_tests);
     integration_test_step.dependOn(&run_stream_notification_tests.step);
 
-    // HyperLogLog keyspace notifications integration tests (Iteration 254)
-    const hyperloglog_notification_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_hyperloglog_notifications.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-
-    const run_hyperloglog_notification_tests = b.addRunArtifact(hyperloglog_notification_tests);
-    integration_test_step.dependOn(&run_hyperloglog_notification_tests.step);
-
     // JSON keyspace notifications integration tests (Iteration 256)
     const json_notification_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -341,10 +329,10 @@ pub fn build(b: *std.Build) void {
     const run_client_tracking_table_tests = b.addRunArtifact(client_tracking_table_tests);
     test_step.dependOn(&run_client_tracking_table_tests.step);
 
-    // HyperLogLog basic command tests (Iteration 326 — bug fix for args[0] vs args[1] key indexing)
-    const hyperloglog_basic_tests = b.addTest(.{
+    // The commands that count different elements
+    const hyperloglog_tests = b.addTest(.{
         .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/test_hyperloglog_basic.zig"),
+            .root_source_file = b.path("tests/test_hyperloglogs.zig"),
             .target = target,
             .optimize = optimize,
             .imports = &.{
@@ -352,10 +340,10 @@ pub fn build(b: *std.Build) void {
             },
         }),
     });
-    link_luajit(hyperloglog_basic_tests, target);
+    link_luajit(hyperloglog_tests, target);
 
-    const run_hyperloglog_basic_tests = b.addRunArtifact(hyperloglog_basic_tests);
-    test_step.dependOn(&run_hyperloglog_basic_tests.step);
+    const run_hyperloglog_tests = b.addRunArtifact(hyperloglog_tests);
+    test_step.dependOn(&run_hyperloglog_tests.step);
 
     // Config alias sync unit tests (Iteration 333)
     const config_alias_tests = b.addTest(.{

@@ -29,7 +29,7 @@ const call_mod = @import("call.zig");
 const bits = @import("bits.zig");
 const string_values = @import("string_values.zig");
 const geo_cmds = @import("geo.zig");
-const hll_cmds = @import("hyperloglog.zig");
+const hyperloglogs = @import("hyperloglog.zig");
 const introspection_cmds = @import("introspection.zig");
 const info_cmds = @import("info.zig");
 const server_cmds = @import("server_commands.zig");
@@ -89,7 +89,7 @@ pub const aof_failing_message =
 /// The commands that take a `Call`. The others get their arguments one by one.
 const calls: std.StaticStringMap(call_mod.Command) = .initComptime(
     string_values.commands ++ bits.commands ++ sets.commands ++ lists.commands ++
-        sorted_sets.commands ++ geo_cmds.commands ++ hashes.commands,
+        sorted_sets.commands ++ geo_cmds.commands ++ hashes.commands ++ hyperloglogs.commands,
 );
 
 /// Get the RESP protocol version for a client (defaults to RESP2 if not found)
@@ -1236,16 +1236,6 @@ pub fn executeCommand(
                     return w.writeError(err_msg);
                 }
             }
-        }
-        // HyperLogLog commands
-        else if (std.mem.eql(u8, cmd_upper, "PFADD")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try hll_cmds.cmdPfadd(allocator, storage, array, ps, selected_db);
-        } else if (std.mem.eql(u8, cmd_upper, "PFCOUNT")) {
-            break :blk try hll_cmds.cmdPfcount(allocator, storage, array);
-        } else if (std.mem.eql(u8, cmd_upper, "PFMERGE")) {
-            const selected_db = client_registry.getSelectedDb(client_id);
-            break :blk try hll_cmds.cmdPfmerge(allocator, storage, array, ps, selected_db);
         }
         // Server introspection commands
         else if (std.mem.eql(u8, cmd_upper, "MEMORY")) {
