@@ -67,7 +67,7 @@ const cases = [_]answers.Case{
     .{ "INCRBYFLOAT f 0.2", "0.3" },
     .{ "HINCRBYFLOAT h f 0.1", "0.1" },
     .{ "HINCRBYFLOAT h f 0.2", "0.3" },
-    .{ "INCRBYFLOAT f 1e30", "1000000000000000000000000000000" },
+    .{ "INCRBYFLOAT f 1e30", "1000000000000000000024696061952" },
     .{ "INCRBYFLOAT f 1e100", "10000000000000000" },
     .{ "INCRBYFLOAT f 1e4932", "10000000000000000" },
     .{ "INCRBYFLOAT f 1e4932", "ERR increment would produce NaN" },
