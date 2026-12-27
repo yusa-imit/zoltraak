@@ -387,6 +387,9 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 
 ### Changed
 
+- A child process writes the snapshots of the log on disk and those of a group, as in Redis. The other
+  clients wait some 10 ms for each GB of data. It was a third of a second for a million keys.
+  `INFO stats` tells `latest_fork_usec`.
 - `CONFIG SET` refuses a change that would do nothing. About 120 settings were kept and shown without
   any effect: `appendonly no` went on writing the file, and `maxmemory-clients 1gb` limited nothing.
   They show what the server does, and only that value is taken. A script that sets one of them to

@@ -400,8 +400,8 @@ fn buildStatsSection(
         try bw.writeAll("pubsub_patterns:0\r\n");
         try bw.writeAll("pubsubshard_channels:0\r\n");
     }
-    try bw.writeAll("latest_fork_usec:0\r\n");
-    try bw.writeAll("total_forks:0\r\n");
+    try bw.print("latest_fork_usec:{d}\r\n", .{storage.server.last_fork_us});
+    try bw.print("total_forks:{d}\r\n", .{storage.server.forks_count});
     try bw.writeAll("migrate_cached_sockets:0\r\n");
     try bw.writeAll("slave_expires_tracked_keys:0\r\n");
     // Active defragmentation statistics

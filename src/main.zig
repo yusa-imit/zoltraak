@@ -28,6 +28,7 @@ pub const persistence = @import("storage/persistence.zig");
 pub const aof = @import("storage/aof.zig");
 pub const aof_directory = @import("storage/aof_directory.zig");
 pub const aof_file = @import("storage/aof_file.zig");
+pub const data_copy = @import("storage/data_copy.zig");
 pub const pubsub = @import("storage/pubsub.zig");
 pub const pubsub_commands = @import("commands/pubsub.zig");
 pub const replication = @import("storage/replication.zig");

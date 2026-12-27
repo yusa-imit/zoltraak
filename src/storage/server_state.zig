@@ -64,6 +64,10 @@ pub const ServerState = struct {
     start_time_s: i64,
     /// Unix time of the last snapshot. Zero if there was none.
     last_save_time_s: i64 = 0,
+    /// The children that have written copies of the data: `data_copy.zig`.
+    forks_count: u64 = 0,
+    /// How long all others waited for the last one to be there.
+    last_fork_us: u64 = 0,
     /// Changes since then.
     dirty_count: Atomic(u64) = .init(0),
     total_commands_processed: Atomic(u64) = .init(0),

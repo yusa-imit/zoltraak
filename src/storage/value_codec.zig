@@ -202,8 +202,8 @@ pub fn write(w: ListWriter, value: *const Value, now: i64, allocator: Allocator)
         },
         .hyperloglog => |*hll| try writeBlob(w, hll.data.registers),
         .json => |j| {
-            const text = try j.root.stringify(j.allocator);
-            defer j.allocator.free(text);
+            const text = try j.root.stringify(allocator);
+            defer allocator.free(text);
             try writeBlob(w, text);
         },
         inline else => |*other| {
