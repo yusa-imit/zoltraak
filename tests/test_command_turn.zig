@@ -106,6 +106,48 @@ test "whoever takes the turn again and again lets the others have it" {
     try testing.expect(!turn.is_taken);
 }
 
+test "a client may keep the turn, but not for long and not from those who wait for data" {
+    const storage = try Storage.init(testing.allocator, testing.io, 6379, "127.0.0.1");
+    defer storage.deinit();
+    var turn: CommandTurn = .{ .io = testing.io };
+    storage.turn = &turn;
+    var data: u32 = 0;
+    var order = std.ArrayList(u32).empty;
+    defer order.deinit(testing.allocator);
+    const taker: Taker = .{
+        .turn = &turn,
+        .storage = storage,
+        .data = &data,
+        .order = &order,
+        .number = 1,
+    };
+    var taking = try testing.io.concurrent(Taker.run, .{taker});
+    try waitUntilWaiting(&turn, 1);
+
+    turn.takeUncancelable();
+    turn.started_us = 1000;
+    try testing.expect(turn.keep(1100));
+    turn.started_us = 1100;
+    try testing.expect(turn.keep(1499));
+    // The time counts from the first command
+    turn.started_us = 1499;
+    try testing.expect(!turn.keep(1500));
+    turn.pass();
+
+    turn.takeUncancelable();
+    turn.started_us = 1500;
+    try testing.expect(turn.keep(1600));
+    turn.startLending();
+    try testing.expect(!turn.keep(1600));
+    turn.stopLending();
+    data = 1;
+    turn.keysChanged(storage, &.{ "RPUSH", "key" });
+    try testing.expect(!turn.keep(1600));
+    turn.pass();
+    try testing.expectEqual(Wake.changed, try taking.await(testing.io));
+    try testing.expectEqual(@as(u32, 0), data);
+}
+
 test "whoever is canceled in line leaves it" {
     const io = testing.io;
     var turn: CommandTurn = .{ .io = io };

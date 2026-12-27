@@ -1,4 +1,5 @@
-//! The setting `appendfsync`: when a change is on the disk, and what happens if the disk fails.
+//! When a change is in the log and, by the setting `appendfsync`, on the disk, and what happens if
+//! the disk fails.
 //!
 //! The disk of these tests is the real one, but it can be told to fail, or to take its time.
 
@@ -17,18 +18,22 @@ const write_all = running_server.write_all;
 const poll_count_max = 20_000;
 
 const Disk = struct {
-    const State = enum(u8) { works, waits, fails };
+    /// `waits` and `fails` are about syncs. A full disk takes no writes either.
+    const State = enum(u8) { works, waits, fails, full };
 
     var state: std.atomic.Value(State) = .init(.works);
     var sync_count: std.atomic.Value(u32) = .init(0);
+    var write_count: std.atomic.Value(u32) = .init(0);
     var vtable: Io.VTable = undefined;
 
     /// The usual `Io` with this disk.
     fn open() Io {
         state.raw = .works;
         sync_count.raw = 0;
+        write_count.raw = 0;
         vtable = testing.io.vtable.*;
         vtable.fileSync = sync;
+        vtable.fileWritePositional = write;
         return .{ .userdata = testing.io.userdata, .vtable = &vtable };
     }
 
@@ -39,6 +44,19 @@ const Disk = struct {
         }
         if (state.load(.monotonic) == .fails) return error.InputOutput;
         return testing.io.vtable.fileSync(userdata, file);
+    }
+
+    fn write(
+        userdata: ?*anyopaque,
+        file: Io.File,
+        header: []const u8,
+        data: []const []const u8,
+        splat: usize,
+        offset: u64,
+    ) Io.File.WritePositionalError!usize {
+        _ = write_count.fetchAdd(1, .monotonic);
+        if (state.load(.monotonic) == .full) return error.NoSpaceLeft;
+        return testing.io.vtable.fileWritePositional(userdata, file, header, data, splat, offset);
     }
 
     fn set(new: State) void {
@@ -241,6 +259,51 @@ test "a change that the disk has not taken is not told, and the next snapshot ha
     Disk.set(.works);
     try exchange(client, "SET third 3\r\n", "+OK\r\n");
     try testing.expect(!logged.isFailing());
+}
+
+test "commands that come at once go into the log together" {
+    var logged: Logged = undefined;
+    try logged.start();
+    defer logged.deinit();
+    const client = try logged.running.connect();
+    defer client.close(testing.io);
+    const count_before = Disk.write_count.load(.monotonic);
+    var request_buf: [4000]u8 = undefined;
+    var replies_buf: [4000]u8 = undefined;
+    var request_writer: Io.Writer = .fixed(&request_buf);
+    var replies_writer: Io.Writer = .fixed(&replies_buf);
+    for (1..101) |number| {
+        try request_writer.print("SET key-{d} v\r\nINCR n\r\n", .{number});
+        try replies_writer.print("+OK\r\n:{d}\r\n", .{number});
+    }
+    // They are there although nobody has asked for the reply to the last one
+    try request_writer.writeAll("CLIENT REPLY OFF\r\nSET last v\r\n");
+    try exchange(client, request_writer.buffered(), replies_writer.buffered());
+    try write_all(client, "CLIENT REPLY ON\r\n");
+    try expect_reply(client, "+OK\r\n");
+    try testing.expect(Disk.write_count.load(.monotonic) - count_before < 50);
+    try testing.expect(try logged.holds("wal-", "key-100"));
+    try testing.expect(try logged.holds("wal-", "last"));
+}
+
+test "with a full disk only the commands that change something are refused" {
+    var logged: Logged = undefined;
+    try logged.start();
+    defer logged.deinit();
+    const client = try logged.running.connect();
+    defer client.close(testing.io);
+    try exchange(client, "SET a 1\r\n", "+OK\r\n");
+    Disk.set(.full);
+    const refusal = "-MISCONF Errors writing to the append-only file. " ++
+        "No data can be changed until that works.\r\n";
+    try exchange(
+        client,
+        "GET a\r\nSET b 2\r\nGET c\r\nDEL nothing\r\nINCR n\r\nPING\r\n",
+        "$1\r\n1\r\n" ++ refusal ++ "$-1\r\n" ++ ":0\r\n" ++ refusal ++ "+PONG\r\n",
+    );
+    Disk.set(.works);
+    try exchange(client, "SET d 4\r\n", "+OK\r\n");
+    try testing.expect(try logged.holds("wal-", "d"));
 }
 
 test "a snapshot for the log needs no room of the data, and gives way to a newer one" {

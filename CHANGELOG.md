@@ -69,6 +69,8 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 
 ### Fixed
 
+- Nothing changes any more once `CLIENT PAUSE` has its reply. A few commands that waited for their
+  turn at that moment still ran, so a failover that began with a pause could lose them.
 - `ACL SAVE` and `SAVE` leave the permissions of a file that is there already. A file with users that
   only its owner could read became one that everybody can.
 - `RESTORE` with a value that someone has made up or damaged does no harm for any type. A Bloom or
@@ -388,6 +390,8 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 
 ### Changed
 
+- Commands that a client sends at once run together, and go into the log on disk with one write. With
+  50 clients that send 16 at a time, `SET` is about three times as fast as before, and `GET` twice.
 - A child process writes the snapshots of the log on disk and those of a group, as in Redis. The other
   clients wait some 10 ms for each GB of data. It was a third of a second for a million keys.
   `INFO stats` tells `latest_fork_usec`.

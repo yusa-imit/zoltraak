@@ -427,6 +427,90 @@ test "a client may send everything before it reads the first reply" {
     try expect_disconnected(client);
 }
 
+test "a message for whoever sent it comes after the reply that it belongs to" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    try running_server.speak_resp3(client);
+    try exchange(client, "SUBSCRIBE n\r\n", ">3\r\n$9\r\nsubscribe\r\n$1\r\nn\r\n:1\r\n");
+    const message = ">3\r\n$7\r\nmessage\r\n$1\r\nn\r\n$1\r\n";
+    try exchange(
+        client,
+        "SET a 1\r\nPUBLISH n x\r\nGET a\r\nPUBLISH n y\r\nINCR a\r\n",
+        "+OK\r\n:1\r\n" ++ message ++ "x\r\n$1\r\n1\r\n:1\r\n" ++ message ++ "y\r\n:2\r\n",
+    );
+}
+
+test "a command that is no request ends the connection after the replies before it" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    const problem = "-ERR Protocol error: invalid multibulk length\r\n";
+    try exchange(client, "SET a 1\r\nGET a\r\n*x\r\nDEL a\r\n", "+OK\r\n$1\r\n1\r\n" ++ problem);
+    try expect_disconnected(client);
+    const other = try running.connect();
+    defer other.close(testing.io);
+    try exchange(other, "GET a\r\n", "$1\r\n1\r\n");
+}
+
+/// Change `n` again and again until the client is disconnected.
+fn count_up(client: Io.net.Stream) void {
+    while (true) {
+        write_all(client, "INCR n\r\nINCR n\r\n") catch return;
+        for (0..2) |_| _ = read_number(client) catch return;
+    }
+}
+
+/// Read a number that comes as such or as a string.
+fn read_number(client: Io.net.Stream) !u64 {
+    var buffer: [32]u8 = undefined;
+    const line = try read_line(client, &buffer);
+    const digits = if (line[0] == '$') try read_line(client, &buffer) else line[1..];
+    return std.fmt.parseInt(u64, digits, 10);
+}
+
+/// Read a line and nothing of what follows it.
+fn read_line(client: Io.net.Stream, buffer: []u8) ![]const u8 {
+    for (0..buffer.len) |len| {
+        if (try streams.read_some(client, buffer[len..][0..1]) == 0) return error.Disconnected;
+        if (buffer[len] == '\n') return buffer[0 .. len - 1];
+    }
+    return error.LongLine;
+}
+
+test "nothing changes any more once CLIENT PAUSE has its reply" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    try exchange(client, "SET n 0\r\n", "+OK\r\n");
+    var writers: [8]Io.net.Stream = undefined;
+    var counting: Io.Group = .init;
+    for (&writers) |*writer| {
+        writer.* = try running.connect();
+        try counting.concurrent(testing.io, count_up, .{writer.*});
+    }
+    defer {
+        for (writers) |writer| writer.shutdown(testing.io, .both) catch {};
+        counting.await(testing.io) catch {};
+        for (writers) |writer| writer.close(testing.io);
+    }
+    for (0..200) |_| {
+        try exchange(client, "CLIENT PAUSE 60000 WRITE\r\n", "+OK\r\n");
+        try write_all(client, "GET n\r\n");
+        const number = try read_number(client);
+        try testing.io.sleep(.fromMilliseconds(1), .awake);
+        try write_all(client, "GET n\r\n");
+        try testing.expectEqual(number, try read_number(client));
+        try exchange(client, "CLIENT UNPAUSE\r\n", "+OK\r\n");
+    }
+}
+
 test "subscriptions end with their connection" {
     var running: Running = undefined;
     try running.start();

@@ -20,6 +20,8 @@ const stream_io = @import("network/stream_io.zig");
 const clock = @import("utils/clock.zig");
 
 const CommandTurn = @import("storage/command_turn.zig").CommandTurn;
+const TurnRule = @import("commands/turn_rules.zig").TurnRule;
+const ReplyBatch = @import("network/reply_batch.zig").ReplyBatch;
 const Cleaner = @import("storage/expiry.zig").Cleaner;
 const Outbox = @import("network/outbox.zig").Outbox;
 const RequestReader = @import("network/request.zig").RequestReader;
@@ -571,6 +573,10 @@ pub const Server = struct {
         /// When the client has sent something last, or a command of it has ended. In milliseconds
         /// of the awake clock.
         active_ms: std.atomic.Value(i64),
+        /// Whether it has kept the turn since its last command
+        has_turn: bool = false,
+        /// The replies that wait for the end of the turn, or for `settle`
+        batch: ReplyBatch,
         /// Bytes of replies since the last time that they were sent
         unsent_len: usize = 0,
         /// What has to be on the disk before these replies go, see `Aof.end`
@@ -581,6 +587,8 @@ pub const Server = struct {
         arena: std.heap.ArenaAllocator,
 
         fn deinit(self: *Connection) void {
+            assert(!self.has_turn);
+            self.batch.deinit();
             self.requests.deinit();
             self.arena.deinit();
             // The server may be stopping. What can go without waiting still goes.
@@ -592,6 +600,9 @@ pub const Server = struct {
     /// Replies wait until the client has no further command on the way, or until there are this
     /// many bytes of them.
     const replies_len_max = 64 * 1024;
+
+    /// The longest reply that waits together with others for the end of a turn.
+    const batched_len_max = 16 * 1024;
 
     /// Memory that a client keeps from one command to the next.
     const arena_kept_max = 64 * 1024;
@@ -609,6 +620,7 @@ pub const Server = struct {
             .tx = .init(self.allocator),
             .requests = .init(self.allocator),
             .active_ms = .init(clock.awake_ms(self.io)),
+            .batch = .init(self.allocator),
             .arena = .init(self.allocator),
         };
         defer connection.deinit();
@@ -717,6 +729,7 @@ pub const Server = struct {
 
     /// Run every command of `connection` that has arrived as a whole.
     fn runRequests(self: *Server, connection: *Connection) !Next {
+        defer self.endTurn(connection);
         while (true) {
             const arena = connection.arena.allocator();
             const words = connection.requests.next(arena) catch |err| switch (err) {
@@ -729,10 +742,12 @@ pub const Server = struct {
                         "-ERR Protocol error: {s}\r\n",
                         .{problem},
                     );
+                    self.endTurn(connection);
                     connection.outbox.append(reply, .none);
                     return .disconnect;
                 },
             } orelse {
+                self.endTurn(connection);
                 self.sendReplies(connection);
                 return .read_on;
             };
@@ -740,13 +755,45 @@ pub const Server = struct {
             if (connection.is_replica) {
                 try self.hearReplica(connection, words);
             } else if (try self.runRequest(connection, words) == .disconnect) return .disconnect;
-            if (connection.unsent_len >= replies_len_max) self.sendReplies(connection);
+            if (connection.unsent_len + connection.batch.bytes.items.len >= replies_len_max) {
+                self.endTurn(connection);
+                self.sendReplies(connection);
+            }
             _ = connection.arena.reset(.{ .retain_with_limit = arena_kept_max });
         }
     }
 
+    /// Let others have the turn if `connection` has kept it.
+    fn endTurn(self: *Server, connection: *Connection) void {
+        if (!connection.has_turn) return;
+        self.settle(connection);
+        connection.has_turn = false;
+        self.turn.pass();
+    }
+
+    /// Bring into the log what `connection` has changed in this turn. Then the client may get the
+    /// replies: they say what has become of a change only if it cannot be lost with this process.
+    fn settle(self: *Server, connection: *Connection) void {
+        assert(connection.has_turn);
+        const batch = &connection.batch;
+        if (batch.count == 0) return;
+        defer batch.clear();
+        // A script that lends the turn has not come to its end, and must not be in the log before
+        const aof = if (self.turn.isLent()) null else self.aof;
+        if (aof) |log| if (log.dirty) log.commit(self.databases) catch {
+            batch.refuseChanges(aof_failing_reply) catch return connection.outbox.disconnect();
+        };
+        self.holdForSync(connection);
+        connection.outbox.append(batch.bytes.items, .none);
+        connection.unsent_len += batch.bytes.items.len;
+    }
+
+    const aof_failing_reply = "-" ++ commands.aof_failing_message ++ "\r\n";
+
     /// Send what is ready for the client. This does not wait for a client that reads slowly.
+    /// Whoever calls this must not have the turn.
     fn sendReplies(self: *Server, connection: *Connection) void {
+        assert(!connection.has_turn);
         const outbox = connection.outbox;
         if (connection.awaited) |*awaited| {
             const is_settled = self.repl.group.?.settle(awaited) catch |err| switch (err) {
@@ -878,13 +925,18 @@ pub const Server = struct {
             connection.outbox.hold();
             return true;
         }
-        if (self.state.config.sync_mode != .always) return true;
-        const aof = self.aof orelse return true;
+        self.holdForSync(connection);
+        return true;
+    }
+
+    /// `holdReplies` for a server that is alone.
+    fn holdForSync(self: *Server, connection: *Connection) void {
+        if (self.state.config.sync_mode != .always) return;
+        const aof = self.aof orelse return;
         const end = aof.end();
-        if (aof.isSynced(end)) return true;
+        if (aof.isSynced(end)) return;
         connection.sync_end = end;
         connection.outbox.hold();
-        return true;
     }
 
     /// A replica only says how much of the stream it has: REPLCONF ACK <offset>.
@@ -919,12 +971,25 @@ pub const Server = struct {
         const outbox = connection.outbox;
         const texts = try protocol.texts(arena, words);
         const info = command_table.findCalled(texts);
+        // A group waits for others after nearly every command, and has to have room for each
+        const rule: TurnRule = if (self.repl.group == null) .of(texts, info) else .alone;
+        switch (rule) {
+            .shared => {},
+            .settled => if (connection.has_turn) self.settle(connection),
+            .alone => self.endTurn(connection),
+        }
         // The client may only send what the command waits for once it has the replies before
         const may_wait = info != null and info.?.mayWait();
         if (may_wait and connection.unsent_len > 0) self.sendReplies(connection);
-        try self.awaitPause(connection, texts);
-        try self.takeTurn();
-        defer self.turn.pass();
+        while (true) {
+            if (!connection.has_turn) try self.takeTurn();
+            connection.has_turn = true;
+            // Whoever wants a pause needs the turn for that
+            if (!self.isPaused(connection, texts)) break;
+            self.endTurn(connection);
+            self.sendReplies(connection);
+            try self.client_registry.awaitPause(changesData(connection, texts));
+        }
         if (connection.killed or !self.running.load(.monotonic)) return .disconnect;
 
         const name = texts[0];
@@ -942,12 +1007,13 @@ pub const Server = struct {
         const database = self.client_registry.getSelectedDb(connection.id);
         const storage = &self.databases[database];
         self.turn.started_us = clock.awake_us(io);
+        var is_logged = true;
         var reply = self.runCommand(arena, storage, .{ .array = words }, .{
             .tx = &connection.tx,
             .stream = outbox.stream,
             .replica_index = replica_index,
             .id = connection.id,
-        }) catch |err| switch (err) {
+        }, if (rule == .shared) &is_logged else null) catch |err| switch (err) {
             error.Canceled => return error.Canceled,
             error.ClientGone => return .disconnect,
             else => blk: {
@@ -973,10 +1039,15 @@ pub const Server = struct {
         if (self.client_registry.getProtocol(connection.id) == .RESP3) {
             reply = try resp3_nulls.convert(arena, reply);
         }
-        if (!is_psync and !self.holdReplies(connection, texts)) return .disconnect;
         // What a client listens to is told with a message and not with a reply
         const is_message = std.ascii.endsWithIgnoreCase(name, "subscribe") and reply[0] != '-';
-        if (!self.client_registry.endReply(connection.id) or is_message) {
+        if (self.client_registry.endReply(connection.id) and !is_message) reply = "";
+        // A long one is not copied once more
+        if (rule == .shared and (!is_logged or reply.len <= batched_len_max)) {
+            try connection.batch.add(reply, !is_logged);
+        } else {
+            self.settle(connection);
+            if (!is_psync and !self.holdReplies(connection, texts)) return .disconnect;
             outbox.append(reply, .none);
             connection.unsent_len += reply.len;
         }
@@ -985,7 +1056,11 @@ pub const Server = struct {
 
         // REPLICAOF may have named a primary
         replica_link.start(self);
-        self.deliver(connection);
+        if (self.hasMessages()) {
+            self.settle(connection);
+            self.deliver(connection);
+        }
+        if (rule == .alone or !self.turn.keep(now_us)) self.endTurn(connection);
         const is_quit = std.ascii.eqlIgnoreCase(name, "QUIT");
         const is_last = is_quit or connection.killed;
         return if (is_last or !self.running.load(.monotonic)) .disconnect else .read_on;
@@ -1002,20 +1077,21 @@ pub const Server = struct {
         }
     }
 
-    /// CLIENT PAUSE holds commands back before they get their turn.
-    fn awaitPause(
-        self: *Server,
-        connection: *Connection,
-        words: []const []const u8,
-    ) std.Io.Cancelable!void {
-        const registry = &self.client_registry;
-        if (!registry.isPaused(true)) return;
-        const is_exec = std.ascii.eqlIgnoreCase(words[0], "exec");
-        const is_write = write_commands.mayReplicate(words) or
-            is_exec and connection.tx.may_write;
-        if (!registry.isPaused(is_write)) return;
-        self.sendReplies(connection);
-        try registry.awaitPause(is_write);
+    /// Whether CLIENT PAUSE holds a command back.
+    fn isPaused(self: *Server, connection: *Connection, words: []const []const u8) bool {
+        if (!self.client_registry.isPaused(true)) return false;
+        return self.client_registry.isPaused(changesData(connection, words));
+    }
+
+    fn changesData(connection: *const Connection, words: []const []const u8) bool {
+        if (std.ascii.eqlIgnoreCase(words[0], "exec")) return connection.tx.may_write;
+        return write_commands.mayReplicate(words);
+    }
+
+    /// Whether there is anything to `deliver`.
+    fn hasMessages(self: *Server) bool {
+        return self.pubsub.receivers.items.len > 0 or self.client_registry.hasMessages() or
+            self.state.tracking.hasNews();
     }
 
     /// Send what a command has caused for other clients than the one that it came from: published
@@ -1107,12 +1183,14 @@ pub const Server = struct {
 
     /// Run a command of a client. What it has changed is in the append-only file when this
     /// returns, so a client never gets a reply for a change that would not survive a restart.
+    /// With `is_logged` this only says there whether it is, and `settle` has to follow.
     fn runCommand(
         self: *Server,
         arena: std.mem.Allocator,
         storage: *Storage,
         cmd: protocol.RespValue,
         source: CommandSource,
+        is_logged: ?*bool,
     ) ![]const u8 {
         // A stopping server may interrupt a command that waits (see `CommandTurn`), but no other:
         // a file write that is cut short would lose data
@@ -1127,6 +1205,7 @@ pub const Server = struct {
             const is_replica = self.repl.role == .replica;
             self.turn.keeps_expired = is_replica or self.client_registry.isPaused(true);
         }
+        const change_count = if (self.aof) |aof| aof.change_count else 0;
         const result = commands.executeCommand(
             arena,
             storage,
@@ -1153,9 +1232,10 @@ pub const Server = struct {
             group.recordTurn() catch return error.ClientGone;
             return result;
         }
-        if (self.aof) |aof| if (aof.dirty) aof.commit(self.databases) catch {
-            return "-" ++ commands.aof_failing_message ++ "\r\n";
-        };
+        const aof = self.aof orelse return result;
+        if (is_logged) |place| {
+            place.* = aof.change_count == change_count;
+        } else if (aof.dirty) aof.commit(self.databases) catch return aof_failing_reply;
         return result;
     }
 

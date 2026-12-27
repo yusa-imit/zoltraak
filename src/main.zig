@@ -220,6 +220,7 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("group_nodes.zig");
     _ = @import("commands/group_raft.zig");
     _ = @import("commands/group_rules.zig");
+    _ = @import("commands/turn_rules.zig");
     _ = @import("commands/group_sentinel.zig");
     _ = @import("storage/settings_file.zig");
     _ = @import("storage/intset.zig");
@@ -261,6 +262,7 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("network/listener.zig");
     _ = @import("network/stream_io.zig");
     _ = @import("network/outbox.zig");
+    _ = @import("network/reply_batch.zig");
     _ = @import("network/request.zig");
     _ = @import("network/resp3_nulls.zig");
     _ = @import("network/tls.zig");
