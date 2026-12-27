@@ -72,7 +72,11 @@ pub const Running = struct {
             .serving = undefined,
         };
         self.serving = try testing.io.concurrent(serve, .{self});
-        if (try is_listening(server, &self.stopped)) return;
+        if (try is_listening(server, &self.stopped)) {
+            // It was 0 if the system had to choose one
+            self.port = @intCast(server.state.config.count("port"));
+            return;
+        }
         return self.serving.await(testing.io);
     }
 

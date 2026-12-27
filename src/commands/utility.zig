@@ -13,6 +13,7 @@ const TxState = @import("transactions.zig").TxState;
 const ClientRegistry = @import("client.zig").ClientRegistry;
 const RespProtocol = @import("client.zig").RespProtocol;
 const ServerConfig = @import("../storage/config.zig").Config;
+const version_mod = @import("../version.zig");
 const ReplicationState = @import("../storage/replication.zig").ReplicationState;
 
 /// ECHO command - returns the message
@@ -1374,7 +1375,7 @@ pub fn cmdLolwut(
     const protocol_version: RespProtocol = @fromBackingInt(@intCast(protocol_version_raw));
 
     // Parse VERSION parameter if provided
-    var version: u32 = 0; // 0 = use Zoltraak version (0.1.0 -> version 1)
+    var version: u32 = 0; // 0 is the picture of this server
 
     if (args.len >= 3) {
         const version_key = args[1];
@@ -1402,7 +1403,7 @@ pub fn cmdLolwut(
 }
 
 fn generateLolwutArt(allocator: std.mem.Allocator, version: u32) ![]const u8 {
-    // Use version 0 or 1 for Zoltraak v0.1.0 -> display our own art
+    // Redis has no picture of version 1, so that is ours too
     const effective_version = if (version == 0) 1 else version;
 
     return switch (effective_version) {
@@ -1425,7 +1426,8 @@ fn generateZoltraakArt(allocator: std.mem.Allocator) ![]const u8 {
         \\    _| |_ |  ___|  _| |  \ \_ |  |___
         \\   |_____||_|     |____||____||______|
         \\
-        \\         ⚡ Zoltraak v0.1.0 ⚡
+        \\
+    ++ "         ⚡ Zoltraak v" ++ version_mod.own ++ " ⚡\n" ++
         \\      Redis-compatible data store
         \\           Written in Zig
         \\

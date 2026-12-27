@@ -6,6 +6,7 @@ const numbers = @import("../utils/numbers.zig");
 const client = @import("client.zig");
 const Call = @import("call.zig").Call;
 const Command = @import("call.zig").Command;
+const version_mod = @import("../version.zig");
 
 pub const commands = [_]struct { []const u8, Command }{
     .{ "AUTH", auth },
@@ -79,7 +80,7 @@ fn writeServer(call: *Call) !void {
     const is_replica = if (session.repl) |repl| repl.role == .replica else false;
     const reply = &call.reply;
     try reply.map(7);
-    try reply.texts(&.{ "server", "zoltraak", "version", "0.1.0", "proto" });
+    try reply.texts(&.{ "server", "zoltraak", "version", version_mod.own, "proto" });
     try reply.integer(@as(i64, if (reply.is_resp3) 3 else 2));
     try reply.text("id");
     try reply.integer(session.client_id);

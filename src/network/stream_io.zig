@@ -29,6 +29,33 @@ pub const WriteTimeoutError = Io.OperateTimeoutError || Io.Operation.NetWrite.Er
 /// 2 KiB is the send low-water mark of the BSDs, the smallest free space reported as writable.
 const write_timeout_chunk_max: u32 = 2048;
 
+/// Whether whoever has this address reaches this machine from itself. An address of a network card
+/// does not count, though it may be our own.
+pub fn is_this_machine(address: Io.net.IpAddress) bool {
+    switch (address) {
+        .ip4 => |ip4| return ip4.bytes[0] == 127,
+        .ip6 => |ip6| {
+            const number = std.mem.readInt(u128, &ip6.bytes, .big);
+            if (number >> 32 == 0xffff) return ip6.bytes[12] == 127; // it stands for one of ip4
+            return number == 1;
+        },
+    }
+}
+
+test is_this_machine {
+    const cases = [_]struct { []const u8, bool }{
+        .{ "127.0.0.1", true }, .{ "127.9.0.1", true },
+        .{ "::1", true },       .{ "::ffff:127.0.0.1", true },
+        .{ "10.0.0.1", false }, .{ "0.0.0.0", false },
+        .{ "::", false },       .{ "::ffff:10.0.0.1", false },
+        .{ "fe80::1", false },  .{ "7f00::1", false },
+    };
+    for (cases) |case| {
+        const address = try Io.net.IpAddress.parse(case[0], 6379);
+        try std.testing.expectEqual(case[1], is_this_machine(address));
+    }
+}
+
 /// Read whatever is available into `buffer`, blocking until there is something.
 /// Returns 0 when the peer closed the connection.
 pub fn read_some(io: Io, stream: Stream, buffer: []u8) ReadError!usize {

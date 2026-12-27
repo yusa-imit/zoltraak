@@ -55,6 +55,7 @@ pub const write_commands = @import("commands/write_commands.zig");
 pub const json_value = @import("storage/json_value.zig");
 pub const json_commands = @import("commands/json.zig");
 pub const tui_advanced = @import("tui_advanced.zig");
+pub const version = @import("version.zig");
 pub const bloom_commands = @import("commands/bloom.zig");
 pub const timeseries_storage = @import("storage/timeseries.zig");
 pub const cluster_commands = @import("commands/cluster.zig");
@@ -76,8 +77,11 @@ fn readOptions(arena: std.mem.Allocator, io: std.Io, args: std.process.Args) !Op
         std.log.err("{s}", .{problem.written()});
         std.process.exit(1);
     };
-    if (options.wants_help) {
-        try std.Io.File.stdout().writeStreamingAll(io, options_mod.usage);
+    if (options.shows) |what| {
+        try std.Io.File.stdout().writeStreamingAll(io, switch (what) {
+            .help => options_mod.usage,
+            .version => options_mod.version_line,
+        });
         std.process.exit(0);
     }
     return options;

@@ -430,6 +430,7 @@ pub const Server = struct {
     fn start(self: *Server) !void {
         var listener = try self.listen();
         defer listener.deinit(self.io);
+        if (self.config.port == 0) try self.keepPort(listener.socket.address.getPort());
         if (self.repl.group) |group| try group.start();
         defer if (self.repl.group) |group| group.stop();
 
@@ -448,6 +449,12 @@ pub const Server = struct {
 
         std.log.info("Zoltraak server starting...", .{});
         std.log.info("Listening on {s}:{d}", .{ self.config.host, self.config.port });
+        if (!stream_io.is_this_machine(listener.socket.address) and
+            self.state.users.default.isOpen() and self.state.config.isOn("protected-mode"))
+        {
+            std.log.warn("There is no password, so only clients of this machine get in. " ++
+                "See requirepass and protected-mode", .{});
+        }
         const role_str: []const u8 = switch (self.repl.role) {
             .primary => "primary",
             .replica => "replica",
@@ -494,6 +501,11 @@ pub const Server = struct {
     const accept_pause_ms = 100;
 
     const too_many_clients = "-ERR max number of clients reached\r\n";
+
+    /// For a client on another machine, while the server has no password.
+    const no_password = "-DENIED Zoltraak is in protected mode: it has no password, so it only " ++
+        "takes clients of its own machine. Set a password with requirepass, or if nobody else " ++
+        "can reach the server, protected-mode to no.\r\n";
 
     /// Do what SHUTDOWN has requested. If that includes a snapshot that cannot be written, the
     /// server goes on. Whoever calls this has the turn, so no command can run after the snapshot.
@@ -665,10 +677,18 @@ pub const Server = struct {
             connection.outbox.append(too_many_clients, .none);
             return false;
         }
+        const is_open = self.state.users.default.isOpen();
+        if (is_open and self.state.config.isOn("protected-mode") and
+            !stream_io.is_this_machine(peer))
+        {
+            std.log.warn("Refused {s}: there is no password, see protected-mode", .{addr_str});
+            connection.outbox.append(no_password, .none);
+            return false;
+        }
         try self.connections.ensureUnusedCapacity(self.allocator, 1);
         const handle = stream.socket.handle;
         connection.id = try self.client_registry.registerClient(addr_str, handle, laddr_str);
-        self.client_registry.logOut(connection.id, !self.state.users.default.isOpen());
+        self.client_registry.logOut(connection.id, !is_open);
         self.connections.putAssumeCapacity(connection.id, connection);
         return true;
     }
@@ -677,6 +697,14 @@ pub const Server = struct {
         const address = try std.Io.net.IpAddress.parse(self.config.host, self.config.port);
         const backlog = @min(self.state.config.count("tcp-backlog"), 1 << 16);
         return listener_mod.listen(self.io, address, @intCast(backlog));
+    }
+
+    /// The system has chosen the port, so tell everybody that asks.
+    fn keepPort(self: *Server, port: u16) !void {
+        var buffer: [8]u8 = undefined;
+        const text = std.fmt.bufPrint(&buffer, "{d}", .{port}) catch unreachable; // 5 digits
+        try self.state.config.setAtStart("port", text);
+        self.config.port = port;
     }
 
     /// End the server, as it cannot go on. Any task may call this.

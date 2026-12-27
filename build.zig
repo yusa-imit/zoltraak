@@ -40,6 +40,10 @@ pub fn build(b: *std.Build) void {
     const synod_strata_mod = synod_dep.module("synod_strata");
     synod_strata_mod.addImport("strata", strata_mod);
 
+    const version_options = b.addOptions();
+    version_options.addOption([]const u8, "version", @import("build.zig.zon").version);
+    const version_mod = version_options.createModule();
+
     // Create main module for sharing across tests
     const zoltraak_mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
@@ -52,6 +56,7 @@ pub fn build(b: *std.Build) void {
     zoltraak_mod.addImport("strata", strata_mod);
     zoltraak_mod.addImport("synod", synod_mod);
     zoltraak_mod.addImport("synod_strata", synod_strata_mod);
+    zoltraak_mod.addImport("build_options", version_mod);
 
     // Force async unwind tables on Linux: LuaJIT's lua_error() performs a
     // longjmp/unwind that must cross our Zig-compiled C callback frames
@@ -85,6 +90,7 @@ pub fn build(b: *std.Build) void {
         }),
     });
     cli.root_module.addImport("sailor", sailor_mod);
+    cli.root_module.addImport("build_options", version_mod);
 
     const cli_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -94,6 +100,7 @@ pub fn build(b: *std.Build) void {
         }),
     });
     cli_tests.root_module.addImport("sailor", sailor_mod);
+    cli_tests.root_module.addImport("build_options", version_mod);
     const run_cli_tests = b.addRunArtifact(cli_tests);
 
     // Install both executables
@@ -124,6 +131,7 @@ pub fn build(b: *std.Build) void {
     unit_tests.root_module.addImport("strata", strata_mod);
     unit_tests.root_module.addImport("synod", synod_mod);
     unit_tests.root_module.addImport("synod_strata", synod_strata_mod);
+    unit_tests.root_module.addImport("build_options", version_mod);
     if (target.result.os.tag == .linux) {
         unit_tests.root_module.unwind_tables = .async;
     }

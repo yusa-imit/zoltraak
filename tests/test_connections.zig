@@ -4,6 +4,7 @@
 const std = @import("std");
 const testing = std.testing;
 const running_server = @import("running_server.zig");
+const zoltraak = @import("zoltraak");
 
 const Io = std.Io;
 const Running = running_server.Running;
@@ -629,4 +630,70 @@ test "the time of a command does not include what it has waited" {
     const after = reply[(std.mem.find(u8, reply, start) orelse return error.NoSuchLine) + start.len ..];
     const digits = after[0..std.mem.findScalar(u8, after, ',').?];
     try testing.expect(try std.fmt.parseInt(u32, digits, 10) < 100_000);
+}
+
+test "HELLO, INFO and scripts say which version this is" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    const own = zoltraak.version.own;
+    const own_text = std.fmt.comptimePrint("${d}\r\n{s}\r\n", .{ own.len, own });
+    try exchange(client, "HELLO\r\n", "*14\r\n$6\r\nserver\r\n$8\r\nzoltraak\r\n" ++
+        "$7\r\nversion\r\n" ++ own_text ++ "$5\r\nproto\r\n:2\r\n$2\r\nid\r\n:1\r\n" ++
+        "$4\r\nmode\r\n$10\r\nstandalone\r\n$4\r\nrole\r\n$6\r\nmaster\r\n" ++
+        "$7\r\nmodules\r\n*0\r\n");
+    try exchange(client, "EVAL \"local info = redis.call('INFO', 'server') " ++
+        "return {string.match(info, 'zoltraak_version:([%d.]+)'), " ++
+        "string.match(info, 'redis_version:([%d.]+)') == redis.REDIS_VERSION}\" 0\r\n", "*2\r\n" ++
+        own_text ++ ":1\r\n");
+}
+
+/// The address of a network card of this machine, or null if it has none. It is the one from which
+/// a datagram would go to an address that is for examples. Nothing is sent.
+fn cardAddress() ?[4]u8 {
+    const system = std.posix.system;
+    const handle = system.socket(std.posix.AF.INET, std.posix.SOCK.DGRAM, 0);
+    if (std.posix.errno(handle) != .SUCCESS) return null;
+    const fd: std.posix.fd_t = @intCast(handle);
+    defer _ = system.close(fd);
+    var address: std.posix.sockaddr.in = .{
+        .port = std.mem.nativeToBig(u16, 9),
+        .addr = @bitCast([4]u8{ 192, 0, 2, 1 }),
+    };
+    var address_len: std.posix.socklen_t = @sizeOf(std.posix.sockaddr.in);
+    if (std.posix.errno(system.connect(fd, @ptrCast(&address), address_len)) != .SUCCESS) return null;
+    if (std.posix.errno(system.getsockname(fd, @ptrCast(&address), &address_len)) != .SUCCESS) return null;
+    return @bitCast(address.addr);
+}
+
+test "without a password only this machine gets in, unless protected-mode is no" {
+    const bytes = cardAddress() orelse return error.SkipZigTest;
+    var running: Running = undefined;
+    // Any port that is free
+    const config: zoltraak.server.Config = .{ .host = "0.0.0.0", .port = 0 };
+    try running.serveWith(try .init(testing.allocator, testing.io, config));
+    defer running.deinit();
+    const near = try running.connect();
+    defer near.close(testing.io);
+    const address: Io.net.IpAddress = .{ .ip4 = .{ .bytes = bytes, .port = running.port } };
+
+    const refused = try address.connect(testing.io, .{ .mode = .stream });
+    defer refused.close(testing.io);
+    try expect_reply(refused, "-DENIED Zoltraak is in protected mode: it has no password, so it " ++
+        "only takes clients of its own machine. Set a password with requirepass, or if nobody " ++
+        "else can reach the server, protected-mode to no.\r\n");
+    try expect_disconnected(refused);
+
+    try exchange(near, "CONFIG SET protected-mode no\r\n", "+OK\r\n");
+    const welcome = try address.connect(testing.io, .{ .mode = .stream });
+    defer welcome.close(testing.io);
+    try exchange(welcome, "PING\r\n", "+PONG\r\n");
+
+    try exchange(near, "CONFIG SET protected-mode yes requirepass secret\r\n", "+OK\r\n");
+    const known = try address.connect(testing.io, .{ .mode = .stream });
+    defer known.close(testing.io);
+    try exchange(known, "PING\r\nAUTH secret\r\nPING\r\n", "-NOAUTH Authentication required.\r\n" ++
+        "+OK\r\n+PONG\r\n");
 }

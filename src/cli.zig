@@ -30,6 +30,13 @@ const flags = [_]sailor.arg.FlagDef{
     .{ .name = "json", .short = 'j', .type = .bool, .default = "false", .help = "Output data in JSON format" },
     .{ .name = "tui", .short = 't', .type = .bool, .default = "false", .help = "Launch TUI key browser" },
     .{ .name = "advanced", .short = 'a', .type = .bool, .default = "false", .help = "Use advanced TUI with Tree/LineChart/Dialog/Notification widgets (requires --tui)" },
+    .{
+        .name = "version",
+        .short = 'v',
+        .type = .bool,
+        .default = "false",
+        .help = "Show the version",
+    },
 };
 
 pub fn main(init: std.process.Init) !void {
@@ -46,6 +53,11 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
 
     try parser.parse(args[1..]);
+
+    if (parser.getBool("version", false)) {
+        const line = "zoltraak-cli " ++ @import("build_options").version ++ "\n";
+        return std.Io.File.stdout().writeStreamingAll(io, line);
+    }
 
     // Get connection settings
     const host = parser.getString("host", "127.0.0.1");
