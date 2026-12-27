@@ -56,6 +56,7 @@ const tdigest_cmds = @import("tdigest.zig");
 const vector_cmds = @import("vectors.zig");
 const utility_cmds = @import("utility.zig");
 const memory_cmds = @import("memory.zig");
+const group_raft = @import("group_raft.zig");
 const group_rules = @import("group_rules.zig");
 const group_sentinel = @import("group_sentinel.zig");
 const memory_limit = @import("memory_limit.zig");
@@ -100,7 +101,7 @@ const calls: std.StaticStringMap(call_mod.Command) = .initComptime(
         streams.commands ++ stream_groups.commands ++ stream_info.commands ++
         pubsub_cmds.commands ++ scripting_cmds.commands ++ function_cmds.commands ++
         auth_cmds.commands ++ acl_cmds.commands ++ client_cmds.commands ++ monitor.commands ++
-        memory_cmds.commands ++ timing.commands ++ config_cmds.commands,
+        memory_cmds.commands ++ timing.commands ++ config_cmds.commands ++ group_raft.commands,
 );
 
 /// Get the RESP protocol version for a client (defaults to RESP2 if not found)

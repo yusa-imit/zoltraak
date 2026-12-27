@@ -298,6 +298,7 @@ pub const COMMAND_CATEGORIES = std.StaticStringMap([]const CommandCategory).init
     .{ "MEMORY", &.{ .admin, .read } },
     .{ "MODULE", &.{ .admin, .noscript } },
     .{ "MONITOR", &.{ .admin, .noscript } },
+    .{ "RAFT", &.{ .admin, .noscript } },
     .{ "PSYNC", &.{ .replication, .dangerous, .noscript } },
     .{ "REPLCONF", &.{ .replication, .dangerous, .noscript } },
     .{ "REPLICAOF", &.{ .admin, .noscript, .dangerous } },

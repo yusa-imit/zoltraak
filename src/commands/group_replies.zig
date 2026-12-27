@@ -99,7 +99,13 @@ pub fn writeInfo(w: ListWriter, repl: *const ReplicationState, group: *Group) !v
     }
     try w.print("master_repl_offset:{d}\r\n", .{state.last_index});
     try w.print("raft_id:{d}\r\n", .{group.options.id});
-    try w.print("raft_nodes:{d}\r\n", .{group.options.nodes.len});
+    const nodes = group.nodes.all();
+    try w.print("raft_nodes:{d}\r\n", .{nodes.len});
+    for (nodes, 0..) |*node, number| {
+        try w.print("raft_node{d}:id={d},ip={s},port={d},state={t}\r\n", .{
+            number, node.id, node.host, node.port, group.membershipOf(node),
+        });
+    }
     try w.print("raft_term:{d}\r\n", .{state.term});
     try w.print("raft_commit_index:{d}\r\n", .{state.commit_index});
     try w.print("raft_applied_index:{d}\r\n", .{state.applied_index});
