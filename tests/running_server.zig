@@ -61,6 +61,21 @@ pub const Running = struct {
         return error.NoFreePort;
     }
 
+    /// Start `server`, which has its port and its data already. It is destroyed if that fails.
+    pub fn serveWith(self: *Running, server: *Server) !void {
+        errdefer server.deinit();
+        self.* = .{
+            .server = server,
+            .port = server.config.port,
+            .stop_event = .unset,
+            .stopped = .unset,
+            .serving = undefined,
+        };
+        self.serving = try testing.io.concurrent(serve, .{self});
+        if (try is_listening(server, &self.stopped)) return;
+        return self.serving.await(testing.io);
+    }
+
     fn serve(self: *Running) anyerror!void {
         defer self.stopped.set(testing.io);
         return self.server.startUntil(&self.stop_event);

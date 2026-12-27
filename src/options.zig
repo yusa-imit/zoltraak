@@ -27,6 +27,8 @@ pub const usage =
     \\  --dir PATH               Where the files with the data are (default: here)
     \\  --requirepass PASSWORD   What a client has to say in AUTH
     \\  --replicaof HOST:PORT    Replicate from the primary at HOST:PORT
+    \\  --raft-nodes LIST        The servers of a group: 1=HOST:PORT,2=HOST:PORT,3=HOST:PORT
+    \\  --raft-id NUMBER         Which of them this one is
     \\  --aclfile PATH           File with the users, see ACL SAVE
     \\  --SETTING VALUE          Any other setting that CONFIG SET can change
     \\  -h, --help               Show this help message

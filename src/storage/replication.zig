@@ -4,6 +4,7 @@ const clock = @import("../utils/clock.zig");
 const persistence_mod = @import("persistence.zig");
 const memory_mod = @import("memory.zig");
 const CommandTurn = @import("command_turn.zig").CommandTurn;
+const Group = @import("../group.zig").Group;
 const Limit = @import("../network/output_limits.zig").Limit;
 const Outbox = @import("../network/outbox.zig").Outbox;
 
@@ -156,6 +157,10 @@ pub const ReplicationState = struct {
     /// All commands that the primary ran before this time have run here too. Null until it has
     /// told one (replica-side only)
     applied_until_ms: ?i64 = null,
+
+    /// The group that this server is one of. It decides about the role, and there are no replicas
+    /// or primaries beside it.
+    group: ?*Group = null,
 
     /// Where WAIT lets other clients run their commands. Null outside a server.
     turn: ?*CommandTurn = null,
@@ -458,6 +463,13 @@ pub const ReplicationState = struct {
     }
 
     // ── Replica helpers ───────────────────────────────────────────────────
+
+    pub fn setPrimary(self: *ReplicationState, host: []const u8, port: u16) !void {
+        const copy = try self.allocator.dupe(u8, host);
+        if (self.primary_host) |old| self.allocator.free(old);
+        self.primary_host = copy;
+        self.primary_port = port;
+    }
 
     /// End the task that links to the primary. It has to be gone before anyone changes which
     /// primary that is, or destroys the databases that it works on.

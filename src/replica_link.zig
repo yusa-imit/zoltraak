@@ -37,7 +37,7 @@ const arena_kept_max = 64 * 1024;
 /// no client is connected yet.
 pub fn start(server: *Server) void {
     const repl = &server.repl;
-    if (repl.follower != null or repl.role != .replica) return;
+    if (repl.follower != null or repl.role != .replica or repl.group != null) return;
     const host = server.allocator.dupe(u8, repl.primary_host orelse return) catch {
         return std.log.warn("Replication: out of memory, the next command tries again", .{});
     };

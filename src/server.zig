@@ -26,6 +26,8 @@ const RequestReader = @import("network/request.zig").RequestReader;
 const Storage = storage_mod.Storage;
 const ServerState = @import("storage/server_state.zig").ServerState;
 const Aof = aof_mod.Aof;
+const Awaited = @import("group.zig").Awaited;
+const GroupUse = @import("commands/group_rules.zig").Use;
 const PubSub = pubsub_mod.PubSub;
 const ReplicationState = repl_mod.ReplicationState;
 const ClientRegistry = client_mod.ClientRegistry;
@@ -426,6 +428,8 @@ pub const Server = struct {
     fn start(self: *Server) !void {
         var listener = try self.listen();
         defer listener.deinit(self.io);
+        if (self.repl.group) |group| try group.start();
+        defer if (self.repl.group) |group| group.stop();
 
         self.running.store(true, .monotonic);
         replica_link.start(self);
@@ -571,6 +575,8 @@ pub const Server = struct {
         unsent_len: usize = 0,
         /// What has to be on the disk before these replies go, see `Aof.end`
         sync_end: u64 = 0,
+        /// The same if this server is one of a group
+        awaited: ?Awaited = null,
         /// For one command at a time
         arena: std.heap.ArenaAllocator,
 
@@ -661,6 +667,22 @@ pub const Server = struct {
         return listener_mod.listen(self.io, address, @intCast(backlog));
     }
 
+    /// End the server, as it cannot go on. Any task may call this.
+    pub fn endNow(self: *Server) void {
+        self.running.store(false, .monotonic);
+        if (self.stop_event) |event| event.set(self.io);
+    }
+
+    /// Disconnect all clients. Whoever calls this has the turn.
+    pub fn dropClients(self: *Server) void {
+        self.turn.becomeReplica();
+        var connections = self.connections.valueIterator();
+        while (connections.next()) |entry| {
+            entry.*.killed = true;
+            entry.*.outbox.disconnect();
+        }
+    }
+
     /// Forget a client that is gone.
     fn dismiss(self: *Server, connection: *Connection) void {
         self.turn.takeUncancelable();
@@ -671,6 +693,7 @@ pub const Server = struct {
         self.pubsub.remove(connection.id);
         self.client_registry.unregisterClient(connection.id);
         self.state.tracking.disable(connection.id);
+        self.state.cluster.clearReadonly(connection.id);
     }
 
     /// Run the commands of a client as they arrive.
@@ -725,6 +748,18 @@ pub const Server = struct {
     /// Send what is ready for the client. This does not wait for a client that reads slowly.
     fn sendReplies(self: *Server, connection: *Connection) void {
         const outbox = connection.outbox;
+        if (connection.awaited) |*awaited| {
+            const is_settled = self.repl.group.?.settle(awaited) catch |err| switch (err) {
+                error.Canceled => blk: {
+                    // Whoever waits next has to hear of it too
+                    self.io.recancel();
+                    break :blk false;
+                },
+            };
+            connection.awaited = null;
+            if (!is_settled) return outbox.disconnect();
+            outbox.release();
+        }
         if (connection.sync_end > 0) {
             const is_synced = self.syncChanges(connection.sync_end);
             connection.sync_end = 0;
@@ -755,6 +790,7 @@ pub const Server = struct {
 
     /// Bring changes to the disk that nobody waits for. Has a task of its own.
     fn syncEverySecond(self: *Server) void {
+        if (self.repl.group != null) return;
         const aof = self.aof orelse return;
         while (true) {
             self.io.sleep(.fromSeconds(1), .awake) catch return;
@@ -766,6 +802,7 @@ pub const Server = struct {
     /// Let a new snapshot take the place of the log once that has grown too long, or when
     /// BGREWRITEAOF wants it. Has a task of its own.
     fn rewriteLog(self: *Server) void {
+        if (self.repl.group != null) return;
         const aof = self.aof orelse return;
         var next_us: i64 = 0;
         while (true) {
@@ -829,14 +866,25 @@ pub const Server = struct {
     }
 
     /// Keep replies back until what they tell of is on the disk, if `appendfsync` says so. That
-    /// holds for what others have changed too: a client may have read it.
-    fn holdReplies(self: *Server, connection: *Connection) void {
-        if (self.state.config.sync_mode != .always) return;
-        const aof = self.aof orelse return;
+    /// holds for what others have changed too: a client may have read it. In a group most of the
+    /// servers need to have it. Returns false if nobody can say whether they will.
+    fn holdReplies(self: *Server, connection: *Connection, words: []const []const u8) bool {
+        if (self.repl.group) |group| {
+            const has_recorded = self.turn.has_recorded;
+            if (!has_recorded and GroupUse.of(words) != .data) return true;
+            // Then the client has asked for what may be old
+            if (self.repl.role == .replica) return true;
+            connection.awaited = group.awaited(has_recorded) orelse return false;
+            connection.outbox.hold();
+            return true;
+        }
+        if (self.state.config.sync_mode != .always) return true;
+        const aof = self.aof orelse return true;
         const end = aof.end();
-        if (aof.isSynced(end)) return;
+        if (aof.isSynced(end)) return true;
         connection.sync_end = end;
         connection.outbox.hold();
+        return true;
     }
 
     /// A replica only says how much of the stream it has: REPLCONF ACK <offset>.
@@ -875,7 +923,7 @@ pub const Server = struct {
         const may_wait = info != null and info.?.mayWait();
         if (may_wait and connection.unsent_len > 0) self.sendReplies(connection);
         try self.awaitPause(connection, texts);
-        try self.turn.takeOrBorrow();
+        try self.takeTurn();
         defer self.turn.pass();
         if (connection.killed or !self.running.load(.monotonic)) return .disconnect;
 
@@ -925,7 +973,7 @@ pub const Server = struct {
         if (self.client_registry.getProtocol(connection.id) == .RESP3) {
             reply = try resp3_nulls.convert(arena, reply);
         }
-        if (!is_psync) self.holdReplies(connection);
+        if (!is_psync and !self.holdReplies(connection, texts)) return .disconnect;
         // What a client listens to is told with a message and not with a reply
         const is_message = std.ascii.endsWithIgnoreCase(name, "subscribe") and reply[0] != '-';
         if (!self.client_registry.endReply(connection.id) or is_message) {
@@ -941,6 +989,17 @@ pub const Server = struct {
         const is_quit = std.ascii.eqlIgnoreCase(name, "QUIT");
         const is_last = is_quit or connection.killed;
         return if (is_last or !self.running.load(.monotonic)) .disconnect else .read_on;
+    }
+
+    /// Take the turn for a command of a client.
+    fn takeTurn(self: *Server) std.Io.Cancelable!void {
+        while (true) {
+            try self.turn.takeOrBorrow();
+            const group = self.repl.group orelse return;
+            if (group.admits()) return;
+            self.turn.pass();
+            try group.awaitRoom();
+        }
     }
 
     /// CLIENT PAUSE holds commands back before they get their turn.
@@ -1090,6 +1149,10 @@ pub const Server = struct {
         // SHUTDOWN NOSAVE has ended a script halfway, which must not count
         if (is_lent or !self.running.load(.monotonic)) return result;
         // Also after an error: a script may have changed data before it failed
+        if (self.repl.group) |group| {
+            group.recordTurn() catch return error.ClientGone;
+            return result;
+        }
         if (self.aof) |aof| if (aof.dirty) aof.commit(self.databases) catch {
             return "-" ++ commands.aof_failing_message ++ "\r\n";
         };
@@ -1184,6 +1247,7 @@ pub const Server = struct {
         self.state.memory.notePeak();
         // Nothing may change while CLIENT PAUSE holds back what writes
         if (self.client_registry.isPaused(true) or !self.state.active_expire_enabled) return false;
+        if (self.repl.group) |group| if (!group.admits()) return false;
         self.turn.startCommand(null);
         const is_primary = self.repl.role == .primary;
         // What the primary did to a key before it expired may be still on the way to a replica
@@ -1206,6 +1270,8 @@ pub const Server = struct {
         );
         if (is_primary) self.tellOfExpired();
         const room = memory_limit.makeRoom(self.databases, self.aof, &self.repl);
+        // It has logged the reason, and will undo this
+        if (self.repl.group) |group| group.recordTurn() catch {};
         self.deliver(null);
         return room == .shrinking or (removed_count > 0 and !is_end);
     }
@@ -1234,6 +1300,20 @@ pub const Server = struct {
     ) ![]const u8 {
         try self.turn.take();
         defer self.turn.pass();
+        return self.applyInTurn(arena, cmd, tx, client_id, time_ms);
+    }
+
+    /// `applyCommand` for whoever has the turn.
+    pub fn applyInTurn(
+        self: *Server,
+        arena: std.mem.Allocator,
+        cmd: protocol.RespValue,
+        tx: *commands.TxState,
+        client_id: u64,
+        time_ms: ?i64,
+    ) ![]const u8 {
+        // The log of a group is where it comes from
+        const aof = if (self.repl.group == null) self.aof else null;
         // A command that has started is applied as a whole
         const protection = self.io.swapCancelProtection(.blocked);
         defer _ = self.io.swapCancelProtection(protection);
@@ -1245,7 +1325,7 @@ pub const Server = struct {
             arena,
             &self.databases[self.client_registry.getSelectedDb(client_id)],
             cmd,
-            self.aof,
+            aof,
             &self.pubsub,
             primary_subscriber_id,
             tx,
@@ -1261,7 +1341,7 @@ pub const Server = struct {
             self.num_databases,
         );
         // It logs a failure, and the next call tries again
-        if (self.aof) |aof| aof.commit(self.databases) catch {};
+        if (aof) |log| log.commit(self.databases) catch {};
         self.deliver(null);
         return result;
     }
