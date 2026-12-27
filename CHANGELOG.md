@@ -201,7 +201,7 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - Scores and other numbers with a fraction are written as Redis writes them. `ZSCORE` and
   `ZRANGE ... WITHSCORES` showed 0 or an error for a score like 1.5e300, and `+inf` for `inf`.
 - `INCRBYFLOAT` and `HINCRBYFLOAT` calculate with more digits, as Redis does: 0.1 and 0.2 make 0.3.
-  In RESP3 they answer with a string too.
+  In RESP3 they answer with a string too. They give all 17 digits after the point, as Redis does.
 - `SADD s 01` stores `01`. It stored `1`, because it took every text that looks like a number for
   one. Numbers like `+1`, `01` or `1_000` are errors where a command wants a number.
 - `LTRIM l 0 -100` empties a list with fewer elements, `ZREMRANGEBYRANK` beyond the end removes

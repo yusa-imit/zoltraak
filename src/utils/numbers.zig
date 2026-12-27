@@ -17,7 +17,9 @@ pub fn parseInt(comptime T: type, text: []const u8) std.fmt.ParseIntError!T {
 
 /// Read a number with a fraction, which may be infinite but not "nan".
 pub fn parseFloat(comptime T: type, text: []const u8) std.fmt.ParseFloatError!T {
-    const value = try std.fmt.parseFloat(T, text);
+    // The library reads a f80 up to one digit wrong, but not what has more digits
+    const Wide = if (T == f80) f128 else T;
+    const value: T = @floatCast(try std.fmt.parseFloat(Wide, text));
     if (std.math.isNan(value)) return error.InvalidCharacter;
     if (std.mem.findScalar(u8, text, '_') != null) return error.InvalidCharacter;
     return value;
@@ -98,12 +100,42 @@ pub const LongFloat = f80;
 
 pub const long_text_max = std.fmt.float.bufferSize(.decimal, LongFloat) + 32;
 
+/// Write it with up to 17 digits after the point, and without zeros at the end.
 pub fn formatLong(buffer: *[long_text_max]u8, value: LongFloat) []const u8 {
     std.debug.assert(std.math.isFinite(value));
-    const options: std.fmt.float.Options = .{ .mode = .decimal, .precision = 17 };
-    const text = std.fmt.float.render(buffer, value, options) catch unreachable; // room for any
-    const short = std.mem.trimEnd(u8, std.mem.trimEnd(u8, text, "0"), ".");
-    return if (std.mem.eql(u8, short, "-0")) "0" else short;
+    if (@abs(value) >= 1 << 128) {
+        // Zeros take the place of the digits after the first 21
+        const options: std.fmt.float.Options = .{ .mode = .decimal };
+        return std.fmt.float.render(buffer, value, options) catch unreachable; // has room for any
+    }
+    var writer: std.Io.Writer = .fixed(buffer);
+    writeLong(&writer, value) catch unreachable; // it is much shorter
+    const text = writer.buffered();
+    if (std.mem.findScalar(u8, text, '.') == null) return text;
+    return std.mem.trimEnd(u8, std.mem.trimEnd(u8, text, "0"), ".");
+}
+
+fn writeLong(writer: *std.Io.Writer, value: LongFloat) !void {
+    // The value is `mantissa * 2^exponent`
+    const parts = std.math.frexp(@abs(value));
+    const mantissa: u128 = @intFromFloat(parts.significand * (1 << 64));
+    const exponent = parts.exponent - 64;
+    const sign = if (value < 0) "-" else "";
+    if (exponent >= 0) return writer.print("{s}{d}", .{ sign, mantissa << @intCast(exponent) });
+    const scale = 100_000_000_000_000_000;
+    const scaled = shiftAndRound(mantissa * scale, @intCast(-exponent));
+    if (scaled == 0) return writer.writeByte('0');
+    try writer.print("{s}{d}.{d:0>17}", .{ sign, scaled / scale, scaled % scale });
+}
+
+/// Divide by `2^bits`. A half goes to the even neighbour, as in C.
+fn shiftAndRound(number: u128, bits: u15) u128 {
+    if (bits >= 128) return 0;
+    const quotient = number >> @intCast(bits);
+    const rest = number - (quotient << @intCast(bits));
+    const half = @as(u128, 1) << @intCast(bits - 1);
+    const is_up = rest > half or (rest == half and quotient % 2 == 1);
+    return quotient + @intFromBool(is_up);
 }
 
 /// The elements from `first` to `last`, both included, of a list with `len` elements. A negative
@@ -189,12 +221,27 @@ test "doubles are written as Redis writes them" {
 test "long floats have no digits of their own" {
     const testing = std.testing;
     const sum = try parseFloat(LongFloat, "0.1") + try parseFloat(LongFloat, "0.2");
+    const read = try parseFloat(LongFloat, "-194.13296698151540909");
+    try testing.expectEqual(-0x1.8444143f8a1cfp7, read);
     var buffer: [long_text_max]u8 = undefined;
     try testing.expectEqualStrings("0.3", formatLong(&buffer, sum));
     try testing.expectEqualStrings("5200", formatLong(&buffer, 5200));
     try testing.expectEqualStrings("0", formatLong(&buffer, -1e-30));
     try testing.expectEqual(4933, formatLong(&buffer, std.math.floatMax(LongFloat)).len);
     try testing.expectEqual(4934, formatLong(&buffer, -std.math.floatMax(LongFloat)).len);
+
+    // What redis-server has written
+    const cases = [_]struct { LongFloat, []const u8 }{
+        .{ -85.0511249779182492147810989990830421447753906250, "-85.05112497791824921" },
+        .{ 1e30, "1000000000000000000024696061952" },
+        .{ 9223372036854775808, "9223372036854775808" },
+        .{ -0.5, "-0.5" },
+        .{ 1e-17, "0.00000000000000001" },
+        .{ 1e-18, "0" },
+        .{ 3.0e10 + 0.25, "30000000000.25" },
+        .{ -0.0, "0" },
+    };
+    for (cases) |case| try testing.expectEqualStrings(case[1], formatLong(&buffer, case[0]));
 }
 
 test "ranges of indexes" {
