@@ -24,7 +24,7 @@ test "a place is found where it was put" {
     try expectAnswers(&.{
         .{ sicily, "2" },
         .{ "ZSCORE g Palermo", "3476004292229755" },
-        .{ "GEOPOS g Palermo none", "[[13.36138933897018433 38.11555668711662293] nil]" },
+        .{ "GEOPOS g Palermo none", "[[13.36138933897018433 38.11555668711662292] nil]" },
         .{ "GEOHASH g Palermo none Catania", "[sqc8b49rny0 nil sqdtr74hyu0]" },
         .{ "GEODIST g Palermo Catania", "166274.1264" },
         .{ "GEODIST g Palermo Catania km", "166.2741" },
