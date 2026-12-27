@@ -277,7 +277,7 @@ restart:
 |---|---|
 | `zig build test` | All tests that need nothing but Zig and LuaJIT |
 | `zig build compare` | Sends random commands to the `redis-server` of this machine and to Zoltraak, and compares every reply. With `-- --servers 3` to a group, where the others must have the same data as the one that leads |
-| `zig build test-group` | Kills, freezes and cuts off the server that leads a group, 100 times each, while clients work |
+| `zig build test-group` | Kills, freezes and cuts off the server that leads a group, 100 times each, while clients work, and 20 times in a slow network |
 
 The [changelog](CHANGELOG.md) says what has changed. [`docs/PRD.md`](docs/PRD.md) is a plan, and not a list
 of what is there.

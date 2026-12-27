@@ -2,13 +2,14 @@
 //! What a client is told has to be true from then on, whoever leads, and in the end all three have
 //! the same data.
 //!
-//!     group-failures ZOLTRAAK kill|freeze|cut [TURNS]
+//!     group-failures ZOLTRAAK kill|freeze|cut|slow [TURNS]
 //!
 //! `kill` is `kill -9`, and the server starts again later. Now and then a second one goes with it,
 //! or it stays away until it can only go on from a snapshot of another one. `freeze` stops all of
 //! a process in the middle of what it does, and lets it go on when another one leads: it still
 //! believes that it does, and must not answer with what it knows. `cut` takes away the network
-//! between it and the others, in one direction or in both, while clients still reach it.
+//! between it and the others, in one direction or in both, while clients still reach it. `slow` is
+//! `kill` in a network where an answer takes longer than the leader waits before it asks again.
 //!
 //! The clients (`Work`) each do something that goes wrong in its own way if a change is lost, made
 //! twice, or seen before it is there for good.
@@ -25,6 +26,8 @@ const nodes_count = 3;
 /// How long the servers wait for a leader. As short as this machine allows, for there are many
 /// turns.
 const raft_timeout_ms = 250;
+/// How long everything takes from one server to another with `slow`.
+const slow_ms = 20;
 /// Longest that anything may take that has to happen.
 const patience_ms = 40_000;
 /// How long a client waits for a reply before it tries another server.
@@ -33,7 +36,7 @@ const reply_timeout_ms = 300;
 const log_size = "16mb";
 const away_len = 24 * 1024 * 1024;
 
-const Failure = enum { kill, freeze, cut };
+const Failure = enum { kill, freeze, cut, slow };
 
 const Node = struct {
     number: u32,
@@ -159,6 +162,8 @@ const Wire = struct {
     listener: Io.net.Server,
     to_port: u16,
     is_cut: std.atomic.Value(bool) = .init(false),
+    /// How long everything takes to get there.
+    delay_ms: std.atomic.Value(u32) = .init(0),
     /// The one for what the other server answers.
     back: *Wire,
     connections: Io.Group = .init,
@@ -198,12 +203,14 @@ const Wire = struct {
     }
 
     fn pumpAll(self: *Wire, from: Io.net.Stream, to: Io.net.Stream) !void {
-        var buffer: [16 * 1024]u8 = undefined;
+        var buffer: [256 * 1024]u8 = undefined;
         var writer = to.writer(self.io, &.{});
         while (true) {
             var data = [_][]u8{&buffer};
             const len = try from.read(self.io, &data);
             if (len == 0) return;
+            const wait_ms = self.delay_ms.load(.monotonic);
+            if (wait_ms > 0) try self.io.sleep(.fromMilliseconds(wait_ms), .awake);
             while (self.is_cut.load(.monotonic)) try self.io.sleep(.fromMilliseconds(2), .awake);
             try writer.interface.writeAll(buffer[0..len]);
         }
@@ -630,6 +637,9 @@ pub fn main(init: std.process.Init) !void {
     for (&cluster.wires, 0..) |*from, index| for (from, 0..) |*wire, other| {
         if (index != other) try wires.concurrent(io, Wire.carry, .{wire});
     };
+    if (failure == .slow) for (&cluster.wires, 0..) |*from, index| for (from, 0..) |*wire, other| {
+        if (index != other) wire.delay_ms.store(slow_ms, .monotonic);
+    };
     for (&cluster.nodes) |*node| try cluster.start(node);
     defer for (&cluster.nodes) |*node| if (node.child != null) cluster.kill(node) catch {};
     errdefer std.debug.print("the data and the logs of the servers stay in {s}\n", .{root});
@@ -669,7 +679,7 @@ fn runTurns(cluster: *Cluster, random: std.Random, failure: Failure, count: u32)
         try cluster.awaitDone(random.uintLessThan(u64, 300));
         const leader = try cluster.awaitLeader(null);
         switch (failure) {
-            .kill => try runKill(cluster, random, leader, turn),
+            .kill, .slow => try runKill(cluster, random, leader, turn),
             .freeze => try runFreeze(cluster, random, leader),
             .cut => try runCut(cluster, random, leader),
         }
