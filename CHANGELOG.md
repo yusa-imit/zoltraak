@@ -393,6 +393,10 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 
 ### Changed
 
+- **Places have the numbers that Redis gives them**, in `ZSCORE`, `WITHHASH` and `GEOSEARCHSTORE`, and
+  distances have all their digits. Places in the files of version 0.2.14 and before are too near to the
+  equator now, by up to 5.5 %: some 230 km for Seoul. No score tells whether it stands for a place, so add
+  them again with `GEOADD`.
 - **Protected mode, as in Redis**: a server that listens for other machines and has no password only
   takes clients of its own machine, and tells the others why. Set `requirepass`, or `protected-mode` to
   `no`. Before, it let everybody in.

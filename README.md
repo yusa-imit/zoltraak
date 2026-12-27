@@ -25,7 +25,6 @@ Redis and to Zoltraak and compares each reply and what is stored.
   formats of their own, so `RESTORE` and `MIGRATE` do not work between the two.
 - **It has fewer settings.** `CONFIG SET` refuses a change that would do nothing here. See
   [Settings](#settings).
-- `GEOADD` gives other scores than Redis, so do not copy them with `ZADD`. Places and distances are right.
 - A HyperLogLog is a type of its own, and not a string that `GET` can read.
 - `SYNC`, `RESTORE-ASKING`, `PFDEBUG` and `PFSELFTEST` are missing.
 - It is slower. Commands run one at a time as in Redis, but each connection has a thread.

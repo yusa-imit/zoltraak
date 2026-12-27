@@ -19,8 +19,8 @@ const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
-/// Where zoltraak is meant to differ. `forms.txt` leaves out the commands of two types whose values
-/// Redis stores with other numbers, GEO and HyperLogLog, until it is decided to follow it.
+/// Where zoltraak is meant to differ. `forms.txt` leaves out the commands of HyperLogLog, whose
+/// values are strings in Redis.
 const Known = struct {
     command: []const u8,
     /// One of its words.
@@ -29,8 +29,12 @@ const Known = struct {
     /// What is in the text of Redis, and in that of zoltraak.
     redis: []const u8 = "",
     zoltraak: []const u8 = "",
+    /// All that differs are the values after this name.
+    name: ?[]const u8 = null,
     why: []const u8,
 };
+
+const trimmed = "Redis before 7.2.9 counts entries that were trimmed";
 
 const least_integer = "-9223372036854775808";
 
@@ -53,6 +57,9 @@ const known_differences = [_]Known{
         .zoltraak = "\"lag\" (",
         .why = "Redis cannot tell how many entries come after some IDs",
     },
+    .{ .command = "XADD", .what = .data, .name = "\"lag\" ", .why = trimmed },
+    .{ .command = "XTRIM", .what = .data, .name = "\"lag\" ", .why = trimmed },
+    .{ .command = "GEOHASH", .redis = "\"bp0", .why = "Redis goes round the earth for inf" },
     .{ .command = "XPENDING", .zoltraak = "-ERR syntax", .why = "Redis skips a word too many" },
     .{
         .command = "XREADGROUP",
@@ -193,6 +200,7 @@ const Difference = struct {
             if (known.what != self.what) continue;
             if (std.mem.find(u8, self.texts[0], known.redis) == null) continue;
             if (std.mem.find(u8, self.texts[1], known.zoltraak) == null) continue;
+            if (known.name) |name| if (!self.isValueOf(name)) continue;
             // EXEC stores what the commands before it say
             const commands_possible = if (self.what == .reply) &.{self.command} else round;
             for (commands_possible) |command| {
@@ -202,6 +210,22 @@ const Difference = struct {
             }
         }
         return false;
+    }
+
+    /// Whether the texts are the same but for the values after `name`.
+    fn isValueOf(self: *const Difference, name: []const u8) bool {
+        var redis = std.mem.splitSequence(u8, self.texts[0], name);
+        var zoltraak = std.mem.splitSequence(u8, self.texts[1], name);
+        if (!std.mem.eql(u8, redis.first(), zoltraak.first())) return false;
+        while (redis.next()) |redis_part| {
+            const zoltraak_part = zoltraak.next() orelse return false;
+            if (!std.mem.eql(u8, afterValue(redis_part), afterValue(zoltraak_part))) return false;
+        }
+        return zoltraak.next() == null;
+    }
+
+    fn afterValue(text: []const u8) []const u8 {
+        return text[std.mem.findScalar(u8, text, ' ') orelse text.len ..];
     }
 };
 
