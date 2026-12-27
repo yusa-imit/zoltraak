@@ -7,9 +7,10 @@
 //! brings the data passes the turn directly to the one that has waited longest for it, so no other
 //! client can take the data in between, and clients are served in the order in which they came.
 //!
-//! Whoever wants the turn while another has it stands in line. A turn that ends may go to anyone
-//! who is awake, which is faster than to wake the first in line each time. But now and then it has
-//! to go to that one, so a client with many commands on the way cannot keep the turn to itself.
+//! Whoever wants the turn while another has it stands in line, but not at once: most turns take
+//! less time than to sleep and be woken. A turn that ends may go to anyone who is awake, which is
+//! faster than to wake the first in line each time. But now and then it has to go to that one, so a
+//! client with many commands on the way cannot keep the turn to itself.
 //!
 //! A client that has sent many commands at once may keep the turn from one to the next for a short
 //! time. To give it away and get it back takes longer than most commands.
@@ -43,6 +44,9 @@ const poll_interval_ms: u32 = 10;
 /// For how long at most the turn may go past those who stand in line.
 const line_wait_max_us: i64 = 500;
 
+/// For how long to look whether the turn ends before standing in line.
+const spin_max_us: i64 = 5;
+
 /// For how long at most a client may keep the turn for its next command.
 const keep_max_us: i64 = 500;
 
@@ -53,7 +57,7 @@ pub const CommandTurn = struct {
     io: Io,
     /// Held for `is_taken` and all that has to do with the line, never while waiting.
     mutex: Io.Mutex = .init,
-    /// Whether anyone has the turn.
+    /// Whether anyone has the turn. It changes with `mutex` held, and only `spin` reads it without.
     is_taken: bool = false,
     /// Who else wants it, the longest first.
     line: DoublyLinkedList = .{},
@@ -120,6 +124,7 @@ pub const CommandTurn = struct {
     }
 
     fn takeFor(self: *CommandTurn, place: *Place) Io.Cancelable!void {
+        self.spin();
         if (self.takeOrStandInLine(place)) return;
         while (true) {
             place.event.wait(self.io) catch |err| {
@@ -128,6 +133,20 @@ pub const CommandTurn = struct {
             };
             if (self.takeInLine(place)) return;
         }
+    }
+
+    /// Wait for the end of a short turn.
+    fn spin(self: *const CommandTurn) void {
+        if (!@atomicLoad(bool, &self.is_taken, .monotonic)) return;
+        const end_us = clock.awake_us(self.io) + spin_max_us;
+        while (clock.awake_us(self.io) < end_us) {
+            for (0..10) |_| std.atomic.spinLoopHint();
+            if (!@atomicLoad(bool, &self.is_taken, .monotonic)) return;
+        }
+    }
+
+    fn setTaken(self: *CommandTurn, is_taken: bool) void {
+        @atomicStore(bool, &self.is_taken, is_taken, .monotonic);
     }
 
     /// For what has to be done also when the task is canceled.
@@ -152,7 +171,7 @@ pub const CommandTurn = struct {
             line.append(&place.node);
             return false;
         }
-        self.is_taken = true;
+        self.setTaken(true);
         return true;
     }
 
@@ -166,7 +185,7 @@ pub const CommandTurn = struct {
         if (self.is_taken or (self.is_lent and !place.may_borrow)) return false;
         self.line.remove(&place.node);
         self.passed_since_us = null;
-        self.is_taken = true;
+        self.setTaken(true);
         return true;
     }
 
@@ -224,15 +243,16 @@ pub const CommandTurn = struct {
         }
 
         self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-        self.passToLine();
+        const sleeping = self.passToLine();
+        self.mutex.unlock(self.io);
+        self.wake(sleeping);
     }
 
-    /// Whoever calls this holds `mutex`.
-    fn passToLine(self: *CommandTurn) void {
+    /// Whoever calls this holds `mutex`, and then has to `wake` the one that this returns.
+    fn passToLine(self: *CommandTurn) ?*const Io.Event {
         const node = self.line.first orelse {
-            self.is_taken = false;
-            return;
+            self.setTaken(false);
+            return null;
         };
         const now_us = clock.awake_us(self.io);
         const since_us = self.passed_since_us orelse now_us;
@@ -244,9 +264,18 @@ pub const CommandTurn = struct {
             self.passed_since_us = null;
             place.has_turn = true;
         } else {
-            self.is_taken = false;
+            self.setTaken(false);
         }
-        place.event.set(self.io);
+        const was = @atomicRmw(Io.Event, &place.event, .Xchg, .is_set, .release);
+        return if (was == .waiting) &place.event else null;
+    }
+
+    /// The second half of `Io.Event.set`, without `mutex`: this takes longer than most commands,
+    /// and others need `mutex` meanwhile. The place may be gone by now, as another turn can have
+    /// ended since. That does no harm: only the address counts, and whoever waits at the same one
+    /// now has to expect to be woken for nothing.
+    fn wake(self: *CommandTurn, sleeping: ?*const Io.Event) void {
+        if (sleeping) |event| self.io.futexWake(Io.Event, event, 1);
     }
 
     pub fn isLent(self: *const CommandTurn) bool {
@@ -275,13 +304,14 @@ pub const CommandTurn = struct {
         const started_us = self.started_us;
         defer self.started_us = started_us;
         var place: Place = .{ .may_borrow = true };
-        {
+        const sleeping = sleeping: {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
             if (self.line.first == null) return;
             self.line.append(&place.node);
-            self.passToLine();
-        }
+            break :sleeping self.passToLine();
+        };
+        self.wake(sleeping);
         self.awaitTurn(&place);
     }
 
