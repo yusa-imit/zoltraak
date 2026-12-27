@@ -22,9 +22,11 @@ to change again. The [README](README.md) says how it differs from Redis 7.0.
 2. Keys that were not in database 0 come into database 0, unless they are in `dump.rdb`: the old log did
    not say to which database a command belonged.
 3. The server does not start if a file is damaged, and says where. It started without the data before.
-4. If other machines connect and there is no password, set one with `requirepass`. They are refused
+4. **Add places again with `GEOADD`.** The numbers of those that are there already mean other places now:
+   Seoul would be found some 230 km too far south. The server cannot tell places from other scores.
+5. If other machines connect and there is no password, set one with `requirepass`. They are refused
    otherwise, unless `protected-mode` is `no`.
-5. A script that sets settings with `CONFIG SET` can get errors now, for those that have no effect here.
+6. A script that sets settings with `CONFIG SET` can get errors now, for those that have no effect here.
 
 What is new, in short:
 
@@ -61,6 +63,10 @@ What is new, in short:
 
 ### Changed
 
+- **Places have the numbers that Redis gives them**, in `ZSCORE`, `WITHHASH` and `GEOSEARCHSTORE`, and
+  distances have all their digits. Places in the files of version 0.2.14 and before are too near to the
+  equator now, by up to 5.5 %: some 230 km for Seoul. No score tells whether it stands for a place, so add
+  them again with `GEOADD`.
 - **Protected mode, as in Redis**: a server that listens for other machines and has no password only
   takes clients of its own machine, and tells the others why. Set `requirepass`, or `protected-mode` to
   `no`. Before, it let everybody in.
@@ -421,7 +427,6 @@ What is new, in short:
   see [Three servers](README.md#three-servers). Nothing protects the port on which they talk.
 - After a power failure, about the last second of writes can be missing, unless `appendfsync` is `always` or
   the server is one of three.
-- `GEOADD` gives other scores than Redis. Places and distances are right.
 - `FT.CREATE` makes a search index that is gone after a restart.
 - It is slower than Redis: about 60 % of its writes per second with 50 clients.
 - A replica that was cut off gets all data anew, and not only what it has missed.

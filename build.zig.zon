@@ -9,19 +9,19 @@
             .hash = "sailor-4.0.0-53_z3GIUVwAna274L31SiGJnj8YNOWcVw3liLHimKpSr",
         },
         .sigil = .{
-            // No release of it has the lines of unknown keys yet, so this is a commit of its main
-            .url = "https://github.com/yusa-imit/sigil/archive/b4ca0e94f4e7980ef853cbe460c9db9e7cebe343.tar.gz",
-            .hash = "sigil-0.6.0-sG1-Gp9RGQDS-589PFY7h9USur4P3mDPmOcatN9C64wO",
+            // The commit of its release v0.7.0
+            .url = "https://github.com/yusa-imit/sigil/archive/f4b0d2b40229f29a49b122593d0806e67089fba0.tar.gz",
+            .hash = "sigil-0.7.0-sG1-GpVRGQCbN7Ee80h6omhCmLuNs9AVFsvAHQL37P1G",
         },
         .strata = .{
-            // Nor has strata released what a log without pages needs
-            .url = "https://github.com/yusa-imit/strata/archive/186b6c52ffc7098dec0ebd585a86c1efb5971b55.tar.gz",
-            .hash = "strata-0.6.0-eginAXxUIAAGohZDU7WcbsPS7ez08rr-HumDO5umDXuE",
+            // The commit of its release v0.7.0
+            .url = "https://github.com/yusa-imit/strata/archive/e3cd8f0cc7626d0393a13947edfd037847b072a8.tar.gz",
+            .hash = "strata-0.7.0-eginAcxUIACL0midq_uFuDzyomIpiY0bccnL0YGIYAZy",
         },
         .synod = .{
-            // Nor synod what a server needs that is ahead of the log
-            .url = "https://github.com/yusa-imit/synod/archive/edeafe2d6c207c77b459891af4f9ed12cd47f095.tar.gz",
-            .hash = "synod-0.5.0-yMxxP-CzIgA4Yjw6lUGaCA2aGB6rpqqrWblMki-6K1t_",
+            // The commit of its release v0.6.0
+            .url = "https://github.com/yusa-imit/synod/archive/761b0f634adff8ddf351c3e82c12002a80e6326d.tar.gz",
+            .hash = "synod-0.6.0-yMxxP4uzIgABQXU35-v4eKWm6BopFBwehQ3x2pWFo9P1",
         },
         .zuda = .{
             .url = "https://github.com/yusa-imit/zuda/archive/refs/tags/v3.0.0.tar.gz",

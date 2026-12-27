@@ -25,7 +25,6 @@ Redis and to Zoltraak and compares each reply and what is stored.
   formats of their own, so `RESTORE` and `MIGRATE` do not work between the two.
 - **It has fewer settings.** `CONFIG SET` refuses a change that would do nothing here. See
   [Settings](#settings).
-- `GEOADD` gives other scores than Redis, so do not copy them with `ZADD`. Places and distances are right.
 - A HyperLogLog is a type of its own, and not a string that `GET` can read.
 - `SYNC`, `RESTORE-ASKING`, `PFDEBUG` and `PFSELFTEST` are missing.
 - It is slower. Commands run one at a time as in Redis, but each connection has a thread.
@@ -91,9 +90,12 @@ The data survives a server that is killed. What survives a power failure is up t
 `appendonly` is always `yes`. There are no snapshots at certain times, so `save` can only be empty.
 
 A new version converts the files of version 0.2.14 and before when it first starts, and keeps
-them as `appendonly.aof.v1` and `dump.rdb.v1`. An older version cannot read the new files. If there
-is a new `appendonly.aof` beside `appendonlydir`, from an older version that ran here in between, the
-server does not start until you move one of the two away.
+them as `appendonly.aof.v1` and `dump.rdb.v1`. An older version cannot read the new files. **Add places
+again with `GEOADD`**: they had other numbers in these versions, and are found too near to the equator
+now.
+
+If there is a new `appendonly.aof` beside `appendonlydir`, from an older version that ran here in
+between, the server does not start until you move one of the two away.
 
 ### Many clients
 

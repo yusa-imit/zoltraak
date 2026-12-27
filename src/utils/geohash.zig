@@ -5,9 +5,8 @@
 //! places in one cell of a coarser map have the first bits in common, and their numbers are a
 //! range. The poles are not on the map: it ends at 85.05 degrees, as web maps do.
 //!
-//! Distances are calculated as Redis does it, down to the last digit. The numbers are others: it
-//! cuts only the map from south to north, and here it is the whole way from pole to pole. To
-//! change that would move all places in the files of older versions.
+//! Numbers and distances are those of Redis, down to the last digit. Up to version 0.2.14 the
+//! numbers were others: they cut the whole way from pole to pole.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -16,6 +15,7 @@ const steps_max = 26;
 const earth_radius_m = 6372797.560856;
 const longitude_max = 180.0;
 const latitude_max = 85.05112878;
+/// Names go up to the poles, which are not on the map.
 const pole = 90.0;
 /// Half of the length of the equator on a web map.
 const half_map_m = 20037726.37;
@@ -218,7 +218,7 @@ const Cell = struct {
         assert(point.isValid());
         return .{
             .x = scale(point.longitude, longitude_max, steps),
-            .y = scale(point.latitude, pole, steps),
+            .y = scale(point.latitude, latitude_max, steps),
             .steps = steps,
         };
     }
@@ -247,8 +247,8 @@ const Cell = struct {
         return .{
             .west = edge(self.x, longitude_max, self.steps),
             .east = edge(self.x +% 1, longitude_max, self.steps),
-            .south = edge(self.y, pole, self.steps),
-            .north = edge(self.y +% 1, pole, self.steps),
+            .south = edge(self.y, latitude_max, self.steps),
+            .north = edge(self.y +% 1, latitude_max, self.steps),
         };
     }
 
@@ -296,8 +296,8 @@ const palermo: Point = .{ .longitude = 13.361389, .latitude = 38.115556 };
 const catania: Point = .{ .longitude = 15.087269, .latitude = 37.502669 };
 
 test "the example of Redis' documentation" {
-    try testing.expectEqual(3476004292229755, encode(palermo));
-    try testing.expectEqual(3476216502357864, encode(catania));
+    try testing.expectEqual(3479099956230698, encode(palermo));
+    try testing.expectEqual(3479447370796909, encode(catania));
     try testing.expectEqualStrings("sqc8b49rny0", &name(encode(palermo)));
     try testing.expectEqualStrings("sqdtr74hyu0", &name(encode(catania)));
     const from = decode(encode(palermo));

@@ -60,7 +60,8 @@ fn parsePoint(call: *Call, index: usize) !Point {
         .latitude = try parseDegrees(call, index + 1),
     };
     if (point.isValid()) return point;
-    const args = .{ point.longitude, point.latitude };
+    // With 64 bits for the digits, an integer that a client may send has all of its own
+    const args = .{ @as(f80, point.longitude), @as(f80, point.latitude) };
     return call.fail("ERR invalid longitude,latitude pair {d:.6},{d:.6}", args);
 }
 
@@ -79,9 +80,12 @@ fn placeOf(places: ?*const SortedMembers, member: []const u8) ?Point {
     return geohash.decode(numberOf(present.scoreOf(member) orelse return null));
 }
 
-/// Any score can be there, because ZADD does not know that this is about places.
+/// Any score can be there, because ZADD does not know that this is about places. What is no number
+/// of a place becomes the same one as in Redis on a machine with x86.
 fn numberOf(score: f64) u64 {
-    return std.math.lossyCast(u64, score);
+    if (score >= 1 << 64) return 0;
+    if (score < 0) return @bitCast(std.math.lossyCast(i64, score));
+    return @intFromFloat(score);
 }
 
 /// GEOPOS key [member [member ...]]
