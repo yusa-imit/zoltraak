@@ -31,6 +31,7 @@ const Cluster = struct {
     nodes_buffer: [count_max]zoltraak.group.Node,
     count: usize,
     servers: [count_max]Running,
+    are_stopped: [count_max]bool,
 
     fn start(self: *Cluster, count: usize) !void {
         self.dir = testing.tmpDir(.{});
@@ -38,6 +39,7 @@ const Cluster = struct {
         self.path = try self.dir.dir.realPathFileAlloc(io, ".", gpa);
         errdefer gpa.free(self.path);
         self.count = 0;
+        self.are_stopped = @splat(false);
         var ports: [2 * count_max]u16 = undefined;
         for (0..ports.len) |place| ports[place] = try portBeside(ports[0..place]);
         for (self.nodes_buffer[0..count], 0..) |*node, index| node.* = .{
@@ -79,6 +81,7 @@ const Cluster = struct {
             return err;
         };
         try self.servers[index].serveWith(server);
+        self.are_stopped[index] = false;
     }
 
     fn stopOne(self: *Cluster, index: usize) void {
@@ -87,10 +90,11 @@ const Cluster = struct {
         running.serving.await(io) catch {};
         running.server.repl.group.?.close();
         running.server.deinit();
+        self.are_stopped[index] = true;
     }
 
     fn stopAll(self: *Cluster) void {
-        for (0..self.count) |index| self.stopOne(index);
+        for (0..self.count) |index| if (!self.are_stopped[index]) self.stopOne(index);
     }
 
     fn deinit(self: *Cluster) void {
@@ -102,8 +106,8 @@ const Cluster = struct {
     /// The server that leads.
     fn leader(self: *Cluster) !*Running {
         for (0..poll_count_max) |_| {
-            for (self.servers[0..self.count]) |*running| {
-                if (running.server.repl.group.?.host.leads()) return running;
+            for (self.servers[0..self.count], self.are_stopped[0..self.count]) |*running, is_stopped| {
+                if (!is_stopped and running.server.repl.group.?.host.leads()) return running;
             }
             try io.sleep(.fromMilliseconds(1), .awake);
         }
@@ -113,8 +117,8 @@ const Cluster = struct {
     /// Another one, which knows who leads.
     fn follower(self: *Cluster) !*Running {
         const leading = try self.leader();
-        for (self.servers[0..self.count]) |*running| {
-            if (running == leading) continue;
+        for (self.servers[0..self.count], self.are_stopped[0..self.count]) |*running, is_stopped| {
+            if (is_stopped or running == leading) continue;
             const client = try running.connect();
             defer client.close(io);
             for (0..poll_count_max) |_| {
@@ -159,9 +163,7 @@ test "group: one server has its data again after a restart" {
         try exchange(client, "SET gone 1 PX 1\r\nSET stays 1 PX 100000\r\n", "+OK\r\n+OK\r\n");
     }
     cluster.stopOne(0);
-    cluster.count = 0;
     try cluster.startOne(0, 1);
-    cluster.count = 1;
     const client = try (try cluster.leader()).connect();
     defer client.close(io);
     try exchange(client, "GET a\r\nSELECT 3\r\nLRANGE l 0 -1\r\nGET n\r\n", "$1\r\n1\r\n+OK\r\n" ++
@@ -206,6 +208,48 @@ test "group: only the server that leads runs commands, and the others say which 
     try exchange(client, "REPLICAOF NO ONE\r\n", not_here);
     try exchange(other, "REPLICAOF NO ONE\r\n", not_here);
     try exchange(client, "BGREWRITEAOF\r\n", not_here);
+}
+
+test "group: every server says who leads, as a Sentinel does" {
+    var cluster: Cluster = undefined;
+    try cluster.start(3);
+    defer cluster.deinit();
+    const leader = try cluster.leader();
+    const port = leader.port;
+    const other = try (try cluster.follower()).connect();
+    defer other.close(io);
+    const request = "SENTINEL get-master-addr-by-name test\r\n";
+    var reply_buffer: [64]u8 = undefined;
+    const address = "*2\r\n$9\r\n127.0.0.1\r\n$5\r\n{d}\r\n";
+    const reply = try std.fmt.bufPrint(&reply_buffer, address, .{port});
+    {
+        const client = try leader.connect();
+        defer client.close(io);
+        var buffer: [4096]u8 = undefined;
+        for ([_]Io.net.Stream{ client, other }) |asked| {
+            try expectSoon(asked, request, reply);
+            const masters = try ask(asked, "SENTINEL MASTERS\r\n", &buffer);
+            try testing.expect(std.mem.startsWith(u8, masters, "*1\r\n*28\r\n$4\r\nname\r\n$4\r\ntest"));
+            try testing.expect(std.mem.find(u8, masters, "$5\r\nflags\r\n$6\r\nmaster\r\n") != null);
+            const replicas = try ask(asked, "SENTINEL REPLICAS test\r\n", &buffer);
+            try testing.expect(std.mem.startsWith(u8, replicas, "*2\r\n*24\r\n"));
+            const sentinels = try ask(asked, "SENTINEL SENTINELS test\r\n", &buffer);
+            try testing.expect(std.mem.startsWith(u8, sentinels, "*2\r\n*18\r\n"));
+        }
+    }
+    try exchange(other, "SENTINEL get-master-addr-by-name mymaster\r\n", "*-1\r\n");
+    try exchange(other, "SENTINEL MASTER mymaster\r\n", "-ERR No such master with that name\r\n");
+    try exchange(other, "SENTINEL FAILOVER test\r\n", "-ERR This server is one of a group " ++
+        "(raft-nodes), where that is not possible\r\n");
+
+    try exchange(other, "SUBSCRIBE +switch-master\r\n", "*3\r\n$9\r\nsubscribe\r\n" ++
+        "$14\r\n+switch-master\r\n:1\r\n");
+    for (cluster.servers[0..3], 0..) |*running, index| if (running == leader) cluster.stopOne(index);
+    const next = try cluster.leader();
+    var message_buffer: [128]u8 = undefined;
+    const message = "*3\r\n$7\r\nmessage\r\n$14\r\n+switch-master\r\n$36\r\n" ++
+        "test 127.0.0.1 {d} 127.0.0.1 {d}\r\n";
+    try expect_reply(other, try std.fmt.bufPrint(&message_buffer, message, .{ port, next.port }));
 }
 
 test "group: all servers get what chance and time have done on the one that leads" {

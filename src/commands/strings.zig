@@ -57,6 +57,7 @@ const vector_cmds = @import("vectors.zig");
 const utility_cmds = @import("utility.zig");
 const memory_cmds = @import("memory.zig");
 const group_rules = @import("group_rules.zig");
+const group_sentinel = @import("group_sentinel.zig");
 const memory_limit = @import("memory_limit.zig");
 const write_cmds = @import("write_commands.zig");
 const hotkeys_cmds = @import("hotkeys.zig");
@@ -476,7 +477,9 @@ pub fn executeCommand(
             // Module command found - execute via module handler
             break :blk try module_cmd.cmdfunc(allocator, storage, array);
         }
-        if (calls.get(cmd_upper)) |command| {
+        const is_in_group = if (repl) |r| r.group != null else false;
+        const is_for_group = is_in_group and std.mem.eql(u8, cmd_upper, "SENTINEL");
+        if (if (is_for_group) group_sentinel.sentinel else calls.get(cmd_upper)) |command| {
             const session: Session = .{
                 .aof = aof,
                 .ps = ps,
