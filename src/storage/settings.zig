@@ -1,5 +1,6 @@
 //! The settings of Redis 7.0: what values each can have, and whether this server has a choice. Two
-//! are from 7.2, as OBJECT ENCODING knows small sets as that version does.
+//! are from 7.2, as OBJECT ENCODING knows small sets as that version does. Those that begin with
+//! `raft-` are of this server alone: see `group.zig`.
 //!
 //! CONFIG GET shows all of them, so that a client finds what it looks for. CONFIG SET changes only
 //! those in `live`, and the server can be started with those and the ones in `at_start`. The others
@@ -164,6 +165,11 @@ const at_start = [_]Entry{
     .{ "bind", .text, "127.0.0.1" },
     .{ "dir", .text, "" },
     .{ "port", port, "6379" },
+    .{ "raft-id", count_32, "0" },
+    .{ "raft-log-size", .{ .size = 16 << 20 }, "128mb" },
+    .{ "raft-name", .text, "zoltraak" },
+    .{ "raft-nodes", .text, "" },
+    .{ "raft-timeout", .{ .number = .{ 100, 60_000 } }, "1000" },
     .{ "replicaof", .address, "" },
     .{ "tcp-backlog", count_32, "511" },
 };

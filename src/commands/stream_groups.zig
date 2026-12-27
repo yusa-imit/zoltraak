@@ -585,6 +585,9 @@ fn xautoclaim(call: *Call) !void {
         if (call.is(index, "COUNT") and index + 1 < call.words.len) {
             index += 1;
             count_max = try call.integerFrom(index, 1, "COUNT must be > 0");
+            // Redis says the same of what is too much for it
+            const is_too_much = count_max > std.math.maxInt(i64) / 16;
+            if (is_too_much) return call.fail("ERR COUNT must be > 0", .{});
         } else if (call.is(index, "JUSTID")) {
             has_ids_only = true;
         } else return call.failSyntax();

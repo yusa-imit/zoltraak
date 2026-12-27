@@ -31,6 +31,15 @@ pub fn build(b: *std.Build) void {
     });
     const strata_mod = strata_dep.module("strata");
 
+    const synod_dep = b.dependency("synod", .{
+        .target = target,
+        .optimize = optimize,
+    });
+    const synod_mod = synod_dep.module("synod");
+    // The part that keeps its log on a disk, with the same strata as ours
+    const synod_strata_mod = synod_dep.module("synod_strata");
+    synod_strata_mod.addImport("strata", strata_mod);
+
     // Create main module for sharing across tests
     const zoltraak_mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
@@ -41,6 +50,8 @@ pub fn build(b: *std.Build) void {
     zoltraak_mod.addImport("zuda", zuda_mod);
     zoltraak_mod.addImport("sigil", sigil_mod);
     zoltraak_mod.addImport("strata", strata_mod);
+    zoltraak_mod.addImport("synod", synod_mod);
+    zoltraak_mod.addImport("synod_strata", synod_strata_mod);
 
     // Force async unwind tables on Linux: LuaJIT's lua_error() performs a
     // longjmp/unwind that must cross our Zig-compiled C callback frames
@@ -111,6 +122,8 @@ pub fn build(b: *std.Build) void {
     unit_tests.root_module.addImport("zuda", zuda_mod);
     unit_tests.root_module.addImport("sigil", sigil_mod);
     unit_tests.root_module.addImport("strata", strata_mod);
+    unit_tests.root_module.addImport("synod", synod_mod);
+    unit_tests.root_module.addImport("synod_strata", synod_strata_mod);
     if (target.result.os.tag == .linux) {
         unit_tests.root_module.unwind_tables = .async;
     }
@@ -2155,6 +2168,47 @@ pub fn build(b: *std.Build) void {
 
     const run_replication_tests = b.addRunArtifact(replication_tests);
     test_step.dependOn(&run_replication_tests.step);
+
+    // Servers that agree on their data
+    const group_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_group.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(group_tests, target);
+
+    const run_group_tests = b.addRunArtifact(group_tests);
+    test_step.dependOn(&run_group_tests.step);
+
+    // The same with processes that are killed and frozen, and networks that are cut or slow
+    const group_failures = b.addExecutable(.{
+        .name = "group-failures",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/group_failures.zig"),
+            .target = target,
+            .optimize = .ReleaseSafe,
+        }),
+    });
+    const group_turns = b.option(u32, "turns", "How often test-group stops it") orelse 100;
+    const failures_step = b.step("test-group", "Stop the leader of three servers 100 times each");
+    var before: ?*std.Build.Step = null;
+    for ([_][]const u8{ "kill", "freeze", "cut", "slow" }) |failure| {
+        const run_failures = b.addRunArtifact(group_failures);
+        run_failures.addArtifactArg(exe);
+        // A turn takes six times as long in a slow network
+        const is_slow = std.mem.eql(u8, failure, "slow");
+        const turns = if (is_slow) @max(1, group_turns / 5) else group_turns;
+        run_failures.addArgs(&.{ failure, b.fmt("{d}", .{turns}) });
+        // They take all of the machine
+        if (before) |step| run_failures.step.dependOn(step);
+        before = &run_failures.step;
+        failures_step.dependOn(&run_failures.step);
+    }
 
     // When changes are on the disk, with one that waits or fails
     const sync_tests = b.addTest(.{

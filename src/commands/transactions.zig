@@ -37,6 +37,8 @@ pub const TxState = struct {
     active: bool,
     /// Queued command RESP bytes
     queue: std.ArrayList(QueuedCommand),
+    /// How many bytes the commands in it have.
+    queued_len: usize = 0,
     /// Keys being watched
     watched_keys: std.ArrayList(WatchedKey),
     /// Where other clients find this to say that they have changed keys, if it watches any
@@ -85,6 +87,7 @@ pub const TxState = struct {
             qc.deinit(self.allocator);
         }
         self.queue.clearRetainingCapacity();
+        self.queued_len = 0;
 
         self.unwatchAll();
         self.active = false;
@@ -97,6 +100,7 @@ pub const TxState = struct {
     /// Queue a raw command (takes ownership of `data`)
     pub fn enqueue(self: *TxState, data: []const u8) !void {
         try self.queue.append(self.allocator, QueuedCommand{ .data = data });
+        self.queued_len += data.len;
     }
 
     /// Watch a key of the database `storage`

@@ -15,8 +15,13 @@
         },
         .strata = .{
             // Nor has strata released what a log without pages needs
-            .url = "https://github.com/yusa-imit/strata/archive/a81c1a34b58e3bf253723e47f75aeeb7415770a3.tar.gz",
-            .hash = "strata-0.6.0-eginAdbcGwCEiE5FBbbiCy-BXyMuXEnTZQ3UT9HeD0bq",
+            .url = "https://github.com/yusa-imit/strata/archive/3c3b8746eea2cf086b9b0e3356a7900385e087a0.tar.gz",
+            .hash = "strata-0.6.0-eginAXdOHwBBbHK8GZzV46hU1ViX7m-mlsOul4X_7IVz",
+        },
+        .synod = .{
+            // Nor synod what a server needs that is ahead of the log
+            .url = "https://github.com/yusa-imit/synod/archive/d7d4511770adf1b14fa1539e6e41f980cecbc23d.tar.gz",
+            .hash = "synod-0.5.0-yMxxP3FSIQCThP6losyMYVdx3NvyxJqRBI-9bhEDNAi1",
         },
         .zuda = .{
             .url = "https://github.com/yusa-imit/zuda/archive/refs/tags/v3.0.0.tar.gz",

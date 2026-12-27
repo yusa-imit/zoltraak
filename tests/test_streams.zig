@@ -578,6 +578,7 @@ test "XAUTOCLAIM goes through all that is pending" {
         .{ "XAUTOCLAIM s g alice 0 5 COUNT 2", "[0-0 [[5-0 [a 5]]] []]" },
         .{ "XPENDING s g", "[5 1-0 5-0 [[alice 5]]]" },
         .{ "XAUTOCLAIM s g alice 100000 0", "[0-0 [] []]" },
+        .{ "XAUTOCLAIM s g alice 0 0 COUNT 9223372036854775807", "ERR COUNT must be > 0" },
         .{ "XDEL s 2 4", "2" },
         .{ "XAUTOCLAIM s g alice 0 0 COUNT 2 JUSTID", "[3-0 [1-0] [2-0]]" },
         .{ "XAUTOCLAIM s g alice 0 (1 JUSTID", "[0-0 [3-0 5-0] [4-0]]" },

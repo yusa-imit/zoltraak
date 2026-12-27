@@ -34,7 +34,9 @@ pub fn makeRoom(databases: []Storage, aof: ?*Aof, repl: ?*ReplicationState) Stat
     const server = databases[0].server;
     const limits = &server.config.limits;
     const is_replica = if (repl) |r| r.role == .replica else false;
-    if (is_replica and limits.is_for_primary_only) return .below;
+    // All servers of a group have the same keys, so only the one that leads decides
+    const is_in_group = if (aof) |log| log.isInGroup() else false;
+    if (is_replica and (limits.is_for_primary_only or is_in_group)) return .below;
     if (!hasTooMuch(databases, repl)) return .below;
     if (limits.policy == .noeviction) return .full;
 
@@ -46,6 +48,9 @@ pub fn makeRoom(databases: []Storage, aof: ?*Aof, repl: ?*ReplicationState) Stat
         @intCast(@max(0, clock.awake_us(io) - start_us)),
         server.config.time_limits.latency_ms,
     );
+    // The command may give the turn away before it has changed anything itself
+    defer if (is_in_group and aof.?.dirty) aof.?.commit(databases) catch
+        std.log.warn("The group has not learned of keys that have gone", .{});
     var keys_count: u32 = 0;
     while (true) {
         // Another thread frees what has gone already. No more has to go until it is done

@@ -14,6 +14,9 @@
 //! Now and then a new snapshot takes the place of the log, which would grow for ever: see
 //! `Rewrite`.
 //!
+//! A server that is one of a group has no log of its own. The same records go into the log that the
+//! group agrees on (`Sink`), each with its time and database, and all about files is not for it.
+//!
 //! Only whoever has the turn may change anything here. `syncTo` and `writeRewrite` are for
 //! everybody.
 //!
@@ -89,12 +92,22 @@ pub const Progress = struct {
     has_failed: bool = false,
 };
 
+/// Where the records of a server go that is one of a group. See `group.zig`.
+pub const Sink = struct {
+    context: *anyopaque,
+    /// Put a record behind all others. This does not wait. After an error the group will never have
+    /// it, and what it says will be undone here.
+    append: *const fn (*anyopaque, record: []const u8) error{NotRecorded}!void,
+    /// It takes no longer record than that.
+    record_len_max: u64,
+    /// Something has changed and nobody can say what, so it has to be undone.
+    fail: *const fn (*anyopaque) void,
+};
+
 pub const Aof = struct {
     gpa: Allocator,
     io: std.Io,
-    directory: Directory,
-    log: wal.Writer,
-    segments: wal.Reclaim,
+    place: Place,
     /// The commands that `commit` will write.
     pending: std.ArrayList(u8) = .empty,
     /// Database and time of the last command. Null where a reader could not know them.
@@ -106,14 +119,34 @@ pub const Aof = struct {
     dirty: bool = false,
     /// The last `commit` failed. Until one succeeds the server refuses to change data.
     failing: bool = false,
-    /// The last start, which has no snapshot if nothing has followed it.
-    start_lsn: Lsn = 0,
-    /// The start that counts, and how long its snapshot is.
-    base_lsn: Lsn = 0,
-    base_len: u64 = 0,
     progress: Progress = .{},
     /// Set for whoever does the rewrites when one is wanted.
     wanted: std.Io.Event = .unset,
+
+    const Place = union(enum) { files: Files, group: Sink };
+
+    /// What only a server of its own has.
+    const Files = struct {
+        directory: Directory,
+        log: wal.Writer,
+        segments: wal.Reclaim,
+        /// The last start, which has no snapshot if nothing has followed it.
+        start_lsn: Lsn = 0,
+        /// The start that counts, and how long its snapshot is.
+        base_lsn: Lsn = 0,
+        base_len: u64 = 0,
+    };
+
+    /// For a server that is one of a group.
+    pub fn forGroup(gpa: Allocator, io: std.Io, sink: Sink) !*Aof {
+        const self = try gpa.create(Aof);
+        self.* = .{ .gpa = gpa, .io = io, .place = .{ .group = sink } };
+        return self;
+    }
+
+    pub fn isInGroup(self: *const Aof) bool {
+        return self.place == .group;
+    }
 
     /// Start the log in the directory at `path` with a snapshot of `databases`. What was there
     /// before is gone afterwards.
@@ -155,10 +188,11 @@ pub const Aof = struct {
         errdefer self.destroy();
         if (start_at.has_checkpoint) {
             // A server may have ended before it had deleted what is older than its checkpoint
-            _ = try self.segments.below(io, start_at.lsn);
+            const files = &self.place.files;
+            _ = try files.segments.below(io, start_at.lsn);
             try directory.deleteOthers(io, start_at.lsn);
-            self.base_lsn = start_at.lsn;
-            self.base_len = start_at.snapshot_len;
+            files.base_lsn = start_at.lsn;
+            files.base_len = start_at.snapshot_len;
         } else {
             // That server may have ended before the snapshot was on the disk
             try self.rewrite(databases);
@@ -172,20 +206,25 @@ pub const Aof = struct {
         self.* = .{
             .gpa = gpa,
             .io = io,
-            .directory = directory,
-            .log = undefined,
-            .segments = undefined,
+            .place = .{ .files = .{
+                .directory = directory,
+                .log = undefined,
+                .segments = undefined,
+            } },
         };
-        try self.log.init(io, gpa, directory.dir, directory.writerOptions());
-        self.segments = .init(&self.log);
+        const files = &self.place.files;
+        try files.log.init(io, gpa, directory.dir, directory.writerOptions());
+        files.segments = .init(&files.log);
         return self;
     }
 
     pub fn close(self: *Aof) void {
-        self.log.sync(self.io) catch |err| {
+        if (self.isInGroup()) return self.destroy();
+        const files = &self.place.files;
+        files.log.sync(self.io) catch |err| {
             std.log.warn("could not sync the append-only log: {t}", .{err});
         };
-        const directory = self.directory;
+        const directory = files.directory;
         const io = self.io;
         self.destroy();
         directory.close(io);
@@ -193,7 +232,10 @@ pub const Aof = struct {
 
     /// Free everything but the directory.
     fn destroy(self: *Aof) void {
-        self.log.deinit(self.io, self.gpa);
+        switch (self.place) {
+            .files => |*files| files.log.deinit(self.io, self.gpa),
+            .group => {},
+        }
         self.pending.deinit(self.gpa);
         self.gpa.destroy(self);
     }
@@ -212,6 +254,30 @@ pub const Aof = struct {
     pub fn invalidate(self: *Aof) void {
         self.stale = true;
         self.dirty = true;
+    }
+
+    /// Note what time it is, as something has changed only because of that. For a group.
+    pub fn appendTime(self: *Aof, time_ms: i64) void {
+        assert(self.isInGroup());
+        self.dirty = true;
+        if (self.stale) return;
+        const w = ListWriter.init(&self.pending, self.gpa);
+        w.print(aof_file.time_prefix ++ "{d}\r\n", .{time_ms}) catch return self.invalidate();
+        self.time_ms = time_ms;
+    }
+
+    /// Whether what a command changes still fits into one record, with all that has been noted
+    /// since the last `commit` and `queued_len` bytes that are to come before it. That is known
+    /// before it runs, as nearly every command is recorded with the words that it has.
+    pub fn hasRoomFor(self: *const Aof, queued_len: u64, words: []const []const u8) bool {
+        const len_max = switch (self.place) {
+            .files => return true,
+            .group => |*sink| sink.record_len_max,
+        };
+        // The time, the database, and words that are a little longer in the record
+        var len: u64 = self.pending.items.len + queued_len + 1024;
+        for (words) |word| len += word.len + 16;
+        return len <= len_max;
     }
 
     fn appendCommand(
@@ -241,6 +307,7 @@ pub const Aof = struct {
     /// and the next call tries again.
     pub fn commit(self: *Aof, databases: []Storage) !void {
         self.dirty = false;
+        if (self.isInGroup()) return self.commitToGroup();
         const result = if (self.stale) self.rewrite(databases) else self.writePending(databases);
         result catch |err| {
             if (!self.failing) std.log.warn("could not write to the append-only log: {t}", .{err});
@@ -249,15 +316,32 @@ pub const Aof = struct {
         };
     }
 
+    fn commitToGroup(self: *Aof) error{NotRecorded}!void {
+        const sink = &self.place.group;
+        defer {
+            // Whoever gets the next record may have none before it
+            self.pending.clearRetainingCapacity();
+            self.database = null;
+            self.time_ms = null;
+            self.stale = false;
+        }
+        if (self.stale) {
+            sink.fail(sink.context);
+            return error.NotRecorded;
+        }
+        if (self.pending.items.len == 0) return;
+        return sink.append(sink.context, self.pending.items);
+    }
+
     fn writePending(self: *Aof, databases: []Storage) !void {
         if (self.pending.items.len == 0) return;
         // A stopping server must not cancel this halfway
         const protection = self.io.swapCancelProtection(.blocked);
         defer _ = self.io.swapCancelProtection(protection);
+        const log = &self.place.files.log;
         const commands: []const []const u8 = &.{self.pending.items};
         const part_bytes_max = wal.frame.part_bytes_max;
-        const result =
-            wal.long_record.append(&self.log, self.io, .record, commands, part_bytes_max);
+        const result = wal.long_record.append(log, self.io, .record, commands, part_bytes_max);
         _ = result catch |err| {
             // A sync has failed, which `syncTo` has told somebody. The log takes nothing more, but
             // the databases still have what it may have lost.
@@ -269,12 +353,12 @@ pub const Aof = struct {
 
     /// What `syncTo` has to bring to the disk so that everything until now is there.
     pub fn end(self: *const Aof) Lsn {
-        return @atomicLoad(Lsn, &self.log.last_lsn, .acquire);
+        return @atomicLoad(Lsn, &self.place.files.log.last_lsn, .acquire);
     }
 
     /// Whether everything up to `lsn`, from `end`, is on the disk.
     pub fn isSynced(self: *const Aof, lsn: Lsn) bool {
-        return self.log.durable() >= lsn;
+        return self.place.files.log.durable() >= lsn;
     }
 
     /// Return when everything up to `lsn`, from `end`, is on the disk. It need not be the turn of
@@ -284,7 +368,7 @@ pub const Aof = struct {
     pub fn syncTo(self: *Aof, lsn: Lsn) !void {
         const protection = self.io.swapCancelProtection(.blocked);
         defer _ = self.io.swapCancelProtection(protection);
-        self.log.commit(self.io, lsn) catch |err| {
+        self.place.files.log.commit(self.io, lsn) catch |err| {
             // `Failed` is what everybody gets after the first one
             if (err != error.Failed) {
                 std.log.warn("could not sync the append-only log: {t}", .{err});
@@ -319,7 +403,7 @@ pub const Aof = struct {
     /// Bring the snapshot to the disk, which takes the longest. If this fails nothing has changed.
     pub fn writeRewrite(self: *Aof, begun: Rewrite) !void {
         Persistence.seal(begun.snapshot);
-        return self.directory.writeSnapshot(self.io, begun.start_lsn, begun.snapshot);
+        return self.place.files.directory.writeSnapshot(self.io, begun.start_lsn, begun.snapshot);
     }
 
     /// Let the snapshot count from now on, and delete what came before it. Returns false if another
@@ -327,8 +411,9 @@ pub const Aof = struct {
     pub fn finishRewrite(self: *Aof, begun: Rewrite) !bool {
         const protection = self.io.swapCancelProtection(.blocked);
         defer _ = self.io.swapCancelProtection(protection);
-        if (self.start_lsn != begun.start_lsn) {
-            self.directory.deleteSnapshot(self.io, begun.start_lsn);
+        const files = &self.place.files;
+        if (files.start_lsn != begun.start_lsn) {
+            files.directory.deleteSnapshot(self.io, begun.start_lsn);
             return false;
         }
         try self.adopt(begun);
@@ -337,13 +422,19 @@ pub const Aof = struct {
 
     /// Whether the log has grown so long that a new snapshot should take its place.
     pub fn isOver(self: *const Aof, limits: RewriteLimits) bool {
-        return limits.areOver(self.base_len, self.length());
+        return limits.areOver(self.place.files.base_len, self.length());
     }
 
     /// How many bytes a server would have to read to start again.
     pub fn length(self: *const Aof) u64 {
-        assert(self.log.next_lsn >= self.base_lsn);
-        return self.base_len + (self.log.next_lsn - self.base_lsn);
+        const files = &self.place.files;
+        assert(files.log.next_lsn >= files.base_lsn);
+        return files.base_len + (files.log.next_lsn - files.base_lsn);
+    }
+
+    /// How long the snapshot is that the log starts with.
+    pub fn baseLen(self: *const Aof) u64 {
+        return self.place.files.base_len;
     }
 
     /// The commands after this have to say their database and time, as if there were nothing
@@ -358,11 +449,12 @@ pub const Aof = struct {
     }
 
     fn adopt(self: *Aof, begun: Rewrite) !void {
+        const files = &self.place.files;
         const start_lsn = begun.start_lsn;
-        const last_lsn = self.log.last_lsn;
-        _ = self.segments.checkpoint(self.io, start_lsn) catch |err| {
-            if (self.log.last_lsn == last_lsn) {
-                self.directory.deleteSnapshot(self.io, start_lsn);
+        const last_lsn = files.log.last_lsn;
+        _ = files.segments.checkpoint(self.io, start_lsn) catch |err| {
+            if (files.log.last_lsn == last_lsn) {
+                files.directory.deleteSnapshot(self.io, start_lsn);
             } else {
                 // Perhaps the next server starts there. If there are pending commands, the snapshot
                 // has them, so they must not come after it.
@@ -370,9 +462,9 @@ pub const Aof = struct {
             }
             return err;
         };
-        self.base_lsn = start_lsn;
-        self.base_len = begun.snapshot.len;
-        self.directory.deleteOthers(self.io, start_lsn) catch |err| {
+        files.base_lsn = start_lsn;
+        files.base_len = begun.snapshot.len;
+        files.directory.deleteOthers(self.io, start_lsn) catch |err| {
             std.log.warn("could not delete an old snapshot: {t}", .{err});
         };
     }
@@ -380,19 +472,20 @@ pub const Aof = struct {
     /// Begin a file of the log with a start. A full disk can fail each snapshot for a long time,
     /// and the log can only have so many files. So one with nothing but starts takes the next too.
     fn appendStart(self: *Aof, time_ms: i64) !Lsn {
+        const files = &self.place.files;
         var text_buf: [64]u8 = undefined;
         const text = aof_directory.startText(&text_buf, time_ms);
-        if (self.log.last_lsn != self.start_lsn or self.start_lsn == 0) {
-            try self.log.start_segment(self.io);
+        if (files.log.last_lsn != files.start_lsn or files.start_lsn == 0) {
+            try files.log.start_segment(self.io);
         }
         const start_type = aof_directory.start_type;
-        self.start_lsn = self.log.append(self.io, start_type, text) catch |err| lsn: {
+        files.start_lsn = files.log.append(self.io, start_type, text) catch |err| lsn: {
             // A sync has failed since the last start
             if (err != error.Failed) return err;
-            try self.log.start_segment(self.io);
-            break :lsn try self.log.append(self.io, start_type, text);
+            try files.log.start_segment(self.io);
+            break :lsn try files.log.append(self.io, start_type, text);
         };
-        return self.start_lsn;
+        return files.start_lsn;
     }
 
     fn written(self: *Aof) void {

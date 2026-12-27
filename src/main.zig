@@ -1,6 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const config_commands = @import("commands/config.zig");
+const group_mod = @import("group.zig");
 const options_mod = @import("options.zig");
 const server_mod = @import("server.zig");
 const settings = @import("storage/settings.zig");
@@ -17,6 +18,7 @@ pub const protocol = @import("protocol/parser.zig");
 pub const writer = @import("protocol/writer.zig");
 pub const server = server_mod;
 pub const restore = @import("restore.zig");
+pub const group = @import("group.zig");
 pub const storage = @import("storage/memory.zig");
 pub const server_state = @import("storage/server_state.zig");
 pub const commands = @import("commands/strings.zig");
@@ -98,12 +100,37 @@ fn serverConfig(options: *const Options) server_mod.Config {
 fn applySettings(server_instance: *Server, options: *const Options) !void {
     const state = server_instance.state;
     state.settings_path = options.path;
-    if (options.textOf("tcp-backlog")) |text| try state.config.setAtStart("tcp-backlog", text);
+    inline for (.{
+        "raft-id", "raft-log-size", "raft-name", "raft-nodes", "raft-timeout", "tcp-backlog",
+    }) |name| {
+        if (options.textOf(name)) |text| try state.config.setAtStart(name, text);
+    }
     for (&settings.all, options.given.texts) |*setting, text| {
         if (setting.use != .live) continue;
         const database = &server_instance.databases[0];
         try config_commands.change(database, setting.name, text orelse continue);
     }
+}
+
+/// Bring the data back, as one of a group if the settings say so. Logs the reason if it fails.
+fn openData(arena: std.mem.Allocator, gpa: std.mem.Allocator, server_instance: *Server) !void {
+    var problem: std.Io.Writer.Allocating = .init(arena);
+    const config = server_instance.state.config;
+    const options = group_mod.Options.read(arena, config, &problem.writer) catch |err| {
+        if (err == error.InvalidOptions) std.log.err("{s}", .{problem.written()});
+        return err;
+    } orelse {
+        try group_mod.refuseData(server_instance.io);
+        return restore.restore(server_instance);
+    };
+    if (server_instance.repl.role == .replica) {
+        std.log.err("A server of a group has no replicaof", .{});
+        return error.InvalidOptions;
+    }
+    _ = group_mod.Group.open(gpa, server_instance, &options) catch |err| {
+        std.log.err("could not open the data of the group: {t}", .{err});
+        return err;
+    };
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -134,7 +161,8 @@ pub fn main(init: std.process.Init) !void {
     // Any error has been logged. A replica too starts with its own data, which has to be there if
     // the primary cannot be reached or if the replica takes its place.
     restore.restoreUsers(server_instance) catch std.process.exit(1);
-    restore.restore(server_instance) catch std.process.exit(1);
+    openData(arena_state.allocator(), allocator, server_instance) catch std.process.exit(1);
+    defer if (server_instance.repl.group) |member| member.close();
 
     // Stop on SIGINT and SIGTERM. The handler only sets the event: logging or locking there
     // could deadlock with the code that the signal interrupted.
@@ -168,6 +196,8 @@ pub fn main(init: std.process.Init) !void {
         std.log.err("Cannot serve at {s}:{d}: {s}", .{ config.host, config.port, why });
         std.process.exit(1);
     };
+    // The reason has been logged. Whoever watches over the server has to see that it has failed
+    if (server_instance.repl.group) |member| if (member.failure != null) std.process.exit(1);
 }
 
 // Zig only runs `test` blocks of files that something analyzes; these two were imported but
@@ -181,6 +211,8 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("storage/counted_memory.zig");
     _ = @import("storage/slowlog.zig");
     _ = @import("options.zig");
+    _ = @import("group.zig");
+    _ = @import("commands/group_rules.zig");
     _ = @import("storage/settings_file.zig");
     _ = @import("storage/intset.zig");
     _ = @import("storage/set_members.zig");

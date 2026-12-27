@@ -74,6 +74,11 @@ pub const CommandTurn = struct {
     command_number: u32 = 1,
     /// Whether there was too much memory when the command started, and no key could go.
     has_no_room: bool = false,
+    /// Whether the log of a group has got something from the command that runs.
+    has_recorded: bool = false,
+    /// Whether commands that have waited have to do so for a little longer, even if their data has
+    /// come, because the log of a group can take nothing more now.
+    holds_waits: bool = false,
     /// The client of the command that runs. Null if there is none.
     client: ?Client = null,
     /// The commands that wait, the longest first.
@@ -267,7 +272,7 @@ pub const CommandTurn = struct {
 
     /// Give the turn to the longest wait whose data has come. Returns whether there is one.
     fn passToWait(self: *CommandTurn) bool {
-        var node = if (self.ready_count > 0) self.waits.first else null;
+        var node = if (self.ready_count > 0 and !self.holds_waits) self.waits.first else null;
         while (node) |current| : (node = current.next) {
             const wait: *Wait = @fieldParentPtr("node", current);
             if (!wait.ready) continue;
@@ -382,6 +387,7 @@ pub const CommandTurn = struct {
     pub fn startCommand(self: *CommandTurn, client: ?Client) void {
         self.clock.stop(self.io);
         self.may_wait = client != null;
+        self.has_recorded = false;
         self.client = client;
     }
 };

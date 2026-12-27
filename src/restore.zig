@@ -255,7 +255,7 @@ fn restoreFile(server: *Server, reader: aof_file.Reader, base: aof_file.Base) !v
 }
 
 /// Runs commands that have already run once.
-const Replay = struct {
+pub const Replay = struct {
     server: *Server,
     client_id: u64,
     tx: TxState,
@@ -268,7 +268,7 @@ const Replay = struct {
     count: u64 = 0,
     failed_count: u64 = 0,
 
-    fn init(self: *Replay, server: *Server, old_keys: ?*OldKeys) !void {
+    pub fn init(self: *Replay, server: *Server, old_keys: ?*OldKeys) !void {
         const gpa = server.allocator;
         const name = aof.default_path;
         self.* = .{
@@ -280,18 +280,22 @@ const Replay = struct {
         };
     }
 
-    fn deinit(self: *Replay) void {
+    pub fn deinit(self: *Replay) void {
         self.server.client_registry.unregisterClient(self.client_id);
         self.tx.deinit();
         self.arena_state.deinit();
     }
 
     fn target(self: *Replay) aof_directory.Target {
-        return .{ .context = self, .run = runRecord };
+        return .{ .context = self, .run = runOne };
     }
 
-    fn runRecord(context: *anyopaque, commands: []const u8) anyerror!void {
+    fn runOne(context: *anyopaque, commands: []const u8) anyerror!void {
         const self: *Replay = @ptrCast(@alignCast(context));
+        return self.runRecord(commands);
+    }
+
+    pub fn runRecord(self: *Replay, commands: []const u8) !void {
         return self.run(.{ .data = commands });
     }
 
@@ -323,8 +327,12 @@ const Replay = struct {
             words[0].bulk_string = "FLUSHDB";
         }
         const command: RespValue = .{ .array = words };
-        const reply =
-            try self.server.applyCommand(arena, command, &self.tx, self.client_id, self.time_ms);
+        const server = self.server;
+        // A group has the turn already
+        const reply = if (server.repl.group != null)
+            try server.applyInTurn(arena, command, &self.tx, self.client_id, self.time_ms)
+        else
+            try server.applyCommand(arena, command, &self.tx, self.client_id, self.time_ms);
         if (std.mem.startsWith(u8, reply, "-")) {
             if (self.failed_count == 0) std.log.warn("a restored {s} failed: {s}", .{
                 name, std.mem.trimEnd(u8, reply, "\r\n"),

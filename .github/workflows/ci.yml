@@ -58,6 +58,25 @@ jobs:
       - name: Send random commands to both
         run: zig build compare -- --commands 40000 --seed 1
 
+      - name: Send some to three servers that are a group as well
+        run: zig build compare -- --commands 20000 --seed 1 --servers 3
+
+  three-servers:
+    name: Three Servers
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Zig
+        uses: mlugg/setup-zig@v2
+
+      - name: Install LuaJIT
+        run: sudo apt-get update && sudo apt-get install -y libluajit-5.1-dev
+
+      - name: Kill, freeze and cut off the one that leads, 100 times each, and 20 in a slow network
+        run: zig build test-group
+
   shell-integration-tests:
     name: Shell Integration Tests
     runs-on: ubuntu-latest

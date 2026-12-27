@@ -9,6 +9,7 @@ const clock = @import("../utils/clock.zig");
 const system_heap = @import("../utils/system_heap.zig");
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 const aof_mod = @import("../storage/aof.zig");
+const group_replies = @import("group_replies.zig");
 
 const Aof = aof_mod.Aof;
 const Writer = writer_mod.Writer;
@@ -333,7 +334,9 @@ fn buildPersistenceSection(
     try bw.writeAll("\r\n");
 }
 
-fn writeLogFields(bw: ListWriter, log: ?*const Aof) !void {
+fn writeLogFields(bw: ListWriter, aof_or_group: ?*const Aof) !void {
+    // A group has its own log instead
+    const log = if (aof_or_group) |aof| if (aof.isInGroup()) null else aof else null;
     const progress = if (log) |aof| aof.progress else aof_mod.Progress{};
     try bw.print("aof_enabled:{d}\r\n", .{@intFromBool(log != null)});
     try bw.print("aof_rewrite_in_progress:{d}\r\n", .{@intFromBool(progress.since_us != null)});
@@ -351,7 +354,7 @@ fn writeLogFields(bw: ListWriter, log: ?*const Aof) !void {
     try bw.print("aof_last_write_status:{s}\r\n", .{if (aof.failing) "err" else "ok"});
     try bw.writeAll("aof_last_cow_size:0\r\n");
     try bw.print("aof_current_size:{d}\r\n", .{aof.length()});
-    try bw.print("aof_base_size:{d}\r\n", .{aof.base_len});
+    try bw.print("aof_base_size:{d}\r\n", .{aof.baseLen()});
 }
 
 fn buildStatsSection(
@@ -455,6 +458,10 @@ fn buildReplicationSection(
         .replica => "slave",
     };
     try bw.print("role:{s}\r\n", .{role_str});
+    if (repl.group) |group| {
+        try group_replies.writeInfo(bw, repl, group);
+        return bw.writeAll("\r\n");
+    }
 
     if (repl.role == .primary) {
         // Master-specific fields: connected_slaves, per-slave info, failover state

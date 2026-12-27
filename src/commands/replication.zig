@@ -13,6 +13,7 @@ const Storage = storage_mod.Storage;
 const ReplicationState = repl_mod.ReplicationState;
 const Role = repl_mod.Role;
 const Aof = @import("../storage/aof.zig").Aof;
+const group_replies = @import("group_replies.zig");
 const Persistence = persistence_mod.Persistence;
 
 /// How often WAIT looks at the offsets of the replicas.
@@ -246,6 +247,7 @@ pub fn cmdWait(
         return w.writeError("ERR WAIT cannot be used with replica instances. " ++
             "Writes to a replica are not possible.");
     }
+    if (repl.group != null) return group_replies.wait(allocator, repl, num_replicas, timeout_ms);
 
     // Get the client's replication offset (offset of the last write by this client)
     const client_offset = client_registry.getClientReplOffset(client_id);
@@ -294,11 +296,19 @@ pub fn cmdWaitaof(
     if (local_count > 1) return refuse(gpa, "ERR value is out of range, must be between 0 and 1");
     const replicas_count = numbers.parseInt(u32, args[2]) catch
         return refuse(gpa, "ERR value is out of range, must be positive");
-    _ = numbers.parseInt(u64, args[3]) catch
+    const timeout_ms = numbers.parseInt(u64, args[3]) catch
         return refuse(gpa, "ERR timeout is not an integer or out of range");
     if (repl.role != .primary) {
         return refuse(gpa, "ERR WAITAOF cannot be used with replica instances. " ++
             "Writes to a replica are not possible.");
+    }
+    if (repl.group != null) {
+        // What the client has written before is on the disks of most servers, or it would not have
+        // got its replies. Each server has it on its disk before it says that it has it
+        const reply = try group_replies.wait(gpa, repl, replicas_count, timeout_ms);
+        defer gpa.free(reply);
+        if (reply[0] != ':') return gpa.dupe(u8, reply);
+        return std.fmt.allocPrint(gpa, "*2\r\n:1\r\n{s}", .{reply});
     }
     if (replicas_count > 0) {
         return refuse(gpa, "ERR WAITAOF cannot wait for replicas, " ++
@@ -488,6 +498,7 @@ pub fn cmdRole(
     if (args.len != 1) {
         return w.writeError("ERR wrong number of arguments for 'role' command");
     }
+    if (repl.group) |group| return group_replies.role(allocator, repl, group);
 
     var buffer = std.ArrayList(u8).empty;
     errdefer buffer.deinit(allocator);

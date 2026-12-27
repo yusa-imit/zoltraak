@@ -47,6 +47,9 @@ const Stats = struct {
     sync_failure_count: u32 = 0,
     full_count: u32 = 0,
     refused_count: u32 = 0,
+    /// Cuts after which no image is good: a failed sync had left a hole in the log for good, and
+    /// the snapshot that makes up for it was not done.
+    hole_count: u32 = 0,
 };
 
 /// Must not move: the disk that fails has its address.
@@ -128,11 +131,16 @@ const Run = struct {
             try self.tmp.dir.deleteTree(testing.io, "image");
         }
         self.base += 1;
+        const refused_count = self.stats.refused_count;
         const next_name = try std.fmt.bufPrint(&name_buf, "base{d}", .{self.base});
         const count = for (0..100) |_| {
             if (try self.checkImage(next_name)) |count| break count;
             try self.tmp.dir.deleteTree(testing.io, next_name);
-        } else return error.AlwaysRefused;
+        } else {
+            self.stats.refused_count = refused_count;
+            self.stats.hole_count += 1;
+            return error.AlwaysRefused;
+        };
         self.is_in_doubt = false;
         self.is_rewriting = false;
         self.run_count = count;
@@ -436,6 +444,7 @@ test "a power cut takes nothing that was on the disk for sure" {
     try testing.expect(stats.sync_failure_count > seed_count / 20);
     try testing.expect(stats.full_count > seed_count / 10);
     try testing.expect(stats.refused_count < stats.image_count / 4);
+    try testing.expect(stats.hole_count < seed_count / 5);
 }
 
 test "a disk that only says that it has synced is found out" {
@@ -465,7 +474,7 @@ test "a disk that stays full does not use up the files of the log" {
     try start(server, fio.io(), dir, .fsync);
     const aof = server.aof.?;
     try runCommand(server, 1);
-    const index = aof.log.current.index;
+    const index = aof.place.files.log.current.index;
 
     aof.invalidate();
     fio.plan.write = .zero;
@@ -473,12 +482,12 @@ test "a disk that stays full does not use up the files of the log" {
         // There is still room for a start, but for no snapshot. The first one is in a new file
         fio.plan.after_calls = fio.write_calls + @as(u32, if (n == 0) 2 else 1);
         try testing.expectError(error.NoSpaceLeft, aof.commit(server.databases));
-        try testing.expectEqual(index + 1, aof.log.current.index);
+        try testing.expectEqual(index + 1, aof.place.files.log.current.index);
     }
     fio.plan.write = .none;
     try aof.commit(server.databases);
     try testing.expect(!aof.failing);
-    try testing.expectEqual(index + 1, aof.log.current.index);
+    try testing.expectEqual(index + 1, aof.place.files.log.current.index);
     try runCommand(server, 2);
 
     const next = try Server.init(gpa, testing.io, .{});

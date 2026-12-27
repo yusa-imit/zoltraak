@@ -46,14 +46,33 @@ pub fn awake_ns(io: Io) i64 {
 pub const CommandClock = struct {
     /// Unix milliseconds. Null between commands, when time goes on.
     stopped_ms: ?i64 = null,
+    /// It is never earlier than that: the time of the last record in the log of a group. Another
+    /// server may have written that, whose clock was fast.
+    least_ms: i64 = std.math.minInt(i64),
+    /// When it was `least_ms` here, while the wall clock said something earlier.
+    anchor: ?struct { ms: i64, unix_ms: i64 } = null,
 
-    pub fn nowMs(self: *const CommandClock, io: Io) i64 {
-        return self.stopped_ms orelse unix_ms(io);
+    pub fn nowMs(self: *CommandClock, io: Io) i64 {
+        return self.stopped_ms orelse self.runningMs(unix_ms(io));
+    }
+
+    /// What time it is while no command runs. If the wall clock is behind, time goes on from the
+    /// last record, a little more slowly until the wall clock has caught up. If it stood still
+    /// instead, no key would expire until then.
+    fn runningMs(self: *CommandClock, wall_ms: i64) i64 {
+        var now_ms = wall_ms;
+        if (self.anchor) |anchor| {
+            const elapsed_ms = @max(0, wall_ms - anchor.unix_ms);
+            now_ms = @max(now_ms, anchor.ms + @divFloor(elapsed_ms * 7, 8));
+        }
+        if (now_ms >= self.least_ms) return now_ms;
+        self.anchor = .{ .ms = self.least_ms, .unix_ms = wall_ms };
+        return self.least_ms;
     }
 
     /// Stop at the present time: a command starts, or has waited and goes on.
     pub fn stop(self: *CommandClock, io: Io) void {
-        self.stopped_ms = unix_ms(io);
+        self.stopped_ms = self.runningMs(unix_ms(io));
     }
 
     /// The command has ended.
@@ -71,6 +90,23 @@ test "CommandClock stands still during a command" {
     try std.testing.expectEqual(stopped_ms, clock.nowMs(io));
     clock.go();
     try std.testing.expect(clock.nowMs(io) > stopped_ms);
+}
+
+test "CommandClock goes on from the last record of a clock that was fast" {
+    var clock: CommandClock = .{};
+    try std.testing.expectEqual(1000, clock.runningMs(1000));
+    clock.least_ms = 9000;
+    try std.testing.expectEqual(9000, clock.runningMs(1008));
+    // A key that is set now to expire in 700 ms does so 800 ms later
+    try std.testing.expectEqual(9700, clock.runningMs(1808));
+    clock.least_ms = 9700;
+    try std.testing.expectEqual(9700, clock.runningMs(1808));
+    // The wall clock has been set back
+    try std.testing.expectEqual(9700, clock.runningMs(500));
+    try std.testing.expectEqual(9707, clock.runningMs(508));
+    // It catches up after all
+    try std.testing.expectEqual(80_000, clock.runningMs(80_000));
+    try std.testing.expectEqual(80_001, clock.runningMs(80_001));
 }
 
 test "unix readings agree with each other across units" {

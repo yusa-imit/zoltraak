@@ -162,6 +162,13 @@ pub const Persistence = struct {
         };
     }
 
+    /// What `loadFromBytes` does to the functions if there are none in the snapshot.
+    pub fn clearLibraries(databases: []Storage) !void {
+        var arena_state = std.heap.ArenaAllocator.init(databases[0].allocator);
+        defer arena_state.deinit();
+        try loadLibraries(arena_state.allocator(), &databases[0], &.{});
+    }
+
     fn readDatabases(databases: []Storage, reader: *Reader) !usize {
         const now = databases[0].nowMs();
         var arena_state = std.heap.ArenaAllocator.init(databases[0].allocator);

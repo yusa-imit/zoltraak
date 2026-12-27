@@ -56,6 +56,7 @@ const tdigest_cmds = @import("tdigest.zig");
 const vector_cmds = @import("vectors.zig");
 const utility_cmds = @import("utility.zig");
 const memory_cmds = @import("memory.zig");
+const group_rules = @import("group_rules.zig");
 const memory_limit = @import("memory_limit.zig");
 const write_cmds = @import("write_commands.zig");
 const hotkeys_cmds = @import("hotkeys.zig");
@@ -335,6 +336,18 @@ pub fn executeCommand(
             defer storage.cluster.clearAsking(client_id);
         }
     }
+
+    // ── A server in a group ───────────────────────────────────────────────────
+    if (repl) |r| if (r.group != null) {
+        const is_write = write_cmds.isWrite(cmd_upper, array);
+        const reason = try group_rules.refusal(allocator, r, storage, words, is_write, client_id);
+        if (reason) |message| return refuseCommand(allocator, tx, cmd_upper, message);
+        // What EXEC runs has passed this when it was queued. A script may go on for ever
+        const may_grow = !tx.is_in_exec or tx.is_in_script;
+        if (is_write and may_grow and !aof.?.hasRoomFor(tx.queued_len, words)) {
+            return refuseCommand(allocator, tx, cmd_upper, group_rules.too_long_message);
+        }
+    };
 
     // ── Replication: read-only guard ──────────────────────────────────────────
     // When this instance is a replica, reject write commands.

@@ -61,6 +61,21 @@ pub const Running = struct {
         return error.NoFreePort;
     }
 
+    /// Start `server`, which has its port and its data already. It is destroyed if that fails.
+    pub fn serveWith(self: *Running, server: *Server) !void {
+        errdefer server.deinit();
+        self.* = .{
+            .server = server,
+            .port = server.config.port,
+            .stop_event = .unset,
+            .stopped = .unset,
+            .serving = undefined,
+        };
+        self.serving = try testing.io.concurrent(serve, .{self});
+        if (try is_listening(server, &self.stopped)) return;
+        return self.serving.await(testing.io);
+    }
+
     fn serve(self: *Running) anyerror!void {
         defer self.stopped.set(testing.io);
         return self.server.startUntil(&self.stop_event);
@@ -98,12 +113,21 @@ pub fn is_listening(server: *Server, stopped: *Io.Event) !bool {
     @panic("the server neither listens nor ends");
 }
 
-/// A port that nobody has now. Somebody else may have it a moment later.
+/// A port that nobody has now. It is none of those that the system gives to clients, so nobody is
+/// likely to have it later either.
 pub fn free_port() !u16 {
-    const address: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
-    var listener = try address.listen(testing.io, .{});
-    defer listener.deinit(testing.io);
-    return listener.socket.address.getPort();
+    while (true) {
+        var number: u16 = undefined;
+        testing.io.random(std.mem.asBytes(&number));
+        const port = 20_000 + number % 12_000;
+        const address: Io.net.IpAddress = .{ .ip4 = .loopback(port) };
+        var listener = address.listen(testing.io, .{}) catch |err| {
+            if (err == error.AddressInUse) continue;
+            return err;
+        };
+        listener.deinit(testing.io);
+        return port;
+    }
 }
 
 pub fn write_all(client: Io.net.Stream, bytes: []const u8) !void {
