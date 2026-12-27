@@ -8,6 +8,8 @@ const zoltraak = @import("zoltraak");
 
 const Io = std.Io;
 const Group = zoltraak.group.Group;
+const Node = zoltraak.group_nodes.Node;
+const Nodes = zoltraak.group_nodes.Nodes;
 const Running = running_server.Running;
 const exchange = running_server.exchange;
 const expect_disconnected = running_server.expect_disconnected;
@@ -24,11 +26,11 @@ const poll_count_max = 20_000;
 const log_len = 16 * 1024 * 1024;
 
 const Cluster = struct {
-    const count_max = 3;
+    const count_max = 4;
 
     dir: testing.TmpDir,
     path: [:0]const u8,
-    nodes_buffer: [count_max]zoltraak.group.Node,
+    nodes_buffer: [count_max]Node,
     count: usize,
     servers: [count_max]Running,
     are_stopped: [count_max]bool,
@@ -42,7 +44,7 @@ const Cluster = struct {
         self.are_stopped = @splat(false);
         var ports: [2 * count_max]u16 = undefined;
         for (0..ports.len) |place| ports[place] = try portBeside(ports[0..place]);
-        for (self.nodes_buffer[0..count], 0..) |*node, index| node.* = .{
+        for (&self.nodes_buffer, 0..) |*node, index| node.* = .{
             .id = @intCast(index + 1),
             .host = "127.0.0.1",
             .port = ports[2 * index],
@@ -63,14 +65,22 @@ const Cluster = struct {
         }
     }
 
+    /// Start a server of a group that `count` servers have made. If it is none of them, it waits
+    /// until they take it in.
     fn startOne(self: *Cluster, index: usize, count: usize) !void {
         const node = &self.nodes_buffer[index];
+        var text_buffer: [Nodes.record_len_max]u8 = undefined;
+        var text: Io.Writer = .fixed(&text_buffer);
+        for (self.nodes_buffer[0..count]) |*member| try text.print("{f},", .{member.*});
+        if (index >= count) try text.print("+{f},", .{node.*});
+        var nodes = try Nodes.parse(gpa, text.buffered()[0 .. text.end - 1]);
+        defer nodes.deinit(gpa);
         const server = try zoltraak.server.Server.init(gpa, io, .{ .port = node.port });
         const path = try std.fmt.allocPrint(gpa, "{s}/{d}", .{ self.path, node.id });
         defer gpa.free(path);
         _ = Group.open(gpa, server, &.{
             .id = node.id,
-            .nodes = self.nodes_buffer[0..count],
+            .nodes = nodes,
             .name = "test",
             .timeout_ms = 200,
             .log_bytes_max = log_len,
@@ -129,6 +139,27 @@ const Cluster = struct {
         return error.NoFollower;
     }
 };
+
+/// Wait until all servers in `members` know that the group consists of these.
+fn expectMembers(cluster: *Cluster, members: []const usize) !void {
+    var count: usize = 0;
+    wait: while (count < poll_count_max) : (count += 1) {
+        try io.sleep(.fromMilliseconds(1), .awake);
+        for (members) |index| {
+            const group = cluster.servers[index].server.repl.group.?;
+            group.server.turn.takeUncancelable();
+            defer group.server.turn.pass();
+            if (group.nodes.all().len != members.len) continue :wait;
+            for (members) |other| {
+                const node = group.nodes.find(cluster.nodes_buffer[other].id) orelse
+                    continue :wait;
+                if (group.membershipOf(node) != .voter) continue :wait;
+            }
+        }
+        return;
+    }
+    return error.NeverSo;
+}
 
 /// For replies that nobody knows before, and that come as a whole.
 fn ask(client: Io.net.Stream, request: []const u8, buffer: []u8) ![]const u8 {
@@ -353,4 +384,104 @@ test "group: what turns out too long when it is done is undone, and nobody is to
         try expectSoon(reader, "SCARD s\r\n", ":5\r\n");
         try expectSoon(reader, "LLEN queue\r\n", ":1\r\n");
     }
+}
+
+test "group: servers come and go while the others work" {
+    var cluster: Cluster = undefined;
+    try cluster.start(3);
+    defer cluster.deinit();
+    const value: [100_000]u8 = comptime @splat('v');
+    // All that has to happen to the data of whoever comes later
+    const first = try cluster.leader();
+    {
+        const client = try first.connect();
+        defer client.close(io);
+        // More than the log holds, so that the new server needs a snapshot
+        const set = "*3\r\n$3\r\nSET\r\n$3\r\nbig\r\n$100000\r\n" ++ value ++ "\r\n";
+        for (0..200) |_| try exchange(client, set, "+OK\r\n");
+        try exchange(client, "RPUSH l a b c\r\n", ":3\r\n");
+
+        try cluster.startOne(3, 3);
+        cluster.count = 4;
+        const node = &cluster.nodes_buffer[3];
+        var buffer: [128]u8 = undefined;
+        try exchange(client, "RAFT ADD 3 127.0.0.1:1\r\nRAFT REMOVE 8\r\n", "+OK\r\n" ++
+            "-ERR The group has no server with that number\r\n");
+        const back = &cluster.nodes_buffer[2];
+        try exchange(client, try std.fmt.bufPrint(&buffer, "RAFT ADD 3 127.0.0.1:{d}@{d}\r\n", .{
+            back.port, back.group_port,
+        }), "+OK\r\n");
+        try exchange(client, try std.fmt.bufPrint(&buffer, "RAFT ADD 4 127.0.0.1:{d}@{d}\r\n", .{
+            node.port, node.group_port,
+        }), "+OK\r\n");
+        try expectMembers(&cluster, &.{ 0, 1, 2, 3 });
+        try exchange(client, "RPUSH l d\r\nWAIT 3 0\r\n", ":4\r\n:3\r\n");
+    }
+    const newest = try cluster.servers[3].connect();
+    defer newest.close(io);
+    try exchange(newest, "READONLY\r\nSTRLEN big\r\n", "+OK\r\n:100000\r\n");
+    try expectSoon(newest, "LRANGE l 0 -1\r\n", "*4\r\n$1\r\na\r\n$1\r\nb\r\n$1\r\nc\r\n" ++
+        "$1\r\nd\r\n");
+
+    // The one that leads goes, and is not missed
+    const gone = for (&cluster.servers, 0..) |*running, index| {
+        if (running == first) break index;
+    } else unreachable;
+    {
+        const client = try first.connect();
+        defer client.close(io);
+        var buffer: [64]u8 = undefined;
+        const request = try std.fmt.bufPrint(&buffer, "RAFT REMOVE {d}\r\n", .{gone + 1});
+        try exchange(client, request, "+OK\r\n");
+    }
+    var left: [3]usize = undefined;
+    for (&left, 0..) |*index, place| index.* = place + @intFromBool(place >= gone);
+    try expectMembers(&cluster, &left);
+    cluster.stopOne(gone);
+    // They know each other also after all of them have been away
+    for (left) |index| cluster.stopOne(index);
+    for (left) |index| try cluster.startOne(index, 3);
+    try expectMembers(&cluster, &left);
+
+    const last = try cluster.leader();
+    const client = try last.connect();
+    defer client.close(io);
+    try exchange(client, "LLEN l\r\nSTRLEN big\r\n", ":4\r\n:100000\r\n");
+    var buffer: [64]u8 = undefined;
+    const back = try std.fmt.bufPrint(&buffer, "RAFT ADD {d} 127.0.0.1:1\r\n", .{gone + 1});
+    try exchange(client, back, "-ERR No server gets a number again, as it could come back " ++
+        "without its data. Take 5\r\n");
+}
+
+test "group: no server goes if the others could not go on" {
+    var cluster: Cluster = undefined;
+    try cluster.start(3);
+    defer cluster.deinit();
+    const leading = try cluster.leader();
+    const client = try leading.connect();
+    defer client.close(io);
+    var there: ?usize = null;
+    for (&cluster.servers, 0..) |*running, index| {
+        if (index >= cluster.count or running == leading) continue;
+        if (there == null) there = index else cluster.stopOne(index);
+    }
+    // The leader learns of it within `raft-timeout`
+    try io.sleep(.fromMilliseconds(400), .awake);
+    var buffer: [64]u8 = undefined;
+    const request = try std.fmt.bufPrint(&buffer, "RAFT REMOVE {d}\r\n", .{there.? + 1});
+    try exchange(client, request, "-ERR Most of the servers that would stay are not there, " ++
+        "so the group would stand still\r\n");
+    try exchange(client, "SET a 1\r\n", "+OK\r\n");
+}
+
+test "group: a server is not another one all of a sudden" {
+    var cluster: Cluster = undefined;
+    try cluster.start(1);
+    defer cluster.deinit();
+    cluster.stopOne(0);
+    cluster.nodes_buffer[0].id = 2;
+    const path = try std.fmt.allocPrint(gpa, "{s}/2", .{cluster.path});
+    defer gpa.free(path);
+    try cluster.dir.dir.rename("1", cluster.dir.dir, "2", io);
+    try testing.expectError(error.DataOfAnotherServer, cluster.startOne(0, 1));
 }

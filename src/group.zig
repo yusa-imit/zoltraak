@@ -13,6 +13,9 @@
 //! the servers have it, the change has to be undone: then this server starts again from its last
 //! snapshot and the log. Nobody has been told of the change, as all replies wait.
 //!
+//! Servers can come and go while the group works (`group_nodes.zig`). The one that leads takes a
+//! new one in when it has caught up: see `synod.host.Host.members_want`.
+//!
 //! The group has its log in `raftdir`, and no append-only log. The users and the settings are not
 //! part of the data: each server has its own.
 //!
@@ -23,6 +26,7 @@ const std = @import("std");
 const aof_file = @import("storage/aof_file.zig");
 const aof_mod = @import("storage/aof.zig");
 const clock = @import("utils/clock.zig");
+const group_nodes = @import("group_nodes.zig");
 const persistence = @import("storage/persistence.zig");
 const restore_mod = @import("restore.zig");
 const synod = @import("synod");
@@ -33,38 +37,28 @@ const Application = synod.host.Application;
 const Host = synod.host.Host;
 const Io = std.Io;
 const Config = @import("storage/config.zig").Config;
+const Node = group_nodes.Node;
 const NodeId = synod.types.NodeId;
+const Nodes = group_nodes.Nodes;
 const Persistence = persistence.Persistence;
 const Position = synod.host.Position;
 const Replay = restore_mod.Replay;
 const Server = @import("server.zig").Server;
 const StateMachine = synod.interfaces.StateMachine;
 const assert = std.debug.assert;
+const nodes_max = group_nodes.nodes_max;
 
 /// In the directory where the server was started.
 pub const default_path = "raftdir";
 
-/// How many servers a group can have.
-pub const nodes_max = 7;
-
-/// What `raft-nodes` adds to the port for clients to get the one for the group, if it says no
-/// other. Redis Cluster has the same rule.
-const port_distance = 10_000;
-
-/// One of the servers.
-pub const Node = struct {
-    id: u32,
-    host: []const u8,
-    /// For clients.
-    port: u16,
-    /// For the others of the group.
-    group_port: u16,
-};
+/// Who this server is, and the list that it began with, next to the log. What `raft-nodes` says
+/// later does not count: it would make a group of its own out of some of the servers.
+const first_nodes_path = "server";
 
 pub const Options = struct {
     id: u32,
-    /// In the order of their numbers. The texts belong to whoever has made this.
-    nodes: []const Node,
+    /// What `raft-nodes` says. It has this server.
+    nodes: Nodes,
     /// The same for all servers of the group, and another for every other group that they could
     /// reach. A server takes nothing from another group.
     name: []const u8,
@@ -76,59 +70,12 @@ pub const Options = struct {
     /// Without it a power failure can take what the server has promised. For tests.
     has_sync: bool = true,
 
-    /// Read the setting `raft-nodes`: ID=HOST:PORT, with commas between them. PORT is for clients,
-    /// and PORT@OTHER names the one for the group as well.
-    pub fn parseNodes(arena: Allocator, text: []const u8) ![]const Node {
-        var nodes: std.ArrayList(Node) = .empty;
-        var entries = std.mem.splitScalar(u8, text, ',');
-        while (entries.next()) |entry_text| {
-            const entry = std.mem.trim(u8, entry_text, " ");
-            const equals = std.mem.findScalar(u8, entry, '=') orelse return error.InvalidNodes;
-            const id = std.fmt.parseInt(u32, entry[0..equals], 10) catch
-                return error.InvalidNodes;
-            const address = entry[equals + 1 ..];
-            const colon = std.mem.findScalarLast(u8, address, ':') orelse
-                return error.InvalidNodes;
-            const ports = address[colon + 1 ..];
-            const at = std.mem.findScalar(u8, ports, '@');
-            const port = std.fmt.parseInt(u16, ports[0 .. at orelse ports.len], 10) catch
-                return error.InvalidNodes;
-            const group_port = if (at) |place|
-                std.fmt.parseInt(u16, ports[place + 1 ..], 10) catch return error.InvalidNodes
-            else
-                std.math.add(u16, port, port_distance) catch return error.InvalidNodes;
-            const host = std.mem.trim(u8, address[0..colon], "[]");
-            if (id == 0 or port == 0 or group_port == 0 or port == group_port) {
-                return error.InvalidNodes;
-            }
-            if (Io.net.IpAddress.parse(host, port)) |_| {} else |_| {
-                _ = Io.net.HostName.init(host) catch return error.InvalidNodes;
-            }
-            try nodes.append(arena, .{
-                .id = id,
-                .host = host,
-                .port = port,
-                .group_port = group_port,
-            });
-        }
-        if (nodes.items.len > nodes_max) return error.TooManyNodes;
-        std.mem.sort(Node, nodes.items, {}, isBefore);
-        for (nodes.items[1..], nodes.items[0 .. nodes.items.len - 1]) |node, before| {
-            if (node.id == before.id) return error.InvalidNodes;
-        }
-        return nodes.items;
-    }
-
-    fn isBefore(_: void, a: Node, b: Node) bool {
-        return a.id < b.id;
-    }
-
     /// Read the settings that begin with `raft-`. Returns null if there is no group. If something
     /// is wrong with them, `problem` has a sentence about it.
     pub fn read(arena: Allocator, config: *Config, problem: *Io.Writer) !?Options {
         const nodes_text = (try config.text(arena, "raft-nodes")).?;
         if (nodes_text.len == 0) return null;
-        const nodes = parseNodes(arena, nodes_text) catch |err| {
+        const nodes = Nodes.parse(arena, nodes_text) catch |err| {
             switch (err) {
                 error.OutOfMemory => return err,
                 error.TooManyNodes => try problem.print(
@@ -148,10 +95,20 @@ pub const Options = struct {
             .timeout_ms = @intCast(config.count("raft-timeout")),
             .log_bytes_max = std.math.lossyCast(u32, config.count("raft-log-size")),
         };
-        const own = self.find(self.id) orelse {
+        const own = nodes.find(self.id) orelse {
             try problem.print("raft-id is {d}, which raft-nodes does not have", .{self.id});
             return error.InvalidOptions;
         };
+        const joining_count = nodes.count(.joining);
+        if (joining_count > @intFromBool(own.state == .joining) or nodes.count(.leaving) > 0) {
+            try problem.writeAll("only this server can have a + in raft-nodes, which says that " ++
+                "it comes into a group that the others make up");
+            return error.InvalidOptions;
+        }
+        if (nodes.count(.member) == 0) {
+            try problem.writeAll("raft-nodes has no server that is in the group already");
+            return error.InvalidOptions;
+        }
         const port = config.count("port");
         if (own.port != port) {
             try problem.print(
@@ -161,11 +118,6 @@ pub const Options = struct {
             return error.InvalidOptions;
         }
         return self;
-    }
-
-    pub fn find(self: *const Options, id: u64) ?*const Node {
-        for (self.nodes) |*node| if (node.id == id) return node;
-        return null;
     }
 
     /// The longest record that the group takes: what the commands of one turn have changed. The log
@@ -235,10 +187,14 @@ pub const Group = struct {
     failure: ?anyerror = null,
 
     // For whoever has the turn.
+    /// The servers, as the data of the group says.
+    nodes: Nodes,
+    /// What they were when this server started for the first time.
+    nodes_first: Nodes,
     /// Who led when the role of the server was set last.
     leadership: synod.host.Leadership,
-    /// The last one that this server knows to have led.
-    leader_last: ?*const Node = null,
+    /// The number of the last one that this server knows to have led, or 0.
+    leader_last: u32 = 0,
     /// How many keys had expired when the log was last told what time it is.
     expired_told_count: u64 = 0,
 
@@ -248,12 +204,13 @@ pub const Group = struct {
     /// before. `gpa` is not the one of the server, whose memory has a limit.
     pub fn open(gpa: Allocator, server: *Server, options: *const Options) !*Group {
         const io = server.io;
-        assert(options.find(options.id) != null);
+        assert(options.nodes.find(options.id) != null);
         try refuseOldData(io, options.path);
         const self = try gpa.create(Group);
         errdefer gpa.destroy(self);
         const directories = try openDirectories(io, options.path);
         errdefer for (directories) |directory| directory.close(io);
+        const nodes_first = try firstNodes(gpa, io, options);
         self.* = .{
             .gpa = gpa,
             .io = io,
@@ -264,8 +221,15 @@ pub const Group = struct {
             .transport = undefined,
             .host = undefined,
             .replay = undefined,
+            .nodes = undefined,
+            .nodes_first = nodes_first,
             .leadership = nobody,
         };
+        errdefer self.nodes_first.deinit(gpa);
+        self.nodes = try nodes_first.clone(gpa);
+        errdefer self.nodes.deinit(gpa);
+        self.options.nodes = try options.nodes.clone(gpa);
+        errdefer self.options.nodes.deinit(gpa);
         server.repl.group = self;
         server.repl.role = .replica;
         errdefer server.repl.group = null;
@@ -283,12 +247,14 @@ pub const Group = struct {
             .cluster = std.hash.XxHash64.hash(0, options.name),
             .self = nodeId(options.id),
             .limits = limits,
-            .peers_max = nodes_max - 1,
+            // This server need not be one of them
+            .peers_max = nodes_max,
             .retry_ms_max = @max(50, options.timeout_ms / 4),
             .ping_ms = options.timeout_ms,
             .silence_ms = options.timeout_ms * 5,
         });
         errdefer self.transport.deinit(gpa);
+        try self.reachNodes(null);
         const sink: aof_mod.Sink = .{
             .context = self,
             .append = appendRecord,
@@ -300,6 +266,8 @@ pub const Group = struct {
         try self.replay.init(server, null);
         errdefer self.replay.deinit();
         try self.initHost();
+        errdefer self.host.deinit(gpa);
+        self.wantNodes();
         server.aof = aof;
         return self;
     }
@@ -313,10 +281,44 @@ pub const Group = struct {
         return .{ log, try parent.createDirPathOpen(io, "snapshots", options) };
     }
 
+    /// The list with which this server started for the first time. If that is now, remember it.
+    fn firstNodes(gpa: Allocator, io: Io, options: *const Options) !Nodes {
+        var path_buffer: [Io.Dir.max_path_bytes]u8 = undefined;
+        const path = try std.fmt.bufPrint(&path_buffer, "{s}/{s}", .{
+            options.path, first_nodes_path,
+        });
+        var buffer: [32 + Nodes.record_len_max]u8 = undefined;
+        const found = Io.Dir.cwd().readFile(io, path, &buffer) catch |err| {
+            if (err != error.FileNotFound) return err;
+            var record: [Nodes.record_len_max]u8 = undefined;
+            const text = try std.fmt.bufPrint(&buffer, "{d} {s}", .{
+                options.id, options.nodes.record(&record),
+            });
+            try persistence.replaceFile(io, path, text);
+            return options.nodes.clone(gpa);
+        };
+        return readFirstNodes(gpa, options, found) catch |err| {
+            if (err == error.InvalidNodes) std.log.err("{s} is damaged", .{path});
+            return err;
+        };
+    }
+
+    fn readFirstNodes(gpa: Allocator, options: *const Options, found: []const u8) !Nodes {
+        const space = std.mem.findScalar(u8, found, ' ') orelse return error.InvalidNodes;
+        const id = std.fmt.parseInt(u32, found[0..space], 10) catch return error.InvalidNodes;
+        if (id != options.id) return error.DataOfAnotherServer;
+        return Nodes.parseRecord(gpa, found[space + 1 ..]);
+    }
+
     fn initHost(self: *Group) !void {
         const options = &self.options;
         var voters: [nodes_max]NodeId = undefined;
-        for (options.nodes, voters[0..options.nodes.len]) |node, *voter| voter.* = nodeId(node.id);
+        var voters_len: usize = 0;
+        for (self.nodes_first.all()) |*node| {
+            if (node.state != .member) continue;
+            voters[voters_len] = nodeId(node.id);
+            voters_len += 1;
+        }
         try self.host.init(self.io, self.gpa, &.{
             .raft = .{
                 .id = nodeId(options.id),
@@ -339,7 +341,7 @@ pub const Group = struct {
             .ahead = true,
             .files_sync = options.has_sync,
         }, &.{
-            .voters = voters[0..options.nodes.len],
+            .voters = voters[0..voters_len],
             .voters_outgoing = &.{},
             .learners = &.{},
         }, .{
@@ -369,6 +371,9 @@ pub const Group = struct {
         self.host.deinit(gpa);
         self.replay.deinit();
         self.transport.deinit(gpa);
+        self.nodes.deinit(gpa);
+        self.nodes_first.deinit(gpa);
+        self.options.nodes.deinit(gpa);
         self.log.close(gpa);
         for (self.directories) |directory| directory.close(self.io);
         gpa.destroy(self);
@@ -377,17 +382,14 @@ pub const Group = struct {
     /// Meet the others of the group.
     pub fn start(self: *Group) !void {
         const io = self.io;
-        const own = self.options.find(self.options.id).?;
-        const address = try Io.net.IpAddress.parse(self.server.config.host, own.group_port);
+        const port = self.options.nodes.find(self.options.id).?.group_port;
+        const address = try Io.net.IpAddress.parse(self.server.config.host, port);
         self.listener = try listener_mod.listen(io, address, 128);
         errdefer self.listener.deinit(io);
-        for (self.options.nodes) |node| {
-            if (node.id == own.id) continue;
-            try self.transport.peer_set(nodeId(node.id), try addressOf(&node));
-        }
         errdefer self.end();
         try self.tasks.concurrent(io, run, .{self});
         try self.tasks.concurrent(io, followLeadership, .{self});
+        try self.tasks.concurrent(io, followMembers, .{self});
         try self.transport.start(&self.listener, self.host.receiver());
     }
 
@@ -529,7 +531,7 @@ pub const Group = struct {
         var peers_buffer: [synod.raft.peers_max]synod.raft.Peer = undefined;
         var count: usize = 0;
         for (self.host.peers_progress(&peers_buffer)) |*peer| {
-            const node = self.options.find(@backingInt(peer.id)) orelse continue;
+            const node = self.nodes.find(@backingInt(peer.id)) orelse continue;
             buffer[count] = .{
                 .node = node,
                 .matched_index = @backingInt(peer.matched),
@@ -573,13 +575,18 @@ pub const Group = struct {
 
     /// The server that leads, if this one knows of any.
     pub fn leaderNow(self: *const Group) ?*const Node {
-        return self.options.find(@backingInt(self.leadership.leader));
+        return self.nodes.find(@backingInt(self.leadership.leader));
+    }
+
+    /// The last one that this server knows to have led, if it is still in the group.
+    pub fn leaderBefore(self: *const Group) ?*const Node {
+        return self.nodes.find(self.leader_last);
     }
 
     /// Tell the clients that listen what they would hear from a Sentinel.
     fn tellLeader(self: *Group, node: *const Node) void {
-        const before = self.leader_last orelse node;
-        self.leader_last = node;
+        const before = self.leaderBefore() orelse node;
+        self.leader_last = node.id;
         if (node == before) return;
         const gpa = self.gpa;
         const message = std.fmt.allocPrint(gpa, "{s} {s} {d} {s} {d}", .{
@@ -606,6 +613,233 @@ pub const Group = struct {
         }
     }
 
+    // ---- the servers of the group, with the turn -----------------------------------------------
+
+    /// What the group knows of one of its servers.
+    pub const Membership = enum {
+        /// It has a vote.
+        voter,
+        /// It gets the data, and has no vote before it has caught up.
+        joining,
+        /// The others are about to do without it.
+        leaving,
+    };
+
+    /// The servers that have a vote. Of the others a client could get old data for long.
+    pub fn votersOf(self: *Group, buffer: *[nodes_max]*const Node) []*const Node {
+        var len: usize = 0;
+        for (self.nodes.all()) |*node| {
+            if (self.membershipOf(node) != .voter) continue;
+            buffer[len] = node;
+            len += 1;
+        }
+        return buffer[0..len];
+    }
+
+    /// This server, also if it is not in the group any more.
+    pub fn own(self: *const Group) *const Node {
+        const id = self.options.id;
+        return self.nodes.find(id) orelse self.options.nodes.find(id).?;
+    }
+
+    pub fn membershipOf(self: *Group, node: *const Node) Membership {
+        if (node.state == .leaving) return .leaving;
+        var buffer: synod.host.MembersBuffer = undefined;
+        const now = self.host.members_now(&buffer);
+        const is_voter = std.mem.findScalar(NodeId, now.configuration.voters, nodeId(node.id));
+        return if (is_voter != null) .voter else .joining;
+    }
+
+    pub const ChangeError = error{
+        InvalidNumber,
+        /// Another server leads.
+        NotLeader,
+        /// There are `nodes_max` already.
+        TooManyNodes,
+        /// Another server has that address.
+        AddressTaken,
+        /// No new server gets this number: some server had it, or a higher one, before.
+        NumberUsed,
+        /// It is on its way out.
+        NodeLeaving,
+        UnknownNode,
+        /// Without it, most of the ones that stay would not be there.
+        NoMajority,
+        OutOfMemory,
+        NotRecorded,
+    };
+
+    /// Take a server in, or if it is there already, give it another address. It has a vote when it
+    /// has caught up: whoever leads sees to that.
+    pub fn addNode(self: *Group, new: *const Node) ChangeError!void {
+        assert(new.state == .member);
+        if (new.id == 0) return error.InvalidNumber;
+        if (!self.host.leads()) return error.NotLeader;
+        var next = try self.nodes.clone(self.gpa);
+        errdefer next.deinit(self.gpa);
+        for (next.all()) |*node| {
+            if (node.id == new.id or !std.mem.eql(u8, node.host, new.host)) continue;
+            const is_same = node.port == new.port or node.group_port == new.group_port;
+            if (is_same) return error.AddressTaken;
+        }
+        if (next.find(new.id)) |known| {
+            if (known.state == .leaving) return error.NodeLeaving;
+            for (next.buffer[0..next.len]) |*node| if (node.id == new.id) {
+                node.* = new.*;
+            };
+        } else {
+            if (new.id <= next.id_last) return error.NumberUsed;
+            if (next.len == nodes_max) return error.TooManyNodes;
+            next.buffer[next.len] = new.*;
+            next.len += 1;
+            next.id_last = new.id;
+        }
+        try self.changeNodes(&next);
+    }
+
+    /// The others go on without this one, which can be the one that leads.
+    pub fn removeNode(self: *Group, id: u32) ChangeError!void {
+        if (!self.host.leads()) return error.NotLeader;
+        const known = self.nodes.find(id) orelse return error.UnknownNode;
+        if (known.state == .leaving) return error.NodeLeaving;
+        var next = try self.nodes.clone(self.gpa);
+        errdefer next.deinit(self.gpa);
+        for (next.buffer[0..next.len]) |*node| if (node.id == id) {
+            node.state = .leaving;
+        };
+        if (!self.hasMajority(&next)) return error.NoMajority;
+        try self.changeNodes(&next);
+    }
+
+    /// Whether most of the voters that would stay are there now.
+    fn hasMajority(self: *Group, next: *const Nodes) bool {
+        var others_buffer: OthersBuffer = undefined;
+        const others_now = self.others(&others_buffer);
+        var voters_count: usize = 0;
+        var there_count: usize = 0;
+        for (next.all()) |*node| {
+            const known = self.nodes.find(node.id).?;
+            if (node.state == .leaving or self.membershipOf(known) != .voter) continue;
+            voters_count += 1;
+            const is_there = for (others_now) |*other| {
+                if (other.node == known) break other.is_there;
+            } else node.id == self.options.id;
+            there_count += @intFromBool(is_there);
+        }
+        return there_count > voters_count / 2;
+    }
+
+    /// Put a new list into the log. If that works it belongs to the group.
+    fn changeNodes(self: *Group, next: *Nodes) error{ NotLeader, OutOfMemory, NotRecorded }!void {
+        // Some of the hosts in `next` can be in the text of a client
+        var fresh = try next.clone(self.gpa);
+        var buffer: [nodes_prefix.len + Nodes.record_len_max]u8 = undefined;
+        buffer[0..nodes_prefix.len].* = nodes_prefix.*;
+        const list = fresh.record(buffer[nodes_prefix.len..]);
+        self.noteTime(self.server.databases[0].nowMs());
+        _ = self.host.append_now(buffer[0 .. nodes_prefix.len + list.len]) catch |err| {
+            fresh.deinit(self.gpa);
+            return if (err == error.NotLeader) error.NotLeader else error.NotRecorded;
+        };
+        self.noteRecorded();
+        next.deinit(self.gpa);
+        self.setNodes(fresh) catch |err| {
+            std.log.warn("could not follow a change of the servers: {t}", .{err});
+            self.host.append_failed();
+        };
+    }
+
+    /// Go by a new list, which is this group's then, also after an error.
+    fn setNodes(self: *Group, nodes: Nodes) !void {
+        var before = self.nodes;
+        defer before.deinit(self.gpa);
+        self.nodes = nodes;
+        const known = before.find(self.options.id);
+        const was_leaving = known != null and known.?.state == .leaving;
+        if (self.own().state == .leaving and !was_leaving) {
+            std.log.warn("the group goes on without this server, which gets no more data", .{});
+        }
+        self.wantNodes();
+        try self.reachNodes(&before);
+    }
+
+    /// Tell the transport where the others are.
+    fn reachNodes(self: *Group, before: ?*const Nodes) !void {
+        const own_id = self.options.id;
+        if (before) |old| for (old.all()) |*node| {
+            if (node.id == own_id or self.nodes.find(node.id) != null) continue;
+            self.transport.peer_remove(nodeId(node.id));
+        };
+        for (self.nodes.all()) |*node| {
+            if (node.id == own_id) continue;
+            const known = if (before) |old| old.find(node.id) else null;
+            // To say so once more would end the connection
+            if (known != null and known.?.isAt(node)) continue;
+            try self.transport.peer_set(nodeId(node.id), try addressOf(node));
+        }
+    }
+
+    /// Tell the host of which servers the group should consist.
+    fn wantNodes(self: *Group) void {
+        var wanted: [nodes_max]NodeId = undefined;
+        var wanted_len: usize = 0;
+        for (self.nodes.all()) |*node| {
+            if (node.state != .member) continue;
+            wanted[wanted_len] = nodeId(node.id);
+            wanted_len += 1;
+        }
+        self.host.members_want(wanted[0..wanted_len]);
+    }
+
+    /// Forget the servers that the others do without by now.
+    fn followMembers(self: *Group) Io.Cancelable!void {
+        var has_looked = false;
+        while (true) {
+            try self.io.sleep(.fromMilliseconds(self.options.timeout_ms / 2), .awake);
+            try self.server.turn.take();
+            defer self.server.turn.pass();
+            if (!has_looked and self.leaderNow() != null) {
+                has_looked = true;
+                self.warnOfAddress();
+            }
+            if (self.nodes.count(.leaving) == 0 or !self.host.leads()) continue;
+            if (self.host.admission() != .admitted) continue;
+            self.dropNodes() catch |err| if (err != error.NotLeader) {
+                std.log.warn("could not note that a server is gone: {t}", .{err});
+            };
+        }
+    }
+
+    fn dropNodes(self: *Group) !void {
+        var buffer: synod.host.MembersBuffer = undefined;
+        const now = self.host.members_now(&buffer);
+        if (!now.is_settled) return;
+        var next = try self.nodes.clone(self.gpa);
+        errdefer next.deinit(self.gpa);
+        var kept: usize = 0;
+        for (next.all()) |node| {
+            const id = nodeId(node.id);
+            const is_gone = node.state == .leaving and
+                std.mem.findScalar(NodeId, now.configuration.voters, id) == null and
+                std.mem.findScalar(NodeId, now.configuration.learners, id) == null;
+            if (is_gone) continue;
+            next.buffer[kept] = node;
+            kept += 1;
+        }
+        if (kept == next.len) return next.deinit(self.gpa);
+        next.len = kept;
+        try self.changeNodes(&next);
+    }
+
+    /// The others go by the list of the group.
+    fn warnOfAddress(self: *Group) void {
+        const told = self.options.nodes.find(self.options.id).?;
+        const known = self.nodes.find(told.id) orelse return;
+        if (known.isAt(told)) return;
+        std.log.warn("the others of the group look for this server at {f}, and raft-nodes says " ++
+            "{f}. RAFT ADD tells them of a new address", .{ known.*, told.* });
+    }
+
     // ---- where the records of the server go: `aof.Sink` ----------------------------------------
 
     fn appendRecord(context: *anyopaque, record: []const u8) error{NotRecorded}!void {
@@ -618,6 +852,10 @@ pub const Group = struct {
             );
             return error.NotRecorded;
         };
+        self.noteRecorded();
+    }
+
+    fn noteRecorded(self: *Group) void {
         const turn = &self.server.turn;
         turn.has_recorded = true;
         turn.holds_waits = self.host.admission() == .wait_for_room;
@@ -646,8 +884,17 @@ pub const Group = struct {
         self.server.turn.pass();
     }
 
+    /// What a record begins with that has a list of the servers. All others are commands.
+    const nodes_prefix = "nodes ";
+
     fn apply(ptr: *anyopaque, record: []const u8) StateMachine.ApplyError!void {
         const self: *Group = @ptrCast(@alignCast(ptr));
+        if (std.mem.startsWith(u8, record, nodes_prefix)) {
+            return self.applyNodes(record[nodes_prefix.len..]) catch |err| {
+                std.log.err("could not follow a change of the servers: {t}", .{err});
+                return error.StateMachineFailed;
+            };
+        }
         self.replay.runRecord(record) catch |err| {
             std.log.err("could not apply a record of the group: {t}", .{err});
             return error.StateMachineFailed;
@@ -657,10 +904,17 @@ pub const Group = struct {
         self.server.repl.applied_until_ms = time_ms;
     }
 
-    /// The data at some moment, to be written into a snapshot.
+    fn applyNodes(self: *Group, record: []const u8) !void {
+        return self.setNodes(try Nodes.parseRecord(self.gpa, record));
+    }
+
+    /// The data at some moment, to be written into a snapshot: its time, the length of the list of
+    /// servers and that list, and the snapshot that `persistence.zig` makes.
     const Copy = struct {
         /// Of the last record before it.
         time_ms: i64,
+        nodes_buffer: [Nodes.record_len_max]u8,
+        nodes_len: usize,
         bytes: []u8,
 
         /// It is not for long. If it counted for `maxmemory`, keys would have to go for it.
@@ -670,6 +924,8 @@ pub const Group = struct {
             const self: *Copy = @ptrCast(@alignCast(ptr));
             Persistence.seal(self.bytes);
             try writer.writeInt(i64, self.time_ms, .little);
+            try writer.writeInt(u16, @intCast(self.nodes_len), .little);
+            try writer.writeAll(self.nodes_buffer[0..self.nodes_len]);
             try writer.writeAll(self.bytes);
         }
 
@@ -694,7 +950,13 @@ pub const Group = struct {
             std.log.err("could not make a snapshot for the group: {t}", .{err});
             return error.StateMachineFailed;
         };
-        copy.* = .{ .time_ms = time_ms, .bytes = bytes };
+        copy.* = .{
+            .time_ms = time_ms,
+            .nodes_buffer = undefined,
+            .nodes_len = undefined,
+            .bytes = bytes,
+        };
+        copy.nodes_len = self.nodes.record(&copy.nodes_buffer).len;
         return .{ .ptr = copy, .vtable = &.{ .write = Copy.write, .release = Copy.release } };
     }
 
@@ -710,8 +972,14 @@ pub const Group = struct {
         }
         if (reader == null) std.log.info("the data starts from nothing and the log", .{});
         const allocator = Copy.allocator;
-        const from = reader orelse return self.restoreBytes(null);
+        const from = reader orelse {
+            const nodes = self.nodes_first.clone(self.gpa) catch
+                return error.StateMachineFailed;
+            self.setNodes(nodes) catch return error.StateMachineFailed;
+            return self.restoreBytes(null);
+        };
         const time_ms = try from.takeInt(i64, .little);
+        try self.restoreNodes(from);
         const bytes = from.allocRemaining(allocator, .unlimited) catch |err| switch (err) {
             error.ReadFailed => return error.ReadFailed,
             error.OutOfMemory, error.StreamTooLong => return error.StateMachineFailed,
@@ -722,6 +990,20 @@ pub const Group = struct {
         server.turn.clock.stopped_ms = time_ms;
         defer server.turn.clock.go();
         return self.restoreBytes(bytes);
+    }
+
+    fn restoreNodes(self: *Group, from: *Io.Reader) StateMachine.RestoreError!void {
+        const len = try from.takeInt(u16, .little);
+        var buffer: [Nodes.record_len_max]u8 = undefined;
+        if (len > buffer.len) return error.StateMachineSnapshotInvalid;
+        try from.readSliceAll(buffer[0..len]);
+        self.applyNodes(buffer[0..len]) catch |err| {
+            std.log.err("could not read the servers in a snapshot of the group: {t}", .{err});
+            return switch (err) {
+                error.InvalidNodes, error.TooManyNodes => error.StateMachineSnapshotInvalid,
+                else => error.StateMachineFailed,
+            };
+        };
     }
 
     fn restoreBytes(self: *Group, bytes: ?[]const u8) StateMachine.RestoreError!void {
@@ -740,27 +1022,3 @@ pub const Group = struct {
         std.log.info("loaded a snapshot of the group with {d} keys", .{count});
     }
 };
-
-test "the servers of a group are read from one text" {
-    const testing = std.testing;
-    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const text = "2=db-2:6379, 1=10.0.0.1:6379@7000,3=[::1]:6380";
-    const nodes = try Options.parseNodes(arena, text);
-    try testing.expectEqualDeep(@as([]const Node, &.{
-        .{ .id = 1, .host = "10.0.0.1", .port = 6379, .group_port = 7000 },
-        .{ .id = 2, .host = "db-2", .port = 6379, .group_port = 16379 },
-        .{ .id = 3, .host = "::1", .port = 6380, .group_port = 16380 },
-    }), nodes);
-    for ([_][]const u8{
-        "",            "1",       "1=a",     "1=a:b",
-        "0=a:1",       "1=:1",    "1=a:1,",  "1=a:1,1=b:1",
-        "1=a:60000",   "1=a:1@1", "1=a:1@0", "x=a:1",
-        "1=a:1 2=b:1", "1=a:0",
-    }) |wrong| {
-        try testing.expectError(error.InvalidNodes, Options.parseNodes(arena, wrong));
-    }
-    const many = "1=a:1,2=a:2,3=a:3,4=a:4,5=a:5,6=a:6,7=a:7,8=a:8";
-    try testing.expectError(error.TooManyNodes, Options.parseNodes(arena, many));
-}

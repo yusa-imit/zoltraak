@@ -15,6 +15,8 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   `raft-nodes` and `raft-id`. See the README. The servers agree through
   [synod](https://github.com/yusa-imit/synod). `zig build test-group` kills, freezes and cuts off the
   one that leads, 100 times each, and 20 times in a slow network.
+- `RAFT ADD` takes a server into such a group while it works, and `RAFT REMOVE` takes one out.
+  `RAFT NODES` and `INFO replication` show them all.
 - Clients that use Sentinel find the server that leads such a group: every server of it answers what
   they ask, and tells them when another one leads.
 - A file with settings, in TOML: `zoltraak zoltraak.toml`. The server does not start if a line is wrong

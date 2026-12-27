@@ -2,7 +2,7 @@
 //
 // BF.*, CF.*, CMS.*, TOPK.*, TDIGEST.*, JSON.*, FT.*, TS.* commands are now
 // registered in ALL_COMMANDS so COMMAND INFO returns valid metadata instead of nil.
-// COMMAND COUNT is now 387 (was 270, +117 module commands).
+// COMMAND COUNT is now 388 (was 270, +117 module commands and RAFT).
 
 const std = @import("std");
 const testing = std.testing;
@@ -69,7 +69,7 @@ fn setup(allocator: std.mem.Allocator) !struct {
     return .{ .storage = storage, .registry = registry, .ps = ps, .client_id = client_id };
 }
 
-test "iter364 - COMMAND COUNT increased to 387" {
+test "iter364 - COMMAND COUNT increased to 388" {
     const allocator = testing.allocator;
     var s = try setup(allocator);
     defer s.storage.deinit();
@@ -78,7 +78,7 @@ test "iter364 - COMMAND COUNT increased to 387" {
 
     const result = try execCmd(allocator, s.storage, &s.registry, s.client_id, &s.ps, &.{ "COMMAND", "COUNT" });
     defer allocator.free(result);
-    try testing.expectEqualStrings(":387\r\n", result);
+    try testing.expectEqualStrings(":388\r\n", result);
 }
 
 test "iter364 - COMMAND INFO for BF commands returns valid info" {

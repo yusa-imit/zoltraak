@@ -18,6 +18,8 @@ pub const Use = enum {
     data,
     /// It sends messages or listens to them. Only the server that leads knows of all.
     messages,
+    /// It changes the group itself.
+    group,
     /// It is about servers that copy each other, or about the log of this one.
     copies,
 
@@ -53,6 +55,8 @@ const special = std.StaticStringMap(Use).initComptime(.{
     .{ "bgrewriteaof", .copies },
     .{ "failover", .copies },
     .{ "psync", .copies },
+    .{ "raft|add", .group },
+    .{ "raft|remove", .group },
     .{ "replconf", .copies },
     .{ "replicaof", .copies },
     .{ "slaveof", .copies },

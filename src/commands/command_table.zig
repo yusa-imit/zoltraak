@@ -340,6 +340,7 @@ const lines =
     \\slaveof 3 0 0 0 admin noscript stale no_async_loading @admin @dangerous
     \\cluster -2 0 0 0
     \\sentinel -2 0 0 0 admin loading stale @admin @dangerous
+    \\raft -2 0 0 0
     \\module -2 0 0 0
     \\
     \\# Scripting
@@ -550,6 +551,10 @@ const subcommand_lines =
     \\client|trackinginfo 2 0 0 0 noscript loading stale @connection
     \\client|unblock -3 0 0 0 admin noscript loading stale @admin @dangerous @connection
     \\client|unpause 2 0 0 0 admin noscript loading stale @admin @dangerous @connection
+    \\raft|add 4 0 0 0 admin noscript stale @admin @dangerous
+    \\raft|nodes 2 0 0 0 admin noscript loading stale @admin @dangerous
+    \\raft|remove 3 0 0 0 admin noscript stale @admin @dangerous
+    \\
     \\cluster|addslots -3 0 0 0 admin stale no_async_loading @admin @dangerous
     \\cluster|addslotsrange -4 0 0 0 admin stale no_async_loading @admin @dangerous
     \\cluster|bumpepoch 2 0 0 0 admin stale no_async_loading @admin @dangerous

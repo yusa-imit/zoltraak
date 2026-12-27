@@ -20,8 +20,8 @@
         },
         .synod = .{
             // Nor synod what a server needs that is ahead of the log
-            .url = "https://github.com/yusa-imit/synod/archive/d7d4511770adf1b14fa1539e6e41f980cecbc23d.tar.gz",
-            .hash = "synod-0.5.0-yMxxP3FSIQCThP6losyMYVdx3NvyxJqRBI-9bhEDNAi1",
+            .url = "https://github.com/yusa-imit/synod/archive/fded6e56e1e709f495d023ae5b1836341fe30a99.tar.gz",
+            .hash = "synod-0.5.0-yMxxP2-lIQBmMkLIKGIpOa9XqT66Wq4vgrQIABJeXVWn",
         },
         .zuda = .{
             .url = "https://github.com/yusa-imit/zuda/archive/refs/tags/v3.0.0.tar.gz",
