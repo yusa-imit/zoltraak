@@ -275,6 +275,9 @@ pub const Group = struct {
     fn openDirectories(io: Io, path: []const u8) ![2]Io.Dir {
         const parent = try Io.Dir.cwd().createDirPathOpen(io, path, .{});
         defer parent.close(io);
+        // If a power failure took its name away, the server would come back without all that it
+        // has agreed to
+        try persistence.syncDirectoryOf(io, path);
         const options: Io.Dir.CreateDirPathOpenOptions = .{ .open_options = .{ .iterate = true } };
         const log = try parent.createDirPathOpen(io, "log", options);
         errdefer log.close(io);
