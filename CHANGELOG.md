@@ -392,6 +392,8 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 
 - Commands that a client sends at once run together, and go into the log on disk with one write. With
   50 clients that send 16 at a time, `SET` is about three times as fast as before, and `GET` twice.
+- Many clients that send one command at a time wait less for each other. With 50 clients `SET` is
+  about 1.5 times as fast, and 99 of 100 `GET` take less than 0.6 ms instead of 2.3 ms.
 - A child process writes the snapshots of the log on disk and those of a group, as in Redis. The other
   clients wait some 10 ms for each GB of data. It was a third of a second for a million keys.
   `INFO stats` tells `latest_fork_usec`.
