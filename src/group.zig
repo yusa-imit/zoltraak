@@ -891,7 +891,7 @@ pub const Group = struct {
     /// What a record begins with that has a list of the servers. All others are commands.
     const nodes_prefix = "nodes ";
 
-    fn apply(ptr: *anyopaque, record: []const u8) StateMachine.ApplyError!void {
+    fn apply(ptr: *anyopaque, record: []const u8, _: Position) StateMachine.ApplyError!void {
         const self: *Group = @ptrCast(@alignCast(ptr));
         if (std.mem.startsWith(u8, record, nodes_prefix)) {
             return self.applyNodes(record[nodes_prefix.len..]) catch |err| {
@@ -973,7 +973,11 @@ pub const Group = struct {
     }
 
     /// Start again from a snapshot, or from nothing.
-    fn restore(ptr: *anyopaque, reader: ?*Io.Reader) StateMachine.RestoreError!void {
+    fn restore(
+        ptr: *anyopaque,
+        reader: ?*Io.Reader,
+        _: Position,
+    ) StateMachine.RestoreError!void {
         const self: *Group = @ptrCast(@alignCast(ptr));
         const server = self.server;
         const databases = server.databases;
