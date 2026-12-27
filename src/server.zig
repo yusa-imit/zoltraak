@@ -1021,7 +1021,7 @@ pub const Server = struct {
     /// Send what a command has caused for other clients than the one that it came from: published
     /// messages, keys that they have to forget, and commands that they monitor. `source` may get
     /// some as well. They follow the reply to its command, and go with that.
-    fn deliver(self: *Server, source: ?*Connection) void {
+    pub fn deliver(self: *Server, source: ?*Connection) void {
         while (self.pubsub.takeReceiver()) |id| {
             defer self.pubsub.drain(id);
             const target = self.connections.get(id) orelse continue;

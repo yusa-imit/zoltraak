@@ -237,6 +237,8 @@ pub const Group = struct {
     // For whoever has the turn.
     /// Who led when the role of the server was set last.
     leadership: synod.host.Leadership,
+    /// The last one that this server knows to have led.
+    leader_last: ?*const Node = null,
     /// How many keys had expired when the log was last told what time it is.
     expired_told_count: u64 = 0,
 
@@ -548,7 +550,8 @@ pub const Group = struct {
         const now = self.host.leadership();
         if (std.meta.eql(now, self.leadership)) return;
         self.leadership = now;
-        const leader = self.options.find(@backingInt(now.leader));
+        const leader = self.leaderNow();
+        if (leader) |node| self.tellLeader(node);
         if (is_primary) {
             std.log.info("this server leads the group no more", .{});
             server.repl.role = .replica;
@@ -568,6 +571,25 @@ pub const Group = struct {
             std.log.warn("No memory for the address of the leader", .{});
     }
 
+    /// The server that leads, if this one knows of any.
+    pub fn leaderNow(self: *const Group) ?*const Node {
+        return self.options.find(@backingInt(self.leadership.leader));
+    }
+
+    /// Tell the clients that listen what they would hear from a Sentinel.
+    fn tellLeader(self: *Group, node: *const Node) void {
+        const before = self.leader_last orelse node;
+        self.leader_last = node;
+        if (node == before) return;
+        const gpa = self.gpa;
+        const message = std.fmt.allocPrint(gpa, "{s} {s} {d} {s} {d}", .{
+            self.options.name, before.host, before.port, node.host, node.port,
+        }) catch return std.log.warn("No memory to say that another server leads", .{});
+        defer gpa.free(message);
+        _ = self.server.pubsub.publish("+switch-master", message) catch
+            std.log.warn("No memory to say that another server leads", .{});
+    }
+
     /// Sets the role also while no client runs a command.
     fn followLeadership(self: *Group) Io.Cancelable!void {
         var seen = nobody;
@@ -579,6 +601,8 @@ pub const Group = struct {
             try self.server.turn.take();
             defer self.server.turn.pass();
             self.updateRole();
+            // Whoever listens hears of it now, and not when someone else sends a command
+            self.server.deliver(null);
         }
     }
 

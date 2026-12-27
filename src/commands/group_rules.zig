@@ -59,6 +59,9 @@ const special = std.StaticStringMap(Use).initComptime(.{
     .{ "sync", .copies },
 });
 
+pub const not_in_group_message =
+    "ERR This server is one of a group (raft-nodes), where that is not possible";
+
 pub const too_long_message = "ERR That is more than the log of the group takes at once. " ++
     "raft-log-size has to be ten times as much on all servers";
 
@@ -73,12 +76,11 @@ pub fn refusal(
     client_id: u64,
 ) !?[]const u8 {
     const use: Use = .of(words);
-    if (use == .copies) {
-        return "ERR This server is one of a group (raft-nodes), where that is not possible";
-    }
+    if (use == .copies) return not_in_group_message;
     if (repl.role == .primary or use == .none) return null;
     const is_old_enough = storage.cluster.hasReadonly(client_id);
     if (use == .data and !is_write and is_old_enough) return null;
+    if (use == .messages and isAboutServers(words)) return null;
     const host = repl.primary_host orelse "";
     if (host.len == 0 or repl.link != .up) return "MASTERDOWN No server leads the group now";
     return try std.fmt.allocPrint(
@@ -86,6 +88,26 @@ pub fn refusal(
         "READONLY You can't use a replica for that. {s}:{d} leads the group",
         .{ host, repl.primary_port },
     );
+}
+
+/// Whether a client wants to hear only what every server says by itself, as a Sentinel does: who
+/// leads (`+switch-master`).
+fn isAboutServers(words: []const []const u8) bool {
+    for ([_][]const u8{ "SUBSCRIBE", "PSUBSCRIBE" }) |name| {
+        if (std.ascii.eqlIgnoreCase(words[0], name)) break;
+    } else return false;
+    for (words[1..]) |channel| {
+        if (channel.len == 0 or channel[0] != '+' and channel[0] != '-') return false;
+    }
+    return true;
+}
+
+test "only what the servers say can be heard everywhere" {
+    try std.testing.expect(isAboutServers(&.{ "subscribe", "+switch-master", "-sdown" }));
+    try std.testing.expect(isAboutServers(&.{ "PSUBSCRIBE", "+*" }));
+    try std.testing.expect(!isAboutServers(&.{ "SUBSCRIBE", "+switch-master", "news" }));
+    try std.testing.expect(!isAboutServers(&.{ "PSUBSCRIBE", "*" }));
+    try std.testing.expect(!isAboutServers(&.{ "PUBLISH", "+switch-master", "me" }));
 }
 
 test "what a command does to the data of a group" {

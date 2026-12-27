@@ -15,7 +15,8 @@ Redis and to Zoltraak and compares each reply and what is stored.
 
 - **No cluster and no Sentinel.** Their commands answer for a server that stands alone, and
   `CLUSTER MEET` or `CLUSTER ADDSLOTS` say `OK` and connect nothing. Three servers that take each
-  other's place are [a group](#three-servers), which works in another way.
+  other's place are [a group](#three-servers), which works in another way. Clients that use Sentinel
+  can use it.
 - **No TLS.** Between machines, put a tunnel around it.
 - **The file with settings is TOML**, and not a `redis.conf`. See [Settings](#settings) for how to move one.
 - **After a power failure the last second of writes can be missing**, unless `appendfsync` is `always`.
@@ -131,7 +132,11 @@ cannot know whether its command was done, as with any server that is gone.
 
 - **Finding the leader:** `ROLE` and `INFO replication` say on every server which one leads. The others
   refuse commands about data with `READONLY`, and name it. A client that sends `READONLY` first may
-  read there what can be a little old. Clients that ask a Sentinel cannot find the leader yet.
+  read there what can be a little old.
+- **Clients that use Sentinel** find the leader by themselves. Give them the addresses of the three
+  servers as those of the Sentinels, and `zoltraak` as the name of the master, or what `raft-name`
+  says. Each server answers `SENTINEL get-master-addr-by-name` and the others that such a client asks,
+  and tells who listens to `+switch-master` when another one leads.
 - **The network:** the servers talk to each other on the port for clients plus 10,000, or on the one
   after an `@`, as in `1=10.0.0.1:6379@7000`. Nothing protects that port: whoever reaches it can change
   all data. Keep it in a network of your own.

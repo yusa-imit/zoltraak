@@ -15,6 +15,8 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   `raft-nodes` and `raft-id`. See the README. The servers agree through
   [synod](https://github.com/yusa-imit/synod). `zig build test-group` kills, freezes and cuts off the
   one that leads, 100 times each, and 20 times in a slow network.
+- Clients that use Sentinel find the server that leads such a group: every server of it answers what
+  they ask, and tells them when another one leads.
 - A file with settings, in TOML: `zoltraak zoltraak.toml`. The server does not start if a line is wrong
   or unknown, and says which. `CONFIG REWRITE` brings the file up to date, and leaves its comments.
   It is read with [sigil](https://github.com/yusa-imit/sigil).
