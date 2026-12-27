@@ -1,8 +1,10 @@
 //! Sends the same random commands to redis-server and to zoltraak, and tells where a reply or what
 //! is stored afterwards differs. Finds commands that end zoltraak as well.
 //!
-//! `zig build compare -- [--commands COUNT] [--seed SEED]` needs `redis-server` 7.0 in the path.
-//! The same seed makes the same commands, so that a run on another machine finds the same.
+//! `zig build compare -- [--commands COUNT] [--seed SEED] [--servers 1|3]` needs `redis-server` 7.0
+//! in the path. The same seed makes the same commands, so that a run on another machine finds the
+//! same. With three servers of zoltraak, which are a group then, the two that do not lead must have
+//! the same data in the end as the one that got the commands.
 
 const std = @import("std");
 const commands = @import("compare/commands.zig");
@@ -44,6 +46,13 @@ const known_differences = [_]Known{
     .{ .command = "ZREVRANK", .redis = "-ERR wrong number", .why = "Redis 7.2 has WITHSCORE" },
     .{ .command = "XREADGROUP", .redis = "-ERR Unbalanced XREAD", .why = "It says XREADGROUP" },
     .{ .command = "LPOS", .word = least_integer, .why = "Redis 7.2 refuses it" },
+    .{
+        .command = "XGROUP",
+        .what = .data,
+        .redis = "\"lag\" nil",
+        .zoltraak = "\"lag\" (",
+        .why = "Redis cannot tell how many entries come after some IDs",
+    },
     .{ .command = "XPENDING", .zoltraak = "-ERR syntax", .why = "Redis skips a word too many" },
     .{
         .command = "XREADGROUP",
@@ -57,6 +66,8 @@ const Options = struct {
     commands_count: u64 = 20_000,
     seed: u64 = 1,
     zoltraak_path: []const u8,
+    /// Of zoltraak.
+    servers_count: u64 = 1,
 
     fn parse(args: []const [:0]const u8) !Options {
         if (args.len < 2) return error.NoServer;
@@ -68,6 +79,8 @@ const Options = struct {
                 options.commands_count = number;
             } else if (std.mem.eql(u8, args[index], "--seed")) {
                 options.seed = number;
+            } else if (std.mem.eql(u8, args[index], "--servers") and (number == 1 or number == 3)) {
+                options.servers_count = number;
             } else return error.UnknownOption;
         }
         return if (index == args.len) options else error.OptionWithoutNumber;
@@ -80,8 +93,7 @@ const Server = struct {
     connection: Connection,
 
     /// `self` must stay where it is.
-    fn start(self: *Server, io: Io, arena: Allocator, argv: []const []const u8) !void {
-        const port = try freePort(io);
+    fn start(self: *Server, io: Io, arena: Allocator, port: u16, argv: []const []const u8) !void {
         const cwd = Io.Dir.cwd();
         self.dir_path = try std.fmt.allocPrint(arena, ".zig-cache/tmp/compare-{d}", .{port});
         try cwd.createDirPath(io, self.dir_path);
@@ -118,11 +130,47 @@ const Server = struct {
     }
 };
 
+/// Start three servers of zoltraak that are a group. Returns the place of the one that leads.
+fn startGroup(io: Io, arena: Allocator, path: []const u8, servers: *[3]Server) !usize {
+    var ports: [servers.len]u16 = undefined;
+    var nodes: Io.Writer.Allocating = .init(arena);
+    for (&ports, 1..) |*port, id| {
+        port.* = try freePort(io);
+        if (id > 1) try nodes.writer.writeByte(',');
+        try nodes.writer.print("{d}=127.0.0.1:{d}@{d}", .{ id, port.*, try freePort(io) });
+    }
+    for (servers, ports, 1..) |*server, port, id| {
+        const id_text = try std.fmt.allocPrint(arena, "{d}", .{id});
+        errdefer for (servers[0 .. id - 1]) |*other| other.stop(io);
+        try server.start(io, arena, port, &.{
+            path, "--raft-nodes", nodes.written(), "--raft-id", id_text,
+        });
+    }
+    errdefer for (servers) |*server| server.stop(io);
+    for (0..1000) |_| {
+        for (servers, 0..) |*server, place| {
+            const role = try server.connection.ask(arena, &.{"ROLE"});
+            if (std.mem.eql(u8, role.array[0].text, "master")) return place;
+        }
+        try io.sleep(.fromMilliseconds(10), .awake);
+    }
+    return error.NoLeader;
+}
+
+/// It is none of those that the system gives to clients, which could have it a moment later.
 fn freePort(io: Io) !u16 {
-    const address: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
-    var listener = try address.listen(io, .{});
-    defer listener.deinit(io);
-    return listener.socket.address.getPort();
+    while (true) {
+        var number: u16 = undefined;
+        io.random(std.mem.asBytes(&number));
+        const port = 20_000 + number % 12_000;
+        const address: Io.net.IpAddress = .{ .ip4 = .loopback(port) };
+        var listener = address.listen(io, .{}) catch |err| {
+            if (err == error.AddressInUse) continue;
+            return err;
+        };
+        listener.deinit(io);
+        return port;
+    }
 }
 
 /// The reply to a command, or one of those that EXEC brings.
@@ -134,10 +182,10 @@ const Difference = struct {
     /// The command that differs, which EXEC may have run.
     command: Command,
     what: What,
-    /// Of redis-server, then of zoltraak.
+    /// Of redis-server, then of zoltraak. Of a follower: of the server that leads, then its own.
     texts: [2][]const u8,
 
-    const What = enum { reply, data };
+    const What = enum { reply, data, follower };
 
     /// `round` are the commands up to the one after which it shows.
     fn isKnown(self: *const Difference, round: []const Command) bool {
@@ -146,7 +194,7 @@ const Difference = struct {
             if (std.mem.find(u8, self.texts[0], known.redis) == null) continue;
             if (std.mem.find(u8, self.texts[1], known.zoltraak) == null) continue;
             // EXEC stores what the commands before it say
-            const commands_possible = if (self.what == .data) round else &.{self.command};
+            const commands_possible = if (self.what == .reply) &.{self.command} else round;
             for (commands_possible) |command| {
                 if (!std.ascii.eqlIgnoreCase(known.command, command[0])) continue;
                 const word = known.word orelse return true;
@@ -159,7 +207,10 @@ const Difference = struct {
 
 const Comparison = struct {
     io: Io,
-    servers: [2]Server,
+    /// redis-server, and zoltraak or the one that leads its group.
+    servers: [2]*Server,
+    /// Those of the group that do not lead.
+    followers: []const *Server = &.{},
     /// What has been told already, so that each kind is told once.
     told: std.StringHashMapUnmanaged(void) = .empty,
     unknown_count: u32 = 0,
@@ -168,16 +219,21 @@ const Comparison = struct {
 
     /// Send the commands to both. Returns the first difference.
     fn play(self: *Comparison, arena: Allocator, round: Round, is_slow: bool) !?Difference {
-        for (&self.servers) |*server| {
+        for (self.servers) |server| {
             for ([_]Command{ &.{"RESET"}, &.{"FLUSHALL"} }) |words| {
                 _ = try server.connection.ask(arena, words);
             }
             const is_resp3 = round.protocol == 3;
             if (is_resp3) _ = try server.connection.ask(arena, &.{ "HELLO", "3" });
         }
+        // What is stored comes in another form with each
+        for (self.followers) |follower| {
+            const version = if (round.protocol == 3) "3" else "2";
+            _ = try follower.connection.ask(arena, &.{ "HELLO", version });
+        }
         var is_in_transaction = false;
         for (round.commands, 0..) |words, index| {
-            for (&self.servers) |*server| {
+            for (self.servers) |server| {
                 try server.connection.send(words);
                 try server.connection.flush();
             }
@@ -200,12 +256,36 @@ const Comparison = struct {
             is_in_transaction = std.mem.eql(u8, words[0], "MULTI") or
                 is_in_transaction and !isEnd(words);
             if (is_in_transaction) continue;
-            const redis_lines = try dataLines(arena, &self.servers[0].connection);
-            const zoltraak_lines = try dataLines(arena, &self.servers[1].connection);
-            for (0..@max(redis_lines.len, zoltraak_lines.len)) |line| {
-                const texts = .{ lineAt(redis_lines, line), lineAt(zoltraak_lines, line) };
-                if (std.mem.eql(u8, texts[0], texts[1])) continue;
-                return .{ .index = index, .command = words, .what = .data, .texts = texts };
+            const texts = try dataDiffers(arena, self.servers[0], self.servers[1]) orelse continue;
+            return .{ .index = index, .command = words, .what = .data, .texts = texts };
+        }
+        // It would keep the questions about its data for EXEC
+        if (is_in_transaction) return null;
+        return self.followersDiffer(arena, round);
+    }
+
+    /// The first line of what is stored that is not the same on both servers.
+    fn dataDiffers(arena: Allocator, one: *Server, other: *Server) !?[2][]const u8 {
+        const lines = try dataLines(arena, &one.connection);
+        const other_lines = try dataLines(arena, &other.connection);
+        for (0..@max(lines.len, other_lines.len)) |line| {
+            const texts = .{ lineAt(lines, line), lineAt(other_lines, line) };
+            if (!std.mem.eql(u8, texts[0], texts[1])) return texts;
+        }
+        return null;
+    }
+
+    /// Wait until the followers have the data of the server that leads. Returns the first difference
+    /// if they do not get it.
+    fn followersDiffer(self: *Comparison, arena: Allocator, round: Round) !?Difference {
+        for (self.followers) |follower| {
+            var tries: u32 = 0;
+            while (try dataDiffers(arena, self.servers[1], follower)) |texts| : (tries += 1) {
+                try self.io.sleep(.fromMilliseconds(10), .awake);
+                if (tries < 200) continue;
+                const index = round.commands.len - 1;
+                const command = round.commands[index];
+                return .{ .index = index, .command = command, .what = .follower, .texts = texts };
             }
         }
         return null;
@@ -227,7 +307,7 @@ const Comparison = struct {
         const told = round.commands[0 .. difference.index + 1];
         if (difference.isKnown(told)) return;
         const command = difference.command;
-        const redis_text, const zoltraak_text = difference.texts;
+        const redis_text = difference.texts[0];
         const kind = try std.fmt.allocPrint(self.arena, "{s} {t} {s}", .{
             command[0],
             difference.what,
@@ -238,7 +318,11 @@ const Comparison = struct {
         self.unknown_count += 1;
         try writer.print("\nThe {t} differs after the last of these:\n", .{difference.what});
         try writeCommands(writer, round, told);
-        try writer.print("  redis:    {s}\n  zoltraak: {s}\n", .{ redis_text, zoltraak_text });
+        const names: [2][]const u8 = if (difference.what == .follower)
+            .{ "leader:  ", "follower:" }
+        else
+            .{ "redis:   ", "zoltraak:" };
+        for (names, difference.texts) |name, text| try writer.print("  {s} {s}\n", .{ name, text });
         try writer.flush();
     }
 };
@@ -354,12 +438,29 @@ fn compare(
     options: *const Options,
     writer: *Io.Writer,
 ) !u32 {
-    var self: Comparison = .{ .io = io, .servers = undefined, .arena = arena };
-    try self.servers[0].start(io, arena, &.{ "redis-server", "--save", "" });
-    defer self.servers[0].stop(io);
+    var redis: Server = undefined;
+    try redis.start(io, arena, try freePort(io), &.{ "redis-server", "--save", "" });
+    defer redis.stop(io);
     const path = try Io.Dir.cwd().realPathFileAlloc(io, options.zoltraak_path, arena);
-    try self.servers[1].start(io, arena, &.{path});
-    defer self.servers[1].stop(io);
+    var group: [3]Server = undefined;
+    const servers = group[0..options.servers_count];
+    var leader: usize = 0;
+    if (servers.len == group.len) {
+        leader = try startGroup(io, arena, path, &group);
+    } else try group[0].start(io, arena, try freePort(io), &.{path});
+    defer for (servers) |*server| server.stop(io);
+    var followers: std.ArrayList(*Server) = .empty;
+    for (servers, 0..) |*server, place| {
+        if (place == leader) continue;
+        _ = try server.connection.ask(arena, &.{"READONLY"});
+        try followers.append(arena, server);
+    }
+    var self: Comparison = .{
+        .io = io,
+        .servers = .{ &redis, &group[leader] },
+        .followers = followers.items,
+        .arena = arena,
+    };
 
     var source: std.Random.DefaultPrng = .init(options.seed);
     var generator: Generator = try .init(arena, source.random(), @embedFile("compare/forms.txt"));

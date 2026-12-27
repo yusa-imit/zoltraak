@@ -98,8 +98,11 @@ pub const Options = struct {
             else
                 std.math.add(u16, port, port_distance) catch return error.InvalidNodes;
             const host = std.mem.trim(u8, address[0..colon], "[]");
-            if (id == 0 or host.len == 0 or port == 0 or group_port == 0 or port == group_port) {
+            if (id == 0 or port == 0 or group_port == 0 or port == group_port) {
                 return error.InvalidNodes;
+            }
+            if (Io.net.IpAddress.parse(host, port)) |_| {} else |_| {
+                _ = Io.net.HostName.init(host) catch return error.InvalidNodes;
             }
             try nodes.append(arena, .{
                 .id = id,

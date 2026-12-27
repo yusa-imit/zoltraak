@@ -42,6 +42,9 @@ const Node = struct {
     group_port: u16,
     argv: []const []const u8,
     child: ?std.process.Child = null,
+    starts_count: u32 = 0,
+    /// Where its data is, and what it has said since each start: `log1`, `log2` and so on.
+    dir: []const u8,
 };
 
 const Cluster = struct {
@@ -58,11 +61,47 @@ const Cluster = struct {
 
     fn start(self: *Cluster, node: *Node) !void {
         std.debug.assert(node.child == null);
+        node.starts_count += 1;
+        var buffer: [128]u8 = undefined;
+        const path = try logPath(node, &buffer);
+        const log = try Io.Dir.cwd().createFile(self.io, path, .{});
+        defer log.close(self.io);
         node.child = try std.process.spawn(self.io, .{
             .argv = node.argv,
             .stdin = .ignore,
-            .stderr = .ignore,
+            .stdout = .{ .file = log },
+            .stderr = .{ .file = log },
         });
+    }
+
+    fn logPath(node: *const Node, buffer: []u8) ![]const u8 {
+        return std.fmt.bufPrint(buffer, "{s}/log{d}", .{ node.dir, node.starts_count });
+    }
+
+    /// For whoever has to find out why it did not go on.
+    fn describeAll(self: *Cluster) void {
+        for (&self.nodes) |*node| {
+            std.debug.print("server {d}:\n", .{node.number});
+            self.describeOne(node) catch |err| std.debug.print("  {t}\n", .{err});
+        }
+    }
+
+    fn describeOne(self: *Cluster, node: *const Node) !void {
+        var arena_state: std.heap.ArenaAllocator = .init(self.gpa);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        var path_buffer: [128]u8 = undefined;
+        const path = try logPath(node, &path_buffer);
+        const log = try Io.Dir.cwd().readFileAlloc(self.io, path, arena, .limited(1 << 26));
+        var lines = std.mem.splitScalar(u8, log[log.len -| 8192..], '\n');
+        while (lines.next()) |line| {
+            if (std.mem.find(u8, line, "Client ") == null) std.debug.print("  {s}\n", .{line});
+        }
+        if (node.child == null) return;
+        var client = try Client.open(self.gpa, self.io, node.port, reply_timeout_ms);
+        defer client.close();
+        const info = try client.ask(arena, &.{ "INFO", "replication" });
+        if (info == .text) std.debug.print("{s}\n", .{info.text});
     }
 
     fn signal(node: *Node, what: std.posix.SIG) !void {
@@ -593,7 +632,7 @@ pub fn main(init: std.process.Init) !void {
     };
     for (&cluster.nodes) |*node| try cluster.start(node);
     defer for (&cluster.nodes) |*node| if (node.child != null) cluster.kill(node) catch {};
-    errdefer std.debug.print("the data of the servers stay in {s}\n", .{root});
+    errdefer std.debug.print("the data and the logs of the servers stay in {s}\n", .{root});
 
     var work: Work = .init(cluster);
     defer work.deinit();
@@ -604,6 +643,7 @@ pub fn main(init: std.process.Init) !void {
     const start_ms = nowMs(io);
     const result = runTurns(cluster, prng.random(), failure, turns_count);
     const lasted_ms = nowMs(io) - start_ms;
+    result catch cluster.describeAll();
     cluster.stopping.store(true, .monotonic);
     var failed: ?anyerror = null;
     for (&tasks) |*task| task.await(io) catch |err| {
@@ -714,12 +754,13 @@ fn setNodes(cluster: *Cluster, arena: Allocator, exe: []const u8, root: []const 
     const io = cluster.io;
     // Ports that are free now, and with all likelihood still are when the servers ask for them
     var listeners: [2 * nodes_count]Io.net.Server = undefined;
-    for (&listeners) |*listener| listener.* = try listenAnywhere(io);
+    for (&listeners) |*listener| listener.* = try listenForServer(io);
     for (&cluster.nodes, 0..) |*node, index| node.* = .{
         .number = @intCast(index + 1),
         .port = listeners[2 * index].socket.address.getPort(),
         .group_port = listeners[2 * index + 1].socket.address.getPort(),
         .argv = undefined,
+        .dir = try std.fmt.allocPrint(arena, "{s}/{d}", .{ root, index + 1 }),
     };
     for (&cluster.wires, 0..) |*wires, from| for (wires, &cluster.nodes, 0..) |*wire, *node, to| {
         if (from == to) continue;
@@ -732,8 +773,7 @@ fn setNodes(cluster: *Cluster, arena: Allocator, exe: []const u8, root: []const 
     };
     for (&listeners) |*listener| listener.deinit(io);
     for (&cluster.nodes, 0..) |*node, index| {
-        const dir = try std.fmt.allocPrint(arena, "{s}/{d}", .{ root, index + 1 });
-        try Io.Dir.cwd().createDirPath(io, dir);
+        try Io.Dir.cwd().createDirPath(io, node.dir);
         var nodes_text: Io.Writer.Allocating = .init(arena);
         for (&cluster.nodes, 0..) |*other, at| {
             if (at > 0) try nodes_text.writer.writeByte(',');
@@ -745,7 +785,7 @@ fn setNodes(cluster: *Cluster, arena: Allocator, exe: []const u8, root: []const 
         node.argv = try arena.dupe([]const u8, &.{
             exe,
             "--dir",
-            dir,
+            node.dir,
             "--port",
             try std.fmt.allocPrint(arena, "{d}", .{node.port}),
             "--raft-id",
@@ -757,6 +797,20 @@ fn setNodes(cluster: *Cluster, arena: Allocator, exe: []const u8, root: []const 
             "--raft-log-size",
             log_size,
         });
+    }
+}
+
+/// At a port that the system does not give to clients. Otherwise one of them could have it while a
+/// server is not there, which could not come back then.
+fn listenForServer(io: Io) !Io.net.Server {
+    while (true) {
+        var number: u16 = undefined;
+        io.random(std.mem.asBytes(&number));
+        const address: Io.net.IpAddress = .{ .ip4 = .loopback(20_000 + number % 12_000) };
+        return address.listen(io, .{}) catch |err| {
+            if (err == error.AddressInUse) continue;
+            return err;
+        };
     }
 }
 

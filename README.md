@@ -13,8 +13,9 @@ Redis and to Zoltraak and compares each reply and what is stored.
 
 ## What Differs from Redis 7.0
 
-- **One server.** There is no cluster and no Sentinel. Their commands answer for a server that stands
-  alone, and `CLUSTER MEET` or `CLUSTER ADDSLOTS` say `OK` and connect nothing.
+- **No cluster and no Sentinel.** Their commands answer for a server that stands alone, and
+  `CLUSTER MEET` or `CLUSTER ADDSLOTS` say `OK` and connect nothing. Three servers that take each
+  other's place are [a group](#three-servers), which works in another way.
 - **No TLS.** Between machines, put a tunnel around it.
 - **The file with settings is TOML**, and not a `redis.conf`. See [Settings](#settings) for how to move one.
 - **After a power failure the last second of writes can be missing**, unless `appendfsync` is `always`.
@@ -111,6 +112,40 @@ Zoltraak that clients can read. It cannot be a replica of a Redis, or of another
 A replica that loses its primary keeps its data, links again by itself and takes all data anew. Nobody
 takes the place of a primary that is gone: send `REPLICAOF NO ONE` to the replica that shall do so.
 
+### Three servers
+
+Three servers can be a group that goes on when one of them is gone, and loses nothing that a client got
+a reply for. Start each on a machine of its own, in an empty directory:
+
+```bash
+NODES=1=10.0.0.1:6379,2=10.0.0.2:6379,3=10.0.0.3:6379
+zoltraak --host 10.0.0.1 --raft-nodes $NODES --raft-id 1   # on the first
+zoltraak --host 10.0.0.2 --raft-nodes $NODES --raft-id 2   # on the second
+zoltraak --host 10.0.0.3 --raft-nodes $NODES --raft-id 3   # on the third
+```
+
+One of them leads and runs all commands. It replies when two of the three have the change on their
+disks, so `appendfsync` does not matter here. If the leader goes, one of the others takes its place
+after about `raft-timeout` (1000 ms). A client that waited for a reply then loses its connection, and
+cannot know whether its command was done, as with any server that is gone.
+
+- **Finding the leader:** `ROLE` and `INFO replication` say on every server which one leads. The others
+  refuse commands about data with `READONLY`, and name it. A client that sends `READONLY` first may
+  read there what can be a little old. Clients that ask a Sentinel cannot find the leader yet.
+- **The network:** the servers talk to each other on the port for clients plus 10,000, or on the one
+  after an `@`, as in `1=10.0.0.1:6379@7000`. Nothing protects that port: whoever reaches it can change
+  all data. Keep it in a network of your own.
+- **Data on disk:** it is in `raftdir`, which is all that a server of a group reads when it starts.
+- **Memory:** the log is in memory twice, which `maxmemory` does not count. `raft-log-size` (128 MB) is
+  its greatest length, the same on all servers. A command that changes more than about an eighth of
+  that at once is refused.
+- **What each server has for itself:** the users, the settings and the list of clients. Set them on all.
+- **What does not work yet:** adding or removing a server while the group runs, and starting a group with
+  the data of a server that stood alone.
+
+A group of five goes on without two of them. With two servers nothing is gained: it stops when one is
+gone.
+
 ### Users
 
 `ACL SETUSER` makes users and says what they may do, with the rules of Redis 7.0. They stay after a
@@ -145,8 +180,10 @@ around whatever is no number, `true` or `false`. Leave out the settings that the
 of `user` lines go into a file of their own, see [Users](#users), and there is no `include`,
 `loadmodule` or `rename-command`.
 
-The server is started with these, and they stay as they are: `port`, `bind`, `dir`, `aclfile`, `replicaof`
-and `tcp-backlog`. `CONFIG SET` changes these as well:
+The server is started with these, and they stay as they are: `port`, `bind`, `dir`, `aclfile`, `replicaof`,
+`tcp-backlog`, and for [three servers](#three-servers) `raft-nodes`, `raft-id`, `raft-timeout`,
+`raft-log-size` and `raft-name`, which has to differ between groups that can reach each other.
+`CONFIG SET` changes these as well:
 
 - memory: `maxmemory`, `maxmemory-policy`, `maxmemory-samples`, `maxmemory-eviction-tenacity`,
   `lfu-log-factor`, `lfu-decay-time`, `replica-ignore-maxmemory`, `proto-max-bulk-len`,
@@ -239,7 +276,8 @@ restart:
 | Command | What it does |
 |---|---|
 | `zig build test` | All tests that need nothing but Zig and LuaJIT |
-| `zig build compare` | Sends random commands to the `redis-server` of this machine and to Zoltraak, and compares every reply |
+| `zig build compare` | Sends random commands to the `redis-server` of this machine and to Zoltraak, and compares every reply. With `-- --servers 3` to a group, where the others must have the same data as the one that leads |
+| `zig build test-group` | Kills, freezes and cuts off the server that leads a group, 100 times each, while clients work |
 
 The [changelog](CHANGELOG.md) says what has changed. [`docs/PRD.md`](docs/PRD.md) is a plan, and not a list
 of what is there.

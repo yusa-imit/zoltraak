@@ -113,12 +113,21 @@ pub fn is_listening(server: *Server, stopped: *Io.Event) !bool {
     @panic("the server neither listens nor ends");
 }
 
-/// A port that nobody has now. Somebody else may have it a moment later.
+/// A port that nobody has now. It is none of those that the system gives to clients, so nobody is
+/// likely to have it later either.
 pub fn free_port() !u16 {
-    const address: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
-    var listener = try address.listen(testing.io, .{});
-    defer listener.deinit(testing.io);
-    return listener.socket.address.getPort();
+    while (true) {
+        var number: u16 = undefined;
+        testing.io.random(std.mem.asBytes(&number));
+        const port = 20_000 + number % 12_000;
+        const address: Io.net.IpAddress = .{ .ip4 = .loopback(port) };
+        var listener = address.listen(testing.io, .{}) catch |err| {
+            if (err == error.AddressInUse) continue;
+            return err;
+        };
+        listener.deinit(testing.io);
+        return port;
+    }
 }
 
 pub fn write_all(client: Io.net.Stream, bytes: []const u8) !void {

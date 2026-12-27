@@ -38,16 +38,26 @@ const Cluster = struct {
         self.path = try self.dir.dir.realPathFileAlloc(io, ".", gpa);
         errdefer gpa.free(self.path);
         self.count = 0;
-        for (self.nodes_buffer[0..count], 1..) |*node, id| node.* = .{
-            .id = @intCast(id),
+        var ports: [2 * count_max]u16 = undefined;
+        for (0..ports.len) |place| ports[place] = try portBeside(ports[0..place]);
+        for (self.nodes_buffer[0..count], 0..) |*node, index| node.* = .{
+            .id = @intCast(index + 1),
             .host = "127.0.0.1",
-            .port = try running_server.free_port(),
-            .group_port = try running_server.free_port(),
+            .port = ports[2 * index],
+            .group_port = ports[2 * index + 1],
         };
         errdefer self.stopAll();
         for (0..count) |index| {
             try self.startOne(index, count);
             self.count += 1;
+        }
+    }
+
+    /// A free port that is none of `others`.
+    fn portBeside(others: []const u16) !u16 {
+        while (true) {
+            const port = try running_server.free_port();
+            if (std.mem.findScalar(u16, others, port) == null) return port;
         }
     }
 

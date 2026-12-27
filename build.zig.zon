@@ -19,7 +19,9 @@
             .hash = "strata-0.6.0-eginAXdOHwBBbHK8GZzV46hU1ViX7m-mlsOul4X_7IVz",
         },
         .synod = .{
-            .path = "../own",
+            // Nor synod what a server needs that is ahead of the log
+            .url = "https://github.com/yusa-imit/synod/archive/cb133ea7bdda5a81fd5f92b63771ecd08579cb92.tar.gz",
+            .hash = "synod-0.5.0-yMxxP3s-IQC1K3uxn3f0Z9yTD20UOUArrlmRMttJSalS",
         },
         .zuda = .{
             .url = "https://github.com/yusa-imit/zuda/archive/refs/tags/v3.0.0.tar.gz",
