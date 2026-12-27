@@ -15,8 +15,8 @@
         },
         .strata = .{
             // Nor has strata released what a log without pages needs
-            .url = "https://github.com/yusa-imit/strata/archive/3c3b8746eea2cf086b9b0e3356a7900385e087a0.tar.gz",
-            .hash = "strata-0.6.0-eginAXdOHwBBbHK8GZzV46hU1ViX7m-mlsOul4X_7IVz",
+            .url = "https://github.com/yusa-imit/strata/archive/bea6dccaf28e8ebac3aceb04fa2abed51fb142c0.tar.gz",
+            .hash = "strata-0.6.0-eginAdNxHwDowVBAQCCf0PHLNZvaR_SKhANGYbSzhgVZ",
         },
         .synod = .{
             // Nor synod what a server needs that is ahead of the log

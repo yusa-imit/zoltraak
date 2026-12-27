@@ -74,7 +74,7 @@ jobs:
       - name: Install LuaJIT
         run: sudo apt-get update && sudo apt-get install -y libluajit-5.1-dev
 
-      - name: Kill, freeze and cut off the one that leads, 100 times each, and 20 in a slow network
+      - name: Kill, freeze and cut off the one that leads, and cut the power, 100 times each
         run: zig build test-group
 
   shell-integration-tests:

@@ -3,6 +3,7 @@
 //! the same data.
 //!
 //!     group-failures ZOLTRAAK kill|freeze|cut|slow [TURNS]
+//!     group-failures POWER-SERVER power [TURNS]
 //!
 //! `kill` is `kill -9`, and the server starts again later. Now and then a second one goes with it,
 //! or it stays away until it can only go on from a snapshot of another one. `freeze` stops all of
@@ -10,6 +11,8 @@
 //! believes that it does, and must not answer with what it knows. `cut` takes away the network
 //! between it and the others, in one direction or in both, while clients still reach it. `slow` is
 //! `kill` in a network where an answer takes longer than the leader waits before it asks again.
+//! `power` cuts the power, of all three at once every other time: what no sync had brought to a
+//! disk may be gone there (`power_server.zig`).
 //!
 //! The clients (`Work`) each do something that goes wrong in its own way if a change is lost, made
 //! twice, or seen before it is there for good.
@@ -36,7 +39,7 @@ const reply_timeout_ms = 300;
 const log_size = "16mb";
 const away_len = 24 * 1024 * 1024;
 
-const Failure = enum { kill, freeze, cut, slow };
+const Failure = enum { kill, freeze, cut, slow, power };
 
 const Node = struct {
     number: u32,
@@ -46,7 +49,7 @@ const Node = struct {
     argv: []const []const u8,
     child: ?std.process.Child = null,
     starts_count: u32 = 0,
-    /// Where its data is, and what it has said since each start: `log1`, `log2` and so on.
+    /// Has its data in `data`, and what it has said since each start: `log1`, `log2` and so on.
     dir: []const u8,
 };
 
@@ -71,7 +74,7 @@ const Cluster = struct {
         defer log.close(self.io);
         node.child = try std.process.spawn(self.io, .{
             .argv = node.argv,
-            .stdin = .ignore,
+            .stdin = .pipe,
             .stdout = .{ .file = log },
             .stderr = .{ .file = log },
         });
@@ -116,6 +119,24 @@ const Cluster = struct {
         const term = try node.child.?.wait(self.io);
         node.child = null;
         if (term != .signal) return error.ServerEndedByItself;
+    }
+
+    /// End all of `nodes` at the same moment, and leave them with what their disks may have then.
+    fn cutPower(self: *Cluster, nodes: []const *Node, random: std.Random) !void {
+        for (nodes) |node| {
+            var buffer: [32]u8 = undefined;
+            const line = try std.fmt.bufPrint(&buffer, "{d}\n", .{random.int(u64)});
+            try node.child.?.stdin.?.writeStreamingAll(self.io, line);
+        }
+        for (nodes) |node| {
+            const term = try node.child.?.wait(self.io);
+            node.child = null;
+            if (term != .exited or term.exited != 0) return error.ServerEndedByItself;
+            const dir = try Io.Dir.cwd().openDir(self.io, node.dir, .{});
+            defer dir.close(self.io);
+            try dir.deleteTree(self.io, "data");
+            try dir.rename("next/data", dir, "data", self.io);
+        }
     }
 
     /// The server that says that it leads. `other_than` does not count.
@@ -618,12 +639,40 @@ fn runTask(task: Task, work: *Work, number: usize) anyerror!void {
 }
 
 pub fn main(init: std.process.Init) !void {
-    const io = init.io;
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
     if (args.len < 3) return error.Usage;
     const failure = std.meta.stringToEnum(Failure, args[2]) orelse return error.Usage;
     const turns_count = if (args.len > 3) try std.fmt.parseInt(u32, args[3], 10) else 100;
+    var totals: Totals = .{};
+    var turns_left = turns_count;
+    while (turns_left > 0) {
+        // A power cut can also take what a server had made when it started for the first time
+        const count = if (failure == .power) @min(turns_left, 10) else turns_left;
+        try runCluster(init, args[1], failure, count, &totals);
+        turns_left -= count;
+    }
+    std.debug.print("{t}: {d} turns in {d} s, {d} replies, {d} numbers counted\n", .{
+        failure,
+        turns_count,
+        @divFloor(totals.lasted_ms, 1000),
+        totals.replies_count,
+        totals.numbers_count,
+    });
+}
+
+const Totals = struct { lasted_ms: u64 = 0, replies_count: u64 = 0, numbers_count: i64 = 0 };
+
+/// Run three servers from their first start to their end.
+fn runCluster(
+    init: std.process.Init,
+    exe: []const u8,
+    failure: Failure,
+    turns_count: u32,
+    totals: *Totals,
+) !void {
+    const io = init.io;
+    const arena = init.arena.allocator();
     var seed: u64 = undefined;
     io.random(std.mem.asBytes(&seed));
     var prng = std.Random.DefaultPrng.init(seed);
@@ -631,7 +680,7 @@ pub fn main(init: std.process.Init) !void {
     const root = try std.fmt.allocPrint(arena, ".zig-cache/tmp/group-{x}", .{seed});
     const cluster = try arena.create(Cluster);
     cluster.* = .{ .io = io, .gpa = init.gpa, .nodes = undefined };
-    try setNodes(cluster, arena, args[1], root);
+    try setNodes(cluster, arena, exe, root);
     var wires: Io.Group = .init;
     defer wires.cancel(io);
     for (&cluster.wires, 0..) |*from, index| for (from, 0..) |*wire, other| {
@@ -662,13 +711,9 @@ pub fn main(init: std.process.Init) !void {
     if (failed) |err| return err;
     try result;
     try checkEnd(cluster, &work);
-    std.debug.print("{t}: {d} turns in {d} s, {d} replies, {d} numbers counted\n", .{
-        failure,
-        turns_count,
-        lasted_ms / 1000,
-        cluster.done_count.load(.monotonic),
-        work.counted.max,
-    });
+    totals.lasted_ms += lasted_ms;
+    totals.replies_count += cluster.done_count.load(.monotonic);
+    totals.numbers_count += work.counted.max;
     for (&cluster.nodes) |*node| try cluster.kill(node);
     try Io.Dir.cwd().deleteTree(io, root);
 }
@@ -682,6 +727,7 @@ fn runTurns(cluster: *Cluster, random: std.Random, failure: Failure, count: u32)
             .kill, .slow => try runKill(cluster, random, leader, turn),
             .freeze => try runFreeze(cluster, random, leader),
             .cut => try runCut(cluster, random, leader),
+            .power => try runPower(cluster, random, leader, turn),
         }
     }
     try cluster.awaitDone(500);
@@ -700,6 +746,23 @@ fn runKill(cluster: *Cluster, random: std.Random, leader: *Node, turn: usize) !v
     }
     try cluster.start(leader);
     if (is_both) try cluster.start(other);
+}
+
+fn runPower(cluster: *Cluster, random: std.Random, leader: *Node, turn: usize) !void {
+    var nodes: [nodes_count]*Node = undefined;
+    for (&nodes, 0..) |*node, index| {
+        node.* = &cluster.nodes[(leader.number - 1 + index) % nodes_count];
+    }
+    const count = if (turn % 2 == 0) nodes_count else random.intRangeAtMost(usize, 1, 2);
+    const victims = nodes[0..count];
+    try cluster.cutPower(victims, random);
+    if (turn % 10 == 5 and count == 1) try fillLog(cluster);
+    for (victims) |node| try cluster.start(node);
+    if (random.uintLessThan(u32, 3) > 0) return;
+    // Once more, while they find out what they have
+    try cluster.io.sleep(.fromMilliseconds(random.uintLessThan(u32, 100)), .awake);
+    try cluster.cutPower(victims, random);
+    for (victims) |node| try cluster.start(node);
 }
 
 fn runFreeze(cluster: *Cluster, random: std.Random, leader: *Node) !void {
@@ -783,7 +846,8 @@ fn setNodes(cluster: *Cluster, arena: Allocator, exe: []const u8, root: []const 
     };
     for (&listeners) |*listener| listener.deinit(io);
     for (&cluster.nodes, 0..) |*node, index| {
-        try Io.Dir.cwd().createDirPath(io, node.dir);
+        const data_path = try std.fmt.allocPrint(arena, "{s}/data", .{node.dir});
+        try Io.Dir.cwd().createDirPath(io, data_path);
         var nodes_text: Io.Writer.Allocating = .init(arena);
         for (&cluster.nodes, 0..) |*other, at| {
             if (at > 0) try nodes_text.writer.writeByte(',');
@@ -795,7 +859,7 @@ fn setNodes(cluster: *Cluster, arena: Allocator, exe: []const u8, root: []const 
         node.argv = try arena.dupe([]const u8, &.{
             exe,
             "--dir",
-            node.dir,
+            data_path,
             "--port",
             try std.fmt.allocPrint(arena, "{d}", .{node.port}),
             "--raft-id",

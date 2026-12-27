@@ -14,7 +14,8 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - Three servers that go on when one of them is gone, and lose nothing that a client got a reply for:
   `raft-nodes` and `raft-id`. See the README. The servers agree through
   [synod](https://github.com/yusa-imit/synod). `zig build test-group` kills, freezes and cuts off the
-  one that leads, 100 times each, and 20 times in a slow network.
+  one that leads, 100 times each, and 20 times in a slow network. It also cuts the power 100 times,
+  every other time of all three at once.
 - `RAFT ADD` takes a server into such a group while it works, and `RAFT REMOVE` takes one out.
   `RAFT NODES` and `INFO replication` show them all.
 - Clients that use Sentinel find the server that leads such a group: every server of it answers what

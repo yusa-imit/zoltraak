@@ -2194,12 +2194,28 @@ pub fn build(b: *std.Build) void {
             .optimize = .ReleaseSafe,
         }),
     });
+    // And one on a disk whose power can go off
+    const power_server = b.addExecutable(.{
+        .name = "power-server",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/power_server.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+                .{ .name = "strata", .module = strata_mod },
+            },
+        }),
+    });
+    link_luajit(power_server, target);
     const group_turns = b.option(u32, "turns", "How often test-group stops it") orelse 100;
-    const failures_step = b.step("test-group", "Stop the leader of three servers 100 times each");
+    const failures_step = b.step("test-group", "Stop three servers 100 times in each way");
     var before: ?*std.Build.Step = null;
-    for ([_][]const u8{ "kill", "freeze", "cut", "slow" }) |failure| {
+    for ([_][]const u8{ "kill", "freeze", "cut", "power", "slow" }) |failure| {
         const run_failures = b.addRunArtifact(group_failures);
-        run_failures.addArtifactArg(exe);
+        const is_power = std.mem.eql(u8, failure, "power");
+        run_failures.addArtifactArg(if (is_power) power_server else exe);
         // A turn takes six times as long in a slow network
         const is_slow = std.mem.eql(u8, failure, "slow");
         const turns = if (is_slow) @max(1, group_turns / 5) else group_turns;
