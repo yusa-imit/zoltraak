@@ -43,7 +43,8 @@ zig build -Doptimize=fast
 ./zig-out/bin/zoltraak --port 6379
 ```
 
-It listens on 127.0.0.1 unless `--host` says otherwise. Clients for Redis can use it:
+It listens on 127.0.0.1 unless `--host` says otherwise, and takes clients of other machines only if
+there is a password (`--requirepass`) or `--protected-mode no`. Clients for Redis can use it:
 
 ```
 $ redis-cli
@@ -120,9 +121,9 @@ a reply for. Start each on a machine of its own, in an empty directory:
 
 ```bash
 NODES=1=10.0.0.1:6379,2=10.0.0.2:6379,3=10.0.0.3:6379
-zoltraak --host 10.0.0.1 --raft-nodes $NODES --raft-id 1   # on the first
-zoltraak --host 10.0.0.2 --raft-nodes $NODES --raft-id 2   # on the second
-zoltraak --host 10.0.0.3 --raft-nodes $NODES --raft-id 3   # on the third
+zoltraak --host 10.0.0.1 --requirepass secret --raft-nodes $NODES --raft-id 1   # on the first
+zoltraak --host 10.0.0.2 --requirepass secret --raft-nodes $NODES --raft-id 2   # on the second
+zoltraak --host 10.0.0.3 --requirepass secret --raft-nodes $NODES --raft-id 3   # on the third
 ```
 
 One of them leads and runs all commands. It replies when two of the three have the change on their
@@ -154,9 +155,9 @@ Servers can come and go while the group works. A new one starts in an empty dire
 those that are there, and itself with a `+` in front. Then tell the one that leads:
 
 ```bash
-zoltraak --host 10.0.0.4 --raft-id 4 \
+zoltraak --host 10.0.0.4 --requirepass secret --raft-id 4 \
   --raft-nodes 1=10.0.0.1:6379,2=10.0.0.2:6379,3=10.0.0.3:6379,+4=10.0.0.4:6379
-redis-cli -h 10.0.0.1 RAFT ADD 4 10.0.0.4:6379
+redis-cli -h 10.0.0.1 -a secret RAFT ADD 4 10.0.0.4:6379
 ```
 
 It gets the data, and counts as one of the servers as soon as it has caught up: `RAFT NODES` says
@@ -213,7 +214,8 @@ The server is started with these, and they stay as they are: `port`, `bind`, `di
   `lazyfree-lazy-eviction`, `lazyfree-lazy-expire`, `lazyfree-lazy-server-del`,
   `lazyfree-lazy-user-del`, `lazyfree-lazy-user-flush`
 - clients: `maxclients`, `timeout`, `tcp-keepalive`, `client-output-buffer-limit`, `requirepass`,
-  `acl-pubsub-default`, `acllog-max-len`, `tracking-table-max-keys`, `notify-keyspace-events`
+  `protected-mode`, `acl-pubsub-default`, `acllog-max-len`, `tracking-table-max-keys`,
+  `notify-keyspace-events`
 - data on disk: `appendfsync`, `auto-aof-rewrite-percentage`, `auto-aof-rewrite-min-size`
 - replicas: `min-replicas-to-write`, `min-replicas-max-lag`, `masterauth`, `masteruser`,
   `repl-timeout`, `repl-ping-replica-period`
@@ -223,7 +225,7 @@ The server is started with these, and they stay as they are: `port`, `bind`, `di
   `-max-listpack-entries` and `-max-listpack-value` of `hash`, `set` and `zset`
 
 `CONFIG GET` shows the others of Redis 7.0 with what this server does, such as `appendonly yes` and
-`protected-mode no`. They can be set to that value, and to no other.
+`hz 10`. They can be set to that value, and to no other.
 
 ## Commands
 

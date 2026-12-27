@@ -23,6 +23,7 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - A file with settings, in TOML: `zoltraak zoltraak.toml`. The server does not start if a line is wrong
   or unknown, and says which. `CONFIG REWRITE` brings the file up to date, and leaves its comments.
   It is read with [sigil](https://github.com/yusa-imit/sigil).
+- `zoltraak --version` and `zoltraak-cli --version`.
 - Every setting is an option of the command line too, such as `--requirepass`, `--maxmemory` and `--dir`.
 - The log on disk starts again with a new snapshot when it has grown long, as
   `auto-aof-rewrite-percentage` and `auto-aof-rewrite-min-size` say. It grew until someone sent
@@ -69,6 +70,8 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 
 ### Fixed
 
+- With `--port 0` the log, `INFO` and `CONFIG GET port` say which port the system has chosen, and a replica
+  tells its primary. They said 0.
 - Nothing changes any more once `CLIENT PAUSE` has its reply. A few commands that waited for their
   turn at that moment still ran, so a failover that began with a pause could lose them.
 - `ACL SAVE` and `SAVE` leave the permissions of a file that is there already. A file with users that
@@ -390,6 +393,11 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 
 ### Changed
 
+- **Protected mode, as in Redis**: a server that listens for other machines and has no password only
+  takes clients of its own machine, and tells the others why. Set `requirepass`, or `protected-mode` to
+  `no`. Before, it let everybody in.
+- `HELLO` and the new line `zoltraak_version` of `INFO` say the version of this program. The first said
+  0.1.0. `redis_version` stays 7.2.0, and scripts get the same in `redis.REDIS_VERSION`: it was 7.0.15.
 - Commands that a client sends at once run together, and go into the log on disk with one write. With
   50 clients that send 16 at a time, `SET` is about three times as fast as before, and `GET` twice.
 - Many clients that send one command at a time wait less for each other. With 50 clients `SET` is

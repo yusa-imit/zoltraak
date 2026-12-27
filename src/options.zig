@@ -9,6 +9,7 @@
 const std = @import("std");
 const settings = @import("storage/settings.zig");
 const settings_file = @import("storage/settings_file.zig");
+const version_mod = @import("version.zig");
 
 const Allocator = std.mem.Allocator;
 const Given = settings_file.Given;
@@ -32,6 +33,7 @@ pub const usage =
     \\  --aclfile PATH           File with the users, see ACL SAVE
     \\  --SETTING VALUE          Any other setting that CONFIG SET can change
     \\  -h, --help               Show this help message
+    \\  -v, --version            Show the version
     \\
     \\Examples:
     \\  zoltraak --host 0.0.0.0 --port 6380 --requirepass secret
@@ -40,12 +42,15 @@ pub const usage =
     \\
 ;
 
+pub const version_line = "zoltraak " ++ version_mod.own ++ "\n";
+
 pub const Options = struct {
     /// What the file and the command line say.
     given: Given = .{},
     /// The whole path of the file, or null if there is none.
     path: ?[]const u8 = null,
-    wants_help: bool = false,
+    /// What to show instead of starting the server.
+    shows: ?enum { help, version } = null,
 
     /// Read the words after the name of the program, and the file. The result belongs to the
     /// arena. Null after writing to `problem` what is wrong.
@@ -56,7 +61,7 @@ pub const Options = struct {
         problem: *Io.Writer,
     ) !?Options {
         var from_words = try fromWords(arena, words, problem) orelse return null;
-        if (from_words.wants_help) return from_words;
+        if (from_words.shows != null) return from_words;
         const path = from_words.path orelse return from_words;
         // The server may go to another directory, and still has to find it for CONFIG REWRITE
         const whole_path = Io.Dir.cwd().realPathFileAlloc(io, path, arena) catch |err| {
@@ -78,9 +83,8 @@ pub const Options = struct {
         var i: usize = 0;
         while (i < words.len) : (i += 1) {
             const word = words[i];
-            if (isAmong(word, &.{ "-h", "--help" })) {
-                return .{ .wants_help = true };
-            }
+            if (isAmong(word, &.{ "-h", "--help" })) return .{ .shows = .help };
+            if (isAmong(word, &.{ "-v", "--version" })) return .{ .shows = .version };
             const is_option = std.mem.startsWith(u8, word, "--") or std.mem.eql(u8, word, "-p");
             if (!is_option) {
                 if (word.len == 0 or word[0] == '-') {
@@ -179,6 +183,20 @@ test "every setting is an option, and what is none is an error" {
         .{ &.{"no.toml"}, "could not read no.toml: FileNotFound" },
     };
     for (problems) |case| try expectOptions(case[0], "port", case[1]);
+}
+
+test "the server says what it is instead of starting" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var problem: Io.Writer.Allocating = .init(arena);
+    for ([_][]const u8{ "-v", "--version", "-h", "--help" }, 0..) |word, index| {
+        const words = [_][]const u8{ "--port", "7000", word, "--none" };
+        const options = (try Options.read(arena, testing.io, &words, &problem.writer)).?;
+        try testing.expectEqual(index < 2, options.shows == .version);
+        try testing.expectEqual(index >= 2, options.shows == .help);
+    }
+    try testing.expect(std.mem.startsWith(u8, version_line, "zoltraak 0."));
 }
 
 test "the help names the options that one starts with" {

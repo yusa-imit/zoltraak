@@ -19,15 +19,12 @@ const lua_struct = @import("lua_struct.zig");
 const libraries = @import("libraries.zig");
 const native = @import("native.zig");
 const numbers = @import("../utils/numbers.zig");
+const version_mod = @import("../version.zig");
 const Reply = @import("../protocol/reply.zig").Reply;
 
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
 const Native = native.Native;
-
-/// What the functions of Redis are like that a script finds here, as it may ask for that.
-const redis_version = "7.0.15";
-const redis_version_number = 0x07000f;
 
 /// What a script says of itself, spelled as there.
 pub const Flag = enum {
@@ -147,9 +144,9 @@ pub const Engine = struct {
         lua.lua_createtable(state, 0, 0);
         lua.lua_pushlightuserdata(state, null);
         lua.lua_setfield(state, -2, "null");
-        lua.lua_pushstring(state, redis_version);
+        lua.lua_pushstring(state, version_mod.redis);
         lua.lua_setfield(state, -2, "version");
-        lua.lua_pushnumber(state, redis_version_number);
+        lua.lua_pushnumber(state, version_mod.redis_number);
         lua.lua_setfield(state, -2, "version_number");
         lua_cjson.register(state, &self.scratch);
         lua_cmsgpack.register(state, &self.scratch);

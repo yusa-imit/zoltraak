@@ -74,14 +74,11 @@ test "a setting that does nothing here is refused, and what the server does is t
         .{ "CONFIG SET save ", "OK" },
         .{ "CONFIG SET appendonly yes", "OK" },
         .{ "CONFIG SET appendonly no", failed ++ "'appendonly') - it is always 'yes' " ++ nothing },
-        .{ "CONFIG SET protected-mode no", "OK" },
-        .{ "CONFIG SET protected-mode yes", failed ++ "'protected-mode') - it is always 'no' " ++
-            nothing },
         .{ "CONFIG SET hz 10 maxmemory-clients 0", "OK" },
         .{ "CONFIG SET hz 100", failed ++ "'hz') - it is always '10' " ++ nothing },
         .{ "CONFIG SET maxmemory-clients 1mb", failed ++ "'maxmemory-clients') - it is " ++
             "always '0' " ++ nothing },
-        .{ "CONFIG GET appendonly protected-mode", "[appendonly yes protected-mode no]" },
+        .{ "CONFIG GET appendonly hz", "[appendonly yes hz 10]" },
         .{ "CONFIG REWRITE", "ERR The server is running without a config file" },
     });
 }

@@ -14,6 +14,7 @@ const group_replies = @import("group_replies.zig");
 const Aof = aof_mod.Aof;
 const Writer = writer_mod.Writer;
 const Map = @import("../storage/key_map.zig").Map;
+const version_mod = @import("../version.zig");
 const MemoryNumbers = @import("memory.zig").Numbers;
 const Storage = storage_mod.Storage;
 const ReplicationState = repl_mod.ReplicationState;
@@ -173,7 +174,9 @@ fn buildServerSection(
     };
 
     try bw.writeAll("# Server\r\n");
-    try bw.writeAll("redis_version:7.2.0\r\n");
+    try bw.writeAll("redis_version:" ++ version_mod.redis ++ "\r\n");
+    try bw.writeAll("server_name:zoltraak\r\n");
+    try bw.writeAll("zoltraak_version:" ++ version_mod.own ++ "\r\n");
     try bw.writeAll("redis_git_sha1:00000000\r\n");
     try bw.writeAll("redis_git_dirty:0\r\n");
     try bw.writeAll("redis_build_id:zoltraak\r\n");
