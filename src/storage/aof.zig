@@ -113,6 +113,8 @@ pub const Aof = struct {
     stale: bool = false,
     /// Something has changed since the last `commit`, whether that one worked or not.
     dirty: bool = false,
+    /// Grows whenever something changes, so that one can tell whether a command has done it.
+    change_count: u64 = 0,
     /// The last `commit` failed. Until one succeeds the server refuses to change data.
     failing: bool = false,
     progress: Progress = .{},
@@ -238,7 +240,7 @@ pub const Aof = struct {
 
     /// Note a command that has just changed `database`. It is in the log after `commit`.
     pub fn append(self: *Aof, database: u16, time_ms: i64, words: []const []const u8) void {
-        self.dirty = true;
+        self.noteChange();
         if (self.stale) return;
         self.appendCommand(database, time_ms, words) catch |err| switch (err) {
             // Without this command the log is worth nothing, but a snapshot can take its place
@@ -249,13 +251,18 @@ pub const Aof = struct {
     /// Note that the databases have changed in another way than by commands.
     pub fn invalidate(self: *Aof) void {
         self.stale = true;
+        self.noteChange();
+    }
+
+    fn noteChange(self: *Aof) void {
         self.dirty = true;
+        self.change_count += 1;
     }
 
     /// Note what time it is, as something has changed only because of that. For a group.
     pub fn appendTime(self: *Aof, time_ms: i64) void {
         assert(self.isInGroup());
-        self.dirty = true;
+        self.noteChange();
         if (self.stale) return;
         const w = ListWriter.init(&self.pending, self.gpa);
         w.print(aof_file.time_prefix ++ "{d}\r\n", .{time_ms}) catch return self.invalidate();

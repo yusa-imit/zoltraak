@@ -11,6 +11,9 @@
 //! who is awake, which is faster than to wake the first in line each time. But now and then it has
 //! to go to that one, so a client with many commands on the way cannot keep the turn to itself.
 //!
+//! A client that has sent many commands at once may keep the turn from one to the next for a short
+//! time. To give it away and get it back takes longer than most commands.
+//!
 //! A script that runs for too long lends its turn now and then. Whoever has borrowed it may answer
 //! its client, and can ask the script to end, but may not touch the data. The others keep waiting.
 //!
@@ -40,6 +43,9 @@ const poll_interval_ms: u32 = 10;
 /// For how long at most the turn may go past those who stand in line.
 const line_wait_max_us: i64 = 500;
 
+/// For how long at most a client may keep the turn for its next command.
+const keep_max_us: i64 = 500;
+
 /// Longest timeout of a blocking command: about 30 years. Redis takes more, no client waits for it.
 const timeout_max_ms: f64 = 1e12;
 
@@ -64,6 +70,8 @@ pub const CommandTurn = struct {
     may_wait: bool = false,
     /// When the command that runs would have begun if it had never given the turn away.
     started_us: i64 = 0,
+    /// Since when a client has kept the turn. Null if this is its first command in it.
+    kept_since_us: ?i64 = null,
     /// Whether a key that has expired stays where it is, for the primary to deal with it. That is
     /// so while a client of a replica runs a command.
     keeps_expired: bool = false,
@@ -184,16 +192,34 @@ pub const CommandTurn = struct {
         place.event.set(self.io);
     }
 
+    /// End a command but not the turn, so that the next one of the same client can run at once.
+    /// Returns false if others have to get the turn first: then the command goes on until `pass`.
+    pub fn keep(self: *CommandTurn, now_us: i64) bool {
+        assert(self.is_taken);
+        if (self.is_lent or self.hasReadyWait()) return false;
+        const since_us = self.kept_since_us orelse self.started_us;
+        if (now_us - since_us >= keep_max_us) return false;
+        self.endCommand();
+        self.kept_since_us = since_us;
+        return true;
+    }
+
+    fn endCommand(self: *CommandTurn) void {
+        assert(!self.is_lent);
+        self.clock.go();
+        self.may_wait = false;
+        self.keeps_expired = false;
+        self.leaves_no_touch = false;
+        self.has_no_room = false;
+        self.client = null;
+        self.kept_since_us = null;
+    }
+
     /// End the turn. It goes to the longest wait whose data has come, or else to the line.
     pub fn pass(self: *CommandTurn) void {
         assert(self.is_taken);
         if (!self.is_lent) {
-            self.clock.go();
-            self.may_wait = false;
-            self.keeps_expired = false;
-            self.leaves_no_touch = false;
-            self.has_no_room = false;
-            self.client = null;
+            self.endCommand();
             if (self.passToWait()) return;
         }
 
@@ -270,9 +296,14 @@ pub const CommandTurn = struct {
         self.line_after_script = .{};
     }
 
+    /// Whether there may be a wait whose data has come.
+    fn hasReadyWait(self: *const CommandTurn) bool {
+        return self.ready_count > 0 and !self.holds_waits;
+    }
+
     /// Give the turn to the longest wait whose data has come. Returns whether there is one.
     fn passToWait(self: *CommandTurn) bool {
-        var node = if (self.ready_count > 0 and !self.holds_waits) self.waits.first else null;
+        var node = if (self.hasReadyWait()) self.waits.first else null;
         while (node) |current| : (node = current.next) {
             const wait: *Wait = @fieldParentPtr("node", current);
             if (!wait.ready) continue;

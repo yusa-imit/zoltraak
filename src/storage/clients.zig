@@ -479,6 +479,13 @@ pub const ClientRegistry = struct {
         client.has_ended = client_id != caller_id;
     }
 
+    /// Whether `takeKilledClient` or `takePushTarget` has something.
+    pub fn hasMessages(self: *ClientRegistry) bool {
+        self.lock();
+        defer self.unlock();
+        return self.killed_clients.count() > 0 or self.push_targets.items.len > 0;
+    }
+
     /// A client that CLIENT KILL has marked and nobody has asked for yet.
     pub fn takeKilledClient(self: *ClientRegistry) ?u64 {
         self.lock();
