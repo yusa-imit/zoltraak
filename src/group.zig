@@ -23,6 +23,7 @@
 //! counts for `maxmemory`.
 
 const std = @import("std");
+const DataCopy = @import("storage/data_copy.zig").DataCopy;
 const aof_file = @import("storage/aof_file.zig");
 const aof_mod = @import("storage/aof.zig");
 const clock = @import("utils/clock.zig");
@@ -915,23 +916,31 @@ pub const Group = struct {
         time_ms: i64,
         nodes_buffer: [Nodes.record_len_max]u8,
         nodes_len: usize,
-        bytes: []u8,
+        data: DataCopy,
 
         /// It is not for long. If it counted for `maxmemory`, keys would have to go for it.
         const allocator = std.heap.page_allocator;
 
-        fn write(ptr: *anyopaque, writer: *Io.Writer) Io.Writer.Error!void {
+        fn write(ptr: *anyopaque, writer: *Io.Writer) Application.Held.WriteError!void {
             const self: *Copy = @ptrCast(@alignCast(ptr));
-            Persistence.seal(self.bytes);
             try writer.writeInt(i64, self.time_ms, .little);
             try writer.writeInt(u16, @intCast(self.nodes_len), .little);
             try writer.writeAll(self.nodes_buffer[0..self.nodes_len]);
-            try writer.writeAll(self.bytes);
+            var part: [32 * 1024]u8 = undefined;
+            while (true) {
+                const len = self.data.read(&part) catch |err| {
+                    if (err == error.Canceled) return error.Canceled;
+                    std.log.warn("could not write a snapshot for the group: {t}", .{err});
+                    return error.Abandoned;
+                };
+                if (len == 0) return;
+                try writer.writeAll(part[0..len]);
+            }
         }
 
         fn release(ptr: *anyopaque) void {
             const self: *Copy = @ptrCast(@alignCast(ptr));
-            allocator.free(self.bytes);
+            self.data.deinit();
             allocator.destroy(self);
         }
     };
@@ -946,7 +955,7 @@ pub const Group = struct {
         defer turn_clock.go();
         const copy = Copy.allocator.create(Copy) catch return error.StateMachineFailed;
         errdefer Copy.allocator.destroy(copy);
-        const bytes = Persistence.collect(self.server.databases, Copy.allocator) catch |err| {
+        const data = DataCopy.take(self.server.databases) catch |err| {
             std.log.err("could not make a snapshot for the group: {t}", .{err});
             return error.StateMachineFailed;
         };
@@ -954,7 +963,7 @@ pub const Group = struct {
             .time_ms = time_ms,
             .nodes_buffer = undefined,
             .nodes_len = undefined,
-            .bytes = bytes,
+            .data = data,
         };
         copy.nodes_len = self.nodes.record(&copy.nodes_buffer).len;
         return .{ .ptr = copy, .vtable = &.{ .write = Copy.write, .release = Copy.release } };

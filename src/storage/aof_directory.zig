@@ -21,6 +21,7 @@
 //! Allocation: a snapshot is in memory as a whole, and so is each record.
 
 const std = @import("std");
+const DataCopy = @import("data_copy.zig").DataCopy;
 const aof_file = @import("aof_file.zig");
 const persistence = @import("persistence.zig");
 const strata = @import("strata");
@@ -191,7 +192,7 @@ pub const Directory = struct {
 
     /// Write the snapshot that goes with the start at `lsn`. It is on the disk when this returns.
     /// If it fails, nothing remains.
-    pub fn writeSnapshot(self: Directory, io: Io, lsn: Lsn, bytes: []const u8) !void {
+    pub fn writeSnapshot(self: Directory, io: Io, lsn: Lsn, snapshot: *DataCopy) !void {
         var name_buf: [snapshot_name_len]u8 = undefined;
         const file = try File.open(io, self.dir, snapshotName(&name_buf, lsn), .{
             .create = true,
@@ -201,7 +202,14 @@ pub const Directory = struct {
         errdefer self.deleteSnapshot(io, lsn);
         {
             defer file.close(io);
-            try file.writeAtAll(io, bytes, 0);
+            const part = try std.heap.page_allocator.alloc(u8, 256 * 1024);
+            defer std.heap.page_allocator.free(part);
+            while (true) {
+                const at = snapshot.len;
+                const len = try snapshot.read(part);
+                if (len == 0) break;
+                try file.writeAtAll(io, part[0..len], at);
+            }
             try file.sync(io);
         }
         try self.syncNames(io);

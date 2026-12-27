@@ -825,9 +825,9 @@ pub const Server = struct {
 
     /// Whoever calls this must not have the turn: others go on while the snapshot is written.
     fn rewriteLogOnce(self: *Server, aof: *Aof, may_be_unasked: bool) !void {
-        const begun = try self.beginRewrite(aof, may_be_unasked) orelse return;
+        var begun = try self.beginRewrite(aof, may_be_unasked) orelse return;
         defer begun.deinit();
-        const result = aof.writeRewrite(begun);
+        const result = aof.writeRewrite(&begun);
         // Most of what the end has to bring to the disk, so that the others wait less for it
         const is_synced = self.syncChanges(aof.end());
 
@@ -839,7 +839,7 @@ pub const Server = struct {
         errdefer progress.has_failed = true;
         try result;
         if (!is_synced) return error.SyncFailed;
-        const is_used = try aof.finishRewrite(begun);
+        const is_used = try aof.finishRewrite(&begun);
         progress.has_failed = false;
         if (!is_used) return;
         std.log.info("the log starts again with a snapshot of {d} bytes, made in {d} ms", .{

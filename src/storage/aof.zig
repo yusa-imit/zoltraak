@@ -24,17 +24,16 @@
 //! pages of its own.
 
 const std = @import("std");
+const DataCopy = @import("data_copy.zig").DataCopy;
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 const Storage = @import("memory.zig").Storage;
 const aof_directory = @import("aof_directory.zig");
 const aof_file = @import("aof_file.zig");
-const persistence = @import("persistence.zig");
 const strata = @import("strata");
 
 const Allocator = std.mem.Allocator;
 const Directory = aof_directory.Directory;
 const Lsn = aof_directory.Lsn;
-const Persistence = persistence.Persistence;
 const assert = std.debug.assert;
 const wal = strata.wal;
 
@@ -71,13 +70,10 @@ pub const default_path = "appendonlydir";
 /// is done, the snapshot before it still counts, with all of the log.
 pub const Rewrite = struct {
     start_lsn: Lsn,
-    snapshot: []u8,
+    snapshot: DataCopy,
 
-    /// It is not for long. If it counted towards `maxmemory`, keys would have to go for it.
-    const allocator = std.heap.page_allocator;
-
-    pub fn deinit(self: Rewrite) void {
-        allocator.free(self.snapshot);
+    pub fn deinit(self: *Rewrite) void {
+        self.snapshot.deinit();
     }
 };
 
@@ -382,10 +378,10 @@ pub const Aof = struct {
     pub fn rewrite(self: *Aof, databases: []Storage) !void {
         const protection = self.io.swapCancelProtection(.blocked);
         defer _ = self.io.swapCancelProtection(protection);
-        const begun = try self.startOver(databases);
+        var begun = try self.startOver(databases);
         defer begun.deinit();
-        try self.writeRewrite(begun);
-        try self.adopt(begun);
+        try self.writeRewrite(&begun);
+        try self.adopt(&begun);
         self.stale = false;
         self.written();
     }
@@ -401,14 +397,13 @@ pub const Aof = struct {
     }
 
     /// Bring the snapshot to the disk, which takes the longest. If this fails nothing has changed.
-    pub fn writeRewrite(self: *Aof, begun: Rewrite) !void {
-        Persistence.seal(begun.snapshot);
-        return self.place.files.directory.writeSnapshot(self.io, begun.start_lsn, begun.snapshot);
+    pub fn writeRewrite(self: *Aof, begun: *Rewrite) !void {
+        return self.place.files.directory.writeSnapshot(self.io, begun.start_lsn, &begun.snapshot);
     }
 
     /// Let the snapshot count from now on, and delete what came before it. Returns false if another
     /// rewrite has begun since, as the log needed it at once. Then this one is of no use.
-    pub fn finishRewrite(self: *Aof, begun: Rewrite) !bool {
+    pub fn finishRewrite(self: *Aof, begun: *const Rewrite) !bool {
         const protection = self.io.swapCancelProtection(.blocked);
         defer _ = self.io.swapCancelProtection(protection);
         const files = &self.place.files;
@@ -440,15 +435,15 @@ pub const Aof = struct {
     /// The commands after this have to say their database and time, as if there were nothing
     /// before them.
     fn startOver(self: *Aof, databases: []Storage) !Rewrite {
-        const snapshot = try Persistence.collect(databases, Rewrite.allocator);
-        errdefer Rewrite.allocator.free(snapshot);
+        var snapshot: DataCopy = try .take(databases);
+        errdefer snapshot.deinit();
         const start_lsn = try self.appendStart(databases[0].nowMs());
         self.database = null;
         self.time_ms = null;
         return .{ .start_lsn = start_lsn, .snapshot = snapshot };
     }
 
-    fn adopt(self: *Aof, begun: Rewrite) !void {
+    fn adopt(self: *Aof, begun: *const Rewrite) !void {
         const files = &self.place.files;
         const start_lsn = begun.start_lsn;
         const last_lsn = files.log.last_lsn;

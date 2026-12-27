@@ -255,32 +255,32 @@ test "a snapshot for the log needs no room of the data, and gives way to a newer
     try write_all(client, "*3\r\n$3\r\nSET\r\n$3\r\nbig\r\n$1048576\r\n");
     try write_all(client, &value);
     try exchange(client, "\r\n", "+OK\r\n");
-    const begun = begun: {
+    var begun = begun: {
         server.turn.takeUncancelable();
         defer server.turn.pass();
         // Otherwise keys would have to go for it, if `maxmemory` says so
         const used = server.state.memory.used();
         const begun = try aof.beginRewrite(server.databases);
-        try testing.expect(begun.snapshot.len > value.len);
         try testing.expect(server.state.memory.used() < used + (1 << 16));
         break :begun begun;
     };
     defer begun.deinit();
     try exchange(client, "SET late 1\r\n", "+OK\r\n");
-    try aof.writeRewrite(begun);
+    try aof.writeRewrite(&begun);
+    try testing.expect(begun.snapshot.len > value.len);
 
     server.turn.takeUncancelable();
     defer server.turn.pass();
-    try testing.expect(try aof.finishRewrite(begun));
+    try testing.expect(try aof.finishRewrite(&begun));
     try testing.expect(try logged.holds("snapshot-", "big"));
     try testing.expect(!try logged.holds("snapshot-", "late"));
     try testing.expect(try logged.holds("wal-", "late"));
 
-    const old = try aof.beginRewrite(server.databases);
+    var old = try aof.beginRewrite(server.databases);
     defer old.deinit();
     try aof.rewrite(server.databases);
-    try aof.writeRewrite(old);
-    try testing.expect(!try aof.finishRewrite(old));
+    try aof.writeRewrite(&old);
+    try testing.expect(!try aof.finishRewrite(&old));
     try testing.expect(try logged.holds("snapshot-", "late"));
     try testing.expect(!try logged.holds("wal-", "late"));
 }

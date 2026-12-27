@@ -1,9 +1,12 @@
-//! Snapshots: what `Persistence` writes for the databases of a server, it reads back unchanged.
+//! Snapshots: what `Persistence` writes for the databases of a server, it reads back unchanged. A
+//! `DataCopy` is one that is taken while others go on.
 
+const builtin = @import("builtin");
 const std = @import("std");
 const zoltraak = @import("zoltraak");
 
 const memory = zoltraak.storage;
+const DataCopy = zoltraak.data_copy.DataCopy;
 const Persistence = zoltraak.persistence.Persistence;
 const Record = zoltraak.producers.Producers.Record;
 const ServerState = zoltraak.server_state.ServerState;
@@ -464,4 +467,102 @@ test "persistence: a snapshot that ends early is rejected" {
         const result = Persistence.loadFromBytes(one(storage), cut[0 .. len + 4]);
         try std.testing.expectError(error.InvalidRdbFile, result);
     }
+}
+
+/// Some megabytes, which no pipe takes at once, and some values that need memory to be written.
+fn fill(storage: *Storage) !void {
+    const long: [10_000]u8 = @splat('v');
+    var name: [16]u8 = undefined;
+    for (0..300) |number| {
+        try storage.set(try std.fmt.bufPrint(&name, "key:{d}", .{number}), &long, null);
+    }
+    _ = try storage.rpush("list", &.{ "a", "b", "c" }, null);
+    const gpa = std.testing.allocator;
+    const root = try zoltraak.json_value.JsonNode.parse(gpa, "{\"a\":[1,2.5,\"text\"]}");
+    const json: Value = .{ .json = .{ .root = root, .expires_at = null, .allocator = gpa } };
+    try storage.data.put(try gpa.dupe(u8, "json"), json);
+    var filter = try memory.BloomFilterValue.init(gpa, 0.01, 100, 2, false);
+    _ = try filter.add("item");
+    try storage.data.put(try gpa.dupe(u8, "filter"), .{ .bloom = filter });
+}
+
+fn readAll(copy: *DataCopy, bytes: *std.ArrayList(u8)) !void {
+    const gpa = std.testing.allocator;
+    var part: [70_000]u8 = undefined;
+    while (true) {
+        const len = try copy.read(&part);
+        if (len == 0) break;
+        try bytes.appendSlice(gpa, part[0..len]);
+    }
+    try std.testing.expectEqual(bytes.items.len, copy.len);
+    try std.testing.expectEqual(0, try copy.read(&part));
+}
+
+test "persistence: a copy has the data as it was when it was taken" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const storage = try Storage.init(gpa, io, 6379, "127.0.0.1");
+    defer storage.deinit();
+    try fill(storage);
+    const expected = try Persistence.saveToBytes(one(storage), gpa);
+    defer gpa.free(expected);
+
+    var copies = [_]DataCopy{ try .take(one(storage)), try .takeBytes(one(storage)) };
+    defer for (&copies) |*copy| copy.deinit();
+    try std.testing.expectEqual(zoltraak.data_copy.can_fork, copies[0].source == .child);
+    try storage.set("key:1", "other", null);
+    try storage.set("new", "value", null);
+    for ([_][]const u8{ "key:2", "list", "json" }) |key| storage.removeKey(key);
+    for (&copies) |*copy| {
+        var bytes: std.ArrayList(u8) = .empty;
+        defer bytes.deinit(gpa);
+        try readAll(copy, &bytes);
+        try std.testing.expect(std.mem.eql(u8, expected, bytes.items));
+    }
+}
+
+test "persistence: the child that copies has no file of the server, and ends with the copy" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const io = std.testing.io;
+    const storage = try Storage.init(std.testing.allocator, io, 6379, "127.0.0.1");
+    defer storage.deinit();
+    try fill(storage);
+    const other = try std.Io.Dir.cwd().openFile(io, "/dev/null", .{});
+    defer other.close(io);
+
+    var copy: DataCopy = try .take(one(storage));
+    const pid = copy.source.child.pid;
+    {
+        defer copy.deinit();
+        var part: [1000]u8 = undefined;
+        // It has closed them before it writes
+        try std.testing.expectEqual(part.len, try copy.read(&part));
+        var name: [32]u8 = undefined;
+        const path = try std.fmt.bufPrint(&name, "/proc/{d}/fd", .{pid});
+        const files = try std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true });
+        defer files.close(io);
+        var it = files.iterate();
+        while (try it.next(io)) |file| {
+            try std.testing.expect(try std.fmt.parseInt(u32, file.name, 10) <= 3);
+        }
+    }
+    try std.testing.expectEqual(std.c.E.SRCH, std.c.errno(std.c.kill(pid, @fromBackingInt(0))));
+}
+
+test "persistence: a copy whose child has gone is an error" {
+    if (!zoltraak.data_copy.can_fork) return error.SkipZigTest;
+    const io = std.testing.io;
+    const storage = try Storage.init(std.testing.allocator, io, 6379, "127.0.0.1");
+    defer storage.deinit();
+    try fill(storage);
+
+    var copy: DataCopy = try .take(one(storage));
+    defer copy.deinit();
+    _ = std.c.kill(copy.source.child.pid, .KILL);
+    var part: [70_000]u8 = undefined;
+    const result = while (true) {
+        const len = copy.read(&part) catch |err| break err;
+        if (len == 0) break error.TestCopyIsWhole;
+    };
+    try std.testing.expectEqual(error.CopyFailed, result);
 }

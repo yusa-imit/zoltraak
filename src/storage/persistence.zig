@@ -33,9 +33,6 @@ const Storage = memory.Storage;
 pub const default_path = "dump.rdb";
 
 const magic = "ZOLTRAAK";
-/// Of what comes before it, at the end.
-const checksum_len = 4;
-
 const library_marker: u8 = 0xF5;
 const database_selector: u8 = 0xFE;
 const end_marker: u8 = 0xFF;
@@ -77,6 +74,9 @@ pub fn syncDirectoryOf(io: std.Io, path: []const u8) !void {
 }
 
 pub const Persistence = struct {
+    /// Of what comes before it, at the end.
+    pub const checksum_len = 4;
+
     /// Write a snapshot of `databases` to the file at `path`, which is replaced as a whole.
     pub fn save(databases: []Storage, path: []const u8, allocator: Allocator) !void {
         const bytes = try saveToBytes(databases, allocator);
@@ -107,10 +107,36 @@ pub const Persistence = struct {
 
     /// `saveToBytes` without the checksum, for whoever has the turn. The rest needs no turn.
     pub fn collect(databases: []Storage, allocator: Allocator) ![]u8 {
-        var buf = std.ArrayList(u8).empty;
-        errdefer buf.deinit(allocator);
-        const w = ListWriter.init(&buf, allocator);
+        lockAll(databases);
+        defer unlockAll(databases);
+        var list = std.ArrayList(u8).empty;
+        errdefer list.deinit(allocator);
+        var scratch: std.heap.ArenaAllocator = .init(allocator);
+        defer scratch.deinit();
+        const whole: struct {
+            scratch: *std.heap.ArenaAllocator,
 
+            fn partIsDone(self: @This(), _: *std.ArrayList(u8)) !void {
+                _ = self.scratch.reset(.{ .retain_with_limit = 64 * 1024 });
+            }
+        } = .{ .scratch = &scratch };
+        try write(databases, &list, allocator, scratch.allocator(), whole);
+        try list.appendNTimes(allocator, 0, checksum_len);
+        return list.toOwnedSlice(allocator);
+    }
+
+    /// Append everything but the checksum to `list`, which has its memory from `gpa`. After each
+    /// part `parts.partIsDone(list)` may empty the list, and all that is in the memory of
+    /// `scratch`. All databases have to be locked. This is not to use any other allocator, or a
+    /// lock: see `data_copy.zig`.
+    pub fn write(
+        databases: []Storage,
+        list: *std.ArrayList(u8),
+        gpa: Allocator,
+        scratch: Allocator,
+        parts: anytype,
+    ) !void {
+        const w = ListWriter.init(list, gpa);
         try w.writeAll(magic);
         try w.writeByte(value_codec.version_current);
         for (databases[0].server.scripts.libraries.libraries.values()) |library| {
@@ -119,11 +145,32 @@ pub const Persistence = struct {
         }
         const now = databases[0].nowMs();
         for (databases, 0..) |*storage, index| {
-            try writeDatabase(w, storage, @intCast(index), now, allocator);
+            var selected = false;
+            var it = storage.data.iterator();
+            while (it.next()) |entry| {
+                const value = entry.value_ptr;
+                if (value.isExpired(now)) continue;
+                if (!selected) {
+                    try w.writeByte(database_selector);
+                    try writeLengthEncoded(w, @intCast(index));
+                    selected = true;
+                }
+                try w.writeByte(@backingInt(value_codec.TypeByte.of(value)));
+                try value_codec.writeExpiry(w, value.getExpiration());
+                try value_codec.writeBlob(w, entry.key_ptr.*);
+                try value_codec.write(w, value, now, scratch);
+                try parts.partIsDone(list);
+            }
         }
         try w.writeByte(end_marker);
-        try w.writeByteNTimes(0, checksum_len);
-        return buf.toOwnedSlice(allocator);
+    }
+
+    pub fn lockAll(databases: []Storage) void {
+        for (databases) |*storage| storage.mutex.lockUncancelable(storage.io);
+    }
+
+    pub fn unlockAll(databases: []Storage) void {
+        for (databases) |*storage| storage.mutex.unlock(storage.io);
     }
 
     /// Put the checksum into what `collect` has returned.
@@ -245,32 +292,4 @@ fn readLengthEncoded(reader: *Reader) !u32 {
         2 => try reader.int(u32),
         else => error.InvalidRdbFile,
     };
-}
-
-/// Write the keys of one database that have not expired, and nothing if there are none.
-fn writeDatabase(
-    w: ListWriter,
-    storage: *Storage,
-    index: u32,
-    now: i64,
-    allocator: Allocator,
-) !void {
-    storage.mutex.lockUncancelable(storage.io);
-    defer storage.mutex.unlock(storage.io);
-
-    var selected = false;
-    var it = storage.data.iterator();
-    while (it.next()) |entry| {
-        const value = entry.value_ptr;
-        if (value.isExpired(now)) continue;
-        if (!selected) {
-            try w.writeByte(database_selector);
-            try writeLengthEncoded(w, index);
-            selected = true;
-        }
-        try w.writeByte(@backingInt(value_codec.TypeByte.of(value)));
-        try value_codec.writeExpiry(w, value.getExpiration());
-        try value_codec.writeBlob(w, entry.key_ptr.*);
-        try value_codec.write(w, value, now, allocator);
-    }
 }

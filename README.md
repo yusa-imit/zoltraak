@@ -69,10 +69,10 @@ server its own.
   its reply after the change is in the log, and the server reads both when it starts. A new snapshot
   takes the place of the log when that has grown as long as the last one, and both together are
   longer than 64 MB. `auto-aof-rewrite-percentage` and `auto-aof-rewrite-min-size` change that, and
-  `BGREWRITEAOF` asks for one now. Other clients wait while the data is copied in memory, about a
-  third of a second for a million keys, and not while it is written. The files are written by
-  [strata](https://github.com/yusa-imit/strata). They belong together, so copy the whole directory,
-  while the server is stopped.
+  `BGREWRITEAOF` asks for one now. A child process writes it, as in Redis. Other clients wait some
+  10 ms for each GB of data until that is there, and the machine needs memory for what they change
+  until it is done. The files are written by [strata](https://github.com/yusa-imit/strata). They
+  belong together, so copy the whole directory, while the server is stopped.
 - `dump.rdb` is the snapshot of `SAVE`. The server only reads it while there is no
   `appendonlydir`. To go back to a snapshot, stop the server, move `appendonlydir` away and start it
   again.

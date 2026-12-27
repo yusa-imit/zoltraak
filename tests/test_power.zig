@@ -243,12 +243,13 @@ const Run = struct {
 
     /// Do a third of a rewrite, as `Server.rewriteLogOnce` does while clients go on.
     fn stepRewrite(self: *Run, server: *Server, aof: *Aof) !void {
-        const begun = self.begun orelse {
+        if (self.begun == null) {
             if (aof.failing or aof.stale) return;
             self.begun = try aof.beginRewrite(server.databases);
             self.is_written = false;
             return;
-        };
+        }
+        const begun = &self.begun.?;
         if (!self.is_written) {
             try aof.writeRewrite(begun);
             self.is_written = true;
@@ -262,7 +263,7 @@ const Run = struct {
     }
 
     fn dropRewrite(self: *Run) void {
-        if (self.begun) |begun| begun.deinit();
+        if (self.begun) |*begun| begun.deinit();
         self.begun = null;
     }
 
