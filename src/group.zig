@@ -601,6 +601,8 @@ pub const Group = struct {
             try self.server.turn.take();
             defer self.server.turn.pass();
             self.updateRole();
+            // Whoever listens hears of it now, and not when someone else sends a command
+            self.server.deliver(null);
         }
     }
 
