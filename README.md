@@ -5,8 +5,8 @@ A data store in memory that speaks the protocol of Redis, written in Zig.
 > **Zoltraak is experimental.** Do not keep data in it that you have nowhere else, and expect its files
 > to change again.
 >
-> **Version 0.2.14 and older ones lose data**: most commands are gone after a restart. That is fixed on
-> `main`, which is not released yet.
+> **Version 0.2.14 and older ones lose data**: most commands are gone after a restart. If you have one of
+> them, the [changelog](CHANGELOG.md) says under 0.3.0 what to do before you start this one.
 
 It has the data types and almost every command of Redis 7.0. CI sends the same 40,000 random commands to
 Redis and to Zoltraak and compares each reply and what is stored.
@@ -37,7 +37,7 @@ CI runs on Linux. Other systems are not tested.
 Zoltraak needs Zig 0.17.1 or a later 0.17.x, and LuaJIT (`libluajit-5.1-dev` on Debian and Ubuntu).
 
 ```bash
-git clone https://github.com/yusa-imit/zoltraak.git
+git clone --branch v0.3.0 https://github.com/yusa-imit/zoltraak.git
 cd zoltraak
 zig build -Doptimize=fast
 ./zig-out/bin/zoltraak --port 6379

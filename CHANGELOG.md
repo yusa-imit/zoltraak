@@ -9,6 +9,33 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-27
+
+**This version is experimental.** Do not keep data in it that you have nowhere else, and expect its files
+to change again. The [README](README.md) says how it differs from Redis 7.0.
+
+**Version 0.2.14 and older ones lose data**: after a restart, everything was gone that `INCR`, `MSET`,
+`EXPIRE`, `XADD` and many other commands had written. Before you start this version on data of theirs:
+
+1. Keep a copy of `appendonly.aof` and `dump.rdb`. The first start converts them and keeps the old files as
+   `*.v1`, but an older version cannot read the new ones.
+2. Keys that were not in database 0 come into database 0, unless they are in `dump.rdb`: the old log did
+   not say to which database a command belonged.
+3. The server does not start if a file is damaged, and says where. It started without the data before.
+4. If other machines connect and there is no password, set one with `requirepass`. They are refused
+   otherwise, unless `protected-mode` is `no`.
+5. A script that sets settings with `CONFIG SET` can get errors now, for those that have no effect here.
+
+What is new, in short:
+
+- Data survives a restart and a killed server, whatever command has written it. The log is that of
+  [strata](https://github.com/yusa-imit/strata).
+- Many clients at once. Before, the second one waited until the first one was gone.
+- [Three servers](README.md#three-servers) can hold the same data, and go on when one is gone without
+  losing a write that a client got a reply for.
+- Commands answer as those of Redis 7.0 do. CI compares the two with 40,000 random commands.
+- A file with settings, and settings that do what they say.
+
 ### Added
 
 - Three servers that go on when one of them is gone, and lose nothing that a client got a reply for:
@@ -29,47 +56,58 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   `auto-aof-rewrite-percentage` and `auto-aof-rewrite-min-size` say. It grew until someone sent
   `BGREWRITEAOF`. That one lets the other clients go on now while it writes, and `INFO persistence`
   tells how far it is.
-- `src/protocol/parser.zig` (plan 001 item 10, assertion baseline, scoped this cycle to this
-  module): Tiger Style pre/post-condition assertions on every public and private function (35
-  asserts, up from 0), plus a new `ParseError.LengthTooLarge` variant enforcing `bulk_len_max`
-  (512 MiB) and `multibulk_count_max` (1,048,576) ceilings on declared bulk-string/bulk-error/
-  verbatim-string lengths and array/map/set/push element counts — a hostile length prefix is now
-  a typed error before any allocation, instead of an unbounded allocation attempt.
-- `src/protocol/writer.zig` (plan 001 item 11, assertion baseline continuation): Tiger Style
-  pre/post-condition assertions on every public function (~50 asserts, up from 0) — RESP frame
-  CRLF-termination and exact/minimum output-length postconditions, buffer-growth invariants
-  across recursive `writeValue` calls, and a 3-byte format-code precondition on
-  `writeVerbatimString`. The remaining three hot modules (`storage/memory.zig`, `server.zig`,
-  `commands/strings.zig`) are deferred to future cycles.
-- `src/server.zig` (plan 001 item 11, assertion baseline continuation): Tiger Style pre/post-
-  condition assertions on `ServerStats`, `ShutdownState`, `GossipTask`, `Server.init`/`deinit`,
-  `performShutdown`, and `detectPsync` — atomic-counter monotonicity, uptime non-negativity,
-  requested-shutdown/request-payload consistency, gossip-task running/thread-handle invariants,
-  database-count postconditions, and a case-insensitive PSYNC match proof. New unit tests cover
-  the four testable pieces this file previously had none for; `start`/`handleConnection` (the
-  socket-bound accept loop) stay covered by the existing shell integration suite, not new unit
-  tests, and were kept at their `tidy-baseline.zon` line-count ceiling.
-- `src/commands/strings.zig` (plan 001 item 11, assertion baseline continuation): Tiger Style
-  pre/post-condition assertions (0 → 46 asserts) — NX/XX and KEEPTTL/EX mutual exclusion,
-  key-existence postconditions on the SET/INCR/DECR family, i64 negation-overflow proof, NaN/Inf
-  guards on `INCRBYFLOAT`, and paired-arg-count invariants on MSET/HSET-style commands.
-- `src/storage/memory.zig` (plan 001 item 11, assertion baseline — final module): Tiger Style
-  pre/post-condition assertions across `Storage.init`/`deinit`, `set`/`get`/`del`/`exists`,
-  `getType`/`setExpiry`/`getTtlMs`, `incrby`/`incrbyfloat`, `checkMemoryLimitAndEvict`, and
-  `renamekey`, plus 34 new unit tests covering lifecycle/eviction/stats/introspection and the
-  string-counter family. This completes the assertion baseline across all five hot modules
-  named in plan 001 item 11: `protocol/{parser,writer}.zig`, `server.zig`,
-  `commands/strings.zig`, `storage/memory.zig`.
-- `zig build tidy` (gates `zig build test`): Tiger Style mechanical checks over `src/` — line
-  length, function length, `std.debug.print`/`std.time.*`/unproven-`catch unreachable`/`usize`-
-  in-wire-format ban list, and `//!` module headers — checked against a shrink-only baseline in
-  `tidy-baseline.zon`. Regenerate the baseline with `zig build tidy-record` after fixing
-  violations. See `tools/tidy.zig`.
 - `zig build compare` sends the same random commands to redis-server and to zoltraak, and tells where
   a reply or what is stored differs. CI does so with 40,000 commands.
 
+### Changed
+
+- **Protected mode, as in Redis**: a server that listens for other machines and has no password only
+  takes clients of its own machine, and tells the others why. Set `requirepass`, or `protected-mode` to
+  `no`. Before, it let everybody in.
+- An argument that is no option keeps the server from starting. It was ignored, so that
+  `zoltraak redis.conf` started a server without the password in that file.
+- `CONFIG SET` refuses a change that would do nothing. About 120 settings were kept and shown without
+  any effect: `appendonly no` went on writing the file, and `maxmemory-clients 1gb` limited nothing.
+  They show what the server does, and only that value is taken. A script that sets one of them to
+  something else gets an error now.
+- `CONFIG GET` shows the settings of Redis 7.0 and no others. Names that Redis does not have, such as
+  `activedefrag-cycle-min`, are gone, and those that were missing are there.
+  The defaults are those of Redis as well: `hash-max-listpack-entries` is 512 and not 128, so
+  `OBJECT ENCODING` says `listpack` of larger hashes.
+- `CONFIG SET` gives the errors of Redis, takes a wrong letter in `notify-keyspace-events` as one,
+  and shows a setting once however many patterns fit it. `CONFIG REWRITE` no longer writes
+  `zoltraak.conf`, which nothing read.
+- Commands that a client sends at once run together, and go into the log on disk with one write. With
+  50 clients that send 16 at a time, `SET` is about three times as fast as before, and `GET` twice.
+- A child process writes the snapshots of the log on disk and those of a group, as in Redis. The other
+  clients wait some 10 ms for each GB of data. It was a third of a second for a million keys.
+  `INFO stats` tells `latest_fork_usec`.
+- `HELLO` and the new line `zoltraak_version` of `INFO` say the version of this program. The first said
+  0.1.0. `redis_version` stays 7.2.0, and scripts get the same in `redis.REDIS_VERSION`: it was 7.0.15.
+- Many clients that send one command at a time wait less for each other. With 50 clients `SET` is
+  about 1.5 times as fast, and 99 of 100 `GET` take less than 0.6 ms instead of 2.3 ms.
+- `MIGRATE` enforces its timeout with a deadline on each wait instead of `SO_RCVTIMEO` and
+  `SO_SNDTIMEO`, which `std.Io` sockets do not support.
+- `CLIENT LIST`/`CLIENT INFO` show the real address of an IPv6 peer (`[::1]:53211`) instead of
+  `0.0.0.0`.
+- **Zig 0.17.1** is required to build it (was 0.15).
+
 ### Fixed
 
+- A restart no longer loses or changes data. The server ran only 15 commands of
+  `appendonly.aof` again, so `INCR`, `MSET`, `SETEX`, `EXPIRE`, `XADD` and others were gone. It
+  now runs all of them, each in its database and at the time when it first ran.
+- 47 more commands that change data survive a restart and reach the replicas, among them
+  `ZREMRANGEBYRANK`, `HEXPIRE`, `SORT ... STORE`, `XREADGROUP`, `BRPOPLPUSH`, `SWAPDB`,
+  `JSON.SET` and `TS.ADD`. Replicas now refuse them from their own clients. Search indexes
+  are still gone after a restart.
+- The directory `appendonlydir` takes the place of `appendonly.aof`: a snapshot, and a log that
+  [strata](https://github.com/yusa-imit/strata) writes. Each record has a checksum, so a damaged
+  one is found and not taken for data. `dump.rdb` is only read while there is no such directory. The
+  first start converts the files of older versions and keeps them as `*.v1`. An older version
+  cannot read the new files.
+- The server does not start if one of its files is damaged or if another server uses the same
+  directory. A command that was only half written when the server was killed is removed.
 - With `--port 0` the log, `INFO` and `CONFIG GET port` say which port the system has chosen, and a replica
   tells its primary. They said 0.
 - Nothing changes any more once `CLIENT PAUSE` has its reply. A few commands that waited for their
@@ -152,25 +190,11 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   0 it waits as long as it takes.
 - A replica refuses to be the primary of another one, with an error. It gave it its data, but
   nothing that came later.
-- 47 more commands that change data survive a restart and reach the replicas, among them
-  `ZREMRANGEBYRANK`, `HEXPIRE`, `SORT ... STORE`, `XREADGROUP`, `BRPOPLPUSH`, `SWAPDB`,
-  `JSON.SET` and `TS.ADD`. Replicas now refuse them from their own clients. Search indexes
-  are still gone after a restart.
 - A replica runs each command at the time when its primary ran it, so keys expire at the same
   time and `XADD *` makes the same IDs. `SPOP` removes the same members.
-- A restart no longer loses or changes data. The server ran only 15 commands of
-  `appendonly.aof` again, so `INCR`, `MSET`, `SETEX`, `EXPIRE`, `XADD` and others were gone. It
-  now runs all of them, each in its database and at the time when it first ran.
 - Data is there once, not twice, when the server starts after `SAVE` or `SHUTDOWN SAVE`.
 - Writes after `BGREWRITEAOF` survive a restart, and so do databases other than the selected one.
 - A `SET NX` that did nothing no longer overwrites the value at the next start.
-- The directory `appendonlydir` takes the place of `appendonly.aof`: a snapshot, and a log that
-  [strata](https://github.com/yusa-imit/strata) writes. Each record has a checksum, so a damaged
-  one is found and not taken for data. `dump.rdb` is only read while there is no such directory. The
-  first start converts the files of older versions and keeps them as `*.v1`. An older version
-  cannot read the new files.
-- The server does not start if one of its files is damaged or if another server uses the same
-  directory. A command that was only half written when the server was killed is removed.
 - If the log cannot be written, commands that change data fail until it can.
 - `SAVE` and `BGSAVE` store every database. They stored only the selected one.
 - A snapshot keeps the expiry of hash fields, the consumer groups of streams with their pending
@@ -391,52 +415,16 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - `CONFIG SET` takes `maxmemory-policy` in any case, and all numbers of `maxmemory-samples` and
   `lfu-log-factor` that Redis takes.
 
-### Changed
+### Known issues
 
-- **Protected mode, as in Redis**: a server that listens for other machines and has no password only
-  takes clients of its own machine, and tells the others why. Set `requirepass`, or `protected-mode` to
-  `no`. Before, it let everybody in.
-- `HELLO` and the new line `zoltraak_version` of `INFO` say the version of this program. The first said
-  0.1.0. `redis_version` stays 7.2.0, and scripts get the same in `redis.REDIS_VERSION`: it was 7.0.15.
-- Commands that a client sends at once run together, and go into the log on disk with one write. With
-  50 clients that send 16 at a time, `SET` is about three times as fast as before, and `GET` twice.
-- Many clients that send one command at a time wait less for each other. With 50 clients `SET` is
-  about 1.5 times as fast, and 99 of 100 `GET` take less than 0.6 ms instead of 2.3 ms.
-- A child process writes the snapshots of the log on disk and those of a group, as in Redis. The other
-  clients wait some 10 ms for each GB of data. It was a third of a second for a million keys.
-  `INFO stats` tells `latest_fork_usec`.
-- `CONFIG SET` refuses a change that would do nothing. About 120 settings were kept and shown without
-  any effect: `appendonly no` went on writing the file, and `maxmemory-clients 1gb` limited nothing.
-  They show what the server does, and only that value is taken. A script that sets one of them to
-  something else gets an error now.
-- `CONFIG GET` shows the settings of Redis 7.0 and no others. Names that Redis does not have, such as
-  `activedefrag-cycle-min`, are gone, and those that were missing are there.
-  The defaults are those of Redis as well: `hash-max-listpack-entries` is 512 and not 128, so
-  `OBJECT ENCODING` says `listpack` of larger hashes.
-- `CONFIG SET` gives the errors of Redis, takes a wrong letter in `notify-keyspace-events` as one,
-  and shows a setting once however many patterns fit it. `CONFIG REWRITE` no longer writes
-  `zoltraak.conf`, which nothing read.
-- An argument that is no option keeps the server from starting. It was ignored, so that
-  `zoltraak redis.conf` started a server without the password in that file.
-- **Requires Zig 0.17.1** (was 0.15), with sailor v4.0.0 and zuda v3.0.0. `main` takes its `std.Io`
-  from `std.process.Init` and hands it to `Server`, `Storage` and the other long-lived owners,
-  which cache it; nothing in `src/` constructs one. Files, sockets, clocks, sleeps, locks and
-  randomness go through it. RDB, AOF, `DUMP` payloads and replies are unchanged.
-- `MIGRATE` enforces its timeout with a deadline on each wait instead of `SO_RCVTIMEO` and
-  `SO_SNDTIMEO`, which `std.Io` sockets do not support.
-- `CLIENT LIST`/`CLIENT INFO` show the real address of an IPv6 peer (`[::1]:53211`) instead of
-  `0.0.0.0`.
-- `zig build tidy` also counts `else => unreachable` and any place that constructs an `Io`.
-- Untracked `src/.DS_Store` and dropped stale `.gitignore` entries (`check_existing`, `main`,
-  `verify_*`, `/test_*`) left over from the pre-restructure build scripts.
-- `build.zig`: replaced all 105 `Step.Compile.linkSystemLibrary`/`.linkLibC`/`.addIncludePath`/
-  `.addLibraryPath` call sites (removed in Zig 0.16) with their `root_module`-based equivalents,
-  which exist identically on 0.15.2 and 0.16.0. Fixes the first 0.16 build-script wall (plan 001
-  item 3); zoltraak's own `build.zig` now compiles under 0.16.0 — remaining 0.16 errors are all
-  inside vendored `sailor`/`zuda` dependency build scripts, blocked on their v3.0.0 tags.
-- Renamed `std.ArrayList(T){}`/`std.ArrayListUnmanaged(T){}` literal-init call sites to
-  `.empty` (471 sites, 52 files) and `std.heap.GeneralPurposeAllocator(.{}){}` to
-  `std.heap.DebugAllocator(.{}){}` (3 sites: `src/main.zig`, `src/cli.zig`,
-  `src/commands/command_registry.zig`) — plan 001 item 4, mechanical renames A (partial).
-  Both aliases already exist in the pinned Zig 0.15.2 stdlib, so this is forward-compatible
-  with 0.16.0 without changing behavior on the current toolchain.
+- There is no TLS and no Redis Cluster. Three servers that take each other's place work in another way,
+  see [Three servers](README.md#three-servers). Nothing protects the port on which they talk.
+- After a power failure, about the last second of writes can be missing, unless `appendfsync` is `always` or
+  the server is one of three.
+- `GEOADD` gives other scores than Redis. Places and distances are right.
+- `FT.CREATE` makes a search index that is gone after a restart.
+- It is slower than Redis: about 60 % of its writes per second with 50 clients.
+- A replica that was cut off gets all data anew, and not only what it has missed.
+- While the table of keys grows to twice its size, all commands wait, about half a second for three
+  million keys.
+- CI runs on Linux. macOS is not tested, and Windows is not supported.
