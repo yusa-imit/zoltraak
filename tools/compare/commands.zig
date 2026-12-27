@@ -31,6 +31,7 @@ const beginnings = [_][]const u8{
     "ZADD K 1 a 2 b 3 c",
     "ZADD K 1 a 1 b 1 c 1 d",
     "ZADD K 1.5 a -1 x inf d",
+    "GEOADD K 13.361389 38.115556 a 15.087269 37.502669 b 2.35 48.85 c",
     "XADD K 1-1 a b;XADD K 2-0 c d;XADD K 3-5 a 1",
     "XADD K 1-1 a b;XGROUP CREATE K g 0;XREADGROUP GROUP g c COUNT 1 STREAMS K >",
 };
@@ -52,6 +53,14 @@ const field_numbers = [_][]const u8{
     "127",  "128",        "255",                 "256",                 "-128",
     "-129", "2147483648", "4611686018427387904", "9223372036854775807", "-9223372036854775808",
 };
+/// Longitude and latitude.
+const places = [_][2][]const u8{
+    .{ "13.361389", "38.115556" }, .{ "15.087269", "37.502669" }, .{ "15", "37" },
+    .{ "0", "0" },                 .{ "2.35", "48.85" },          .{ "127.1", "37.35" },
+    .{ "-179.99", "10" },          .{ "179.99", "10" },           .{ "-70", "-84.9" },
+    .{ "20", "80.5" },             .{ "1", "86" },                .{ "181", "1" },
+};
+const distances = [_][]const u8{ "0", "1", "50", "200", "1500", "6000", "25000", "0.5", "-1" };
 const wrong_words = [_][]const u8{
     "x",                    "",                    "-0",
     "01",                   "1.0",                 "-1",
@@ -140,7 +149,12 @@ pub const Generator = struct {
             'U' => self.one(&field_types),
             'O' => self.one(&field_places),
             'V' => self.one(&field_numbers),
+            'D' => self.one(&distances),
             'T' => try self.someText(arena),
+            'G' => {
+                const place = places[self.random.uintLessThan(usize, places.len)];
+                return words.appendSlice(arena, &place);
+            },
             'N' => {
                 const count = self.random.intRangeAtMost(usize, 1, 3);
                 try words.append(arena, try std.fmt.allocPrint(arena, "{d}", .{count}));

@@ -1,5 +1,4 @@
-//! The commands for places on the earth, with what Redis answers. The numbers of the places are
-//! others, and so are the last digits of what is calculated from them.
+//! The commands for places on the earth, with what Redis answers.
 
 const std = @import("std");
 const testing = std.testing;
@@ -23,13 +22,13 @@ fn expectAnswers(cases: []const answers.Case) !void {
 test "a place is found where it was put" {
     try expectAnswers(&.{
         .{ sicily, "2" },
-        .{ "ZSCORE g Palermo", "3476004292229755" },
-        .{ "GEOPOS g Palermo none", "[[13.36138933897018433 38.11555668711662292] nil]" },
+        .{ "ZSCORE g Palermo", "3479099956230698" },
+        .{ "GEOPOS g Palermo none", "[[13.36138933897018433 38.11555639549629859] nil]" },
         .{ "GEOHASH g Palermo none Catania", "[sqc8b49rny0 nil sqdtr74hyu0]" },
-        .{ "GEODIST g Palermo Catania", "166274.1264" },
-        .{ "GEODIST g Palermo Catania km", "166.2741" },
+        .{ "GEODIST g Palermo Catania", "166274.1516" },
+        .{ "GEODIST g Palermo Catania km", "166.2742" },
         .{ "GEODIST g Palermo Catania MI", "103.3182" },
-        .{ "GEODIST g Palermo Catania ft", "545518.7873" },
+        .{ "GEODIST g Palermo Catania ft", "545518.8700" },
         .{ "GEODIST g Palermo none", "nil" },
         .{ "GEODIST none a b", "nil" },
         .{ "GEOPOS none a", "[nil]" },
@@ -37,7 +36,7 @@ test "a place is found where it was put" {
         .{ "GEOADD g CH 13.361389 38.115556 Palermo 1 1 Catania", "1" },
         .{ "GEOADD g NX 2 2 Catania 3 3 new", "1" },
         .{ "GEOADD g XX 2 2 Catania 3 3 other", "0" },
-        .{ "GEOPOS g Catania other", "[[2.00000256299972534 2.0000012218952179] nil]" },
+        .{ "GEOPOS g Catania other", "[[2.00000256299972534 2.0000001856465488] nil]" },
         .{ "GEOADD g NX XX 1 1 a", "ERR syntax error" },
     });
 }
@@ -64,11 +63,11 @@ test "a search finds what is inside" {
         .{ "GEOSEARCH g FROMLONLAT 15 37 BYRADIUS 200 km COUNT 1", "[Catania]" },
         .{
             "GEOSEARCH g FROMLONLAT 15 37 BYBOX 400 400 km ASC WITHDIST",
-            "[[Catania 56.4413] [Palermo 190.4425] [edge2 279.7403] [edge1 279.7404]]",
+            "[[Catania 56.4413] [Palermo 190.4424] [edge2 279.7403] [edge1 279.7405]]",
         },
         .{
             "GEOSEARCH g FROMMEMBER Catania BYRADIUS 0 m WITHHASH WITHCOORD WITHDIST",
-            "[[Catania 0.0000 3476216502357864 [15.08726745843887329 37.50266924500465393]]]",
+            "[[Catania 0.0000 3479447370796909 [15.08726745843887329 37.50266842333162032]]]",
         },
         .{ "GEORADIUS g 15 37 100 km", "[Catania]" },
         .{ "GEORADIUS_RO g 15 37 200 km COUNT 1 DESC", "[Palermo]" },
@@ -92,9 +91,9 @@ test "a stored search takes the place of the destination" {
         .{ sicily, "2" },
         .{ "ZADD d 1 old", "1" },
         .{ "GEOSEARCHSTORE d g FROMLONLAT 15 37 BYRADIUS 200 km", "2" },
-        .{ "ZRANGE d 0 -1 WITHSCORES", "[Palermo 3476004292229755 Catania 3476216502357864]" },
+        .{ "ZRANGE d 0 -1 WITHSCORES", "[Palermo 3479099956230698 Catania 3479447370796909]" },
         .{ "GEOSEARCHSTORE d g FROMLONLAT 15 37 BYRADIUS 200 km ASC COUNT 1 STOREDIST", "1" },
-        .{ "ZRANGE d 0 -1 WITHSCORES", "[Catania 56.44134839569932]" },
+        .{ "ZRANGE d 0 -1 WITHSCORES", "[Catania 56.4412578701582]" },
         .{ "GEORADIUS g 15 37 200 km STORE d", "2" },
         .{ "GEORADIUSBYMEMBER g Palermo 1 km STOREDIST d", "1" },
         .{ "ZRANGE d 0 -1 WITHSCORES", "[Palermo 0]" },
@@ -124,10 +123,10 @@ test "a client that speaks RESP3 gets numbers" {
     defer client.close(testing.io);
     try running_server.speak_resp3(client);
     try exchange(client, "GEOADD g 0 0 a\r\n", ":1\r\n");
-    const point = "*2\r\n,0.00000268220901489\r\n,0.00000134110450745\r\n";
+    const point = "*2\r\n,0.00000268220901489\r\n,0.00000126736058093\r\n";
     try exchange(client, "GEOPOS g a b\r\n", "*2\r\n" ++ point ++ "_\r\n");
     try exchange(client, "GEODIST g a a\r\n", "$6\r\n0.0000\r\n");
-    const found = "*3\r\n$1\r\na\r\n$6\r\n0.3335\r\n" ++ point;
+    const found = "*3\r\n$1\r\na\r\n$6\r\n0.3300\r\n" ++ point;
     const search = "GEOSEARCH g FROMLONLAT 0 0 BYRADIUS 1 m WITHDIST WITHCOORD\r\n";
     try exchange(client, search, "*1\r\n" ++ found);
 }

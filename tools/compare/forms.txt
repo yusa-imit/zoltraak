@@ -6,6 +6,7 @@
 #   M  a member                     N  how many keys follow, and these
 #   T  some text                    P  a pattern
 #   L  an end of a range of names   ^  a space inside a word
+#   G  a longitude and a latitude   D  a distance
 #
 # Wrong words may take the place of others too, but not after `=`: those commands could wait
 # without end, or what they do is left to chance.
@@ -367,6 +368,31 @@ ZINTERCARD N LIMIT I
 ZSCAN K 0
 ZSCAN K 0 MATCH P
 ZRANDMEMBER K 0
+
+# Places
+GEOADD K G M
+GEOADD K G M G M
+GEOADD K NX G M
+GEOADD K XX CH G M
+GEODIST K M M
+GEODIST K M M km
+GEODIST K M M mi
+GEOHASH K M M
+GEOPOS K M M
+GEOSEARCH K FROMLONLAT G BYRADIUS D km ASC
+GEOSEARCH K FROMLONLAT G BYRADIUS D km
+GEOSEARCH K FROMLONLAT G BYRADIUS D mi ASC WITHCOORD WITHDIST WITHHASH
+GEOSEARCH K FROMLONLAT G BYBOX D D km DESC WITHDIST
+GEOSEARCH K FROMMEMBER M BYRADIUS D km ASC COUNT I
+GEOSEARCH K FROMMEMBER M BYBOX D D km ASC WITHHASH
+GEOSEARCHSTORE K K FROMLONLAT G BYRADIUS D km
+GEOSEARCHSTORE K K FROMMEMBER M BYBOX D D km ASC COUNT I STOREDIST
+GEORADIUS K G D km ASC WITHCOORD
+GEORADIUS K G D km STORE K
+GEORADIUS_RO K G D km DESC WITHDIST
+GEORADIUSBYMEMBER K M D km ASC
+GEORADIUSBYMEMBER K M D km STOREDIST K
+GEORADIUSBYMEMBER_RO K M D km ASC COUNT I
 
 # Streams
 XADD K 1-1 M M

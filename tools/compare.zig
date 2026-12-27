@@ -19,8 +19,8 @@ const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
-/// Where zoltraak is meant to differ. `forms.txt` leaves out the commands of two types whose values
-/// Redis stores with other numbers, GEO and HyperLogLog, until it is decided to follow it.
+/// Where zoltraak is meant to differ. `forms.txt` leaves out the commands of HyperLogLog, whose
+/// values are strings in Redis.
 const Known = struct {
     command: []const u8,
     /// One of its words.
@@ -53,6 +53,7 @@ const known_differences = [_]Known{
         .zoltraak = "\"lag\" (",
         .why = "Redis cannot tell how many entries come after some IDs",
     },
+    .{ .command = "GEOHASH", .redis = "\"bp0", .why = "Redis goes round the earth for inf" },
     .{ .command = "XPENDING", .zoltraak = "-ERR syntax", .why = "Redis skips a word too many" },
     .{
         .command = "XREADGROUP",
