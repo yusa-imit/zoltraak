@@ -621,9 +621,10 @@ pub const Group = struct {
 
     /// What the group knows of one of its servers.
     pub const Membership = enum {
-        /// It has a vote.
+        /// It has a vote, and the group can go on with it in the place of another one.
         voter,
-        /// It gets the data, and has no vote before it has caught up.
+        /// It gets the data, and becomes a voter when it has caught up. That takes the majority of
+        /// those that were there before: until it is one, none of them can go for its sake.
         joining,
         /// The others are about to do without it.
         leaving,
@@ -650,7 +651,7 @@ pub const Group = struct {
         if (node.state == .leaving) return .leaving;
         var buffer: synod.host.MembersBuffer = undefined;
         const now = self.host.members_now(&buffer);
-        const is_voter = std.mem.findScalar(NodeId, now.configuration.voters, nodeId(node.id));
+        const is_voter = std.mem.findScalar(NodeId, now.voters_settled, nodeId(node.id));
         return if (is_voter != null) .voter else .joining;
     }
 

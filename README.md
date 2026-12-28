@@ -163,8 +163,9 @@ redis-cli -h 10.0.0.1 -a secret RAFT ADD 4 10.0.0.4:6379
 ```
 
 It gets the data, and counts as one of the servers as soon as it has caught up: `RAFT NODES` says
-`voter` then, and `joining` before. `RAFT REMOVE 1` takes a server out, also one that is gone for good
-or the one that leads. It is refused if too few of the others are there to go on.
+`voter` then, and `joining` before. Wait for that before you stop another one: up to then the group
+needs most of the old servers. `RAFT REMOVE 1` takes a server out, also one that is gone for good or the
+one that leads. It is refused if too few of the others are there to go on.
 
 - **A server that has lost its `raftdir`** must not come back as it was: it could agree to something for
   a second time, and the group could lose data. Take it out, and take it in with a number that no
