@@ -19,9 +19,9 @@
             .hash = "strata-0.7.0-eginAcxUIACL0midq_uFuDzyomIpiY0bccnL0YGIYAZy",
         },
         .synod = .{
-            // The commit of its release v0.6.0
-            .url = "https://github.com/yusa-imit/synod/archive/761b0f634adff8ddf351c3e82c12002a80e6326d.tar.gz",
-            .hash = "synod-0.6.0-yMxxP4uzIgABQXU35-v4eKWm6BopFBwehQ3x2pWFo9P1",
+            // v0.6.0, and a new server that is a voter only when the group can go on with it
+            .url = "https://github.com/yusa-imit/synod/archive/9cee352e8d6401bac42a4a4439a9c0b8842ca30e.tar.gz",
+            .hash = "synod-0.6.0-yMxxPyDBIgCZ92ykj2vnWAo-eDKYLqrg8ShUzFPJe7By",
         },
         .zuda = .{
             .url = "https://github.com/yusa-imit/zuda/archive/refs/tags/v3.0.0.tar.gz",

@@ -9,6 +9,12 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 
 ## [Unreleased]
 
+### Fixed
+
+- `RAFT NODES` says `voter` for a new server only when the group can go on with it in the place of an
+  old one. It said so a moment too early: whoever stopped one of two old servers then had two servers
+  that could not elect a leader until the other one came back.
+
 ## [0.3.0] - 2026-12-27
 
 **This version is experimental.** Do not keep data in it that you have nowhere else, and expect its files

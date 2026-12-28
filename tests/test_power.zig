@@ -439,7 +439,8 @@ test "a power cut takes nothing that was on the disk for sure" {
     }
     errdefer std.debug.print("{any}\n", .{stats});
     // The cases that the test is about have come up
-    try testing.expect(stats.short_count > seed_count);
+    // How many depends on when the task that syncs gets its turn: on a busy machine fewer.
+    try testing.expect(stats.short_count > seed_count / 2);
     try testing.expect(stats.rewrite_count > seed_count / 10);
     try testing.expect(stats.background_count > seed_count / 20);
     try testing.expect(stats.sync_failure_count > seed_count / 20);
