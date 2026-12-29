@@ -532,7 +532,7 @@ pub const Aof = struct {
     /// The commands after this have to say their database and time, as if there were nothing
     /// before them.
     fn startOver(self: *Aof, databases: []Storage) !Rewrite {
-        var snapshot: DataCopy = try .take(databases);
+        var snapshot: DataCopy = try .take(databases, .snapshot);
         errdefer snapshot.deinit();
         const start_lsn = try self.appendStart(databases[0].nowMs());
         self.database = null;

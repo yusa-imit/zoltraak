@@ -15,6 +15,7 @@ const latency = @import("latency.zig");
 const memory = @import("memory.zig");
 const AclLog = @import("acl_log.zig").Log;
 const CountedMemory = @import("counted_memory.zig").CountedMemory;
+const Saving = @import("saving.zig").Saving;
 const ScriptStore = @import("../scripting/scripts.zig").ScriptStore;
 const Tracking = @import("tracking.zig").Tracking;
 const Users = @import("acl.zig").Users;
@@ -62,7 +63,9 @@ pub const ServerState = struct {
     /// 40 hex digits that are others at every start.
     run_id: [40]u8,
     start_time_s: i64,
-    /// Unix time of the last snapshot. Zero if there was none.
+    /// The file that SAVE or BGSAVE writes now.
+    saving: Saving = .{},
+    /// Unix time of the last such file. Zero if there was none.
     last_save_time_s: i64 = 0,
     /// The children that have written copies of the data: `data_copy.zig`.
     forks_count: u64 = 0,

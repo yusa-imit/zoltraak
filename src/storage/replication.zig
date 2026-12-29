@@ -1,14 +1,13 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const clock = @import("../utils/clock.zig");
-const persistence_mod = @import("persistence.zig");
+const DataCopy = @import("data_copy.zig").DataCopy;
 const memory_mod = @import("memory.zig");
 const CommandTurn = @import("command_turn.zig").CommandTurn;
 const Group = @import("../group.zig").Group;
 const Limit = @import("../network/output_limits.zig").Limit;
 const Outbox = @import("../network/outbox.zig").Outbox;
 
-const Persistence = persistence_mod.Persistence;
 const Storage = memory_mod.Storage;
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -96,6 +95,61 @@ pub const ReplicaInfo = struct {
     }
 };
 
+/// What a replica gets first: all data as it is when it comes. It is read while others go on, and
+/// what they change waits in the outbox, which holds everything back until then.
+///
+///   +FULLRESYNC <replid> <offset>\r\n$<len>\r\n<bytes of `Persistence.saveToBytes`>
+pub const FirstData = struct {
+    outbox: *Outbox,
+    copy: DataCopy,
+    /// Of `outbox`: replies from before, then all of the above.
+    bytes: std.ArrayList(u8),
+    header: [header_len_max]u8,
+    header_len: u8,
+
+    /// The length comes last, when all is read. Until then there are zeros in its place.
+    const len_digits = 20;
+    const header_len_max = "+FULLRESYNC  \r\n$\r\n".len + 40 + 20 + len_digits;
+
+    fn init(outbox: *Outbox, copy: DataCopy, replid: *const [40]u8, offset: i64) FirstData {
+        var self: FirstData = .{
+            .outbox = outbox,
+            .copy = copy,
+            .bytes = outbox.takeHeld(),
+            .header = undefined,
+            .header_len = undefined,
+        };
+        const format = "+FULLRESYNC {s} {d}\r\n${d:0>20}\r\n";
+        const header = std.fmt.bufPrint(&self.header, format, .{ replid, offset, 0 }) catch
+            unreachable; // proof: `header_len_max` has room for any offset
+        self.header_len = @intCast(header.len);
+        return self;
+    }
+
+    /// Nobody needs the turn for this, which takes the longest.
+    pub fn read(self: *FirstData) !void {
+        const gpa = self.outbox.gpa;
+        try self.bytes.appendSlice(gpa, self.header[0..self.header_len]);
+        const start = self.bytes.items.len;
+        while (true) {
+            try self.bytes.ensureUnusedCapacity(gpa, 256 * 1024);
+            const len = try self.copy.read(self.bytes.unusedCapacitySlice());
+            if (len == 0) break;
+            self.bytes.items.len += len;
+        }
+        const len_place = self.bytes.items[start - "\r\n".len - len_digits ..][0..len_digits];
+        _ = std.fmt.printInt(len_place, self.copy.len, 10, .lower, .{
+            .width = len_digits,
+            .fill = '0',
+        });
+    }
+
+    pub fn deinit(self: *FirstData) void {
+        self.copy.deinit();
+        self.bytes.deinit(self.outbox.gpa);
+    }
+};
+
 /// The settings `min-replicas-to-write` and `min-replicas-max-lag`.
 pub const ReplicasNeeded = struct {
     count: u32 = 0,
@@ -150,6 +204,9 @@ pub const ReplicationState = struct {
     /// Time of the last command that the replicas have got; null when they still have to be told
     /// (primary-side only)
     propagated_time_ms: ?i64 = null,
+
+    /// Of the replica whose PSYNC runs now. The server takes it when the command is done.
+    first_data: ?FirstData = null,
 
     /// When the replicas have got the last PING (primary-side only)
     pinged_ms: i64 = 0,
@@ -434,32 +491,21 @@ pub const ReplicationState = struct {
         }
     }
 
-    /// Send a snapshot of all databases to a replica. The commands that `propagate` gets from now
-    /// on follow it.
-    ///
-    /// Protocol: `+FULLRESYNC <replid> <offset>\r\n$<len>\r\n<rdb_bytes>` (no trailing \r\n
-    /// after RDB body).
-    pub fn sendSnapshot(
-        self: *ReplicationState,
-        replica_idx: usize,
-        databases: []Storage,
-    ) !void {
-        const replica = &self.replicas.items[replica_idx];
-        const outbox = replica.outbox.?;
-        // Build RDB in memory
-        const rdb = try Persistence.saveToBytes(databases, std.heap.page_allocator);
-        defer std.heap.page_allocator.free(rdb);
+    /// Begin to send all data to a replica. The commands that `propagate` gets from now on follow
+    /// it. Whoever calls this has the turn, and gives it away before `FirstData.read`.
+    pub fn beginSync(self: *ReplicationState, index: usize, databases: []Storage) !void {
+        assert(self.first_data == null);
+        const outbox = self.replicas.items[index].outbox.?;
+        const copy: DataCopy = try .take(databases, .snapshot);
+        self.first_data = .init(outbox, copy, &self.replid, self.repl_offset);
+        self.setReplicaOnline(index);
+    }
 
-        var header_buf: [128]u8 = undefined;
-        const header = try std.fmt.bufPrint(
-            &header_buf,
-            "+FULLRESYNC {s} {d}\r\n${d}\r\n",
-            .{ self.replid, self.repl_offset, rdb.len },
-        );
-        outbox.append(header, .none);
-        outbox.append(rdb, .none);
-        outbox.flush();
-        replica.snapshot_len = rdb.len;
+    /// Let the data go to its replica, if that is still one.
+    pub fn finishSync(self: *ReplicationState, data: *FirstData) error{ReplicaGone}!void {
+        const replica = self.findReplica(data.outbox) orelse return error.ReplicaGone;
+        replica.snapshot_len = data.copy.len;
+        data.outbox.giveBack(&data.bytes);
     }
 
     // ── Replica helpers ───────────────────────────────────────────────────

@@ -74,9 +74,10 @@ server its own.
   10 ms for each GB of data until that is there, and the machine needs memory for what they change
   until it is done. The files are written by [strata](https://github.com/yusa-imit/strata). They
   belong together, so copy the whole directory, while the server is stopped.
-- `dump.rdb` is the snapshot of `SAVE`, in the format of Redis. The server only reads it while there is
-  no `appendonlydir`. To go back to a snapshot, stop the server, move `appendonlydir` away and start
-  it again.
+- `dump.rdb` is the snapshot of `SAVE` or `BGSAVE`, in the format of Redis. A child process writes it,
+  and other clients go on also during `SAVE`. The server only reads it while there is no
+  `appendonlydir`. To go back to a snapshot, stop the server, move `appendonlydir` away and start it
+  again.
 
 The server does not start if it cannot read its data, and says where a file is damaged. The end of a
 log that a crash has cut off is no damage: what is left of the last write is removed.

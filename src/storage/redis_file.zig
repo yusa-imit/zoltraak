@@ -33,7 +33,8 @@ const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 const Persistence = persistence.Persistence;
 
 const Allocator = std.mem.Allocator;
-const Crc64 = std.hash.crc.@"CRC-64/REDIS";
+/// Of what comes before it, at the end.
+pub const Checksum = std.hash.crc.@"CRC-64/REDIS";
 const Storage = memory.Storage;
 const Value = memory.Value;
 
@@ -80,6 +81,15 @@ pub const Counts = struct {
     keys: usize = 0,
     /// Those of `keys` that Redis leaves out.
     own_keys: usize = 0,
+
+    pub fn log(self: Counts) void {
+        if (self.own_keys > 0) std.log.info("{f}", .{self});
+    }
+
+    pub fn format(self: Counts, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+        try writer.print("Redis would leave out {d} of the {d} keys in the file: it has no such " ++
+            "values", .{ self.own_keys, self.keys });
+    }
 };
 
 pub const Saved = struct { bytes: []u8, counts: Counts };
@@ -93,7 +103,7 @@ pub fn save(databases: []Storage, gpa: Allocator) !Saved {
     var whole: persistence.Whole = .init(gpa);
     defer whole.deinit();
     const counts = try write(databases, &list, gpa, whole.scratch.allocator(), &whole);
-    const checksum = Crc64.hash(list.items);
+    const checksum = Checksum.hash(list.items);
     try ListWriter.init(&list, gpa).writeInt(u64, checksum, .little);
     return .{ .bytes = try list.toOwnedSlice(gpa), .counts = counts };
 }
@@ -232,7 +242,7 @@ fn contentOf(data: []const u8) ![]const u8 {
     const end = data.len - 8;
     const checksum = std.mem.readInt(u64, data[end..][0..8], .little);
     // 0 is what a Redis writes that has been told to go without
-    if (checksum != 0 and checksum != Crc64.hash(data[0..end])) return error.RdbChecksumMismatch;
+    if (checksum != 0 and checksum != Checksum.hash(data[0..end])) return error.RdbChecksumMismatch;
     return data[start_len..end];
 }
 

@@ -326,11 +326,17 @@ fn buildPersistenceSection(
     try bw.writeAll("# Persistence\r\n");
     try bw.writeAll("loading:0\r\n");
     try bw.print("rdb_changes_since_last_save:{d}\r\n", .{dirty});
-    try bw.writeAll("rdb_bgsave_in_progress:0\r\n");
+    const saving = &storage.server.saving;
+    const now_us = clock.awake_us(storage.io);
+    const since_us = if (saving.under_way) |under_way| under_way.since_us else null;
+    const has_failed = saving.failed > 0 and saving.failed == saving.ended;
+    try bw.print("rdb_bgsave_in_progress:{d}\r\n", .{@intFromBool(since_us != null)});
     try bw.print("rdb_last_save_time:{d}\r\n", .{last_save});
-    try bw.writeAll("rdb_last_bgsave_status:ok\r\n");
-    try bw.writeAll("rdb_last_bgsave_time_sec:0\r\n");
-    try bw.writeAll("rdb_current_bgsave_time_sec:-1\r\n");
+    try bw.print("rdb_last_bgsave_status:{s}\r\n", .{if (has_failed) "err" else "ok"});
+    try bw.print("rdb_last_bgsave_time_sec:{d}\r\n", .{@divFloor(saving.last_us, 1_000_000)});
+    try bw.print("rdb_current_bgsave_time_sec:{d}\r\n", .{
+        if (since_us) |us| @divFloor(now_us - us, 1_000_000) else -1,
+    });
     try bw.writeAll("rdb_last_cow_size:0\r\n");
 
     try writeLogFields(bw, log);

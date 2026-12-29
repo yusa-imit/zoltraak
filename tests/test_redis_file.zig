@@ -3,36 +3,12 @@
 const std = @import("std");
 const testing = std.testing;
 const change_bytes = @import("change_bytes.zig");
+const Databases = @import("databases.zig").Databases;
 const zoltraak = @import("zoltraak");
 
 const Crc64 = std.hash.crc.@"CRC-64/REDIS";
 const redis_file = zoltraak.redis_file;
-const Persistence = zoltraak.persistence.Persistence;
-const ServerState = zoltraak.server_state.ServerState;
-const Storage = zoltraak.storage.Storage;
 const Value = zoltraak.storage.Value;
-
-/// The databases of a server that takes no clients.
-const Databases = struct {
-    server: *ServerState,
-    all: [10]Storage,
-
-    /// `self` must stay where it is.
-    fn init(self: *Databases) !void {
-        self.server = try ServerState.create(testing.allocator, testing.io, 6379, "127.0.0.1");
-        for (&self.all, 0..) |*storage, index| try storage.initInPlace(self.server, @intCast(index));
-    }
-
-    fn deinit(self: *Databases) void {
-        for (&self.all) |*storage| storage.deinitInPlace();
-        self.server.destroy();
-    }
-
-    fn clear(self: *Databases) !void {
-        for (&self.all) |*storage| storage.destroyAll(.now);
-        try Persistence.clearLibraries(&self.all);
-    }
-};
 
 /// The caller owns the bytes.
 fn makeFile(version: []const u8, parts: []const []const u8, checksum: ?u64) ![]u8 {

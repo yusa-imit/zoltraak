@@ -24,6 +24,8 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 
 - `PFCOUNT` says exactly what Redis says. HyperLogLogs of older versions go on as they were. If one of
   them is merged with a new one, elements that are in both count twice.
+- Other clients go on during `SAVE`, `BGSAVE` and while a new replica gets its data. With a million keys
+  they waited 0.7 s for each, and now some 10 ms. `BGSAVE` replies at once, and `INFO` says how far it is.
 - Clients that write at the same time get about a fifth more done: 50 of them that send one `SET` each
   get 109,000 per second instead of 93,000. The next command runs while the one before it is written to
   the log, and one write takes what several clients have changed. Still nobody gets a reply before

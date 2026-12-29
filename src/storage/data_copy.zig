@@ -20,6 +20,7 @@ const builtin = @import("builtin");
 const clock = @import("../utils/clock.zig");
 const memory = @import("memory.zig");
 const persistence = @import("persistence.zig");
+const redis_file = @import("redis_file.zig");
 
 const Io = std.Io;
 const Persistence = persistence.Persistence;
@@ -32,12 +33,19 @@ pub const can_fork = builtin.link_libc and switch (builtin.os.tag) {
     else => false,
 };
 
-/// The bytes are those of `Persistence.saveToBytes`.
+pub const Form = enum {
+    /// The bytes are those of `Persistence.saveToBytes`.
+    snapshot,
+    /// Those of `redis_file.save`.
+    redis_file,
+};
+
 pub const DataCopy = struct {
     source: union(enum) {
         child: if (can_fork) Child else noreturn,
         bytes: []u8,
     },
+    form: Form,
     /// That of the server, whatever the copy is written to.
     io: Io,
     /// How much of it has been read.
@@ -48,19 +56,26 @@ pub const DataCopy = struct {
     pub const ReadError = Io.File.ReadStreamingError || error{CopyFailed};
 
     /// For whoever has the turn.
-    pub fn take(databases: []Storage) !DataCopy {
-        if (!can_fork) return takeBytes(databases);
-        const child = Child.begin(databases) catch |err| {
+    pub fn take(databases: []Storage, form: Form) !DataCopy {
+        if (!can_fork) return takeBytes(databases, form);
+        const child = Child.begin(databases, form) catch |err| {
             std.log.warn("could not fork, so that all wait until the data is copied: {t}", .{err});
-            return takeBytes(databases);
+            return takeBytes(databases, form);
         };
-        return .{ .source = .{ .child = child }, .io = databases[0].io };
+        return .{ .source = .{ .child = child }, .form = form, .io = databases[0].io };
     }
 
     /// The same without a child.
-    pub fn takeBytes(databases: []Storage) !DataCopy {
-        const bytes = try Persistence.collect(databases, allocator);
-        return .{ .source = .{ .bytes = bytes }, .io = databases[0].io };
+    pub fn takeBytes(databases: []Storage, form: Form) !DataCopy {
+        const bytes = switch (form) {
+            .snapshot => try Persistence.collect(databases, allocator),
+            .redis_file => bytes: {
+                const saved = try redis_file.save(databases, allocator);
+                saved.counts.log();
+                break :bytes saved.bytes;
+            },
+        };
+        return .{ .source = .{ .bytes = bytes }, .form = form, .io = databases[0].io };
     }
 
     /// Read the next part of it, and return how long that is: 0 if there is no more. Nobody needs
@@ -70,7 +85,7 @@ pub const DataCopy = struct {
         const len = switch (self.source) {
             .child => |*child| try child.read(self.io, buffer),
             .bytes => |bytes| len: {
-                if (self.len == 0) Persistence.seal(bytes);
+                if (self.len == 0 and self.form == .snapshot) Persistence.seal(bytes);
                 const rest = bytes[@intCast(self.len)..];
                 const len = @min(rest.len, buffer.len);
                 @memcpy(buffer[0..len], rest[0..len]);
@@ -99,7 +114,7 @@ const Child = struct {
     const pipe_of_child = 3;
     const part_len = 256 * 1024;
 
-    fn begin(databases: []Storage) error{ NoPipe, NoProcess }!Child {
+    fn begin(databases: []Storage, form: Form) error{ NoPipe, NoProcess }!Child {
         var ends: [2]c.fd_t = undefined;
         if (c.pipe(&ends) != 0) return error.NoPipe;
         defer _ = c.close(ends[1]);
@@ -111,7 +126,7 @@ const Child = struct {
         const begun_us = clock.awake_us(server.io);
         Persistence.lockAll(databases);
         const pid = c.fork();
-        if (pid == 0) run(databases, ends[1]);
+        if (pid == 0) run(databases, form, ends[1]);
         Persistence.unlockAll(databases);
         if (pid < 0) return error.NoProcess;
         server.forks_count += 1;
@@ -156,41 +171,61 @@ const Child = struct {
 
     // ---- in the child --------------------------------------------------------------------------
 
-    fn run(databases: []Storage, pipe: c.fd_t) noreturn {
+    fn run(databases: []Storage, form: Form, pipe: c.fd_t) noreturn {
         // Ctrl-C comes to the child too, and the server has its own way to end
         for ([_]c.SIG{ .INT, .TERM, .PIPE }) |signal| setDefault(signal);
         if (pipe != pipe_of_child and c.dup2(pipe, pipe_of_child) < 0) c._exit(1);
         closeFrom(pipe_of_child + 1);
-        writeAll(databases) catch c._exit(1);
+        const result = switch (form) {
+            .snapshot => writeAll(std.hash.Crc32, databases),
+            .redis_file => writeAll(redis_file.Checksum, databases),
+        };
+        result catch c._exit(1);
         c._exit(0);
     }
 
-    fn writeAll(databases: []Storage) !void {
-        var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
-        var parts: Parts = .{ .arena = &arena };
+    /// Each form has a checksum of its own at the end.
+    fn writeAll(comptime Checksum: type, databases: []Storage) !void {
+        const gpa = std.heap.page_allocator;
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        const scratch = arena.allocator();
+        var parts: Parts(Checksum) = .{ .arena = &arena };
         var list: std.ArrayList(u8) = .empty;
-        try list.ensureTotalCapacity(std.heap.page_allocator, 2 * part_len);
-        try Persistence.write(databases, &list, std.heap.page_allocator, arena.allocator(), &parts);
+        try list.ensureTotalCapacity(gpa, 2 * part_len);
+        if (Checksum == redis_file.Checksum) {
+            const counts = try redis_file.write(databases, &list, gpa, scratch, &parts);
+            tell(counts);
+        } else try Persistence.write(databases, &list, gpa, scratch, &parts);
         parts.checksum.update(list.items);
         try writeOut(list.items);
-        var checksum: [Persistence.checksum_len]u8 = undefined;
-        std.mem.writeInt(u32, &checksum, parts.checksum.final(), .little);
-        try writeOut(&checksum);
+        const checksum = parts.checksum.final();
+        try writeOut(&std.mem.toBytes(std.mem.nativeToLittle(@TypeOf(checksum), checksum)));
+    }
+
+    /// What the server would write to its log, without the lock of that.
+    fn tell(counts: redis_file.Counts) void {
+        var buffer: [200]u8 = undefined;
+        var writer: Io.Writer = .fixed(&buffer);
+        if (counts.own_keys == 0) return;
+        writer.print("info: {f}\n", .{counts}) catch return;
+        _ = c.write(std.posix.STDERR_FILENO, writer.buffered().ptr, writer.buffered().len);
     }
 
     /// Hears of each part that is done, such as a key.
-    const Parts = struct {
-        arena: *std.heap.ArenaAllocator,
-        checksum: std.hash.Crc32 = .init(),
+    fn Parts(comptime Checksum: type) type {
+        return struct {
+            arena: *std.heap.ArenaAllocator,
+            checksum: Checksum = .init(),
 
-        pub fn partIsDone(self: *Parts, list: *std.ArrayList(u8)) !void {
-            _ = self.arena.reset(.{ .retain_with_limit = part_len });
-            if (list.items.len < part_len) return;
-            self.checksum.update(list.items);
-            try writeOut(list.items);
-            list.clearRetainingCapacity();
-        }
-    };
+            pub fn partIsDone(self: *@This(), list: *std.ArrayList(u8)) !void {
+                _ = self.arena.reset(.{ .retain_with_limit = part_len });
+                if (list.items.len < part_len) return;
+                self.checksum.update(list.items);
+                try writeOut(list.items);
+                list.clearRetainingCapacity();
+            }
+        };
+    }
 
     fn writeOut(bytes: []const u8) !void {
         var rest = bytes;

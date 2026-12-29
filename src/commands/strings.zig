@@ -4,7 +4,6 @@ const assert = std.debug.assert;
 const protocol = @import("../protocol/parser.zig");
 const writer_mod = @import("../protocol/writer.zig");
 const storage_mod = @import("../storage/memory.zig");
-const persistence_mod = @import("../storage/persistence.zig");
 const aof_mod = @import("../storage/aof.zig");
 const pubsub_mod = @import("../storage/pubsub.zig");
 const repl_mod = @import("../storage/replication.zig");
@@ -34,6 +33,7 @@ const bits = @import("bits.zig");
 const string_values = @import("string_values.zig");
 const geo_cmds = @import("geo.zig");
 const hyperloglogs = @import("hyperloglog.zig");
+const saves = @import("saves.zig");
 const timing = @import("timing.zig");
 const info_cmds = @import("info.zig");
 const scripting_cmds = @import("scripting.zig");
@@ -80,7 +80,6 @@ const RespType = protocol.RespType;
 const Writer = writer_mod.Writer;
 const Storage = storage_mod.Storage;
 const Value = storage_mod.Value;
-const Persistence = persistence_mod.Persistence;
 pub const Aof = aof_mod.Aof;
 pub const PubSub = pubsub_mod.PubSub;
 pub const ClientRegistry = client_cmds.ClientRegistry;
@@ -101,7 +100,8 @@ const calls: std.StaticStringMap(call_mod.Command) = .initComptime(
         streams.commands ++ stream_groups.commands ++ stream_info.commands ++
         pubsub_cmds.commands ++ scripting_cmds.commands ++ function_cmds.commands ++
         auth_cmds.commands ++ acl_cmds.commands ++ client_cmds.commands ++ monitor.commands ++
-        memory_cmds.commands ++ timing.commands ++ config_cmds.commands ++ group_raft.commands,
+        memory_cmds.commands ++ timing.commands ++ config_cmds.commands ++ group_raft.commands ++
+        saves.commands,
 );
 
 /// Get the RESP protocol version for a client (defaults to RESP2 if not found)
@@ -554,11 +554,7 @@ pub fn executeCommand(
             break :blk try cluster_cmds.cmdReadwrite(allocator, args, storage, null, client_id);
         }
         // Server / persistence commands
-        else if (std.mem.eql(u8, cmd_upper, "SAVE")) {
-            break :blk try cmdSave(allocator, databases);
-        } else if (std.mem.eql(u8, cmd_upper, "BGSAVE")) {
-            break :blk try cmdBgsave(allocator, databases);
-        } else if (std.mem.eql(u8, cmd_upper, "BGREWRITEAOF")) {
+        else if (std.mem.eql(u8, cmd_upper, "BGREWRITEAOF")) {
             break :blk try cmdBgrewriteaof(allocator, aof);
         }
         // Replication commands
@@ -2417,35 +2413,6 @@ fn extractBulkStrings(allocator: std.mem.Allocator, args: []const RespValue) ![]
         };
     }
     return result;
-}
-
-/// SAVE — synchronous snapshot of every database to dump.rdb
-/// Returns +OK on success, -ERR on failure
-fn cmdSave(allocator: std.mem.Allocator, databases: []Storage) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    Persistence.save(databases, persistence_mod.default_path, allocator) catch |err| {
-        var buf: [128]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "ERR SAVE failed: {any}", .{err}) catch "ERR SAVE failed";
-        return w.writeError(msg);
-    };
-
-    return w.writeSimpleString("OK");
-}
-
-/// BGSAVE — same as SAVE for now (no background fork on Zig)
-fn cmdBgsave(allocator: std.mem.Allocator, databases: []Storage) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    Persistence.save(databases, persistence_mod.default_path, allocator) catch |err| {
-        var buf: [128]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "ERR BGSAVE failed: {any}", .{err}) catch "ERR BGSAVE failed";
-        return w.writeError(msg);
-    };
-
-    return w.writeSimpleString("Background saving started");
 }
 
 /// BGREWRITEAOF — let a snapshot of every database take the place of the append-only log. The

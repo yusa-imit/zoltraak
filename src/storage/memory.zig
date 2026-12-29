@@ -1107,6 +1107,12 @@ pub const Storage = struct {
         _ = self.server.dirty_count.store(0, .monotonic);
     }
 
+    /// A file is there with all but the last changes: those since then still count.
+    pub fn noteSaved(self: *Storage, changes_count: u64) void {
+        self.server.last_save_time_s = @divFloor(self.nowMs(), 1000);
+        _ = self.server.dirty_count.fetchSub(changes_count, .monotonic);
+    }
+
     /// Return the number of write operations since the last successful RDB save
     pub fn getDirtyCount(self: *const Storage) u64 {
         return self.server.dirty_count.load(.monotonic);
