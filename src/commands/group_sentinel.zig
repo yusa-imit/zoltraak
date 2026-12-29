@@ -8,10 +8,12 @@
 
 const std = @import("std");
 const group_rules = @import("group_rules.zig");
+const synod_group = @import("synod").group;
 const Call = @import("call.zig").Call;
 const Group = @import("../group.zig").Group;
-const Node = @import("../group_nodes.zig").Node;
-const nodes_max = @import("../group_nodes.zig").nodes_max;
+
+const Node = synod_group.Node;
+const nodes_max = synod_group.nodes_max;
 
 const Field = [2][]const u8;
 
@@ -69,7 +71,7 @@ fn master(call: *Call, group: *Group) !void {
     const options = &group.options;
     const leader = group.leaderNow();
     // The address that is no more is still what the flags are about
-    const node = leader orelse group.leaderBefore() orelse group.own();
+    const node = leader orelse group.leaderBefore() orelse group.servers.own();
     var buffer: [nodes_max]*const Node = undefined;
     const voters_count = group.votersOf(&buffer).len;
     try writeFields(call, &(try ownFields(call, options.name, node, group) ++ [_]Field{
@@ -88,8 +90,8 @@ fn master(call: *Call, group: *Group) !void {
 /// there.
 fn replicas(call: *Call, group: *Group) !void {
     const leader = group.leaderNow() orelse group.leaderBefore();
-    var others_buffer: Group.OthersBuffer = undefined;
-    const others = group.others(&others_buffer);
+    var others_buffer: synod_group.OthersBuffer = undefined;
+    const others = group.servers.others(&others_buffer);
     var buffer: [nodes_max]*const Node = undefined;
     const nodes = group.votersOf(&buffer);
     var count = nodes.len;
@@ -116,7 +118,7 @@ fn replicas(call: *Call, group: *Group) !void {
 fn sentinels(call: *Call, group: *Group) !void {
     var buffer: [nodes_max]*const Node = undefined;
     const nodes = group.votersOf(&buffer);
-    const own = group.own();
+    const own = group.servers.own();
     var count = nodes.len;
     for (nodes) |node| count -= @intFromBool(node == own);
     try call.reply.array(count);
@@ -139,7 +141,7 @@ fn ckquorum(call: *Call, group: *Group) !void {
 }
 
 fn myid(call: *Call, group: *Group) !void {
-    try call.reply.text(try runId(call, group, group.own()));
+    try call.reply.text(try runId(call, group, group.servers.own()));
 }
 
 /// What a Sentinel tells of everyone it knows.

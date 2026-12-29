@@ -8,8 +8,8 @@ const zoltraak = @import("zoltraak");
 
 const Io = std.Io;
 const Group = zoltraak.group.Group;
-const Node = zoltraak.group_nodes.Node;
-const Nodes = zoltraak.group_nodes.Nodes;
+const Node = zoltraak.group.Node;
+const Nodes = zoltraak.group.Nodes;
 const Running = running_server.Running;
 const exchange = running_server.exchange;
 const expect_disconnected = running_server.expect_disconnected;
@@ -149,11 +149,11 @@ fn expectMembers(cluster: *Cluster, members: []const usize) !void {
             const group = cluster.servers[index].server.repl.group.?;
             group.server.turn.takeUncancelable();
             defer group.server.turn.pass();
-            if (group.nodes.all().len != members.len) continue :wait;
+            if (group.servers.nodes.all().len != members.len) continue :wait;
             for (members) |other| {
-                const node = group.nodes.find(cluster.nodes_buffer[other].id) orelse
+                const node = group.servers.nodes.find(cluster.nodes_buffer[other].id) orelse
                     continue :wait;
-                if (group.membershipOf(node) != .voter) continue :wait;
+                if (group.servers.membership_of(node) != .voter) continue :wait;
             }
         }
         return;
@@ -483,5 +483,5 @@ test "group: a server is not another one all of a sudden" {
     const path = try std.fmt.allocPrint(gpa, "{s}/2", .{cluster.path});
     defer gpa.free(path);
     try cluster.dir.dir.rename("1", cluster.dir.dir, "2", io);
-    try testing.expectError(error.DataOfAnotherServer, cluster.startOne(0, 1));
+    try testing.expectError(error.AnotherNode, cluster.startOne(0, 1));
 }

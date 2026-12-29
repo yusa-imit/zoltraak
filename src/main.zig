@@ -19,7 +19,6 @@ pub const writer = @import("protocol/writer.zig");
 pub const server = server_mod;
 pub const restore = @import("restore.zig");
 pub const group = @import("group.zig");
-pub const group_nodes = @import("group_nodes.zig");
 pub const storage = @import("storage/memory.zig");
 pub const server_state = @import("storage/server_state.zig");
 pub const commands = @import("commands/strings.zig");
@@ -134,10 +133,13 @@ fn openData(arena: std.mem.Allocator, gpa: std.mem.Allocator, server_instance: *
         return error.InvalidOptions;
     }
     _ = group_mod.Group.open(gpa, server_instance, &options) catch |err| {
-        if (err == error.DataOfAnotherServer) {
-            std.log.err("{s} has the data of a server with another raft-id. One that comes into " ++
-                "a group starts in an empty directory.", .{options.path});
-        } else std.log.err("could not open the data of the group: {t}", .{err});
+        switch (err) {
+            error.AnotherNode => std.log.err("{s} has the data of a server with another raft-id. " ++
+                "One that comes into a group starts in an empty directory.", .{options.path}),
+            error.InvalidNodes, error.TooManyNodes => std.log.err("{s}/server, which says what " ++
+                "servers the group had at first, is damaged", .{options.path}),
+            else => std.log.err("could not open the data of the group: {t}", .{err}),
+        }
         return err;
     };
 }
@@ -221,7 +223,6 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("storage/slowlog.zig");
     _ = @import("options.zig");
     _ = @import("group.zig");
-    _ = @import("group_nodes.zig");
     _ = @import("commands/group_raft.zig");
     _ = @import("commands/group_rules.zig");
     _ = @import("commands/turn_rules.zig");

@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const command_turn = @import("../storage/command_turn.zig");
+const synod_group = @import("synod").group;
 const Group = @import("../group.zig").Group;
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 const ReplicationState = @import("../storage/replication.zig").ReplicationState;
@@ -26,8 +27,8 @@ pub fn role(gpa: Allocator, repl: *const ReplicationState, group: *Group) ![]con
         });
         return buffer.toOwnedSlice(gpa);
     }
-    var others_buffer: Group.OthersBuffer = undefined;
-    const others = group.others(&others_buffer);
+    var others_buffer: synod_group.OthersBuffer = undefined;
+    const others = group.servers.others(&others_buffer);
     const there_count = countThere(others);
     try w.print("*3\r\n$6\r\nmaster\r\n:{d}\r\n*{d}\r\n", .{ state.last_index, there_count });
     for (others) |*other| {
@@ -41,7 +42,7 @@ pub fn role(gpa: Allocator, repl: *const ReplicationState, group: *Group) ![]con
     return buffer.toOwnedSlice(gpa);
 }
 
-fn countThere(others: []const Group.Other) usize {
+fn countThere(others: []const synod_group.Other) usize {
     var count: usize = 0;
     for (others) |*other| count += @intFromBool(other.is_there);
     return count;
@@ -55,9 +56,9 @@ pub fn wait(gpa: Allocator, repl: *ReplicationState, needed: u32, timeout_ms: u6
     var waiting = command_turn.Wait.initPolling(repl.turn, repl.io, timeout_ms, poll_interval_ms);
     defer waiting.deinit();
     while (true) {
-        var others_buffer: Group.OthersBuffer = undefined;
+        var others_buffer: synod_group.OthersBuffer = undefined;
         var count: u32 = 0;
-        for (group.others(&others_buffer)) |*other| {
+        for (group.servers.others(&others_buffer)) |*other| {
             count += @intFromBool(other.matched_index >= index);
         }
         const wake = if (count >= needed) .timed_out else try waiting.next();
@@ -75,8 +76,8 @@ pub fn wait(gpa: Allocator, repl: *ReplicationState, needed: u32, timeout_ms: u6
 pub fn writeInfo(w: ListWriter, repl: *const ReplicationState, group: *Group) !void {
     const state = group.state();
     if (repl.role == .primary) {
-        var others_buffer: Group.OthersBuffer = undefined;
-        const others = group.others(&others_buffer);
+        var others_buffer: synod_group.OthersBuffer = undefined;
+        const others = group.servers.others(&others_buffer);
         try w.print("connected_slaves:{d}\r\n", .{countThere(others)});
         var number: u32 = 0;
         for (others) |*other| {
@@ -99,11 +100,11 @@ pub fn writeInfo(w: ListWriter, repl: *const ReplicationState, group: *Group) !v
     }
     try w.print("master_repl_offset:{d}\r\n", .{state.last_index});
     try w.print("raft_id:{d}\r\n", .{group.options.id});
-    const nodes = group.nodes.all();
+    const nodes = group.servers.nodes.all();
     try w.print("raft_nodes:{d}\r\n", .{nodes.len});
     for (nodes, 0..) |*node, number| {
         try w.print("raft_node{d}:id={d},ip={s},port={d},state={t}\r\n", .{
-            number, node.id, node.host, node.port, group.membershipOf(node),
+            number, node.id, node.host, node.port, group.servers.membership_of(node),
         });
     }
     try w.print("raft_term:{d}\r\n", .{state.term});
