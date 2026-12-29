@@ -20,6 +20,9 @@
 //! The group has its log in `raftdir`, and no append-only log. The users and the settings are not
 //! part of the data: each server has its own.
 //!
+//! A server that has stood alone can be the first one of a group. Then the log begins with a
+//! snapshot of its data, and those that come in later get that too (`Group.takeOldData`).
+//!
 //! Allocation: `raft-log-size` twice, for the log is in memory too, and some buffers. None of it
 //! counts for `maxmemory`.
 
@@ -153,18 +156,57 @@ pub fn refuseData(io: Io) !void {
     return error.DataOfGroup;
 }
 
-/// The same the other way round.
-fn refuseOldData(io: Io, group_path: []const u8) !void {
-    const cwd = Io.Dir.cwd();
+/// Who this server is, and the list that it began with (`synod.group.first_nodes`).
+const first_nodes_name = "server";
+
+/// The same the other way round. What a server had when it stood alone, the others of a group do
+/// not have, unless it is the first one.
+fn refuseOldData(io: Io, options: *const Options) !void {
+    var buffer: [Io.Dir.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&buffer, "{s}/{s}", .{ options.path, first_nodes_name });
     // It has been started here before, so any snapshot is one that SAVE has made
-    if (cwd.access(io, group_path, .{})) return else |_| {}
+    if (Io.Dir.cwd().access(io, path, .{})) return else |_| {}
+    const old_path = findOldData(io) orelse return;
+    if (isAlone(&options.nodes)) return;
+    std.log.err("{s} has data that the others of the group do not have. Start each server of a " ++
+        "new group in an empty directory. Or begin the group with this data: name only this " ++
+        "server in raft-nodes, and take the others in later with RAFT ADD.", .{old_path});
+    return error.DataOfOneServer;
+}
+
+fn findOldData(io: Io) ?[]const u8 {
     const paths: [3][]const u8 =
         .{ aof_mod.default_path, aof_file.default_path, persistence.default_path };
-    for (paths) |path| {
-        cwd.access(io, path, .{}) catch continue;
-        std.log.err("{s} has data that the others of the group do not have. Start each server " ++
-            "of a new group in an empty directory.", .{path});
-        return error.DataOfOneServer;
+    return for (paths) |path| {
+        if (Io.Dir.cwd().access(io, path, .{})) break path else |_| {}
+    } else null;
+}
+
+fn isAlone(nodes: *const Nodes) bool {
+    return nodes.len == 1 and nodes.all()[0].state == .member;
+}
+
+/// The log that a server had when it stood alone gets another name once the group has its data. If
+/// it stands alone again some day, it must not begin with what it had back then.
+fn putOldLogAway(io: Io) void {
+    const path = aof_mod.default_path;
+    const cwd = Io.Dir.cwd();
+    for (1..100) |number| {
+        var buffer: [64]u8 = undefined;
+        var writer: Io.Writer = .fixed(&buffer);
+        writer.print("{s}.before-group", .{path}) catch return;
+        if (number > 1) writer.print("{d}", .{number}) catch return;
+        const name = writer.buffered();
+        cwd.renamePreserve(path, cwd, name, io) catch |err| switch (err) {
+            error.PathAlreadyExists => continue,
+            error.FileNotFound => return,
+            else => return std.log.warn("could not give {s} another name, which has the data " ++
+                "from before the group: {t}", .{ path, err }),
+        };
+        // If a power failure brings the old name back, the next start changes it again
+        return std.log.info("the group has the data of {s}, which is called {s} now", .{
+            path, name,
+        });
     }
 }
 
@@ -228,7 +270,7 @@ pub const Group = struct {
     pub fn open(gpa: Allocator, server: *Server, options: *const Options) !*Group {
         const io = server.io;
         assert(options.nodes.find(options.id) != null);
-        try refuseOldData(io, options.path);
+        try refuseOldData(io, options);
         const self = try gpa.create(Group);
         errdefer gpa.destroy(self);
         const directories: Directories = try .open(io, options.path);
@@ -253,9 +295,6 @@ pub const Group = struct {
         errdefer self.nodes_first.deinit(gpa);
         self.options.nodes = try options.nodes.clone(gpa);
         errdefer self.options.nodes.deinit(gpa);
-        server.repl.group = self;
-        server.repl.role = .replica;
-        errdefer server.repl.group = null;
         try self.openLog();
         errdefer self.log.close(gpa);
         try self.openTransport();
@@ -263,6 +302,11 @@ pub const Group = struct {
         const own_first = self.options.nodes.find(options.id).?;
         try self.servers.init(gpa, &self.host, &self.transport, &nodes_first, own_first);
         errdefer self.servers.deinit();
+        const is_first = isAlone(&nodes_first);
+        if (is_first) try self.takeOldData();
+        server.repl.group = self;
+        server.repl.role = .replica;
+        errdefer server.repl.group = null;
         const sink: aof_mod.Sink = .{
             .context = self,
             .append = appendRecord,
@@ -276,8 +320,25 @@ pub const Group = struct {
         try self.initHost();
         errdefer self.host.deinit(gpa);
         self.servers.tell_host();
+        if (is_first) putOldLogAway(io);
         server.aof = aof;
         return self;
+    }
+
+    /// If nothing has ever been in the log, begin it with what this server had when it stood alone.
+    /// It may end at any moment: until the log has the data, it begins again at the next start.
+    fn takeOldData(self: *Group) !void {
+        const server = self.server;
+        const store = self.log.store();
+        if (store.last_index() != .zero or try store.load_snapshot() != null) return;
+        if (findOldData(self.io) == null) return;
+        try restore_mod.restore(server);
+        server.aof.?.close();
+        server.aof = null;
+        self.noteTime(server.databases[0].nowMs());
+        const id = synod.group.node_id(self.options.id);
+        try Host.begin(self.io, self.gpa, id, self.options.has_sync, self.hostDeps());
+        std.log.info("the group begins with the data of this server", .{});
     }
 
     fn openLog(self: *Group) !void {
@@ -332,7 +393,11 @@ pub const Group = struct {
             .gather_bytes_max = gather_len_max,
             .ahead = true,
             .files_sync = options.has_sync,
-        }, &configuration, .{
+        }, &configuration, self.hostDeps());
+    }
+
+    fn hostDeps(self: *Group) synod.host.Deps {
+        return .{
             .store = self.log.store(),
             .transport = .init(&self.transport),
             .file_transport = .init(&self.transport),
@@ -344,7 +409,7 @@ pub const Group = struct {
                 .hold = hold,
                 .restore = restore,
             } },
-        });
+        };
     }
 
     /// Precondition: not running.
