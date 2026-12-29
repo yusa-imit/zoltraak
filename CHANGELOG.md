@@ -25,6 +25,8 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 
 - `JSON.SET`, `JSON.DEL`, `JSON.MERGE` and `JSON.MSET` change a part of a document: `JSON.SET k $.a.b 5`.
   Paths have filters, ranges, lists of names or places and names in quotes: `$.books[?(@.price < 10)].title`.
+  A filter can look in a text with a regular expression, `$.books[?(@.title =~ '(?i)^the')]`, whose time grows
+  only with the text and never explodes.
   `JSON.GET` takes several paths, and `INDENT`, `NEWLINE` and `SPACE`.
 
 ### Changed
