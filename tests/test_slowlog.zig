@@ -9,8 +9,8 @@ const Io = std.Io;
 const Running = running_server.Running;
 const exchange = running_server.exchange;
 
-/// A script that takes 20 ms or more.
-const slow_script = "\"local t=redis.call('TIME') local e=t[1]*1e6+t[2]+20000 repeat " ++
+/// A script that takes 300 ms or more. On a busy machine any command may take 10 ms.
+const slow_script = "\"local t=redis.call('TIME') local e=t[1]*1e6+t[2]+300000 repeat " ++
     "t=redis.call('TIME') until t[1]*1e6+t[2]>=e return 1\" 0";
 
 /// The reply to a command, as text without its lengths and with `<n>` for each number.
@@ -60,9 +60,10 @@ test "SLOWLOG shows the commands that took long, by whoever they ran" {
     defer running.deinit();
     const client = try running.connect();
     defer client.close(testing.io);
+    try exchange(client, "CONFIG SET slowlog-log-slower-than 150000\r\n", "+OK\r\n");
     try exchange(client, "PING\r\nSLOWLOG LEN\r\n", "+PONG\r\n:0\r\n");
     try exchange(client, "CLIENT SETNAME me\r\nEVAL " ++ slow_script ++ "\r\n", "+OK\r\n:1\r\n");
-    try exchange(client, "BLPOP none 0.05\r\nSLOWLOG LEN\r\n", "*-1\r\n:1\r\n");
+    try exchange(client, "BLPOP none 0.4\r\nSLOWLOG LEN\r\n", "*-1\r\n:1\r\n");
     const entry = try ask(client, arena, "SLOWLOG GET");
     try testing.expect(std.mem.startsWith(u8, entry, "*1 *6 <n> <n> <n> *3 EVAL local t="));
     try testing.expect(std.mem.endsWith(u8, entry, " me "));
@@ -116,7 +117,7 @@ test "LATENCY takes note of what is above its threshold" {
     try exchange(client, "EVAL " ++ slow_script ++ "\r\nLATENCY LATEST\r\n", ":1\r\n*0\r\n");
     const none = "-ERR No samples available for event 'command'\r\n";
     try exchange(client, "LATENCY GRAPH command\r\nLATENCY HISTORY command\r\n", none ++ "*0\r\n");
-    try exchange(client, "CONFIG SET latency-monitor-threshold 10\r\n", "+OK\r\n");
+    try exchange(client, "CONFIG SET latency-monitor-threshold 150\r\n", "+OK\r\n");
     try exchange(client, "EVAL " ++ slow_script ++ "\r\n", ":1\r\n");
     const latest = try ask(client, arena, "LATENCY LATEST");
     try testing.expectEqualStrings("*1 *4 command <n> <n> <n> ", latest);
@@ -182,12 +183,12 @@ test "INFO latencystats says how long the commands took" {
     defer client.close(testing.io);
     try exchange(client, "EVAL " ++ slow_script ++ "\r\nCONFIG SET timeout 0\r\n", ":1\r\n+OK\r\n");
     const info = try ask(client, arena, "INFO latencystats");
-    // 20 ms or more, in microseconds
+    // 300 ms or more, in microseconds
     const start = "latency_percentiles_usec_eval:p50=";
     const place = std.mem.find(u8, info, start) orelse return error.TestUnexpectedResult;
     const line = info[place + start.len ..];
     const median = line[0..std.mem.findScalar(u8, line, ',').?];
-    try testing.expect(try std.fmt.parseFloat(f64, median) >= 20_000);
+    try testing.expect(try std.fmt.parseFloat(f64, median) >= 300_000);
     const end = std.mem.findScalar(u8, line, ' ').?;
     const all = try std.fmt.allocPrint(arena, "{s},p99={s},p99.9={s}", .{ median, median, median });
     try testing.expectEqualStrings(all, line[0..end]);

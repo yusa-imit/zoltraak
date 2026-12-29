@@ -1,8 +1,8 @@
 const std = @import("std");
 const testing = std.testing;
-const test_integration = @import("test_integration.zig");
-const RespClient = test_integration.RespClient;
-const TestServer = test_integration.TestServer;
+const plain_client = @import("plain_client.zig");
+const RespClient = plain_client.RespClient;
+const TestServer = plain_client.TestServer;
 
 // ============================================================================
 // BITFIELD Command Tests
@@ -16,7 +16,7 @@ test "BITFIELD - GET unsigned 8-bit at offset 0" {
     defer client.deinit();
 
     // Set a string value first
-    _ = try client.sendCommand(&[_][]const u8{ "SET", "mykey", "ABC" });
+    try client.run(&[_][]const u8{ "SET", "mykey", "ABC" });
 
     // GET u8 at offset 0 (first byte 'A' = 65)
     const response = try client.sendCommand(&[_][]const u8{ "BITFIELD", "mykey", "GET", "u8", "0" });
@@ -53,7 +53,7 @@ test "BITFIELD - INCRBY with WRAP overflow" {
     defer client.deinit();
 
     // Set u8 to 250
-    _ = try client.sendCommand(&[_][]const u8{ "BITFIELD", "mykey", "SET", "u8", "0", "250" });
+    try client.run(&[_][]const u8{ "BITFIELD", "mykey", "SET", "u8", "0", "250" });
 
     // Increment by 10 with WRAP (default), should wrap to 4
     const response = try client.sendCommand(&[_][]const u8{ "BITFIELD", "mykey", "INCRBY", "u8", "0", "10" });
@@ -70,7 +70,7 @@ test "BITFIELD - INCRBY with SAT overflow" {
     defer client.deinit();
 
     // Set u8 to 250
-    _ = try client.sendCommand(&[_][]const u8{ "BITFIELD", "mykey", "SET", "u8", "0", "250" });
+    try client.run(&[_][]const u8{ "BITFIELD", "mykey", "SET", "u8", "0", "250" });
 
     // Increment by 10 with SAT, should saturate at 255
     const response = try client.sendCommand(&[_][]const u8{ "BITFIELD", "mykey", "OVERFLOW", "SAT", "INCRBY", "u8", "0", "10" });
@@ -87,7 +87,7 @@ test "BITFIELD - INCRBY with FAIL overflow" {
     defer client.deinit();
 
     // Set u8 to 250
-    _ = try client.sendCommand(&[_][]const u8{ "BITFIELD", "mykey", "SET", "u8", "0", "250" });
+    try client.run(&[_][]const u8{ "BITFIELD", "mykey", "SET", "u8", "0", "250" });
 
     // Increment by 10 with FAIL, should return nil
     const response = try client.sendCommand(&[_][]const u8{ "BITFIELD", "mykey", "OVERFLOW", "FAIL", "INCRBY", "u8", "0", "10" });
@@ -128,7 +128,7 @@ test "BITFIELD_RO - GET unsigned 8-bit at offset 0" {
     defer client.deinit();
 
     // Set a string value first
-    _ = try client.sendCommand(&[_][]const u8{ "SET", "mykey", "XYZ" });
+    try client.run(&[_][]const u8{ "SET", "mykey", "XYZ" });
 
     // GET u8 at offset 0 (first byte 'X' = 88)
     const response = try client.sendCommand(&[_][]const u8{ "BITFIELD_RO", "mykey", "GET", "u8", "0" });
@@ -145,7 +145,7 @@ test "BITFIELD_RO - Multiple GET operations" {
     defer client.deinit();
 
     // Set a value
-    _ = try client.sendCommand(&[_][]const u8{ "SET", "mykey", "ABC" });
+    try client.run(&[_][]const u8{ "SET", "mykey", "ABC" });
 
     // Multiple GETs
     const response = try client.sendCommand(&[_][]const u8{

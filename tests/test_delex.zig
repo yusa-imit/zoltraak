@@ -1,152 +1,9 @@
 const std = @import("std");
-const streams = @import("stream_helpers.zig");
+const plain_client = @import("plain_client.zig");
 const testing = std.testing;
-const net = std.Io.net;
 
-// RESP Protocol helpers for integration testing
-pub const RespClient = struct {
-    allocator: std.mem.Allocator,
-    stream: net.Stream,
-
-    pub fn init(allocator: std.mem.Allocator, host: []const u8, port: u16) !RespClient {
-        const address = try net.IpAddress.parse(host, port);
-        const stream = try streams.connect(address);
-
-        return RespClient{
-            .allocator = allocator,
-            .stream = stream,
-        };
-    }
-
-    pub fn deinit(self: *RespClient) void {
-        self.stream.close(std.testing.io);
-    }
-
-    /// Send a command and receive response
-    pub fn sendCommand(self: *RespClient, args: []const []const u8) ![]u8 {
-        // Build RESP array command using a fixed buffer
-        var cmd_buffer: [4096]u8 = undefined;
-        var cmd_len: usize = 0;
-
-        // Array header
-        cmd_len += (try std.fmt.bufPrint(cmd_buffer[cmd_len..], "*{d}\r\n", .{args.len})).len;
-
-        // Each argument as bulk string
-        for (args) |arg| {
-            cmd_len += (try std.fmt.bufPrint(cmd_buffer[cmd_len..], "${d}\r\n{s}\r\n", .{ arg.len, arg })).len;
-        }
-
-        // Send command
-        try streams.write_all(self.stream, cmd_buffer[0..cmd_len]);
-
-        // Read response
-        var read_buffer: [4096]u8 = undefined;
-        const bytes_read = try streams.read_some(self.stream, &read_buffer);
-
-        // Allocate and return response
-        const response = try self.allocator.dupe(u8, read_buffer[0..bytes_read]);
-        return response;
-    }
-
-    /// Send a command and parse integer response
-    pub fn sendCommandExpectInteger(self: *RespClient, args: []const []const u8) !i64 {
-        const response = try self.sendCommand(args);
-        defer self.allocator.free(response);
-
-        // Parse integer response (format: ":number\r\n")
-        if (response[0] != ':') {
-            std.debug.print("Unexpected response: {s}\n", .{response});
-            return error.UnexpectedResponse;
-        }
-
-        return std.fmt.parseInt(i64, response[1 .. response.len - 2], 10);
-    }
-
-    /// Send a command and parse bulk string response
-    pub fn sendCommandExpectBulkString(self: *RespClient, args: []const []const u8) !?[]const u8 {
-        const response = try self.sendCommand(args);
-        defer self.allocator.free(response);
-
-        // Parse bulk string response
-        // Format: $<length>\r\n<data>\r\n or $-1\r\n (nil)
-        if (response[0] == '$') {
-            if (response[1] == '-' and response[2] == '1') {
-                return null; // Nil response
-            }
-
-            // Find the length
-            var i: usize = 1;
-            while (i < response.len and response[i] != '\r') : (i += 1) {}
-            const len = try std.fmt.parseInt(usize, response[1..i], 10);
-
-            // Return the bulk string (must be freed by caller)
-            return try self.allocator.dupe(u8, response[i + 2 .. i + 2 + len]);
-        }
-
-        return error.UnexpectedResponse;
-    }
-
-    /// Send a command and parse simple string response
-    pub fn sendCommandExpectSimpleString(self: *RespClient, args: []const []const u8) ![]const u8 {
-        const response = try self.sendCommand(args);
-        defer self.allocator.free(response);
-
-        // Parse simple string response (format: "+OK\r\n")
-        if (response[0] != '+') {
-            std.debug.print("Unexpected response: {s}\n", .{response});
-            return error.UnexpectedResponse;
-        }
-
-        return try self.allocator.dupe(u8, response[1 .. response.len - 2]);
-    }
-
-    /// Send a command and expect an error response
-    pub fn sendCommandExpectError(self: *RespClient, args: []const []const u8) ![]const u8 {
-        const response = try self.sendCommand(args);
-        defer self.allocator.free(response);
-
-        // Parse error response (format: "-ERR message\r\n")
-        if (response[0] != '-') {
-            std.debug.print("Expected error, got: {s}\n", .{response});
-            return error.UnexpectedResponse;
-        }
-
-        return try self.allocator.dupe(u8, response[1 .. response.len - 2]);
-    }
-};
-
-// Helper to start server in background
-pub const TestServer = struct {
-    process: std.process.Child,
-    allocator: std.mem.Allocator,
-
-    pub fn start(allocator: std.mem.Allocator) !TestServer {
-        // Clean up persistence files so each test starts with fresh state
-        std.Io.Dir.cwd().deleteFile(std.testing.io, "dump.rdb") catch {};
-        std.Io.Dir.cwd().deleteTree(std.testing.io, "appendonlydir") catch {};
-
-        const process = try std.process.spawn(std.testing.io, .{
-            .argv = &.{"./zig-out/bin/zoltraak"},
-            .stdout = .ignore,
-            .stderr = .ignore,
-        });
-
-        // Wait a bit for server to start
-        try std.testing.io.sleep(.fromMilliseconds(500), .awake);
-
-        return TestServer{
-            .process = process,
-            .allocator = allocator,
-        };
-    }
-
-    pub fn stop(self: *TestServer) void {
-        self.process.kill(std.testing.io);
-        // Clean up persistence files after test
-        std.Io.Dir.cwd().deleteFile(std.testing.io, "dump.rdb") catch {};
-        std.Io.Dir.cwd().deleteTree(std.testing.io, "appendonlydir") catch {};
-    }
-};
+pub const RespClient = plain_client.RespClient;
+pub const TestServer = plain_client.TestServer;
 
 // ============================================================================
 // DELEX Command Tests
@@ -304,8 +161,8 @@ test "DELEX IFDEQ - deletes when digest matches" {
     defer testing.allocator.free(set_response);
     try testing.expectEqualStrings("+OK\r\n", set_response);
 
-    // Calculate the expected digest using Wyhash
-    const expected_digest = std.hash.Wyhash.hash(0, "testvalue");
+    // Calculate the expected digest as DIGEST does
+    const expected_digest = std.hash.XxHash3.hash(0, "testvalue");
     var digest_buf: [32]u8 = undefined;
     const digest_str = try std.fmt.bufPrint(&digest_buf, "{x:0>16}", .{expected_digest});
 
@@ -384,7 +241,7 @@ test "DELEX IFDNE - does not delete when digest matches" {
     try testing.expectEqualStrings("+OK\r\n", set_response);
 
     // Calculate the expected digest
-    const expected_digest = std.hash.Wyhash.hash(0, "testvalue");
+    const expected_digest = std.hash.XxHash3.hash(0, "testvalue");
     var digest_buf: [32]u8 = undefined;
     const digest_str = try std.fmt.bufPrint(&digest_buf, "{x:0>16}", .{expected_digest});
 
@@ -427,7 +284,7 @@ test "DELEX - multiple conditions error" {
     // Try to specify multiple conditions
     const err = try client.sendCommandExpectError(&[_][]const u8{ "DELEX", "mykey", "IFEQ", "myvalue", "IFNE", "other" });
     defer testing.allocator.free(err);
-    try testing.expect(std.mem.containsAtLeast(u8, err, 1, "multiple conditions"));
+    try testing.expect(std.mem.containsAtLeast(u8, err, 1, "wrong number of arguments"));
 }
 
 test "DELEX IFEQ - missing value argument" {
@@ -440,7 +297,7 @@ test "DELEX IFEQ - missing value argument" {
     // IFEQ without value should fail
     const err = try client.sendCommandExpectError(&[_][]const u8{ "DELEX", "mykey", "IFEQ" });
     defer testing.allocator.free(err);
-    try testing.expect(std.mem.containsAtLeast(u8, err, 1, "requires a value"));
+    try testing.expect(std.mem.containsAtLeast(u8, err, 1, "wrong number of arguments"));
 }
 
 test "DELEX IFNE - missing value argument" {
@@ -453,7 +310,7 @@ test "DELEX IFNE - missing value argument" {
     // IFNE without value should fail
     const err = try client.sendCommandExpectError(&[_][]const u8{ "DELEX", "mykey", "IFNE" });
     defer testing.allocator.free(err);
-    try testing.expect(std.mem.containsAtLeast(u8, err, 1, "requires a value"));
+    try testing.expect(std.mem.containsAtLeast(u8, err, 1, "wrong number of arguments"));
 }
 
 test "DELEX IFDEQ - missing digest argument" {
@@ -466,7 +323,7 @@ test "DELEX IFDEQ - missing digest argument" {
     // IFDEQ without digest should fail
     const err = try client.sendCommandExpectError(&[_][]const u8{ "DELEX", "mykey", "IFDEQ" });
     defer testing.allocator.free(err);
-    try testing.expect(std.mem.containsAtLeast(u8, err, 1, "requires a digest"));
+    try testing.expect(std.mem.containsAtLeast(u8, err, 1, "wrong number of arguments"));
 }
 
 test "DELEX IFDNE - missing digest argument" {
@@ -479,7 +336,7 @@ test "DELEX IFDNE - missing digest argument" {
     // IFDNE without digest should fail
     const err = try client.sendCommandExpectError(&[_][]const u8{ "DELEX", "mykey", "IFDNE" });
     defer testing.allocator.free(err);
-    try testing.expect(std.mem.containsAtLeast(u8, err, 1, "requires a digest"));
+    try testing.expect(std.mem.containsAtLeast(u8, err, 1, "wrong number of arguments"));
 }
 
 test "DELEX - empty string value with IFEQ" {
@@ -599,7 +456,7 @@ test "DELEX - unknown option" {
     // Try with unknown option
     const err = try client.sendCommandExpectError(&[_][]const u8{ "DELEX", "mykey", "UNKNOWN", "value" });
     defer testing.allocator.free(err);
-    try testing.expect(std.mem.containsAtLeast(u8, err, 1, "unknown option"));
+    try testing.expect(std.mem.containsAtLeast(u8, err, 1, "Invalid condition"));
 }
 
 test "DELEX - case-insensitive flag names" {
@@ -627,14 +484,10 @@ test "DELEX - sequential operations" {
     defer client.deinit();
 
     // Set first key
-    var set_response = try client.sendCommand(&[_][]const u8{ "SET", "key1", "value1" });
-    defer testing.allocator.free(set_response);
-    try testing.expectEqualStrings("+OK\r\n", set_response);
+    try client.run(&.{ "SET", "key1", "value1" });
 
     // Set second key
-    set_response = try client.sendCommand(&[_][]const u8{ "SET", "key2", "value2" });
-    defer testing.allocator.free(set_response);
-    try testing.expectEqualStrings("+OK\r\n", set_response);
+    try client.run(&.{ "SET", "key2", "value2" });
 
     // Delete first key with condition
     var del_result = try client.sendCommandExpectInteger(&[_][]const u8{ "DELEX", "key1", "IFEQ", "value1" });
@@ -672,12 +525,12 @@ test "DELEX - digest consistency across multiple operations" {
     try testing.expectEqualStrings("+OK\r\n", set_response);
 
     // Calculate digest
-    const digest = std.hash.Wyhash.hash(0, "consistentvalue");
+    const digest = std.hash.XxHash3.hash(0, "consistentvalue");
     var digest_buf: [32]u8 = undefined;
     const digest_str = try std.fmt.bufPrint(&digest_buf, "{x:0>16}", .{digest});
 
     // First deletion attempt with matching digest should succeed
-    var del_result = try client.sendCommandExpectInteger(&[_][]const u8{ "DELEX", "mykey", "IFDEQ", digest_str });
+    const del_result = try client.sendCommandExpectInteger(&[_][]const u8{ "DELEX", "mykey", "IFDEQ", digest_str });
     try testing.expectEqual(@as(i64, 1), del_result);
 
     // Verify key is gone
@@ -694,23 +547,19 @@ test "DELEX - overwrites and conditional delete" {
     defer client.deinit();
 
     // Set initial value
-    var set_response = try client.sendCommand(&[_][]const u8{ "SET", "mykey", "oldvalue" });
-    defer testing.allocator.free(set_response);
-    try testing.expectEqualStrings("+OK\r\n", set_response);
+    try client.run(&.{ "SET", "mykey", "oldvalue" });
 
     // Try to delete with wrong condition (should fail)
     var del_result = try client.sendCommandExpectInteger(&[_][]const u8{ "DELEX", "mykey", "IFEQ", "oldvalue" });
     try testing.expectEqual(@as(i64, 1), del_result);
 
     // Verify key is gone
-    var get_response = try client.sendCommand(&[_][]const u8{ "GET", "mykey" });
+    const get_response = try client.sendCommand(&[_][]const u8{ "GET", "mykey" });
     defer testing.allocator.free(get_response);
     try testing.expectEqualStrings("$-1\r\n", get_response);
 
     // Set new value
-    set_response = try client.sendCommand(&[_][]const u8{ "SET", "mykey", "newvalue" });
-    defer testing.allocator.free(set_response);
-    try testing.expectEqualStrings("+OK\r\n", set_response);
+    try client.run(&.{ "SET", "mykey", "newvalue" });
 
     // Delete with new value condition
     del_result = try client.sendCommandExpectInteger(&[_][]const u8{ "DELEX", "mykey", "IFEQ", "newvalue" });
