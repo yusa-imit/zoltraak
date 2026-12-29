@@ -791,26 +791,97 @@ pub const Server = struct {
         }
     }
 
-    /// Let others have the turn if `connection` has kept it.
+    /// Let others have the turn if `connection` has kept it. When this returns, everything is in
+    /// the log that its replies can tell of. Others go on while it is written.
     fn endTurn(self: *Server, connection: *Connection) void {
         if (!connection.has_turn) return;
-        self.settle(connection);
+        const late = self.settleLater(connection);
         connection.has_turn = false;
         self.turn.pass();
+        if (late) |replies| self.awaitLog(connection, replies);
     }
 
-    /// Bring into the log what `connection` has changed in this turn. Then the client may get the
-    /// replies: they say what has become of a change only if it cannot be lost with this process.
+    /// Replies that may go to the client when something is in the log.
+    const LateReplies = struct {
+        /// See `Aof.commitLater`
+        number: u64,
+        /// Where they begin in the outbox
+        start: usize,
+        /// Whether `appendfsync` wants all of it to be on the disk too
+        is_synced: bool,
+    };
+
+    /// `settle` for the end of a turn. If there is something for the log, `awaitLog` has to follow
+    /// without the turn. The replies are in their place then, before all that others send.
+    fn settleLater(self: *Server, connection: *Connection) ?LateReplies {
+        const batch = &connection.batch;
+        if (batch.count == 0) return null;
+        const number = number: {
+            // What has changed belongs to a script that is not done yet
+            if (self.turn.isLent()) break :number null;
+            const aof = self.aof orelse break :number null;
+            break :number aof.commitLater() catch |err| switch (err) {
+                error.NeedsTurn => null,
+            };
+        };
+        if (number == null) {
+            self.settle(connection);
+            return null;
+        }
+        connection.unsent_len += batch.bytes.items.len;
+        return .{
+            .number = number.?,
+            .start = connection.outbox.appendHeld(batch.bytes.items),
+            .is_synced = self.state.config.sync_mode == .always,
+        };
+    }
+
+    /// Whoever calls this must not have the turn.
+    fn awaitLog(self: *Server, connection: *Connection, replies: LateReplies) void {
+        const batch = &connection.batch;
+        defer batch.clear();
+        const aof = self.aof.?;
+        aof.writeQueued(replies.number) catch |err| switch (err) {
+            error.NeedsTurn => self.repairLog(connection, replies),
+        };
+        if (replies.is_synced) {
+            const end = aof.end();
+            if (!aof.isSynced(end)) connection.sync_end = end;
+        }
+        if (connection.sync_end == 0) connection.outbox.release();
+    }
+
+    /// Bring everything into the log with the turn. If that fails, the client hears it instead of
+    /// the replies to what it has changed.
+    fn repairLog(self: *Server, connection: *Connection, replies: LateReplies) void {
+        self.turn.takeUncancelable();
+        defer self.turn.pass();
+        const aof = self.aof.?;
+        if (aof.isWritten(replies.number)) return;
+        aof.commit(self.databases) catch {
+            const batch = &connection.batch;
+            const len = batch.bytes.items.len;
+            batch.refuseChanges(aof_failing_reply) catch return connection.outbox.disconnect();
+            connection.outbox.replaceHeld(replies.start, len, batch.bytes.items);
+        };
+    }
+
+    /// Bring into the log what `connection` has changed in this turn, and what others have changed
+    /// before. Then the client may get the replies: they say what has become of a change only if it
+    /// cannot be lost with this process.
     fn settle(self: *Server, connection: *Connection) void {
         assert(connection.has_turn);
         const batch = &connection.batch;
-        if (batch.count == 0) return;
         defer batch.clear();
-        // A script that lends the turn has not come to its end, and must not be in the log before
+        // A script that lends the turn has not come to its end, and must not be in the log before.
+        // Nor may one that SHUTDOWN has ended: then something is noted, but there is no reply.
         const aof = if (self.turn.isLent()) null else self.aof;
-        if (aof) |log| if (log.dirty) log.commit(self.databases) catch {
-            batch.refuseChanges(aof_failing_reply) catch return connection.outbox.disconnect();
+        if (aof) |log| if (if (log.dirty) batch.count > 0 else log.hasQueued()) {
+            log.commit(self.databases) catch {
+                batch.refuseChanges(aof_failing_reply) catch return connection.outbox.disconnect();
+            };
         };
+        if (batch.count == 0) return;
         self.holdForSync(connection);
         connection.outbox.append(batch.bytes.items, .none);
         connection.unsent_len += batch.bytes.items.len;
@@ -1263,7 +1334,12 @@ pub const Server = struct {
         const aof = self.aof orelse return result;
         if (is_logged) |place| {
             place.* = aof.change_count == change_count;
-        } else if (aof.dirty) aof.commit(self.databases) catch return aof_failing_reply;
+            return result;
+        }
+        const has_changed = aof.dirty;
+        if (has_changed or aof.hasQueued()) aof.commit(self.databases) catch {
+            if (has_changed) return aof_failing_reply;
+        };
         return result;
     }
 

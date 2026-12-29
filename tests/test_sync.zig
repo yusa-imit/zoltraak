@@ -6,6 +6,7 @@
 const std = @import("std");
 const testing = std.testing;
 const running_server = @import("running_server.zig");
+const zoltraak = @import("zoltraak");
 
 const Io = std.Io;
 const Running = running_server.Running;
@@ -18,8 +19,9 @@ const write_all = running_server.write_all;
 const poll_count_max = 20_000;
 
 const Disk = struct {
-    /// `waits` and `fails` are about syncs. A full disk takes no writes either.
-    const State = enum(u8) { works, waits, fails, full };
+    /// `waits` and `fails` are about syncs. A disk that is stuck does nothing until it is not, and
+    /// a full one takes no writes.
+    const State = enum(u8) { works, waits, fails, stuck, full };
 
     var state: std.atomic.Value(State) = .init(.works);
     var sync_count: std.atomic.Value(u32) = .init(0);
@@ -55,6 +57,9 @@ const Disk = struct {
         offset: u64,
     ) Io.File.WritePositionalError!usize {
         _ = write_count.fetchAdd(1, .monotonic);
+        while (state.load(.monotonic) == .stuck) {
+            testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
+        }
         if (state.load(.monotonic) == .full) return error.NoSpaceLeft;
         return testing.io.vtable.fileWritePositional(userdata, file, header, data, splat, offset);
     }
@@ -65,11 +70,15 @@ const Disk = struct {
 
     /// Wait until so many syncs have begun.
     fn waitForSyncs(count: u32) !void {
+        return waitFor(&sync_count, count);
+    }
+
+    fn waitFor(counter: *const std.atomic.Value(u32), count: u32) !void {
         for (0..poll_count_max) |_| {
-            if (sync_count.load(.monotonic) >= count) return;
+            if (counter.load(.monotonic) >= count) return;
             try testing.io.sleep(.fromMilliseconds(1), .awake);
         }
-        return error.NoSync;
+        return error.DiskNotUsed;
     }
 };
 
@@ -117,11 +126,49 @@ const Logged = struct {
         return false;
     }
 
+    /// A server that finds what this one would leave behind if it were killed now, while nobody
+    /// writes to it. The caller destroys it.
+    fn restore(self: *Logged) !*zoltraak.server.Server {
+        const io = testing.io;
+        {
+            const source = try self.dir.dir.openDir(io, "log", .{ .iterate = true });
+            defer source.close(io);
+            const target = try self.dir.dir.createDirPathOpen(io, "copy", .{});
+            defer target.close(io);
+            var it = source.iterate();
+            while (try it.next(io)) |entry| {
+                try source.copyFile(entry.name, target, entry.name, io, .{});
+            }
+        }
+        const dir_path = try self.dir.dir.realPathFileAlloc(io, "copy", testing.allocator);
+        defer testing.allocator.free(dir_path);
+        const directory = try zoltraak.aof_directory.Directory.open(io, dir_path, .{});
+        errdefer directory.close(io);
+        const server = try zoltraak.server.Server.init(testing.allocator, io, .{});
+        errdefer server.deinit();
+        var buffer: [256]u8 = undefined;
+        var problem: Io.Writer = .fixed(&buffer);
+        try testing.expect(try zoltraak.restore.restoreLog(server, io, directory, &problem));
+        return server;
+    }
+
     fn isFailing(self: *Logged) bool {
         const server = self.running.server;
         server.turn.takeUncancelable();
         defer server.turn.pass();
         return server.aof.?.failing;
+    }
+
+    /// Send a request that is one command, and wait until that has run. It need not have a reply.
+    fn runCommand(self: *Logged, client: Io.net.Stream, request: []const u8) !void {
+        const stats = &self.running.server.stats;
+        const count_before = stats.getCommandsProcessed();
+        try write_all(client, request);
+        for (0..poll_count_max) |_| {
+            if (stats.getCommandsProcessed() > count_before) return;
+            try testing.io.sleep(.fromMilliseconds(1), .awake);
+        }
+        return error.CommandNotRun;
     }
 
     fn waitUntilFailing(self: *Logged) !void {
@@ -286,6 +333,44 @@ test "commands that come at once go into the log together" {
     try testing.expect(try logged.holds("wal-", "last"));
 }
 
+test "commands go on while others are written to the log, but no reply comes before that" {
+    var logged: Logged = undefined;
+    try logged.start();
+    defer logged.deinit();
+    var clients: [10]Io.net.Stream = undefined;
+    for (&clients) |*client| client.* = try logged.running.connect();
+    defer for (clients) |client| client.close(testing.io);
+    const tracker = clients[0];
+    try exchange(tracker, "SET k old\r\n", "+OK\r\n");
+    try running_server.speak_resp3(tracker);
+    try exchange(tracker, "CLIENT TRACKING ON\r\n", "+OK\r\n");
+
+    const write_count = Disk.write_count.load(.monotonic);
+    Disk.set(.stuck);
+    for (clients[1..], 0..) |client, count| {
+        try logged.runCommand(client, "INCR n\r\n");
+        if (count == 0) try Disk.waitFor(&Disk.write_count, write_count + 1);
+    }
+    // Who only reads may have seen what is not in the log, so it waits as well
+    try logged.runCommand(tracker, "GET k\r\n");
+    for (clients) |client| try expectNothing(client);
+    try testing.expectEqual(write_count + 1, Disk.write_count.load(.monotonic));
+    // This has to be told after the reply that it is about
+    try write_all(clients[1], "SET k new\r\n");
+    try expectNothing(tracker);
+
+    Disk.set(.works);
+    try expect_reply(tracker, "$3\r\nold\r\n" ++ ">2\r\n$10\r\ninvalidate\r\n*1\r\n$1\r\nk\r\n");
+    try expect_reply(clients[1], ":1\r\n+OK\r\n");
+    for (clients[2..], 2..) |client, number| {
+        var buffer: [16]u8 = undefined;
+        try expect_reply(client, try std.fmt.bufPrint(&buffer, ":{d}\r\n", .{number}));
+    }
+    // One for the first, one for all others, one for the last, and now and then one that says how
+    // far the log is on the disk
+    try testing.expect(Disk.write_count.load(.monotonic) <= write_count + 5);
+}
+
 test "with a full disk only the commands that change something are refused" {
     var logged: Logged = undefined;
     try logged.start();
@@ -305,6 +390,127 @@ test "with a full disk only the commands that change something are refused" {
     try exchange(client, "SET d 4\r\n", "+OK\r\n");
     try testing.expect(try logged.holds("wal-", "d"));
 }
+
+test "a write to the log that fails when others have gone on is known to all who need it" {
+    var logged: Logged = undefined;
+    try logged.start();
+    defer logged.deinit();
+    var clients: [4]Io.net.Stream = undefined;
+    for (&clients) |*client| client.* = try logged.running.connect();
+    defer for (clients) |client| client.close(testing.io);
+    const first, const second, const reader, const other = clients;
+    try running_server.speak_resp3(second);
+    try exchange(second, "SUBSCRIBE news\r\n", ">3\r\n$9\r\nsubscribe\r\n$4\r\nnews\r\n:1\r\n");
+
+    const write_count = Disk.write_count.load(.monotonic);
+    Disk.set(.stuck);
+    try logged.runCommand(first, "SET a 1\r\n");
+    try Disk.waitFor(&Disk.write_count, write_count + 1);
+    try logged.runCommand(second, "INCR a\r\n");
+    try logged.runCommand(reader, "GET a\r\n");
+    try write_all(other, "PUBLISH news x\r\n");
+    try expectNothing(other);
+    Disk.set(.full);
+
+    const refusal = "-MISCONF Errors writing to the append-only file. " ++
+        "No data can be changed until that works.\r\n";
+    const message = ">3\r\n$7\r\nmessage\r\n$4\r\nnews\r\n$1\r\nx\r\n";
+    try expect_reply(first, refusal);
+    try expect_reply(second, refusal ++ message);
+    // It is so, and will be when the log has it
+    try expect_reply(reader, "$1\r\n2\r\n");
+    try expect_reply(other, ":1\r\n");
+    try exchange(first, "INCR a\r\nGET a\r\n", refusal ++ "$1\r\n2\r\n");
+    Disk.set(.works);
+    try exchange(first, "INCR a\r\n", ":3\r\n");
+    try testing.expect(!logged.isFailing());
+    try testing.expect(try logged.holds("wal-", "INCR"));
+}
+
+test "a disk that fails now and then loses nothing that a client has heard of" {
+    var logged: Logged = undefined;
+    try logged.start();
+    defer logged.deinit();
+    const setter = try logged.running.connect();
+    defer setter.close(testing.io);
+    var prng: std.Random.DefaultPrng = .init(testing.random_seed);
+    const random = prng.random();
+    var is_over: std.atomic.Value(bool) = .init(false);
+    var counters: [8]Counter = undefined;
+    var counting: [counters.len]Io.Future(anyerror!void) = undefined;
+    for (&counters, &counting, 0..) |*counter, *task, i| {
+        counter.* = .{ .name = 'a' + @as(u8, @intCast(i)), .is_over = &is_over };
+        task.* = try testing.io.concurrent(Counter.run, .{ counter, &logged.running });
+    }
+    for (0..60) |_| {
+        try testing.io.sleep(.fromMilliseconds(random.uintLessThan(u32, 5)), .awake);
+        Disk.set(random.enumValue(Disk.State));
+        try testing.io.sleep(.fromMilliseconds(random.uintLessThan(u32, 5)), .awake);
+        Disk.set(.works);
+        const mode = if (random.boolean()) "always" else "everysec";
+        try write_all(setter, "CONFIG SET appendfsync ");
+        try write_all(setter, mode);
+        try exchange(setter, "\r\n", "+OK\r\n");
+    }
+    is_over.store(true, .monotonic);
+    for (&counting) |*task| try task.await(testing.io);
+    // Something that failed last may still be only in memory
+    try exchange(setter, "SET last v\r\n", "+OK\r\n");
+    try testing.expect(!logged.isFailing());
+
+    const database = &logged.running.server.databases[0];
+    const restored = try logged.restore();
+    defer restored.deinit();
+    var refused_count: u64 = 0;
+    for (counters) |counter| {
+        errdefer std.debug.print("{any}\n", .{counter});
+        const text = database.get(&.{counter.name}).?;
+        try testing.expectEqualStrings(text, restored.databases[0].get(&.{counter.name}).?);
+        try testing.expect(counter.told <= try std.fmt.parseInt(u64, text, 10));
+        try testing.expect(counter.told > 0);
+        refused_count += counter.refused_count;
+    }
+    try testing.expect(refused_count > 0);
+}
+
+/// A client that counts, and looks how far others have come.
+const Counter = struct {
+    name: u8,
+    is_over: *const std.atomic.Value(bool),
+    /// The highest number that anyone has heard of this counter.
+    told: u64 = 0,
+    refused_count: u64 = 0,
+
+    fn run(self: *Counter, running: *Running) anyerror!void {
+        while (!self.is_over.load(.monotonic)) {
+            const client = try running.connect();
+            defer client.close(testing.io);
+            self.count(client) catch |err| switch (err) {
+                // The log could not be synced
+                error.EndOfStream, error.ReadFailed, error.WriteFailed => {},
+                else => return err,
+            };
+        }
+    }
+
+    fn count(self: *Counter, client: Io.net.Stream) !void {
+        var buffer: [256]u8 = undefined;
+        var reader = client.reader(testing.io, &buffer);
+        while (!self.is_over.load(.monotonic)) {
+            try write_all(client, &.{ 'I', 'N', 'C', 'R', ' ', self.name, '\r', '\n' });
+            const reply = try reader.interface.takeDelimiterExclusive('\n');
+            reader.interface.toss(1);
+            if (reply[0] == '-') {
+                try testing.expect(std.mem.startsWith(u8, reply, "-MISCONF"));
+                self.refused_count += 1;
+                continue;
+            }
+            const value = try std.fmt.parseInt(u64, reply[1 .. reply.len - 1], 10);
+            try testing.expect(value > self.told);
+            self.told = value;
+        }
+    }
+};
 
 test "a snapshot for the log needs no room of the data, and gives way to a newer one" {
     var logged: Logged = undefined;

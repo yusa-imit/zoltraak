@@ -17,18 +17,21 @@
 //! A server that is one of a group has no log of its own. The same records go into the log that the
 //! group agrees on (`Sink`), each with its time and database, and all about files is not for it.
 //!
-//! Only whoever has the turn may change anything here. `syncTo` and `writeRewrite` are for
-//! everybody.
+//! Only whoever has the turn may change anything here. `syncTo`, `writeQueued` and `writeRewrite`
+//! are for everybody. A turn ends with `commit`, or with `commitLater`, which leaves the write to
+//! the log for after it: see `log_queue.zig`.
 //!
-//! Allocation: commands are collected in memory until `commit`. A snapshot is built there whole, in
-//! pages of its own.
+//! Allocation: commands are collected in memory until they are in the log. A snapshot is built
+//! there whole, in pages of its own.
 
 const std = @import("std");
 const DataCopy = @import("data_copy.zig").DataCopy;
+const LogQueue = log_queue.LogQueue;
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 const Storage = @import("memory.zig").Storage;
 const aof_directory = @import("aof_directory.zig");
 const aof_file = @import("aof_file.zig");
+const log_queue = @import("log_queue.zig");
 const strata = @import("strata");
 
 const Allocator = std.mem.Allocator;
@@ -104,7 +107,7 @@ pub const Aof = struct {
     gpa: Allocator,
     io: std.Io,
     place: Place,
-    /// The commands that `commit` will write.
+    /// The commands that `commit` or `commitLater` will take.
     pending: std.ArrayList(u8) = .empty,
     /// Database and time of the last command. Null where a reader could not know them.
     database: ?u16 = null,
@@ -126,7 +129,9 @@ pub const Aof = struct {
     /// What only a server of its own has.
     const Files = struct {
         directory: Directory,
+        /// Whoever appends to `log` has the lock of `queue`.
         log: wal.Writer,
+        queue: LogQueue = .{},
         segments: wal.Reclaim,
         /// The last start, which has no snapshot if nothing has followed it.
         start_lsn: Lsn = 0,
@@ -231,7 +236,10 @@ pub const Aof = struct {
     /// Free everything but the directory.
     fn destroy(self: *Aof) void {
         switch (self.place) {
-            .files => |*files| files.log.deinit(self.io, self.gpa),
+            .files => |*files| {
+                files.log.deinit(self.io, self.gpa);
+                files.queue.deinit(self.gpa);
+            },
             .group => {},
         }
         self.pending.deinit(self.gpa);
@@ -306,17 +314,64 @@ pub const Aof = struct {
         self.database = database;
     }
 
-    /// Write the commands noted since the last call, as one record. If that fails they stay noted,
-    /// and the next call tries again.
+    /// Write the commands noted since the last call, as one record, with all that is in the queue.
+    /// If that fails they stay noted, and the next call tries again.
     pub fn commit(self: *Aof, databases: []Storage) !void {
         self.dirty = false;
         if (self.isInGroup()) return self.commitToGroup();
-        const result = if (self.stale) self.rewrite(databases) else self.writePending(databases);
+        const queue = &self.place.files.queue;
+        queue.log.lockUncancelable(self.io);
+        defer queue.log.unlock(self.io);
+        const result = if (self.stale) self.startAgain(databases) else self.writePending(databases);
         result catch |err| {
             if (!self.failing) std.log.warn("could not write to the append-only log: {t}", .{err});
             self.failing = true;
+            queue.needs_turn = true;
             return err;
         };
+    }
+
+    /// Leave the commands noted since the last call to `writeQueued`, which has to follow for the
+    /// number that this returns. Until then what the databases have may be lost with this process,
+    /// also if the commands of this turn have changed nothing. Returns null if that is not so.
+    ///
+    /// If only `commit` can bring the log in order this does nothing.
+    pub fn commitLater(self: *Aof) error{NeedsTurn}!?u64 {
+        assert(!self.isInGroup());
+        const files = &self.place.files;
+        if (self.stale or self.failing) return error.NeedsTurn;
+        if (self.pending.items.len > 0) {
+            files.queue.put(self.gpa, self.io, &self.pending) catch return error.NeedsTurn;
+        }
+        self.dirty = false;
+        return if (files.queue.isEmpty()) null else files.queue.queued_count;
+    }
+
+    /// Whether there is anything in the queue that is not in the log.
+    pub fn hasQueued(self: *const Aof) bool {
+        return !self.isInGroup() and !self.place.files.queue.isEmpty();
+    }
+
+    /// Whether everything up to `number`, from `commitLater`, is in the log.
+    pub fn isWritten(self: *const Aof, number: u64) bool {
+        return self.place.files.queue.isWritten(number);
+    }
+
+    /// Return when everything up to `number`, from `commitLater`, is in the log. Whoever calls this
+    /// must not have the turn. Several who do so at once share one write. After an error `commit`
+    /// has to try again.
+    pub fn writeQueued(self: *Aof, number: u64) error{NeedsTurn}!void {
+        const files = &self.place.files;
+        if (!files.queue.lockFor(self.io, number)) return;
+        defer files.queue.log.unlock(self.io);
+        if (files.queue.needs_turn) return error.NeedsTurn;
+        const count = files.queue.take(self.io);
+        assert(count >= number);
+        self.appendRecord(&.{files.queue.taken.items}) catch {
+            files.queue.needs_turn = true;
+            return error.NeedsTurn;
+        };
+        files.queue.tookPlace(self.gpa, count);
     }
 
     fn commitToGroup(self: *Aof) error{NotRecorded}!void {
@@ -337,21 +392,35 @@ pub const Aof = struct {
     }
 
     fn writePending(self: *Aof, databases: []Storage) !void {
-        if (self.pending.items.len == 0) return;
+        try self.writeAll(databases);
+        self.written();
+    }
+
+    /// Write all that is noted and all that is in the queue.
+    fn writeAll(self: *Aof, databases: []Storage) !void {
+        const queue = &self.place.files.queue;
+        const commands = [_][]const u8{
+            queue.taken.items, queue.waiting.items, self.pending.items,
+        };
+        self.appendRecord(&commands) catch |err| {
+            // A sync has failed, which `syncTo` has told somebody. The log takes nothing more, but
+            // the databases still have what it may have lost.
+            if (err == error.Failed) return self.startAgain(databases);
+            return err;
+        };
+    }
+
+    /// Append a record with all of `commands`, or none if there are none.
+    fn appendRecord(self: *Aof, commands: []const []const u8) !void {
+        for (commands) |part| {
+            if (part.len > 0) break;
+        } else return;
         // A stopping server must not cancel this halfway
         const protection = self.io.swapCancelProtection(.blocked);
         defer _ = self.io.swapCancelProtection(protection);
         const log = &self.place.files.log;
-        const commands: []const []const u8 = &.{self.pending.items};
         const part_bytes_max = wal.frame.part_bytes_max;
-        const result = wal.long_record.append(log, self.io, .record, commands, part_bytes_max);
-        _ = result catch |err| {
-            // A sync has failed, which `syncTo` has told somebody. The log takes nothing more, but
-            // the databases still have what it may have lost.
-            if (err == error.Failed) return self.rewrite(databases);
-            return err;
-        };
-        self.written();
+        _ = try wal.long_record.append(log, self.io, .record, commands, part_bytes_max);
     }
 
     /// What `syncTo` has to bring to the disk so that everything until now is there.
@@ -383,6 +452,15 @@ pub const Aof = struct {
     /// Start the log again with a snapshot of `databases`, and delete what came before it. All
     /// others wait until it is on the disk.
     pub fn rewrite(self: *Aof, databases: []Storage) !void {
+        const queue = &self.place.files.queue;
+        queue.log.lockUncancelable(self.io);
+        defer queue.log.unlock(self.io);
+        errdefer queue.needs_turn = true;
+        return self.startAgain(databases);
+    }
+
+    /// `rewrite` for whoever has the lock of the queue.
+    fn startAgain(self: *Aof, databases: []Storage) !void {
         const protection = self.io.swapCancelProtection(.blocked);
         defer _ = self.io.swapCancelProtection(protection);
         var begun = try self.startOver(databases);
@@ -400,6 +478,15 @@ pub const Aof = struct {
         assert(self.pending.items.len == 0);
         const protection = self.io.swapCancelProtection(.blocked);
         defer _ = self.io.swapCancelProtection(protection);
+        const queue = &self.place.files.queue;
+        queue.log.lockUncancelable(self.io);
+        defer queue.log.unlock(self.io);
+        errdefer queue.needs_turn = true;
+        // The snapshot has what is in the queue, so that must not come after the start
+        if (!queue.isEmpty()) {
+            try self.writeAll(databases);
+            self.written();
+        }
         return self.startOver(databases);
     }
 
@@ -414,6 +501,8 @@ pub const Aof = struct {
         const protection = self.io.swapCancelProtection(.blocked);
         defer _ = self.io.swapCancelProtection(protection);
         const files = &self.place.files;
+        files.queue.log.lockUncancelable(self.io);
+        defer files.queue.log.unlock(self.io);
         if (files.start_lsn != begun.start_lsn) {
             files.directory.deleteSnapshot(self.io, begun.start_lsn);
             return false;
@@ -430,8 +519,9 @@ pub const Aof = struct {
     /// How many bytes a server would have to read to start again.
     pub fn length(self: *const Aof) u64 {
         const files = &self.place.files;
-        assert(files.log.next_lsn >= files.base_lsn);
-        return files.base_len + (files.log.next_lsn - files.base_lsn);
+        const next_lsn = @atomicLoad(Lsn, &files.log.next_lsn, .monotonic);
+        assert(next_lsn >= files.base_lsn);
+        return files.base_len + (next_lsn - files.base_lsn);
     }
 
     /// How long the snapshot is that the log starts with.
@@ -490,8 +580,10 @@ pub const Aof = struct {
         return files.start_lsn;
     }
 
+    /// The log has everything.
     fn written(self: *Aof) void {
-        self.pending.clearRetainingCapacity();
+        log_queue.clear(self.gpa, &self.pending);
+        self.place.files.queue.finish(self.gpa);
         if (self.failing) std.log.info("the append-only log is up to date again", .{});
         self.failing = false;
     }

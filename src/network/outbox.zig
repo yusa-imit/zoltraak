@@ -66,6 +66,10 @@ pub const Outbox = struct {
     pub fn append(self: *Outbox, bytes: []const u8, limit: Limit) void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
+        self.appendLocked(bytes, limit);
+    }
+
+    fn appendLocked(self: *Outbox, bytes: []const u8, limit: Limit) void {
         if (self.broken) return;
         // The peer has read what was too much. Nobody may have looked since.
         if (self.backlog() <= limit.soft) self.over_since_ms = null;
@@ -76,6 +80,26 @@ pub const Outbox = struct {
             std.log.warn("Disconnected a peer: no memory for what it has to get", .{});
             self.breakOff();
         };
+    }
+
+    /// `hold`, and then `append` without a limit. Returns where the bytes begin, for `replaceHeld`.
+    pub fn appendHeld(self: *Outbox, bytes: []const u8) usize {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.held = true;
+        // Nobody sends anything now, so until `release` more can only come behind these bytes
+        const start = self.waiting.items.len;
+        self.appendLocked(bytes, .none);
+        return start;
+    }
+
+    /// Put `bytes` in the place of those that `appendHeld` has put at `start`, before `release`.
+    pub fn replaceHeld(self: *Outbox, start: usize, len: usize, bytes: []const u8) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (self.broken) return;
+        assert(self.held);
+        self.waiting.replaceRange(self.gpa, start, len, bytes) catch self.breakOff();
     }
 
     /// Keep back what follows, and what has not been sent, until `release`.
