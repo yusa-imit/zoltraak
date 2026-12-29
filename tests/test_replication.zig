@@ -11,6 +11,7 @@ const write_script = @import("write_script.zig");
 const zoltraak = @import("zoltraak");
 
 const Io = std.Io;
+const Persistence = zoltraak.persistence.Persistence;
 const Server = zoltraak.server.Server;
 
 /// Upper bound on 10 ms polls while waiting for a server to listen or for a replica to catch up.
@@ -597,6 +598,224 @@ fn expect_same_data(primary: *Node, replica: *Node) !void {
 }
 
 /// A server that serves on a task of its own, the way `main` runs it.
+/// End the link of the only replica, as a network does that fails for a moment.
+fn cut_link(primary: *Node) !void {
+    try primary.run(&.{.{ "CLIENT KILL TYPE replica", ":1\r\n" }});
+}
+
+/// INFO has to have these lines, one after the other. It may take a moment.
+fn wait_for_info(node: *Node, section: []const u8, lines: []const u8) !void {
+    const client = try node.connect();
+    defer client.close(testing.io);
+    var request_buf: [64]u8 = undefined;
+    const request = try std.fmt.bufPrint(&request_buf, "INFO {s}\r\nPING\r\n", .{section});
+    var reply_buf: [16 * 1024]u8 = undefined;
+    var len: usize = 0;
+    for (0..poll_count_max) |_| {
+        len = 0;
+        try streams.write_all(client, request);
+        while (!std.mem.endsWith(u8, reply_buf[0..len], "+PONG\r\n")) {
+            const read_len = try streams.read_some(client, reply_buf[len..]);
+            if (read_len == 0) return error.NoReply;
+            len += read_len;
+        }
+        if (std.mem.find(u8, reply_buf[0..len], lines) != null) return;
+        try testing.io.sleep(.fromMilliseconds(1), .awake);
+    }
+    std.debug.print("INFO {s} without\n{s}\n{s}\n", .{ section, lines, reply_buf[0..len] });
+    return error.OtherInfo;
+}
+
+/// How the replicas of a server have got its data: how often all of it, how often what they had
+/// missed, and how often that was not possible though they asked for it.
+fn expect_syncs(primary: *Node, full: u64, partial: u64, refused: u64) !void {
+    var lines_buf: [128]u8 = undefined;
+    const lines = "sync_full:{d}\r\nsync_partial_ok:{d}\r\nsync_partial_err:{d}\r\n";
+    const expected = try std.fmt.bufPrint(&lines_buf, lines, .{ full, partial, refused });
+    try wait_for_info(primary, "stats", expected);
+}
+
+test "a replica that was cut off for a moment gets only what it has missed" {
+    const gpa = std.heap.smp_allocator;
+    var primary: Node = undefined;
+    try primary.start_with(gpa, null);
+    defer primary.stop();
+    try primary.run(&.{.{ "SET old value", "+OK\r\n" }});
+    var replica: Node = undefined;
+    try replica.start_with(gpa, primary.port);
+    defer replica.stop();
+    try expect_syncs(&primary, 1, 0, 0);
+
+    // Only who asks. A replica is no client
+    try wait_for_info(&primary, "clients", "connected_clients:1\r\n");
+    // A client in another database, whose choice the replica has to remember
+    try primary.run(&.{ .{ "SELECT 3", "+OK\r\n" }, .{ "RPUSH l first", ":1\r\n" } });
+    for (1..5) |round| {
+        try cut_link(&primary);
+        const client = try primary.connect();
+        defer client.close(testing.io);
+        try exchange(client, "SELECT 3\r\n", "+OK\r\n");
+        // Before it comes back, and while it does
+        for (0..200) |_| {
+            try exchange(client, "MULTI\r\nINCR n\r\nRPUSHX l a b\r\n", "+OK\r\n+QUEUED\r\n+QUEUED\r\n");
+            var reply_buf: [64]u8 = undefined;
+            try streams.write_all(client, "EXEC\r\n");
+            _ = try streams.read_some(client, &reply_buf);
+        }
+        const count = 200 * round;
+        var number_buf: [32]u8 = undefined;
+        const text = try std.fmt.bufPrint(&number_buf, "{d}", .{count});
+        var expected_buf: [64]u8 = undefined;
+        const expected = try std.fmt.bufPrint(&expected_buf, "${d}\r\n{s}\r\n", .{ text.len, text });
+        try replica.wait_for(&.{ "SELECT 3", "GET n" }, expected);
+        try expect_syncs(&primary, 1, round, 0);
+    }
+    try replica.wait_for_link(true);
+    try expect_same_data(&primary, &replica);
+    // Nothing was left out or came twice, also not what changes no data
+    try primary.run(&.{.{ "WAIT 1 5000", ":1\r\n" }});
+    const offsets = .{ primary.server.repl.repl_offset, replica.server.repl.repl_offset };
+    try testing.expectEqual(offsets[0], offsets[1]);
+}
+
+test "a replica that has missed too much gets all data" {
+    var primary: Node = undefined;
+    try primary.start(null);
+    defer primary.stop();
+    try primary.run(&.{.{ "CONFIG SET repl-backlog-size 1000", "+OK\r\n" }});
+    var replica: Node = undefined;
+    try replica.start(primary.port);
+    defer replica.stop();
+    const value: [500]u8 = @splat('v');
+    try cut_link(&primary);
+    const client = try primary.connect();
+    defer client.close(testing.io);
+    for (0..3) |index| {
+        var request_buf: [600]u8 = undefined;
+        const request = try std.fmt.bufPrint(&request_buf, "SET k{d} {s}\r\n", .{ index, value });
+        try exchange(client, request, "+OK\r\n");
+    }
+    try primary.run(&.{.{ "SET last 1", "+OK\r\n" }});
+    try replica.wait_for(&.{"GET last"}, "$1\r\n1\r\n");
+    try expect_syncs(&primary, 2, 0, 1);
+    try wait_for_info(&primary, "replication", "repl_backlog_active:1\r\nrepl_backlog_size:1000\r\n");
+    try wait_for_info(&primary, "replication", "repl_backlog_histlen:1000\r\n");
+    try wait_for_info(&primary, "memory", "mem_replication_backlog:1000\r\n");
+
+    // The same when the primary is not sure any more that the replica had its data
+    try primary.run(&.{.{ "DEBUG CHANGE-REPL-ID", "+OK\r\n" }});
+    try cut_link(&primary);
+    try primary.run(&.{.{ "SET last 2", "+OK\r\n" }});
+    try replica.wait_for(&.{"GET last"}, "$1\r\n2\r\n");
+    try expect_syncs(&primary, 3, 0, 2);
+}
+
+test "what nobody has listened to is missing for whoever comes back" {
+    var primary: Node = undefined;
+    try primary.start(null);
+    defer primary.stop();
+    var replica: Node = undefined;
+    try replica.start(primary.port);
+    defer replica.stop();
+    {
+        primary.server.turn.takeUncancelable();
+        defer primary.server.turn.pass();
+        primary.server.repl.dropReplicas();
+        // As after an hour without a replica
+        primary.server.repl.dropBacklog();
+    }
+    try primary.run(&.{.{ "SET last 1", "+OK\r\n" }});
+    // This one gets a backlog that begins where the other replica was
+    var other: Node = undefined;
+    try other.start(primary.port);
+    defer other.stop();
+    try replica.wait_for(&.{"GET last"}, "$1\r\n1\r\n");
+}
+
+/// A primary that this test writes itself, to end a link wherever it wants.
+const ScriptedLink = struct {
+    stream: Io.net.Stream,
+
+    /// Take the link of the replica that has this port, up to its PSYNC with these words.
+    fn accept(listener: *Io.net.Server, replica_port: u16, psync: []const u8) !ScriptedLink {
+        const self: ScriptedLink = .{ .stream = try listener.accept(testing.io) };
+        errdefer self.stream.close(testing.io);
+        var command_buf: [64]u8 = undefined;
+        const listening = "REPLCONF listening-port {d}";
+        const steps: [4][2][]const u8 = .{
+            .{ "PING", "+PONG\r\n" },
+            .{ try std.fmt.bufPrint(&command_buf, listening, .{replica_port}), "+OK\r\n" },
+            .{ "REPLCONF capa eof capa psync2", "+OK\r\n" },
+            .{ psync, "" },
+        };
+        for (steps) |step| {
+            var request_buf: [256]u8 = undefined;
+            try expect_reply(self.stream, try write_script.encode(&request_buf, step[0], ""));
+            try streams.write_all(self.stream, step[1]);
+        }
+        return self;
+    }
+
+    /// End the link, but only when the replica has got all of it.
+    fn end(self: ScriptedLink) !void {
+        defer self.stream.close(testing.io);
+        try self.stream.shutdown(testing.io, .send);
+        var buffer: [256]u8 = undefined;
+        while (try streams.read_some(self.stream, &buffer) > 0) {}
+    }
+};
+
+test "a replica goes on in the middle of a transaction and of a command" {
+    const gpa = testing.allocator;
+    var node: Node = undefined;
+    try node.start(null);
+    defer node.stop();
+    try node.run(&.{.{ "SET n 40", "+OK\r\n" }});
+    const snapshot = snapshot: {
+        node.server.turn.takeUncancelable();
+        defer node.server.turn.pass();
+        break :snapshot try Persistence.saveToBytes(node.server.databases, gpa);
+    };
+    defer gpa.free(snapshot);
+
+    const address = try Io.net.IpAddress.parse("127.0.0.1", 0);
+    var listener = try address.listen(testing.io, .{});
+    defer listener.deinit(testing.io);
+    var command_buf: [128]u8 = undefined;
+    const port = listener.socket.address.getPort();
+    const replicaof = try std.fmt.bufPrint(&command_buf, "REPLICAOF 127.0.0.1 {d}", .{port});
+    try node.run(&.{.{ replicaof, "+OK\r\n" }});
+    // It takes `n` as it is in the snapshot, and not this one
+    const replid: [40]u8 = @splat('a');
+    const link = try ScriptedLink.accept(&listener, node.port, "PSYNC ? -1");
+    var header_buf: [128]u8 = undefined;
+    const header = "+FULLRESYNC {s} 1000\r\n${d}\r\n";
+    const reply = try std.fmt.bufPrint(&header_buf, header, .{ replid, snapshot.len });
+    try streams.write_all(link.stream, reply);
+    try streams.write_all(link.stream, snapshot);
+
+    // The numbers have to be right in the end though each link ends in another command
+    const text = "*2\r\n$6\r\nSELECT\r\n$1\r\n5\r\n*3\r\n$3\r\nSET\r\n$1\r\nn\r\n$1\r\n0\r\n" ++
+        "*1\r\n$5\r\nMULTI\r\n*2\r\n$4\r\nINCR\r\n$1\r\nn\r\n" ++
+        "*3\r\n$6\r\nINCRBY\r\n$1\r\nn\r\n$2\r\n10\r\n*1\r\n$4\r\nEXEC\r\n" ++
+        "*2\r\n$4\r\nINCR\r\n$1\r\nn\r\n";
+    // Up to the first INCR and into INCRBY, then behind INCRBY, and all
+    const ends = [_]usize{ text.len - 60, std.mem.find(u8, text, "*1\r\n$4\r\nEXEC").?, text.len };
+    const asked = [_]usize{ std.mem.find(u8, text, "*3\r\n$6\r\nINCRBY").?, ends[1] };
+    try streams.write_all(link.stream, text[0..ends[0]]);
+    try link.end();
+    for (asked, ends[1..], 0..) |start, end, index| {
+        const psync = try std.fmt.bufPrint(&command_buf, "PSYNC {s} {d}", .{ replid, 1001 + start });
+        const next = try ScriptedLink.accept(&listener, node.port, psync);
+        try streams.write_all(next.stream, "+CONTINUE " ++ replid ++ "\r\n");
+        try streams.write_all(next.stream, text[start..end]);
+        const n = if (index == 0) "$1\r\n0\r\n" else "$2\r\n12\r\n";
+        try node.wait_for(&.{ "SELECT 5", "GET n" }, n);
+        try next.end();
+    }
+    try node.run(&.{ .{ "GET n", "$2\r\n40\r\n" }, .{ "REPLICAOF NO ONE", "+OK\r\n" } });
+}
+
 const Node = struct {
     server: *Server,
     port: u16,

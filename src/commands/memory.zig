@@ -37,11 +37,13 @@ pub const Numbers = struct {
     start: u64,
     /// What the process has of the memory of the machine. It is `used` if the system does not say.
     resident: u64,
-    /// What there is beside the keys and values: `start`, the places of the keys, and what the
-    /// replicas have yet to get.
+    /// What there is beside the keys and values: `start`, the places of the keys, what the
+    /// replicas have yet to get, and what is kept for those that come back.
     overhead: u64,
     /// What the replicas have yet to get.
     replicas: u64,
+    /// What is kept for replicas that come back.
+    backlog: u64,
     /// The memory of scripts, which is not in `used`.
     lua: u64,
     keys_count: u64,
@@ -51,8 +53,9 @@ pub const Numbers = struct {
         const used = server.memory.used();
         server.memory.notePeak();
         const waiting = if (repl) |r| r.waitingBytes() else 0;
+        const backlog = if (repl) |r| if (r.backlog) |kept| kept.bytes.len else 0 else 0;
         var keys_count: u64 = 0;
-        var overhead = server.start_bytes + waiting;
+        var overhead = server.start_bytes + waiting + backlog;
         for (databases) |*storage| {
             keys_count += storage.data.count();
             overhead += placesBytes(&storage.data.map);
@@ -64,6 +67,7 @@ pub const Numbers = struct {
             .resident = counted_memory.residentBytes(server.io) orelse used,
             .overhead = @min(overhead, used),
             .replicas = waiting,
+            .backlog = backlog,
             .lua = if (server.scripts.engine) |engine| engine.memoryBytes() else 0,
             .keys_count = keys_count,
         };
@@ -194,7 +198,7 @@ fn stats(call: *Call) !void {
     try number(call, "peak.allocated", numbers.peak);
     try number(call, "total.allocated", numbers.used);
     try number(call, "startup.allocated", numbers.start);
-    try number(call, "replication.backlog", 0);
+    try number(call, "replication.backlog", numbers.backlog);
     try number(call, "clients.slaves", numbers.replicas);
     try number(call, "clients.normal", 0);
     try number(call, "cluster.links", 0);

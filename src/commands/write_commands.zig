@@ -70,7 +70,7 @@ pub fn passOn(
     const time_ms = storage.nowMs();
     if (aof) |log| log.append(storage.index, time_ms, words);
     const replicas = repl orelse return;
-    if (replicas.role != .primary or replicas.replicas.items.len == 0) return;
+    if (!replicas.passesOn()) return;
     var w = Writer.init(storage.allocator);
     defer w.deinit();
     const bytes = try w.writeArrayOfBulkStrings(words);
