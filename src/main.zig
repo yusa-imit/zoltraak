@@ -103,14 +103,21 @@ fn serverConfig(options: *const Options) server_mod.Config {
     return config;
 }
 
+/// Whether `serverConfig` or whoever comes before it takes care of this setting.
+fn isInServerConfig(name: []const u8) bool {
+    for ([_][]const u8{ "aclfile", "bind", "dir", "port", "replicaof" }) |known| {
+        if (std.mem.eql(u8, name, known)) return true;
+    }
+    return false;
+}
+
 /// Give a server that does not serve yet the other settings.
 fn applySettings(server_instance: *Server, options: *const Options) !void {
     const state = server_instance.state;
     state.settings_path = options.path;
-    inline for (.{
-        "raft-id", "raft-log-size", "raft-name", "raft-nodes", "raft-timeout", "tcp-backlog",
-    }) |name| {
-        if (options.textOf(name)) |text| try state.config.setAtStart(name, text);
+    inline for (settings.all) |setting| {
+        if (setting.use != .at_start or comptime isInServerConfig(setting.name)) continue;
+        if (options.textOf(setting.name)) |text| try state.config.setAtStart(setting.name, text);
     }
     for (&settings.all, options.given.texts) |*setting, text| {
         if (setting.use != .live) continue;
