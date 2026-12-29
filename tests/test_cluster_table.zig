@@ -173,9 +173,10 @@ const World = struct {
                 const other = self.random.uintLessThan(usize, count);
                 for (first..@min(end, table_mod.slot_count)) |place| {
                     if (!table.has(&ids[own], @intCast(place))) continue;
-                    _ = try table.merge(gpa, try std.fmt.bufPrint(&line_buffer, "slots {s} {d} {d}\n", .{
+                    const line = try std.fmt.bufPrint(&line_buffer, "slots {s} {d} {d}\n", .{
                         ids[other], table.owners[place].epoch + 1, place,
-                    }));
+                    });
+                    _ = try table.merge(gpa, line);
                 }
             },
             1 => try self.say(own),

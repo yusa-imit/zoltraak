@@ -10,8 +10,8 @@
 //! Allocation: the table.
 
 const std = @import("std");
-const keySlot = @import("../storage/cluster.zig").keySlot;
 const command_keys = @import("../commands/command_keys.zig");
+const keySlot = @import("slot.zig").keySlot;
 const synod = @import("synod");
 const table_mod = @import("table.zig");
 
@@ -28,7 +28,7 @@ pub const Cluster = struct {
     table: Table = .{},
 
     const shard_prefix = "shard ";
-    pub const facts_prefix = "facts ";
+    const facts_prefix = "facts ";
 
     /// What a record of the log is that begins like one about the cluster.
     pub const Record = union(enum) {
@@ -36,11 +36,17 @@ pub const Cluster = struct {
         facts: []const u8,
 
         /// Null if it is about something else.
-        pub fn parse(record: []const u8) error{InvalidFacts}!?Record {
+        pub fn parse(record: []const u8) ?Record {
             if (std.mem.cutPrefix(u8, record, facts_prefix)) |facts| return .{ .facts = facts };
             const id = std.mem.cutPrefix(u8, record, shard_prefix) orelse return null;
-            if (!table_mod.isId(id)) return error.InvalidFacts;
-            return .{ .shard = id[0..@typeInfo(Id).array.len] };
+            return if (table_mod.isId(id)) .{ .shard = id[0..@typeInfo(Id).array.len] } else null;
+        }
+
+        pub fn write(self: Record, writer: *Io.Writer) Io.Writer.Error!void {
+            switch (self) {
+                .shard => |id| try writer.print(shard_prefix ++ "{s}", .{id}),
+                .facts => |facts| try writer.print(facts_prefix ++ "{s}", .{facts}),
+            }
         }
     };
 
@@ -51,6 +57,20 @@ pub const Cluster = struct {
     pub fn clear(self: *Cluster, gpa: Allocator) void {
         self.table.deinit(gpa);
         self.* = .{};
+    }
+
+    pub fn randomId(io: Io) Id {
+        var bytes: [@typeInfo(Id).array.len / 2]u8 = undefined;
+        io.random(&bytes);
+        return std.fmt.bytesToHex(bytes, .lower);
+    }
+
+    /// Whether `follow` could go by it.
+    pub fn check(self: *const Cluster, gpa: Allocator, record: Record) table_mod.Error!void {
+        switch (record) {
+            .shard => {},
+            .facts => |facts| try self.table.check(gpa, facts),
+        }
     }
 
     pub fn follow(self: *Cluster, gpa: Allocator, record: Record) table_mod.Error!void {
@@ -71,6 +91,17 @@ pub const Cluster = struct {
         try writer.writeInt(u32, @intCast(facts_prefix.len + len), .little);
         try writer.writeAll(facts_prefix);
         try self.table.write(writer);
+    }
+
+    /// Read what `write` has written.
+    pub fn read(self: *Cluster, gpa: Allocator, reader: *Io.Reader) !void {
+        for (0..2) |_| {
+            const len = try reader.takeInt(u32, .little);
+            if (len == 0) return;
+            const record = try reader.readAlloc(gpa, len);
+            defer gpa.free(record);
+            try self.follow(gpa, Record.parse(record) orelse return error.InvalidFacts);
+        }
     }
 
     /// What this group has to tell of itself, if the table does not have it yet: where its servers
@@ -125,8 +156,8 @@ pub const Cluster = struct {
     };
 
     /// Where a command with these keys can run.
-    pub fn route(self: *const Cluster, keys: Keys, asker: Asker) Route {
-        const slot = switch (keys) {
+    pub fn route(self: *const Cluster, slots: Slots, asker: Asker) Route {
+        const slot = switch (slots) {
             .none => return .here,
             .many => return .cross_slot,
             .one => |slot| slot,
@@ -144,24 +175,24 @@ pub const Cluster = struct {
 };
 
 /// The slots of some keys.
-pub const Keys = union(enum) {
+pub const Slots = union(enum) {
     none,
     one: u16,
     many,
 
-    pub fn of(arena: Allocator, words: []const []const u8) !Keys {
-        var keys: Keys = .none;
+    pub fn of(arena: Allocator, words: []const []const u8) !Slots {
+        var slots: Slots = .none;
         if (command_keys.shardChannels(words)) |channels| {
-            for (channels) |channel| keys = keys.with(keySlot(channel));
-            return keys;
+            for (channels) |channel| slots = slots.with(keySlot(channel));
+            return slots;
         }
         for (try command_keys.find(arena, words)) |key| {
-            keys = keys.with(keySlot(words[key.index]));
+            slots = slots.with(keySlot(words[key.index]));
         }
-        return keys;
+        return slots;
     }
 
-    pub fn with(self: Keys, slot: u16) Keys {
+    pub fn with(self: Slots, slot: u16) Slots {
         return switch (self) {
             .none => .{ .one = slot },
             .one => |other| if (slot == other) self else .many,
@@ -169,7 +200,7 @@ pub const Keys = union(enum) {
         };
     }
 
-    pub fn join(self: Keys, other: Keys) Keys {
+    pub fn join(self: Slots, other: Slots) Slots {
         return switch (other) {
             .none => self,
             .one => |slot| self.with(slot),

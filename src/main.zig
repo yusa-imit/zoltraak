@@ -268,6 +268,8 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("group.zig");
     _ = @import("commands/group_raft.zig");
     _ = @import("commands/group_rules.zig");
+    _ = @import("commands/cluster_rules.zig");
+    _ = @import("cluster/slot.zig");
     _ = @import("commands/turn_rules.zig");
     _ = @import("commands/group_sentinel.zig");
     _ = @import("storage/settings_file.zig");

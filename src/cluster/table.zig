@@ -14,6 +14,7 @@
 //! Allocation: the text of the servers of each group.
 
 const std = @import("std");
+const slot_mod = @import("slot.zig");
 const synod = @import("synod");
 
 const Allocator = std.mem.Allocator;
@@ -22,7 +23,7 @@ const Node = synod.group.Node;
 const Nodes = synod.group.Nodes;
 const assert = std.debug.assert;
 
-pub const slot_count = 16_384;
+pub const slot_count = slot_mod.slot_count;
 
 /// How many groups a cluster can have. Redis advises against more than 1000 servers.
 pub const groups_max = 512;
@@ -119,7 +120,8 @@ pub const Table = struct {
         return is_new;
     }
 
-    fn check(self: *const Table, gpa: Allocator, facts: []const u8) Error!void {
+    /// Whether `merge` could take them.
+    pub fn check(self: *const Table, gpa: Allocator, facts: []const u8) Error!void {
         var cluster = self.cluster;
         var unknown: std.AutoHashMapUnmanaged(Id, void) = .empty;
         defer unknown.deinit(gpa);

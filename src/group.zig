@@ -23,6 +23,9 @@
 //! A server that has stood alone can be the first one of a group. Then the log begins with a
 //! snapshot of its data, and those that come in later get that too (`Group.takeOldData`).
 //!
+//! A group can be a part of a cluster (`cluster-enabled`), where each group has some of the keys.
+//! What it knows of that (`cluster/cluster.zig`) is a part of its data too.
+//!
 //! Allocation: `raft-log-size` twice, for the log is in memory too, and some buffers. None of it
 //! counts for `maxmemory`.
 
@@ -31,6 +34,7 @@ const DataCopy = @import("storage/data_copy.zig").DataCopy;
 const aof_file = @import("storage/aof_file.zig");
 const aof_mod = @import("storage/aof.zig");
 const clock = @import("utils/clock.zig");
+const cluster_table = @import("cluster/table.zig");
 const persistence = @import("storage/persistence.zig");
 const restore_mod = @import("restore.zig");
 const synod = @import("synod");
@@ -38,6 +42,7 @@ const synod_strata = @import("synod_strata");
 
 const Allocator = std.mem.Allocator;
 const Application = synod.host.Application;
+const Cluster = @import("cluster/cluster.zig").Cluster;
 const Host = synod.host.Host;
 const Io = std.Io;
 const Config = @import("storage/config.zig").Config;
@@ -65,6 +70,8 @@ pub const Options = struct {
     /// How long nobody has to hear the leader before another one takes its place.
     timeout_ms: u32,
     log_bytes_max: u32,
+    /// Whether the group is a part of a cluster. The same for all of its servers.
+    is_in_cluster: bool = false,
     /// Where the log and the snapshots are.
     path: []const u8 = default_path,
     /// Without it a power failure can take what the server has promised. For tests.
@@ -74,7 +81,13 @@ pub const Options = struct {
     /// is wrong with them, `problem` has a sentence about it.
     pub fn read(arena: Allocator, config: *Config, problem: *Io.Writer) !?Options {
         const nodes_text = (try config.text(arena, "raft-nodes")).?;
-        if (nodes_text.len == 0) return null;
+        const is_in_cluster = std.mem.eql(u8, (try config.text(arena, "cluster-enabled")).?, "yes");
+        if (nodes_text.len == 0) {
+            if (!is_in_cluster) return null;
+            try problem.writeAll("A cluster consists of groups, so cluster-enabled needs " ++
+                "raft-nodes, also for a group of one server");
+            return error.InvalidOptions;
+        }
         const nodes = Nodes.parse(arena, nodes_text) catch |err| {
             switch (err) {
                 error.OutOfMemory => return err,
@@ -94,6 +107,7 @@ pub const Options = struct {
             .name = (try config.text(arena, "raft-name")).?,
             .timeout_ms = @intCast(config.count("raft-timeout")),
             .log_bytes_max = std.math.lossyCast(u32, config.count("raft-log-size")),
+            .is_in_cluster = is_in_cluster,
         };
         const own = synod.group.first_check(&nodes, self.id) catch |err| {
             switch (err) {
@@ -254,6 +268,8 @@ pub const Group = struct {
     // For whoever has the turn.
     /// Which servers there are, as the data of the group says.
     servers: synod.group.Group,
+    /// What the group knows of its cluster, if it is a part of one.
+    cluster: ?Cluster,
     /// What they were when this server started for the first time.
     nodes_first: Nodes,
     /// Who led when the role of the server was set last.
@@ -289,10 +305,12 @@ pub const Group = struct {
             .host = undefined,
             .replay = undefined,
             .servers = undefined,
+            .cluster = if (options.is_in_cluster) .{} else null,
             .nodes_first = nodes_first,
             .leadership = nobody,
         };
         errdefer self.nodes_first.deinit(gpa);
+        errdefer if (self.cluster) |*cluster| cluster.deinit(gpa);
         self.options.nodes = try options.nodes.clone(gpa);
         errdefer self.options.nodes.deinit(gpa);
         try self.openLog();
@@ -420,6 +438,7 @@ pub const Group = struct {
         self.replay.deinit();
         self.transport.deinit(gpa);
         self.servers.deinit();
+        if (self.cluster) |*cluster| cluster.deinit(gpa);
         self.nodes_first.deinit(gpa);
         self.options.nodes.deinit(gpa);
         self.log.close(gpa);
@@ -631,6 +650,7 @@ pub const Group = struct {
             try self.server.turn.take();
             defer self.server.turn.pass();
             self.updateRole();
+            self.tendCluster();
             // Whoever listens hears of it now, and not when someone else sends a command
             self.server.deliver(null);
         }
@@ -702,6 +722,7 @@ pub const Group = struct {
                 self.warnOfAddress();
             }
             if (self.host.admission() != .admitted) continue;
+            self.tendCluster();
             self.dropNodes() catch |err| if (err != error.NotLeader) {
                 std.log.warn("could not note that a server is gone: {t}", .{err});
             };
@@ -719,6 +740,48 @@ pub const Group = struct {
         if (known.is_at(told)) return;
         std.log.warn("the others of the group look for this server at {f}, and raft-nodes says " ++
             "{f}. RAFT ADD tells them of a new address", .{ known.*, told.* });
+    }
+
+    // ---- the cluster, with the turn ------------------------------------------------------------
+
+    /// If this server leads, let the cluster know where the servers of its group are.
+    fn tendCluster(self: *Group) void {
+        const cluster = if (self.cluster) |*cluster| cluster else return;
+        if (!self.host.leads()) return;
+        self.introduce(cluster) catch |err| if (err != error.NotLeader) {
+            std.log.warn("could not note where the servers of the group are: {t}", .{err});
+        };
+    }
+
+    fn introduce(self: *Group, cluster: *Cluster) !void {
+        var buffer: Io.Writer.Allocating = .init(self.gpa);
+        defer buffer.deinit();
+        if (cluster.own == null) {
+            const id = Cluster.randomId(self.io);
+            try self.changeCluster(.{ .shard = &id });
+        }
+        const term = @backingInt(self.host.leadership().term);
+        const nodes = &self.servers.nodes;
+        const news = try cluster.newsOfOwn(&buffer, nodes, term, self.options.id) orelse return;
+        try self.changeCluster(.{ .facts = news });
+    }
+
+    pub const ClusterError = synod.host.Host.AppendNowError || cluster_table.Error;
+
+    /// Put something new about the cluster into the log, and go by it.
+    pub fn changeCluster(self: *Group, change: Cluster.Record) ClusterError!void {
+        const cluster = &self.cluster.?;
+        try cluster.check(self.gpa, change);
+        var record: Io.Writer.Allocating = .init(self.gpa);
+        defer record.deinit();
+        change.write(&record.writer) catch return error.OutOfMemory;
+        self.noteTime(self.server.databases[0].nowMs());
+        _ = try self.host.append_now(record.written());
+        self.noteRecorded();
+        cluster.follow(self.gpa, change) catch |err| {
+            self.host.append_failed();
+            return err;
+        };
     }
 
     // ---- where the records of the server go: `aof.Sink` ----------------------------------------
@@ -776,6 +839,13 @@ pub const Group = struct {
                 return error.StateMachineFailed;
             };
         }
+        if (Cluster.Record.parse(record)) |change| {
+            const cluster = if (self.cluster) |*cluster| cluster else return refuseCluster();
+            return cluster.follow(self.gpa, change) catch |err| {
+                std.log.err("could not follow a change of the cluster: {t}", .{err});
+                return error.StateMachineFailed;
+            };
+        }
         self.replay.runRecord(record) catch |err| {
             std.log.err("could not apply a record of the group: {t}", .{err});
             return error.StateMachineFailed;
@@ -785,17 +855,27 @@ pub const Group = struct {
         self.server.repl.applied_until_ms = time_ms;
     }
 
+    fn refuseCluster() error{StateMachineFailed} {
+        std.log.err("the group is a part of a cluster, so this server needs cluster-enabled", .{});
+        return error.StateMachineFailed;
+    }
+
     fn applyNodes(self: *Group, record: []const u8) !void {
         return self.followNodes(try .parse_record(self.gpa, record));
     }
 
+    /// This bit of the length of the list of servers says that what the group knows of its cluster
+    /// comes after the list. Groups that are in none have the snapshots of version 0.3.0.
+    const cluster_mark = 1 << 15;
+
     /// The data at some moment, to be written into a snapshot: its time, the length of the list of
-    /// servers and that list, and the snapshot that `persistence.zig` makes.
+    /// servers and that list, the cluster, and the snapshot that `persistence.zig` makes.
     const Copy = struct {
         /// Of the last record before it.
         time_ms: i64,
         nodes_buffer: [Nodes.record_len_max]u8,
         nodes_len: usize,
+        cluster: ?[]const u8,
         data: DataCopy,
 
         /// It is not for long. If it counted for `maxmemory`, keys would have to go for it.
@@ -804,8 +884,10 @@ pub const Group = struct {
         fn write(ptr: *anyopaque, writer: *Io.Writer) Application.Held.WriteError!void {
             const self: *Copy = @ptrCast(@alignCast(ptr));
             try writer.writeInt(i64, self.time_ms, .little);
-            try writer.writeInt(u16, @intCast(self.nodes_len), .little);
+            const mark: u16 = if (self.cluster == null) 0 else cluster_mark;
+            try writer.writeInt(u16, @as(u16, @intCast(self.nodes_len)) | mark, .little);
             try writer.writeAll(self.nodes_buffer[0..self.nodes_len]);
+            try writer.writeAll(self.cluster orelse "");
             var part: [32 * 1024]u8 = undefined;
             while (true) {
                 const len = self.data.read(&part) catch |err| {
@@ -821,6 +903,7 @@ pub const Group = struct {
         fn release(ptr: *anyopaque) void {
             const self: *Copy = @ptrCast(@alignCast(ptr));
             self.data.deinit();
+            if (self.cluster) |bytes| allocator.free(bytes);
             allocator.destroy(self);
         }
     };
@@ -835,6 +918,8 @@ pub const Group = struct {
         defer turn_clock.go();
         const copy = Copy.allocator.create(Copy) catch return error.StateMachineFailed;
         errdefer Copy.allocator.destroy(copy);
+        const cluster = self.copyCluster() catch return error.StateMachineFailed;
+        errdefer if (cluster) |bytes| Copy.allocator.free(bytes);
         const data = DataCopy.take(self.server.databases, .snapshot) catch |err| {
             std.log.err("could not make a snapshot for the group: {t}", .{err});
             return error.StateMachineFailed;
@@ -843,10 +928,19 @@ pub const Group = struct {
             .time_ms = time_ms,
             .nodes_buffer = undefined,
             .nodes_len = undefined,
+            .cluster = cluster,
             .data = data,
         };
         copy.nodes_len = self.servers.nodes.record(&copy.nodes_buffer).len;
         return .{ .ptr = copy, .vtable = &.{ .write = Copy.write, .release = Copy.release } };
+    }
+
+    fn copyCluster(self: *const Group) error{OutOfMemory}!?[]const u8 {
+        const cluster = if (self.cluster) |*cluster| cluster else return null;
+        var bytes: Io.Writer.Allocating = .init(Copy.allocator);
+        defer bytes.deinit();
+        cluster.write(&bytes.writer) catch return error.OutOfMemory;
+        return try bytes.toOwnedSlice();
     }
 
     /// Start again from a snapshot, or from nothing.
@@ -863,6 +957,7 @@ pub const Group = struct {
             server.state.tracking.everythingChanged();
             server.turn.everythingChanged();
         }
+        if (self.cluster) |*cluster| cluster.clear(self.gpa);
         if (reader == null) std.log.info("the data starts from nothing and the log", .{});
         const allocator = Copy.allocator;
         const from = reader orelse {
@@ -886,7 +981,8 @@ pub const Group = struct {
     }
 
     fn restoreNodes(self: *Group, from: *Io.Reader) StateMachine.RestoreError!void {
-        const len = try from.takeInt(u16, .little);
+        const marked_len = try from.takeInt(u16, .little);
+        const len = marked_len & ~@as(u16, cluster_mark);
         var buffer: [Nodes.record_len_max]u8 = undefined;
         if (len > buffer.len) return error.StateMachineSnapshotInvalid;
         try from.readSliceAll(buffer[0..len]);
@@ -896,6 +992,12 @@ pub const Group = struct {
                 error.InvalidNodes, error.TooManyNodes => error.StateMachineSnapshotInvalid,
                 else => error.StateMachineFailed,
             };
+        };
+        if (marked_len == len) return;
+        const cluster = if (self.cluster) |*cluster| cluster else return refuseCluster();
+        cluster.read(self.gpa, from) catch |err| {
+            std.log.err("could not read the cluster in a snapshot of the group: {t}", .{err});
+            return error.StateMachineSnapshotInvalid;
         };
     }
 

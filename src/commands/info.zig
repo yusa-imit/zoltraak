@@ -102,7 +102,7 @@ pub fn cmdInfo(
         try buildModulesSection(&buf, allocator);
     }
     if (show_all or show_everything or show_default or std.mem.eql(u8, section, "CLUSTER")) {
-        try buildClusterSection(&buf, allocator);
+        try buildClusterSection(&buf, allocator, repl);
     }
     if (show_all or show_everything or show_default or std.mem.eql(u8, section, "KEYSPACE")) {
         try buildKeyspaceSection(&buf, allocator, storage, databases, num_databases);
@@ -705,11 +705,12 @@ fn buildModulesSection(
 fn buildClusterSection(
     buf: *std.ArrayList(u8),
     allocator: std.mem.Allocator,
+    repl: *const ReplicationState,
 ) !void {
+    const is_enabled = if (repl.group) |group| group.cluster != null else false;
     const bw = ListWriter.init(buf, allocator);
     try bw.writeAll("# Cluster\r\n");
-    try bw.writeAll("cluster_enabled:0\r\n");
-    try bw.writeAll("\r\n");
+    try bw.print("cluster_enabled:{d}\r\n\r\n", .{@intFromBool(is_enabled)});
 }
 
 // ── Helper Functions ──────────────────────────────────────────────────────────

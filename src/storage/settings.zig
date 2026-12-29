@@ -169,6 +169,7 @@ const live = [_]Entry{
 const at_start = [_]Entry{
     .{ "aclfile", .text, "" },
     .{ "bind", .text, "127.0.0.1" },
+    .{ "cluster-enabled", .flag, "no" },
     .{ "dir", .text, "" },
     .{ "enable-debug-command", choiceOf(Permission), "no" },
     .{ "enable-module-command", choiceOf(Permission), "no" },
@@ -190,7 +191,6 @@ const immutable = [_]Entry{
     .{ "bgsave_cpulist", .text, "" },
     .{ "bio_cpulist", .text, "" },
     .{ "cluster-config-file", .text, "nodes.conf" },
-    .{ "cluster-enabled", .flag, "no" },
     .{ "cluster-port", port, "0" },
     .{ "daemonize", .flag, "no" },
     .{ "databases", from_one, "16" },
