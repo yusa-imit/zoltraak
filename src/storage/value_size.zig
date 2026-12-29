@@ -4,8 +4,8 @@
 //! Redis does. What a collection needs for each element beside its bytes was measured.
 
 const std = @import("std");
+const json_value = @import("json_value.zig");
 const memory = @import("memory.zig");
-const JsonNode = @import("json_value.zig").JsonNode;
 const Map = @import("key_map.zig").Map;
 
 const Stream = @import("stream.zig").Stream;
@@ -35,7 +35,7 @@ fn sizeOfData(value: *const Value) u64 {
         .sorted_set => |*set| sizeOfSortedSet(set),
         .stream => |*stream| sizeOfStream(&stream.data),
         .hyperloglog => sizeOf(@sizeOf(memory.HyperLogLog.Registers)),
-        .json => |*json| sizeOfNode(json.root),
+        .json => |*json| insideJson(json.root),
         .timeseries => |*series| sizeOf(series.samples.capacity * 16),
         .bloom => |*bloom| sum: {
             var total: u64 = 0;
@@ -128,20 +128,28 @@ fn sizeOfStream(stream: *const Stream) u64 {
     return total;
 }
 
-fn sizeOfNode(node: *const JsonNode) u64 {
-    var total = sizeOf(@sizeOf(JsonNode));
-    switch (node.*) {
-        .null, .bool, .number => {},
+/// A value inside of a document of JSON, without its place in what it is in.
+pub fn ofJson(value: json_value.Value) u64 {
+    return @sizeOf(json_value.Value) + insideJson(value);
+}
+
+fn insideJson(value: json_value.Value) u64 {
+    var total: u64 = 0;
+    switch (value) {
+        .null, .bool, .integer, .large, .float => {},
         .string => |text| total += sizeOf(text.len),
-        .array => |*array| {
-            total += sizeOf(array.capacity * @sizeOf(*JsonNode));
-            for (array.items) |item| total += sizeOfNode(item);
+        .array => |array| {
+            total += sizeOf(@sizeOf(json_value.Array));
+            total += sizeOf(array.capacity * @sizeOf(json_value.Value));
+            for (array.items) |item| total += insideJson(item);
         },
-        .object => |*object| {
-            total += sizeOf(@as(usize, object.capacity()) * 25);
-            var it = object.iterator();
-            while (it.next()) |entry| {
-                total += sizeOf(entry.key_ptr.len) + sizeOfNode(entry.value_ptr.*);
+        .object => |object| {
+            total += sizeOf(@sizeOf(json_value.Object));
+            // A name, a value and a hash, and for a larger one where to find it
+            const each: usize = if (object.count() > 8) 56 else 44;
+            total += sizeOf(object.capacity() * each);
+            for (object.keys(), object.values()) |name, item| {
+                total += sizeOf(name.len) + insideJson(item);
             }
         },
     }

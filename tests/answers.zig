@@ -36,7 +36,7 @@ pub fn expect(client: Io.net.Stream, cases: []const Case) !void {
 /// An array as `[a b c]`, and null as `nil`.
 pub fn write(writer: *Io.Writer, reply: RespValue) !void {
     switch (reply) {
-        .integer => |number| try writer.print("{d}", .{number}),
+        inline .integer, .double => |number| try writer.print("{d}", .{number}),
         .simple_string, .bulk_string, .error_string => |text| try writer.writeAll(text),
         .array => |items| {
             try writer.writeByte('[');

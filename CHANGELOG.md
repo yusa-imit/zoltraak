@@ -23,8 +23,17 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   Zoltraak and back. It takes what any version from 2.6 on makes, and makes what 7.0 takes, or 7.4 for a
   hash with fields that expire. Dumps of Zoltraak 0.3.0 still work.
 
+- `JSON.SET`, `JSON.DEL`, `JSON.MERGE` and `JSON.MSET` change a part of a document: `JSON.SET k $.a.b 5`.
+  Paths have filters, ranges, lists of names or places and names in quotes: `$.books[?(@.price < 10)].title`.
+  `JSON.GET` takes several paths, and `INDENT`, `NEWLINE` and `SPACE`.
+
 ### Changed
 
+- Commands for JSON answer as RedisJSON does. A path that starts with `$` finds any number of places, so
+  the answer is always an array: `JSON.GET k $.a` is `[1]` and was `1`. A path like `.a` or `a` still
+  gives one value, and is an error if there is nothing.
+- `JSON.DEL k $.a` in the log of version 0.3.0 did nothing and said so. When this version starts with that
+  log, it deletes what the path finds.
 - A replica whose link was cut for a moment goes on where it was, and gets only what it has missed. It got
   all data anew each time. The primary keeps the last `repl-backlog-size` bytes (1 MB) for that, for
   `repl-backlog-ttl` seconds after the last replica has gone.
@@ -48,6 +57,12 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 
 ### Fixed
 
+- **Numbers in JSON stay what they are.** Integers above 2^53 were rounded without a word: version 0.3.0
+  makes `1234567890123456800` of `1234567890123456789`. What a snapshot of it has stays that way, and what
+  only its log has comes back as it was sent. `1.0` stays a float too, and an object keeps the order of its
+  names.
+- Documents of JSON take about a third of the memory. With some 65,000 larger ones the server had no more
+  pieces of memory to ask for, and ended every connection that wanted one.
 - A server whose `appendonlydir` had a snapshot but no `wal` file any more began with nothing, or with an
   old `dump.rdb`, and deleted the snapshot. Now it does not start, and `--repair-log` keeps the snapshot.
 - A large sorted set is as quick as in Redis. To add, change or remove a member moved all that come after

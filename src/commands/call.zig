@@ -62,6 +62,16 @@ pub const Call = struct {
         return self.fail("ERR syntax error", .{});
     }
 
+    pub fn failWordCount(self: *Call) Error {
+        const name = try std.ascii.allocLowerString(self.arena, self.words[0]);
+        return self.fail("ERR wrong number of arguments for '{s}' command", .{name});
+    }
+
+    /// Fail if there are more words than that.
+    pub fn atMost(self: *Call, count_max: usize) Error!void {
+        if (self.words.len > count_max) return self.failWordCount();
+    }
+
     pub fn key(self: *const Call) []const u8 {
         return self.words[1];
     }

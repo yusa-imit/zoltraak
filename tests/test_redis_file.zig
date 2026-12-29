@@ -112,8 +112,9 @@ test "a file of a Redis that someone has changed does no harm" {
     defer databases.deinit();
     const redis: []const u8 = @embedFile("files/redis-7.0.15.rdb");
     try testing.expectEqual(10, try redis_file.load(&databases.all, redis));
-    const root = try zoltraak.json_value.JsonNode.parse(gpa, "{\"a\":[1,2.5,\"text\"]}");
-    const json: Value = .{ .json = .{ .root = root, .expires_at = null, .allocator = gpa } };
+    const text = "{\"a\":[1,2.5,\"text\"]}";
+    const root: zoltraak.json_value.Value = try .parse(gpa, text);
+    const json: Value = .{ .json = .{ .root = root, .expires_at = null } };
     try databases.all[1].data.put(try gpa.dupe(u8, "json"), json);
     const saved = try redis_file.save(&databases.all, gpa);
     defer gpa.free(saved.bytes);
