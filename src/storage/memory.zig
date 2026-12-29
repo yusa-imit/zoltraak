@@ -8,7 +8,7 @@ const latency_mod = @import("latency.zig");
 const heavykeeper_mod = @import("heavykeeper.zig");
 const cluster_mod = @import("cluster.zig");
 const sentinel_mod = @import("sentinel.zig");
-const json_value_mod = @import("json_value.zig");
+const json_value = @import("json_value.zig");
 const search_mod = @import("search.zig");
 const timeseries_mod = @import("timeseries.zig");
 const bloom_mod = @import("bloom.zig");
@@ -196,13 +196,11 @@ pub const Value = union(ValueType) {
 
     /// JSON value with optional expiration
     pub const JsonValue = struct {
-        root: *json_value_mod.JsonNode,
+        root: json_value.Value,
         expires_at: ?i64,
-        allocator: std.mem.Allocator,
 
-        pub fn deinit(self: *JsonValue, _: std.mem.Allocator) void {
-            self.root.deinit(self.allocator);
-            self.allocator.destroy(self.root);
+        pub fn deinit(self: *JsonValue, allocator: std.mem.Allocator) void {
+            self.root.deinit(allocator);
         }
     };
 

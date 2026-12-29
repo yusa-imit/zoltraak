@@ -856,6 +856,7 @@ const server_test_paths = [_][]const u8{
     "tests/test_hashes.zig",
     "tests/test_hyperloglogs.zig",
     "tests/test_integration.zig",
+    "tests/test_json.zig",
     "tests/test_keys.zig",
     "tests/test_lists_and_sets.zig",
     "tests/test_many_keys.zig",

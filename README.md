@@ -325,7 +325,8 @@ From newer versions of Redis:
 - **Others**: `DELEX` `DIGEST` `HOTKEYS` `MSETEX` `WAITAOF` `XACKDEL` `XCFGSET` `XDELEX`
 
 From the modules of Redis. No other server has checked their answers, and FT indexes are gone after a
-restart:
+restart. The commands for JSON pass the tests that the client redis-py has for RedisJSON, but filters in
+their paths know no regular expressions and no functions:
 
 - **JSON**: `JSON.ARRAPPEND` `JSON.ARRINDEX` `JSON.ARRINSERT` `JSON.ARRLEN` `JSON.ARRPOP` `JSON.ARRTRIM`
   `JSON.CLEAR` `JSON.DEBUG` `JSON.DEL` `JSON.FORGET` `JSON.GET` `JSON.MERGE` `JSON.MGET` `JSON.MSET`

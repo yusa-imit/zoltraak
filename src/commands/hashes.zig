@@ -92,8 +92,7 @@ fn hmset(call: *Call) !void {
 /// Put fields into the hash of the key, and return how many are new.
 fn putPairs(call: *Call, pairs: []const []const u8, expiry: HashFields.Expiry) !usize {
     if (pairs.len % 2 != 0) {
-        const name = try std.ascii.allocLowerString(call.arena, call.words[0]);
-        return call.fail("ERR wrong number of arguments for '{s}' command", .{name});
+        return call.failWordCount();
     }
     const hash = try call.storage.findOrMakeHash(call.key());
     errdefer if (hash.data.storedCount() == 0) call.storage.destroyKey(call.key());

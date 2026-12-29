@@ -187,7 +187,7 @@ test "a document of JSON has a limited depth" {
     try answers.expect(client, &.{
         .{ "JSON.ARRAPPEND j $..a [1]", "ERR the document would be too deep" },
         .{ "JSON.ARRINSERT j $..a 0 [1]", "ERR the document would be too deep" },
-        .{ "JSON.MERGE j $..a {\"b\":1}", "ERR the document would be too deep" },
+        .{ "JSON.MERGE j $..a {\"b\":[1]}", "ERR the document would be too deep" },
         .{ "JSON.ARRAPPEND j $..a 1", "[1]" },
     });
 }

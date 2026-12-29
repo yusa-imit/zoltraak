@@ -478,8 +478,9 @@ fn fill(storage: *Storage) !void {
     }
     _ = try storage.rpush("list", &.{ "a", "b", "c" }, null);
     const gpa = std.testing.allocator;
-    const root = try zoltraak.json_value.JsonNode.parse(gpa, "{\"a\":[1,2.5,\"text\"]}");
-    const json: Value = .{ .json = .{ .root = root, .expires_at = null, .allocator = gpa } };
+    const text = "{\"a\":[1,2.5,\"text\"]}";
+    const root: zoltraak.json_value.Value = try .parse(gpa, text);
+    const json: Value = .{ .json = .{ .root = root, .expires_at = null } };
     try storage.data.put(try gpa.dupe(u8, "json"), json);
     var filter = try memory.BloomFilterValue.init(gpa, 0.01, 100, 2, false);
     _ = try filter.add("item");

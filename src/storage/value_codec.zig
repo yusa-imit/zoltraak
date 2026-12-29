@@ -13,7 +13,6 @@
 
 const std = @import("std");
 const memory = @import("memory.zig");
-const json_value = @import("json_value.zig");
 const HashFields = @import("hash_fields.zig").HashFields;
 const HyperLogLog = @import("hyper_log_log.zig").HyperLogLog;
 const ListElements = @import("list_elements.zig").ListElements;
@@ -295,9 +294,8 @@ pub fn read(reader: *Reader, type_byte: TypeByte, gpa: Allocator, options: ReadO
             .hyperloglog = .{ .data = try readRegisters(reader, gpa), .expires_at = expires_at },
         },
         .json => .{ .json = .{
-            .root = try json_value.JsonNode.parse(gpa, try reader.blob()),
+            .root = try .parse(gpa, try reader.blob()),
             .expires_at = expires_at,
-            .allocator = gpa,
         } },
         inline .count_min_sketch, .t_digest, .vector_set => |tag| blk: {
             const T = @FieldType(Value, @tagName(tag));

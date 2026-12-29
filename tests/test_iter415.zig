@@ -1,6 +1,6 @@
 // Iteration 415: JSON string escaping fix (object keys + full control-char escaping)
 //
-// src/storage/json_value.zig's JsonNode.stringify() left a `// TODO: escape
+// src/storage/json_value.zig's stringify() left a `// TODO: escape
 // special characters` marker even though the value-escaping switch already
 // handled the common cases (quote, backslash, \n, \r, \t). Two real bugs
 // remained:
@@ -31,7 +31,7 @@ const commands = zoltraak.commands;
 const PubSub = zoltraak.pubsub.PubSub;
 const scripting = zoltraak.scripting_storage;
 const transactions_mod = zoltraak.transactions_commands;
-const JsonNode = zoltraak.json_value.JsonNode;
+const Value = zoltraak.json_value.Value;
 
 fn execCmd(
     allocator: std.mem.Allocator,
@@ -84,28 +84,22 @@ fn setup(allocator: std.mem.Allocator, port_str: []const u8) !struct {
     return .{ .storage = storage, .registry = registry, .ps = ps, .client_id = client_id };
 }
 
-// ─── JsonNode.stringify() escaping — storage-layer unit coverage ────────────
+// ─── stringify() escaping — storage-layer unit coverage ────────────
 
 test "iter415 - stringify escapes quotes and backslashes in object keys" {
     const allocator = testing.allocator;
 
     // Key unescapes to: a"b\c (raw quote + raw backslash bytes).
-    const node = try JsonNode.parse(allocator, "{\"a\\\"b\\\\c\":1}");
-    defer {
-        node.deinit(allocator);
-        allocator.destroy(node);
-    }
+    var node: Value = try .parse(allocator, "{\"a\\\"b\\\\c\":1}");
+    defer node.deinit(allocator);
 
     const str = try node.stringify(allocator);
     defer allocator.free(str);
 
     // Must round-trip through a real JSON parser without erroring — before
     // the fix, the raw unescaped quote in the key broke the JSON structure.
-    const reparsed = try JsonNode.parse(allocator, str);
-    defer {
-        reparsed.deinit(allocator);
-        allocator.destroy(reparsed);
-    }
+    var reparsed: Value = try .parse(allocator, str);
+    defer reparsed.deinit(allocator);
 
     try testing.expect(reparsed.object.contains("a\"b\\c"));
 }
@@ -113,9 +107,7 @@ test "iter415 - stringify escapes quotes and backslashes in object keys" {
 test "iter415 - stringify escapes backspace and form feed with short escapes" {
     const allocator = testing.allocator;
 
-    const node = try allocator.create(JsonNode);
-    defer allocator.destroy(node);
-    node.* = JsonNode{ .string = "a\x08b\x0Cc" };
+    const node: Value = .{ .string = "a\x08b\x0Cc" };
 
     const str = try node.stringify(allocator);
     defer allocator.free(str);
@@ -126,9 +118,7 @@ test "iter415 - stringify escapes backspace and form feed with short escapes" {
 test "iter415 - stringify \\u-escapes control characters with no short form" {
     const allocator = testing.allocator;
 
-    const node = try allocator.create(JsonNode);
-    defer allocator.destroy(node);
-    node.* = JsonNode{ .string = "a\x01b\x1Fc" };
+    const node: Value = .{ .string = "a\x01b\x1Fc" };
 
     const str = try node.stringify(allocator);
     defer allocator.free(str);
@@ -139,17 +129,10 @@ test "iter415 - stringify \\u-escapes control characters with no short form" {
 test "iter415 - stringify still escapes control characters inside object keys" {
     const allocator = testing.allocator;
 
-    const node = try allocator.create(JsonNode);
-    defer {
-        node.deinit(allocator);
-        allocator.destroy(node);
-    }
-    var map = std.StringHashMap(*JsonNode).init(allocator);
-    const key = try allocator.dupe(u8, "a\x01b");
-    const val = try allocator.create(JsonNode);
-    val.* = JsonNode{ .number = 1.0 };
-    try map.put(key, val);
-    node.* = JsonNode{ .object = map };
+    var node: Value = try .emptyObject(allocator);
+    defer node.deinit(allocator);
+    const member = try node.member(allocator, "a\x01b");
+    member.* = .{ .integer = 1 };
 
     const str = try node.stringify(allocator);
     defer allocator.free(str);
@@ -181,11 +164,8 @@ test "iter415 - JSON.SET/JSON.GET round-trips a value whose object key needs esc
     const body_start = std.mem.indexOf(u8, resp, "\r\n").? + 2;
     const body = std.mem.trimEnd(u8, resp[body_start..], "\r\n");
 
-    const reparsed = try JsonNode.parse(allocator, body);
-    defer {
-        reparsed.deinit(allocator);
-        allocator.destroy(reparsed);
-    }
+    var reparsed: Value = try .parse(allocator, body);
+    defer reparsed.deinit(allocator);
     try testing.expect(reparsed.object.contains("a\"b"));
 }
 

@@ -762,7 +762,7 @@ fn matchesQuery(fields: *const std.StringHashMap([]const u8), query: []const u8)
 /// Resolves a simple JSONPath (e.g. "$.a.b", "a.b", or "name") to a node under root.
 /// Only supports plain object traversal (no array indices/wildcards) — sufficient for
 /// scalar field extraction used by FT.SEARCH / FT.AGGREGATE over JSON-indexed documents.
-fn resolveJsonPath(root: *json_value.JsonNode, raw_path: []const u8) ?*json_value.JsonNode {
+fn resolveJsonPath(root: *json_value.Value, raw_path: []const u8) ?*json_value.Value {
     var path = raw_path;
     if (path.len > 0 and path[0] == '$') path = path[1..];
     if (path.len > 0 and path[0] == '.') path = path[1..];
@@ -773,8 +773,8 @@ fn resolveJsonPath(root: *json_value.JsonNode, raw_path: []const u8) ?*json_valu
     while (seg_iter.next()) |segment| {
         if (segment.len == 0) continue;
         switch (current.*) {
-            .object => |*obj| {
-                current = obj.get(segment) orelse return null;
+            .object => |object| {
+                current = object.getPtr(segment) orelse return null;
             },
             else => return null,
         }
@@ -782,12 +782,14 @@ fn resolveJsonPath(root: *json_value.JsonNode, raw_path: []const u8) ?*json_valu
     return current;
 }
 
-/// Stringifies a scalar JsonNode for use as an indexed field value.
+/// Stringifies a scalar value for use as an indexed field value.
 /// Returns null for non-scalar nodes (array/object) or JSON null (field is omitted).
-fn jsonNodeToString(allocator: Allocator, node: *json_value.JsonNode) !?[]const u8 {
+fn jsonNodeToString(allocator: Allocator, node: *json_value.Value) !?[]const u8 {
     return switch (node.*) {
         .string => |s| try allocator.dupe(u8, s),
-        .number => |n| try std.fmt.allocPrint(allocator, "{d}", .{n}),
+        inline .integer, .large, .float => |number| try std.fmt.allocPrint(allocator, "{d}", .{
+            number,
+        }),
         .bool => |b| try allocator.dupe(u8, if (b) "true" else "false"),
         .null, .array, .object => null,
     };
@@ -1268,7 +1270,7 @@ pub const SearchIndex = struct {
             .json => {
                 if (value_ptr.* != .json) return fields;
                 for (self.fields.items) |field| {
-                    const node = resolveJsonPath(value_ptr.json.root, field.name) orelse continue;
+                    const node = resolveJsonPath(&value_ptr.json.root, field.name) orelse continue;
                     const value_copy = (try jsonNodeToString(allocator, node)) orelse continue;
                     defer allocator.free(value_copy);
                     const out_name = field.alias orelse field.name;
