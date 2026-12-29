@@ -9,6 +9,13 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 
 ## [Unreleased]
 
+### Changed
+
+- Clients that write at the same time get about a fifth more done: 50 of them that send one `SET` each
+  get 109,000 per second instead of 93,000. The next command runs while the one before it is written to
+  the log, and one write takes what several clients have changed. Still nobody gets a reply before
+  everything that it can tell of is in the log, also who only reads.
+
 ### Fixed
 
 - `RAFT NODES` says `voter` for a new server only when the group can go on with it in the place of an
