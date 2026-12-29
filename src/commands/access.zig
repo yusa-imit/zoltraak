@@ -34,6 +34,38 @@ pub const Source = struct {
     }
 };
 
+/// What to answer to a command that can do harm if the server was not started for it, or null. The
+/// words are a command that there is.
+pub fn refuseHarmful(
+    storage: *const memory.Storage,
+    source: Source,
+    words: []const []const u8,
+) ?[]const u8 {
+    const permission, const message = if (std.ascii.eqlIgnoreCase(words[0], "DEBUG"))
+        .{ storage.config.debug_permission, comptime harmMessage("DEBUG", "debug") }
+    else if (std.ascii.eqlIgnoreCase(words[0], "MODULE") and !isHarmlessOfModule(words))
+        .{ storage.config.module_permission, comptime harmMessage("MODULE", "module") }
+    else
+        return null;
+    const is_allowed = switch (permission) {
+        .no => false,
+        .yes => true,
+        .local => source.registry.isLocal(source.client_id),
+    };
+    return if (is_allowed) null else message;
+}
+
+fn isHarmlessOfModule(words: []const []const u8) bool {
+    if (words.len < 2) return true;
+    return std.ascii.eqlIgnoreCase(words[1], "LIST") or std.ascii.eqlIgnoreCase(words[1], "HELP");
+}
+
+fn harmMessage(comptime command: []const u8, comptime name: []const u8) []const u8 {
+    return "ERR " ++ command ++ " command not allowed. If the enable-" ++ name ++ "-command " ++
+        "option is set to \"local\", you can run it from a local connection, otherwise you " ++
+        "need to set this option in the configuration file, and then restart the server.";
+}
+
 /// What to answer instead of running a command, allocated with `gpa`, or null if it may run. What
 /// a user is not allowed to do goes to the log.
 pub fn refuse(

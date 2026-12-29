@@ -115,7 +115,7 @@ pub fn cmdInfo(
     }
     // LATENCYSTATS: included in "all", "everything", and explicit request, but NOT in "default"
     if (show_all or show_everything or std.mem.eql(u8, section, "LATENCYSTATS")) {
-        try buildLatencystatsSection(&buf, allocator);
+        try buildLatencystatsSection(&buf, allocator, storage);
     }
 
     const info = try buf.toOwnedSlice(allocator);
@@ -668,12 +668,26 @@ fn buildErrorstatsSection(
     try bw.writeAll("\r\n");
 }
 
+/// How long the commands took, as exact as the times of LATENCY HISTOGRAM.
 fn buildLatencystatsSection(
     buf: *std.ArrayList(u8),
     allocator: std.mem.Allocator,
+    storage: *Storage,
 ) !void {
     const bw = ListWriter.init(buf, allocator);
     try bw.writeAll("# Latencystats\r\n");
+    var it = storage.server.command_stats.iterator();
+    while (it.next()) |entry| {
+        if (entry.value_ptr.calls == 0) continue;
+        const times = &entry.value_ptr.times;
+        const line = "latency_percentiles_usec_{s}:p50={d}.000,p99={d}.000,p99.9={d}.000\r\n";
+        try bw.print(line, .{
+            entry.key_ptr.*,
+            times.percentile(500),
+            times.percentile(990),
+            times.percentile(999),
+        });
+    }
     try bw.writeAll("\r\n");
 }
 

@@ -65,6 +65,7 @@ fn setup(allocator: std.mem.Allocator, port_str: []const u8) !struct {
     client_id: u64,
 } {
     const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
+    try storage.config.setAtStart("enable-debug-command", "yes");
     var registry = ClientRegistry.init(allocator, std.testing.io);
     const client_id = try registry.registerClient(port_str, 10, "127.0.0.1:6379");
     const ps = PubSub.init(allocator);

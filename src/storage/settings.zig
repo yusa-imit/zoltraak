@@ -22,8 +22,8 @@ pub const Kind = union(enum) {
     flag,
     /// The least and the greatest.
     number: [2]i64,
-    /// So many bytes, but at least this many. The text may have a unit, as in 64mb.
-    size: i64,
+    /// The least and the greatest number of bytes. The text may have a unit, as in 64mb.
+    size: [2]i64,
     choice: []const []const u8,
     /// Classes of events, a letter for each.
     events,
@@ -108,11 +108,14 @@ const any_32: Kind = .{ .number = .{ std.math.minInt(i32), std.math.maxInt(i32) 
 const from_one: Kind = .{ .number = .{ 1, std.math.maxInt(i32) } };
 const percent: Kind = .{ .number = .{ 0, 100 } };
 const port: Kind = .{ .number = .{ 0, std.math.maxInt(u16) } };
-const size: Kind = .{ .size = 0 };
+const size: Kind = .{ .size = .{ 0, std.math.maxInt(i64) } };
 
 fn choiceOf(comptime Choice: type) Kind {
     return .{ .choice = std.meta.fieldNames(Choice) };
 }
+
+/// Who may run a command that can do harm: nobody, all, or those on the same machine.
+pub const Permission = enum { no, yes, local };
 
 const live = [_]Entry{
     .{ "acl-pubsub-default", .{ .choice = &.{ "allchannels", "resetchannels" } }, "resetchannels" },
@@ -144,7 +147,7 @@ const live = [_]Entry{
     .{ "min-replicas-to-write", count_32, "0" },
     .{ "notify-keyspace-events", .events, "" },
     .{ "protected-mode", .flag, "yes" },
-    .{ "proto-max-bulk-len", .{ .size = 1 << 20 }, "512mb" },
+    .{ "proto-max-bulk-len", .{ .size = .{ 1 << 20, 512 << 20 } }, "512mb" },
     .{ "repl-ping-replica-period", from_one, "10" },
     .{ "repl-timeout", from_one, "60" },
     .{ "replica-ignore-maxmemory", .flag, "yes" },
@@ -165,9 +168,11 @@ const at_start = [_]Entry{
     .{ "aclfile", .text, "" },
     .{ "bind", .text, "127.0.0.1" },
     .{ "dir", .text, "" },
+    .{ "enable-debug-command", choiceOf(Permission), "no" },
+    .{ "enable-module-command", choiceOf(Permission), "no" },
     .{ "port", port, "6379" },
     .{ "raft-id", count_32, "0" },
-    .{ "raft-log-size", .{ .size = 16 << 20 }, "128mb" },
+    .{ "raft-log-size", .{ .size = .{ 16 << 20, std.math.maxInt(i64) } }, "128mb" },
     .{ "raft-name", .text, "zoltraak" },
     .{ "raft-nodes", .text, "" },
     .{ "raft-timeout", .{ .number = .{ 100, 60_000 } }, "1000" },
@@ -189,9 +194,7 @@ const immutable = [_]Entry{
     .{ "databases", from_one, "16" },
     .{ "dbfilename", .text, "dump.rdb" },
     .{ "disable-thp", .flag, "no" },
-    .{ "enable-debug-command", .{ .choice = &.{ "no", "yes", "local" } }, "yes" },
-    .{ "enable-module-command", .{ .choice = &.{ "no", "yes", "local" } }, "no" },
-    .{ "enable-protected-configs", .{ .choice = &.{ "no", "yes", "local" } }, "no" },
+    .{ "enable-protected-configs", choiceOf(Permission), "no" },
     .{ "io-threads", from_one, "1" },
     .{ "io-threads-do-reads", .flag, "no" },
     .{ "logfile", .text, "" },
@@ -249,7 +252,7 @@ const fixed = [_]Entry{
     .{ "ignore-warnings", .text, "" },
     .{ "jemalloc-bg-thread", .flag, "no" },
     .{ "latency-tracking", .flag, "yes" },
-    .{ "latency-tracking-info-percentiles", .text, "" },
+    .{ "latency-tracking-info-percentiles", .text, "50 99 99.9" },
     .{ "list-compress-depth", count_32, "0" },
     .{ "loglevel", .text, "notice" },
     .{ "maxmemory-clients", size, "0" },
@@ -391,10 +394,10 @@ pub fn parse(gpa: Allocator, kind: Kind, text: []const u8) (Problem || error{Out
             if (number < range[0] or number > range[1]) return error.OutOfRange;
             return .{ .number = number };
         },
-        .size => |least| {
+        .size => |range| {
             const bytes_count = if (text.len == 0) 0 else numbers.parseSize(text) catch
                 return error.NoSize;
-            if (bytes_count < least) return error.OutOfRange;
+            if (bytes_count < range[0] or bytes_count > range[1]) return error.OutOfRange;
             return .{ .number = bytes_count };
         },
         .choice => |choices| for (choices) |choice| {
@@ -463,8 +466,7 @@ pub fn explain(setting: *const Setting, problem: Problem, writer: *std.Io.Writer
         error.NoNumber => try writer.writeAll("argument couldn't be parsed into an integer"),
         error.OutOfRange => {
             const range = switch (setting.kind) {
-                .number => |range| range,
-                .size => |least| [2]i64{ least, std.math.maxInt(i64) },
+                .number, .size => |range| range,
                 .flag, .choice, .events, .output_limits, .address, .text => unreachable, // no range
             };
             try writer.print("argument must be between {d} and {d} inclusive", .{
@@ -533,7 +535,7 @@ test "a text is a value of its kind or a problem" {
         .{
             "proto-max-bulk-len",
             "1",
-            "argument must be between 1048576 and 9223372036854775807 inclusive",
+            "argument must be between 1048576 and 536870912 inclusive",
         },
         .{ "lazyfree-lazy-expire", "YES", "yes" },
         .{ "lazyfree-lazy-expire", "1", "argument must be 'yes' or 'no'" },

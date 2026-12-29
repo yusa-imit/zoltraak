@@ -2,6 +2,7 @@ const std = @import("std");
 const client_mod = @import("./client.zig");
 const command_keys = @import("command_keys.zig");
 const command_table = @import("command_table.zig");
+const glob = @import("../utils/glob.zig");
 const RespProtocol = client_mod.RespProtocol;
 
 /// COMMAND - Return all commands
@@ -106,48 +107,55 @@ fn isInCategory(command: *const command_table.Command, category: []const u8) boo
     return std.ascii.eqlIgnoreCase(name, "all");
 }
 
-/// COMMAND LIST [FILTERBY (ACLCAT category | PATTERN pattern | MODULE module)] (Redis 7.0+)
-/// filter_type: "ACLCAT", "PATTERN", or "MODULE" (case-insensitive, null = no filter)
-/// filter_value: the category name, glob pattern, or module name
-pub fn cmdCommandList(
-    allocator: std.mem.Allocator,
-    filter_type: ?[]const u8,
-    filter_value: ?[]const u8,
-) ![]const u8 {
-    var buf = std.ArrayList(u8).empty;
-    errdefer buf.deinit(allocator);
+/// What COMMAND LIST leaves out.
+const ListFilter = union(enum) {
+    none,
+    /// With or without the `@` in front.
+    aclcat: []const u8,
+    pattern: []const u8,
+    module: []const u8,
 
-    const ft = if (filter_type) |t| t else null;
-
-    // MODULE filter: built-in commands don't belong to any module → return empty list
-    if (ft != null and std.ascii.eqlIgnoreCase(ft.?, "MODULE")) {
-        try buf.appendSlice(allocator, "*0\r\n");
-        return buf.toOwnedSlice(allocator);
+    /// Null if the words are not a filter. Capital letters are as good as small ones.
+    fn parse(arena: std.mem.Allocator, words: []const []const u8) !?ListFilter {
+        if (words.len == 0) return .none;
+        if (words.len != 3 or !std.ascii.eqlIgnoreCase(words[0], "FILTERBY")) return null;
+        const value = try std.ascii.allocLowerString(arena, words[2]);
+        if (std.ascii.eqlIgnoreCase(words[1], "ACLCAT")) return .{ .aclcat = value };
+        if (std.ascii.eqlIgnoreCase(words[1], "PATTERN")) return .{ .pattern = value };
+        if (std.ascii.eqlIgnoreCase(words[1], "MODULE")) return .{ .module = value };
+        return null;
     }
 
-    // Collect matching command names
-    var matching = std.ArrayList([]const u8).empty;
-    defer matching.deinit(allocator);
+    fn matches(self: ListFilter, command: *const command_table.Command) bool {
+        return switch (self) {
+            .none => true,
+            .aclcat => |category| isInCategory(command, category),
+            .pattern => |pattern| glob.matchGlob(pattern, command.name),
+            .module => false, // None of the commands here comes from one
+        };
+    }
+};
 
-    for (command_table.all) |cmd| {
-        if (ft != null) {
-            if (std.ascii.eqlIgnoreCase(ft.?, "PATTERN")) {
-                const pat = filter_value orelse "*";
-                if (!matchesPattern(cmd.name, pat)) continue;
-            } else if (std.ascii.eqlIgnoreCase(ft.?, "ACLCAT")) {
-                const cat = filter_value orelse "";
-                if (!isInCategory(&cmd, cat)) continue;
-            }
+/// COMMAND LIST [FILTERBY (ACLCAT category | PATTERN pattern | MODULE module)]
+/// `words` are those behind LIST.
+pub fn cmdCommandList(gpa: std.mem.Allocator, words: []const []const u8) ![]const u8 {
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const filter = try ListFilter.parse(arena, words) orelse
+        return gpa.dupe(u8, "-ERR syntax error\r\n");
+    var names: std.ArrayList([]const u8) = .empty;
+    for (command_table.all) |*command| {
+        if (filter.matches(command)) try names.append(arena, command.name);
+        for (command.subcommands) |*subcommand| {
+            if (filter.matches(subcommand)) try names.append(arena, subcommand.name);
         }
-        try matching.append(allocator, cmd.name);
     }
-
-    try buf.print(allocator, "*{d}\r\n", .{matching.items.len});
-    for (matching.items) |name| {
-        try writeBulkString(allocator, &buf, name);
-    }
-
-    return buf.toOwnedSlice(allocator);
+    var reply: std.ArrayList(u8) = .empty;
+    errdefer reply.deinit(gpa);
+    try reply.print(gpa, "*{d}\r\n", .{names.items.len});
+    for (names.items) |name| try writeBulkString(gpa, &reply, name);
+    return reply.toOwnedSlice(gpa);
 }
 
 /// Documentation entry for COMMAND DOCS
@@ -733,35 +741,6 @@ fn writeBulkString(allocator: std.mem.Allocator, buf: *std.ArrayList(u8), str: [
     try buf.appendSlice(allocator, "\r\n");
 }
 
-/// Simple glob pattern matching (supports * only)
-fn matchesPattern(name: []const u8, pattern: []const u8) bool {
-    if (std.mem.find(u8, pattern, "*") == null) {
-        return std.ascii.eqlIgnoreCase(name, pattern);
-    }
-
-    var pat_idx: usize = 0;
-    var name_idx: usize = 0;
-
-    while (pat_idx < pattern.len and name_idx < name.len) {
-        if (pattern[pat_idx] == '*') {
-            if (pat_idx == pattern.len - 1) return true;
-            pat_idx += 1;
-            while (name_idx < name.len) {
-                if (matchesPattern(name[name_idx..], pattern[pat_idx..])) return true;
-                name_idx += 1;
-            }
-            return false;
-        }
-        if (std.ascii.toLower(pattern[pat_idx]) != std.ascii.toLower(name[name_idx])) {
-            return false;
-        }
-        pat_idx += 1;
-        name_idx += 1;
-    }
-
-    return pat_idx == pattern.len and name_idx == name.len;
-}
-
 // Unit tests
 test "command metadata" {
     const expect = std.testing.expect;
@@ -860,18 +839,6 @@ test "COMMAND INFO - list commands returns multiple 10-element entries" {
     try std.testing.expect(count == 2);
 }
 
-test "pattern matching" {
-    const expect = std.testing.expect;
-
-    try expect(matchesPattern("set", "set"));
-    try expect(matchesPattern("SET", "set"));
-    try expect(matchesPattern("set", "s*"));
-    try expect(matchesPattern("set", "*et"));
-    try expect(matchesPattern("sadd", "s*"));
-    try expect(!matchesPattern("get", "s*"));
-    try expect(matchesPattern("hset", "*set"));
-}
-
 test "COMMAND DOCS - all docs have required fields" {
     for (COMMAND_DOCS) |doc| {
         try std.testing.expect(doc.name.len > 0);
@@ -952,7 +919,7 @@ test "COMMAND HELP - includes GETKEYSANDFLAGS" {
 
 test "COMMAND LIST - no filter returns all commands" {
     const allocator = std.testing.allocator;
-    const result = try cmdCommandList(allocator, null, null);
+    const result = try cmdCommandList(allocator, &.{});
     defer allocator.free(result);
     // Should start with a large array
     try std.testing.expect(std.mem.startsWith(u8, result, "*"));
@@ -963,7 +930,7 @@ test "COMMAND LIST - no filter returns all commands" {
 
 test "COMMAND LIST FILTERBY ACLCAT string - returns string commands" {
     const allocator = std.testing.allocator;
-    const result = try cmdCommandList(allocator, "ACLCAT", "string");
+    const result = try cmdCommandList(allocator, &.{ "FILTERBY", "ACLCAT", "string" });
     defer allocator.free(result);
     // Should contain string commands like "get", "set"
     try std.testing.expect(std.mem.find(u8, result, "get") != null);
@@ -974,7 +941,7 @@ test "COMMAND LIST FILTERBY ACLCAT string - returns string commands" {
 
 test "COMMAND LIST FILTERBY ACLCAT list - returns list commands" {
     const allocator = std.testing.allocator;
-    const result = try cmdCommandList(allocator, "ACLCAT", "list");
+    const result = try cmdCommandList(allocator, &.{ "FILTERBY", "ACLCAT", "list" });
     defer allocator.free(result);
     // Should contain list commands
     try std.testing.expect(std.mem.find(u8, result, "lpush") != null);
@@ -985,7 +952,7 @@ test "COMMAND LIST FILTERBY ACLCAT list - returns list commands" {
 
 test "COMMAND LIST FILTERBY ACLCAT hash - returns hash commands" {
     const allocator = std.testing.allocator;
-    const result = try cmdCommandList(allocator, "ACLCAT", "hash");
+    const result = try cmdCommandList(allocator, &.{ "FILTERBY", "ACLCAT", "hash" });
     defer allocator.free(result);
     try std.testing.expect(std.mem.find(u8, result, "hset") != null);
     try std.testing.expect(std.mem.find(u8, result, "hget") != null);
@@ -993,7 +960,7 @@ test "COMMAND LIST FILTERBY ACLCAT hash - returns hash commands" {
 
 test "COMMAND LIST FILTERBY ACLCAT @sortedset - returns zset commands (with @ prefix)" {
     const allocator = std.testing.allocator;
-    const result = try cmdCommandList(allocator, "ACLCAT", "@sortedset");
+    const result = try cmdCommandList(allocator, &.{ "FILTERBY", "ACLCAT", "@sortedset" });
     defer allocator.free(result);
     try std.testing.expect(std.mem.find(u8, result, "zadd") != null);
     try std.testing.expect(std.mem.find(u8, result, "zrange") != null);
@@ -1001,7 +968,7 @@ test "COMMAND LIST FILTERBY ACLCAT @sortedset - returns zset commands (with @ pr
 
 test "COMMAND LIST FILTERBY PATTERN z* - returns commands starting with z" {
     const allocator = std.testing.allocator;
-    const result = try cmdCommandList(allocator, "PATTERN", "z*");
+    const result = try cmdCommandList(allocator, &.{ "FILTERBY", "PATTERN", "z*" });
     defer allocator.free(result);
     // Should contain zadd, zrange, etc.
     try std.testing.expect(std.mem.find(u8, result, "zadd") != null);
@@ -1011,7 +978,7 @@ test "COMMAND LIST FILTERBY PATTERN z* - returns commands starting with z" {
 
 test "COMMAND LIST FILTERBY PATTERN *get* - returns commands with 'get' substring" {
     const allocator = std.testing.allocator;
-    const result = try cmdCommandList(allocator, "PATTERN", "*get*");
+    const result = try cmdCommandList(allocator, &.{ "FILTERBY", "PATTERN", "*get*" });
     defer allocator.free(result);
     // "get", "getset", "getdel", "getex" should all match
     try std.testing.expect(std.mem.find(u8, result, "getset") != null or std.mem.find(u8, result, "get") != null);
@@ -1019,7 +986,7 @@ test "COMMAND LIST FILTERBY PATTERN *get* - returns commands with 'get' substrin
 
 test "COMMAND LIST FILTERBY MODULE - returns empty (built-in commands have no module)" {
     const allocator = std.testing.allocator;
-    const result = try cmdCommandList(allocator, "MODULE", "any_module");
+    const result = try cmdCommandList(allocator, &.{ "FILTERBY", "MODULE", "any_module" });
     defer allocator.free(result);
     try std.testing.expectEqualStrings("*0\r\n", result);
 }

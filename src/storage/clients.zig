@@ -50,6 +50,8 @@ pub const Client = struct {
     addr: []const u8,
     laddr: []const u8,
     fd: i32,
+    /// Whether it is on the same machine as the server.
+    is_local: bool = false,
     connected_ms: i64,
     last_command_ms: i64,
     /// A name from the table of commands.
@@ -391,6 +393,14 @@ pub const ClientRegistry = struct {
             .is_logged_in = client.is_logged_in,
             .is_primary = client.is_primary,
         };
+    }
+
+    pub fn isLocal(self: *ClientRegistry, client_id: u64) bool {
+        return self.field(client_id, "is_local");
+    }
+
+    pub fn noteLocal(self: *ClientRegistry, client_id: u64, is_local: bool) void {
+        self.setField(client_id, "is_local", is_local);
     }
 
     /// The commands of a client come from another user now. Null is the default one.

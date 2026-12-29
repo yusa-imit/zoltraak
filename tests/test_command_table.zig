@@ -68,8 +68,37 @@ test "COMMAND knows the keys of a command" {
         .{ "COMMAND GETKEYS SET k", "ERR Invalid number of arguments specified for command" },
         .{ "COMMAND GETKEYSANDFLAGS LMOVE a b LEFT LEFT", "[[a [RW access delete]] [b [RW insert]]]" },
         .{ "COMMAND INFO nope", "[nil]" },
-        .{ "COMMAND LIST FILTERBY PATTERN xread*", "[" },
+    });
+}
+
+test "a server without a cluster does not pretend to change one, and is all of it for clients" {
+    const refusal = "ERR This instance has cluster support disabled";
+    try expectAnswers(&.{
+        .{ "CLUSTER MEET 127.0.0.1 7001", refusal },
+        .{ "CLUSTER ADDSLOTS 1", refusal },
+        .{ "cluster delslotsrange 1 2", refusal },
+        .{ "CLUSTER RESET", refusal },
+        .{ "CLUSTER FAILOVER FORCE", refusal },
+        .{ "CLUSTER MEET 127.0.0.1", "ERR wrong number of arguments for 'cluster|meet' command" },
+        .{ "CLUSTER SLOTS", "[" },
+        .{ "READONLY", "OK" },
+    });
+}
+
+test "COMMAND LIST has subcommands too, and says what is wrong with a filter" {
+    try expectAnswers(&.{
+        .{ "COMMAND LIST FILTERBY PATTERN xread*", "[xread xreadgroup]" },
+        .{ "COMMAND LIST FILTERBY PATTERN scr*", "[script script|debug script|exists " ++
+            "script|flush script|help script|kill script|load]" },
+        .{ "COMMAND LIST FILTERBY PATTERN CONFIG?G*", "[config|get]" },
+        .{ "command list filterby pattern [a-c]onfig?g*", "[config|get]" },
+        .{ "COMMAND LIST FILTERBY ACLCAT nope", "[]" },
         .{ "COMMAND LIST FILTERBY MODULE none", "[]" },
+        .{ "COMMAND LIST FILTERBY NOPE none", "ERR syntax error" },
+        .{ "COMMAND LIST FILTERBY PATTERN", "ERR syntax error" },
+        .{ "COMMAND LIST FILTERBY PATTERN a b", "ERR syntax error" },
+        .{ "COMMAND LIST FILTERBY", "ERR syntax error" },
+        .{ "COMMAND LIST x", "ERR syntax error" },
     });
 }
 
@@ -130,6 +159,7 @@ fn readCommands(names: *std.StringArrayHashMapUnmanaged(void)) !void {
         const name = std.mem.trimEnd(u8, line, "\r\n");
         if (std.mem.eql(u8, name, "ready")) return;
         if (name[0] == '*' or name[0] == '$') continue;
+        if (std.mem.findScalar(u8, name, '|') != null) continue; // A subcommand
         const copy = try testing.allocator.dupe(u8, name);
         errdefer testing.allocator.free(copy);
         try names.put(testing.allocator, copy, {});

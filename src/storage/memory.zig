@@ -721,6 +721,7 @@ pub const Storage = struct {
         const key = entry.key_ptr.*;
         self.notify(.expired, "expired", key);
         self.server.tracking.keyChanged(key, tracking.nobody);
+        if (self.turn) |turn| turn.keysChanged(self, &.{key});
         _ = self.server.expired_keys.fetchAdd(1, .monotonic);
         const is_lazy = self.config.frees_later.expired;
         if (is_lazy) self.destroyKeyLater(key) else self.destroyKey(key);

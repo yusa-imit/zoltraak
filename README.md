@@ -18,9 +18,9 @@ tried once in December 2026.
 
 ## What Differs from Redis 7.0
 
-- **No cluster and no Sentinel.** Their commands answer for a server that stands alone, and
-  `CLUSTER MEET` or `CLUSTER ADDSLOTS` say `OK` and connect nothing. Three servers that take each
-  other's place are [a group](#three-servers), which works in another way. Clients that use Sentinel
+- **No cluster and no Sentinel.** For a client in cluster mode this server is all of a cluster, and
+  what would change one, such as `CLUSTER MEET`, is an error. Three servers that take each other's
+  place are [a group](#three-servers), which works in another way. Clients that use Sentinel
   can use it.
 - **No TLS.** Between machines, put a tunnel around it.
 - **The file with settings is TOML**, and not a `redis.conf`. See [Settings](#settings) for how to move one.
@@ -256,8 +256,9 @@ of `user` lines go into a file of their own, see [Users](#users), and there is n
 
 The server is started with these, and they stay as they are: `port`, `bind`, `dir`, `aclfile`, `replicaof`,
 `tcp-backlog`, and for [three servers](#three-servers) `raft-nodes`, `raft-id`, `raft-timeout`,
-`raft-log-size` and `raft-name`, which has to differ between groups that can reach each other.
-`CONFIG SET` changes these as well:
+`raft-log-size` and `raft-name`, which has to differ between groups that can reach each other. So do
+`enable-debug-command` and `enable-module-command`: `DEBUG` and `MODULE LOAD` run only with `yes`, or
+with `local` for clients of the same machine. `CONFIG SET` changes these as well:
 
 - memory: `maxmemory`, `maxmemory-policy`, `maxmemory-samples`, `maxmemory-eviction-tenacity`,
   `lfu-log-factor`, `lfu-decay-time`, `replica-ignore-maxmemory`, `proto-max-bulk-len`,

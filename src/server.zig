@@ -683,9 +683,8 @@ pub const Server = struct {
             return false;
         }
         const is_open = self.state.users.default.isOpen();
-        if (is_open and self.state.config.isOn("protected-mode") and
-            !stream_io.is_this_machine(peer))
-        {
+        const is_local = stream_io.is_this_machine(peer);
+        if (is_open and !is_local and self.state.config.isOn("protected-mode")) {
             std.log.warn("Refused {s}: there is no password, see protected-mode", .{addr_str});
             connection.outbox.append(no_password, .none);
             return false;
@@ -693,6 +692,7 @@ pub const Server = struct {
         try self.connections.ensureUnusedCapacity(self.allocator, 1);
         const handle = stream.socket.handle;
         connection.id = try self.client_registry.registerClient(addr_str, handle, laddr_str);
+        self.client_registry.noteLocal(connection.id, is_local);
         self.client_registry.logOut(connection.id, !is_open);
         self.connections.putAssumeCapacity(connection.id, connection);
         return true;
@@ -765,6 +765,8 @@ pub const Server = struct {
         defer self.endTurn(connection);
         while (true) {
             const arena = connection.arena.allocator();
+            const word_len_max = self.state.config.word_len_max.load(.monotonic);
+            connection.requests.word_len_max = word_len_max;
             const words = connection.requests.next(arena) catch |err| switch (err) {
                 error.OutOfMemory => return err,
                 error.ProtocolError => {

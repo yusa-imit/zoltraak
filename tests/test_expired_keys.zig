@@ -402,6 +402,7 @@ test "keys that have expired stay while CLIENT PAUSE or DEBUG say so" {
     var running: Running = undefined;
     try running.start();
     defer running.deinit();
+    try running.allowDebug();
     const client = try running.connect();
     defer client.close(testing.io);
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);

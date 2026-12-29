@@ -8,6 +8,7 @@ const std = @import("std");
 const testing = std.testing;
 const server_process = @import("server_process.zig");
 const stored_data = @import("stored_data.zig");
+const streams = @import("stream_helpers.zig");
 const write_script = @import("write_script.zig");
 
 const Io = std.Io;
@@ -404,6 +405,45 @@ test "settings come from their file, which CONFIG REWRITE brings up to date" {
 /// The password is foo.
 const users_line = "user alice on #2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae" ++
     " ~s:* +get +set +auth\n";
+
+test "what counts only at the start comes from the file or the command line" {
+    var server: Process = undefined;
+    try server.init();
+    defer server.deinit();
+    try server.run("!DEBUG SLEEP 0");
+    try server.stop(.kill);
+
+    server.settings_path = "my.toml";
+    const values = [_][2][]const u8{
+        .{ "enable-debug-command", "yes" }, .{ "enable-module-command", "local" },
+        .{ "tcp-backlog", "77" },           .{ "raft-timeout", "700" },
+        .{ "raft-log-size", "33554432" },   .{ "raft-name", "mine" },
+    };
+    var file_buf: [512]u8 = undefined;
+    var file: Io.Writer = .fixed(&file_buf);
+    for (values) |value| try file.print("{s} = \"{s}\"\n", .{ value[0], value[1] });
+    try server.write("my.toml", &.{file.buffered()});
+    try server.start();
+    for (values) |value| {
+        const pair = .{ value[0].len, value[0], value[1].len, value[1] };
+        var line_buf: [128]u8 = undefined;
+        var reply_buf: [128]u8 = undefined;
+        const line = try std.fmt.bufPrint(&line_buf, "CONFIG GET {s}\r\n", .{value[0]});
+        const lines = "*2\r\n${d}\r\n{s}\r\n${d}\r\n{s}\r\n";
+        const expected = try std.fmt.bufPrint(&reply_buf, lines, pair);
+        try streams.write_all(server.client, line);
+        var received: [128]u8 = undefined;
+        var received_len: usize = 0;
+        while (received_len < expected.len) {
+            const len = try streams.read_some(server.client, received[received_len..]);
+            if (len == 0) break;
+            received_len += len;
+            if (!std.mem.startsWith(u8, expected, received[0..received_len])) break;
+        }
+        try testing.expectEqualStrings(expected, received[0..received_len]);
+    }
+    try server.run("DEBUG SLEEP 0");
+}
 
 test "a second server in the same directory does not start" {
     var server: Process = undefined;

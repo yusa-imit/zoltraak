@@ -50,6 +50,8 @@ pub const RequestReader = struct {
     word_count: ?usize = null,
     /// Length of the word that arrives. Null until its line is there.
     word_len: ?usize = null,
+    /// A longer word ends the connection.
+    word_len_max: u64 = Parser.bulk_len_max,
     /// Whether the last read has filled all the space it had.
     filled: bool = false,
     /// After `error.ProtocolError`: what to tell the client before it is disconnected.
@@ -154,7 +156,7 @@ pub const RequestReader = struct {
             if (kind != '$') return self.failUnexpected(kind);
             const line = try self.takeLine("too big bulk count string") orelse return false;
             const len = parseLength(line[1..]) orelse return self.fail("invalid bulk length");
-            if (len < 0 or len > Parser.bulk_len_max) return self.fail("invalid bulk length");
+            if (len < 0 or len > self.word_len_max) return self.fail("invalid bulk length");
             self.word_len = @intCast(len);
         }
         const len = self.word_len.?;
