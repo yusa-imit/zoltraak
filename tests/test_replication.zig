@@ -378,6 +378,7 @@ test "a replica links again when it has lost its primary, and misses nothing" {
             try write_batch(client, batches_count);
             batches_count += 1;
         }
+        const syncs_count = primary.syncs_count();
         {
             // Commands are on their way now
             primary.server.turn.takeUncancelable();
@@ -385,7 +386,7 @@ test "a replica links again when it has lost its primary, and misses nothing" {
             try testing.expectEqual(1, primary.server.repl.replicas.items.len);
             primary.server.repl.dropReplicas();
         }
-        try replica.wait_for_link(false);
+        try primary.wait_for_more_syncs(syncs_count);
     }
     var reply_buf: [32]u8 = undefined;
     const sum = batches_count * batch_len;
@@ -532,7 +533,7 @@ test "primary and replica give each other up when one says nothing any more" {
     try replica.run(&.{ .{ "CONFIG SET repl-timeout 1", "+OK\r\n" }, .{ replicaof, "+OK\r\n" } });
     try replica.wait_for_link(true);
     // It makes a new link at once, so nobody may ever see it without one
-    try primary.wait_for_another_sync();
+    try primary.wait_for_more_syncs(primary.syncs_count());
     try replica.run(&.{.{ "REPLICAOF NO ONE", "+OK\r\n" }});
     try primary.wait_for(&.{"WAIT 0 0"}, ":0\r\n");
 }
@@ -883,14 +884,13 @@ const Node = struct {
         return if (is_up) error.LinkStillDown else error.LinkStillUp;
     }
 
-    /// Wait until a replica that was here before, or a new one, asks for data again.
-    fn wait_for_another_sync(self: *Node) !void {
-        const count = self.syncs_count();
+    /// Wait until a replica, one that was here before or a new one, asks for data once more.
+    fn wait_for_more_syncs(self: *Node, count: u64) !void {
         for (0..poll_count_max) |_| {
             if (self.syncs_count() > count) return;
             try testing.io.sleep(.fromMilliseconds(10), .awake);
         }
-        return error.NoOtherSync;
+        return error.NoMoreSyncs;
     }
 
     fn syncs_count(self: *Node) u64 {
