@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const json_value = @import("json_value.zig");
+const regex = @import("../utils/regex.zig");
 
 const Allocator = std.mem.Allocator;
 const Value = json_value.Value;
@@ -38,6 +39,15 @@ const Filter = union(enum) {
     /// Whether the path finds anything.
     exists: Operand,
     comparison: struct { left: Operand, operator: Operator, right: Operand },
+    /// Whether a text of `left` has a part that `pattern` describes.
+    search: struct { left: Operand, pattern: Pattern },
+};
+
+/// A regular expression.
+const Pattern = union(enum) {
+    known: *regex.Search,
+    /// It is in the document.
+    found: Operand,
 };
 
 const Operator = enum { equal, unequal, less, less_equal, greater, greater_equal };
@@ -128,7 +138,8 @@ pub const Path = struct {
     pub fn find(self: *const Path, arena: Allocator, root: *Value) Allocator.Error!Places {
         const start = try arena.create(Place);
         start.* = .ofRoot(root);
-        const finder: Finder = .{ .arena = arena, .root = start };
+        var patterns: Patterns = .{ .memory = .init(arena) };
+        const finder: Finder = .{ .arena = arena, .root = start, .patterns = &patterns };
         return finder.follow(start, self.segments);
     }
 };
@@ -323,6 +334,15 @@ const Parser = struct {
         }
         const left = try self.operand();
         self.skipBlanks();
+        if (self.take("=~")) {
+            self.skipBlanks();
+            const place = self.position;
+            const right = try self.operand();
+            errdefer self.position = place;
+            return self.filter(.{
+                .search = .{ .left = left, .pattern = try self.pattern(right) },
+            });
+        }
         const operator = self.takeOperator() orelse {
             if (left == .value) return error.InvalidPath;
             return self.filter(.{ .exists = left });
@@ -332,6 +352,21 @@ const Parser = struct {
         return self.filter(.{
             .comparison = .{ .left = left, .operator = operator, .right = right },
         });
+    }
+
+    fn pattern(self: *Parser, operand_read: Operand) Error!Pattern {
+        const value = switch (operand_read) {
+            .value => |value| value,
+            .here, .root => return .{ .found = operand_read },
+        };
+        if (value != .string) return error.InvalidPath;
+        const compiled = regex.Regex.compile(self.arena, value.string) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.InvalidPattern, error.PatternTooLong => return error.InvalidPath,
+        };
+        const search = try self.arena.create(regex.Search);
+        search.* = try .init(self.arena, compiled);
+        return .{ .known = search };
     }
 
     fn takeOperator(self: *Parser) ?Operator {
@@ -362,9 +397,34 @@ const Parser = struct {
     }
 };
 
+/// Regular expressions of a document. Only the last one is kept, since each value may have its own.
+const Patterns = struct {
+    memory: std.heap.ArenaAllocator,
+    last: ?struct { text: []const u8, search: ?regex.Search } = null,
+
+    /// Returns null if `text` is no regular expression.
+    fn get(self: *Patterns, text: []const u8) Allocator.Error!?*regex.Search {
+        const is_last = if (self.last) |last| std.mem.eql(u8, last.text, text) else false;
+        if (!is_last) {
+            self.last = null;
+            _ = self.memory.reset(.retain_capacity);
+            const arena = self.memory.allocator();
+            const search: ?regex.Search = if (regex.Regex.compile(arena, text)) |compiled|
+                try .init(arena, compiled)
+            else |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.InvalidPattern, error.PatternTooLong => null,
+            };
+            self.last = .{ .text = text, .search = search };
+        }
+        return if (self.last.?.search) |*search| search else null;
+    }
+};
+
 const Finder = struct {
     arena: Allocator,
     root: *const Place,
+    patterns: *Patterns,
 
     const Found = std.ArrayList(*const Place);
 
@@ -480,6 +540,18 @@ const Finder = struct {
                 };
                 return false;
             },
+            .search => |search| {
+                const lefts = try self.valuesOf(search.left, here);
+                switch (search.pattern) {
+                    .known => |known| return isFound(known, lefts),
+                    .found => |operand| for (try self.valuesOf(operand, here)) |value| {
+                        if (value != .string) continue;
+                        const known = try self.patterns.get(value.string) orelse continue;
+                        if (isFound(known, lefts)) return true;
+                    },
+                }
+                return false;
+            },
         }
     }
 
@@ -498,6 +570,11 @@ const Finder = struct {
         return values;
     }
 };
+
+fn isFound(search: *regex.Search, values: []const Value) bool {
+    for (values) |value| if (value == .string and search.finds(value.string)) return true;
+    return false;
+}
 
 /// The values in an array or object. Nothing is in any other value.
 fn itemsOf(value: *const Value) []Value {

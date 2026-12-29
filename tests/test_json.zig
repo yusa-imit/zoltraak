@@ -315,6 +315,35 @@ test "a filter chooses among the values of an array or object" {
     });
 }
 
+test "a filter looks in texts with a regular expression" {
+    const doc =
+        \\{"a":["alloy","metal","AL","x9",7,null,["al"]],"p":"(?i)^al","bad":"[a","no":5,
+        \\"o":[{"t":"one","p":"^o"},{"t":"two","p":"^o"},{"t":"six","p":"x$"},{"t":"al"}]}
+    ;
+    try expectAnswers(&.{
+        .{ "JSON.SET j $ " ++ comptime withoutBreaks(doc), "OK" },
+        .{ "JSON.GET j $.a[?(@=~'al')]", "[\"alloy\",\"metal\"]" },
+        .{ "JSON.GET j $.a[?(@_=~_\"(?i)al\")]", "[\"alloy\",\"metal\",\"AL\"]" },
+        .{ "JSON.GET j $.a[?@=~'^al']", "[\"alloy\"]" },
+        // A backslash in quotes is written twice, and a bar or bracket in quotes ends nothing
+        .{ "JSON.GET j $.a[?(@=~'^x\\\\d$')]", "[\"x9\"]" },
+        .{ "JSON.GET j $.a[?(@=~'^(AL|x[0-9])$'&&@!='AL')]", "[\"x9\"]" },
+        .{ "JSON.GET j $.a[?(!(@=~'a'))]", "[\"AL\",\"x9\",7,null,[\"al\"]]" },
+        // The expression can be in the document
+        .{ "JSON.GET j $.a[?(@=~$.p)]", "[\"alloy\",\"AL\"]" },
+        .{ "JSON.GET j $.o[?(@.t=~@.p)].t", "[\"one\",\"six\"]" },
+        // and is then no reason for an error
+        .{ "JSON.GET j $.a[?(@=~$.bad)]", "[]" },
+        .{ "JSON.GET j $.a[?(@=~$.no)]", "[]" },
+        .{ "JSON.GET j $.a[?(@=~$.nothing)]", "[]" },
+        .{ "JSON.GET j $.a[?(@=~'[a')]", "ERR invalid path at position 9: '$.a[?(@=~'[a')]'" },
+        .{ "JSON.GET j $.a[?(@=~5)]", "ERR invalid path at position 9: '$.a[?(@=~5)]'" },
+        .{ "JSON.GET j $.a[?(@=~)]", "ERR invalid path at position 9: '$.a[?(@=~)]'" },
+        .{ "JSON.DEL j $.o[?(@.t=~'^[ot]')]", "2" },
+        .{ "JSON.GET j $.o[*].t", "[\"six\",\"al\"]" },
+    });
+}
+
 fn withoutBreaks(comptime text: []const u8) []const u8 {
     comptime {
         @setEvalBranchQuota(10_000);
