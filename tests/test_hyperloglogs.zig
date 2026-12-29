@@ -61,28 +61,37 @@ test "elements are counted once" {
 }
 
 test "a snapshot of an older version counts right again" {
+    // Nearly all ranks were 37 in version 2. Version 3 had them right, with another hash than now
+    for ([_]u8{ 2, 3 }) |version| try expectRightCount(version);
+}
+
+fn expectRightCount(version: u8) !void {
     const gpa = testing.allocator;
     const storage = try Storage.init(gpa, testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     const count = 25_000;
     var set = try zoltraak.storage.HyperLogLog.init(gpa);
+    set.hash = .old;
     for (0..count) |number| _ = set.add(std.mem.asBytes(&number));
-    // Nearly all ranks were 37 there
-    for (set.registers) |*rank| if (rank.* > 0) {
+    if (version == 2) for (set.registers) |*rank| if (rank.* > 0) {
         rank.* = 37;
     };
     try storage.put("h", .{ .hyperloglog = .{ .data = set, .expires_at = null } });
     const bytes = try Persistence.saveToBytes(storage[0..1], gpa);
     defer gpa.free(bytes);
     const version_place = "ZOLTRAAK".len;
-    try testing.expectEqual(3, bytes[version_place]);
-    bytes[version_place] = 2;
-    const end = bytes.len - 4;
+    try testing.expectEqual(4, bytes[version_place]);
+    bytes[version_place] = version;
+    // The byte that says which hash it is comes after the registers, before the end and 4 bytes
+    const place = bytes.len - 6;
+    try testing.expectEqual(1, bytes[place]);
+    bytes[place] = bytes[place + 1];
+    const end = bytes.len - 5;
     std.mem.writeInt(u32, bytes[end..][0..4], std.hash.Crc32.hash(bytes[0..end]), .little);
 
     const loaded = try Storage.init(gpa, testing.io, 6379, "127.0.0.1");
     defer loaded.deinit();
-    try testing.expectEqual(1, try Persistence.loadFromBytes(loaded[0..1], bytes));
+    try testing.expectEqual(1, try Persistence.loadFromBytes(loaded[0..1], bytes[0 .. bytes.len - 1]));
     const data = (try loaded.find("h", .hyperloglog)).?.data;
     try testing.expectApproxEqRel(count, @as(f64, @floatFromInt(data.count())), 0.03);
     for (0..count) |number| _ = data.add(std.mem.asBytes(&number));

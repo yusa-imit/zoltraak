@@ -38,7 +38,7 @@ pub const BlockingQueue = blocking_mod.BlockingQueue;
 const CommandTurn = @import("command_turn.zig").CommandTurn;
 const HashFields = @import("hash_fields.zig").HashFields;
 pub const HyperLogLog = @import("hyper_log_log.zig").HyperLogLog;
-const value_codec = @import("value_codec.zig");
+const value_dump = @import("value_dump.zig");
 const KeyMap = @import("key_map.zig").KeyMap;
 const Map = @import("key_map.zig").Map;
 const ServerState = @import("server_state.zig").ServerState;
@@ -1079,7 +1079,7 @@ pub const Storage = struct {
     /// The value of a key as DUMP gives it, or null if there is no such key.
     pub fn dumpValue(self: *Storage, gpa: std.mem.Allocator, key: []const u8) !?[]u8 {
         const value = self.data.getPtr(key) orelse return null;
-        return try value_codec.dump(gpa, value, self.nowMs());
+        return try value_dump.write(gpa, value, self.nowMs());
     }
 
     pub fn getCurrentTimestamp(io: std.Io) i64 {

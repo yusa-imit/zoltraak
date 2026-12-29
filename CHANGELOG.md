@@ -14,8 +14,14 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - A server that has data already can be the first one of a [group](README.md#three-servers), and the
   others get its data. Until now each server of a group had to start with nothing.
 
+- `DUMP`, `RESTORE` and `MIGRATE` have the format of Redis, so values can go from a Redis or a Valkey to
+  Zoltraak and back. It takes what any version from 2.6 on makes, and makes what 7.0 takes, or 7.4 for a
+  hash with fields that expire. Dumps of Zoltraak 0.3.0 still work.
+
 ### Changed
 
+- `PFCOUNT` says exactly what Redis says. HyperLogLogs of older versions go on as they were. If one of
+  them is merged with a new one, elements that are in both count twice.
 - Clients that write at the same time get about a fifth more done: 50 of them that send one `SET` each
   get 109,000 per second instead of 93,000. The next command runs while the one before it is written to
   the log, and one write takes what several clients have changed. Still nobody gets a reply before

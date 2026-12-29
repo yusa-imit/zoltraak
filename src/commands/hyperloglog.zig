@@ -40,7 +40,7 @@ fn pfmerge(call: *Call) !void {
 
 /// The elements of all keys that the command names.
 fn readAll(call: *Call) !HyperLogLog {
-    const all = try HyperLogLog.init(call.arena);
+    var all = try HyperLogLog.init(call.arena);
     for (call.words[1..]) |key| {
         const value = call.storage.read(key, .hyperloglog) catch return failType(call, key);
         if (value) |found| all.merge(found.data);
@@ -48,18 +48,18 @@ fn readAll(call: *Call) !HyperLogLog {
     return all;
 }
 
-fn find(call: *Call) !?HyperLogLog {
+fn find(call: *Call) !?*HyperLogLog {
     const key = call.key();
     const value = call.storage.find(key, .hyperloglog) catch return failType(call, key);
-    return if (value) |found| found.data else null;
+    return if (value) |found| &found.data else null;
 }
 
-fn make(call: *Call) !HyperLogLog {
+fn make(call: *Call) !*HyperLogLog {
     const gpa = call.storage.allocator;
     var set = try HyperLogLog.init(gpa);
     errdefer set.deinit(gpa);
     try call.storage.put(call.key(), .{ .hyperloglog = .{ .data = set, .expires_at = null } });
-    return set;
+    return (try find(call)).?;
 }
 
 fn failType(call: *Call, key: []const u8) anyerror {

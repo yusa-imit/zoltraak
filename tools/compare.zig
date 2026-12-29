@@ -1,5 +1,6 @@
 //! Sends the same random commands to redis-server and to zoltraak, and tells where a reply or what
-//! is stored afterwards differs. Finds commands that end zoltraak as well.
+//! is stored afterwards differs. In the end each gets the values of the other one with DUMP and
+//! RESTORE, and has to have the same as before. Finds commands that end zoltraak as well.
 //!
 //! `zig build compare -- [--commands COUNT] [--seed SEED] [--servers 1|3]` needs `redis-server` 7.0
 //! in the path. The same seed makes the same commands, so that a run on another machine finds the
@@ -192,7 +193,7 @@ const Difference = struct {
     /// Of redis-server, then of zoltraak. Of a follower: of the server that leads, then its own.
     texts: [2][]const u8,
 
-    const What = enum { reply, data, follower };
+    const What = enum { reply, data, exchange, follower };
 
     /// `round` are the commands up to the one after which it shows.
     fn isKnown(self: *const Difference, round: []const Command) bool {
@@ -238,6 +239,8 @@ const Comparison = struct {
     /// What has been told already, so that each kind is told once.
     told: std.StringHashMapUnmanaged(void) = .empty,
     unknown_count: u32 = 0,
+    /// Elements that a HyperLogLog has counted.
+    numbers_count: u32 = 0,
     /// Keeps `told`.
     arena: Allocator,
 
@@ -285,7 +288,74 @@ const Comparison = struct {
         }
         // It would keep the questions about its data for EXEC
         if (is_in_transaction) return null;
+        if (try self.exchangeDiffers(arena)) |texts| {
+            const index = round.commands.len - 1;
+            const command = round.commands[index];
+            return .{ .index = index, .command = command, .what = .exchange, .texts = texts };
+        }
         return self.followersDiffer(arena, round);
+    }
+
+    /// Give each server the values of the other one. Returns the first difference after that.
+    fn exchangeDiffers(self: *Comparison, arena: Allocator) !?[2][]const u8 {
+        return try self.exchange(arena) orelse
+            dataDiffers(arena, self.servers[0], self.servers[1]);
+    }
+
+    /// Returns what a server says to a value that it does not take, if there is one.
+    fn exchange(self: *Comparison, arena: Allocator) !?[2][]const u8 {
+        const listing = try self.servers[0].connection.ask(arena, &.{ "KEYS", "*" });
+        for (listing.array) |key| {
+            var dumps: [2]Reply = undefined;
+            for (self.servers, &dumps) |server, *dump| {
+                dump.* = try server.connection.ask(arena, &.{ "DUMP", key.text });
+            }
+            for (self.servers, 0..) |server, place| {
+                // It can have expired meanwhile
+                const dump = switch (dumps[1 - place]) {
+                    .text => |bytes| bytes,
+                    else => {
+                        _ = try server.connection.ask(arena, &.{ "DEL", key.text });
+                        continue;
+                    },
+                };
+                const words = [_][]const u8{ "RESTORE", key.text, "0", dump, "REPLACE" };
+                const reply = try server.connection.ask(arena, &words);
+                if (reply == .status) continue;
+                var texts: [2][]const u8 = @splat("takes the value of the other one");
+                texts[place] = try std.fmt.allocPrint(arena, "{f}: {s}", .{
+                    Quoted{ .word = dump }, if (reply == .failure) reply.failure else "something else",
+                });
+                return texts;
+            }
+        }
+        return null;
+    }
+
+    /// Count many elements with HyperLogLogs, which each server goes on with in those of the other
+    /// one. What is in them is not the same, but what they say is. Returns the first difference.
+    fn countsDiffer(self: *Comparison, arena: Allocator) !?[2][]const u8 {
+        for (self.servers) |server| _ = try server.connection.ask(arena, &.{"FLUSHALL"});
+        for ([_]u32{ 1, 100, 1000, 10_000, 100_000 }) |count| {
+            var words: std.ArrayList([]const u8) = .empty;
+            try words.appendSlice(arena, &.{ "PFADD", "count" });
+            for (0..count) |_| {
+                const number = self.numbers_count;
+                self.numbers_count += 1;
+                try words.append(arena, try std.fmt.allocPrint(arena, "element {d}", .{number}));
+            }
+            var texts: [2][]const u8 = undefined;
+            for (self.servers, &texts) |server, *text| {
+                _ = try server.connection.ask(arena, words.items);
+                const again = try server.connection.ask(arena, words.items);
+                const all = try server.connection.ask(arena, &.{ "PFCOUNT", "count" });
+                if (again != .integer or all != .integer) return error.UnexpectedReply;
+                text.* = try std.fmt.allocPrint(arena, "{d} {d}", .{ again.integer, all.integer });
+            }
+            if (!std.mem.eql(u8, texts[0], texts[1])) return texts;
+            if (try self.exchange(arena)) |difference| return difference;
+        }
+        return null;
     }
 
     /// The first line of what is stored that is not the same on both servers.
@@ -506,6 +576,12 @@ fn compare(
             else => return err,
         };
         commands_count += round.commands.len;
+    }
+    if (try self.countsDiffer(round_arena)) |texts| {
+        self.unknown_count += 1;
+        try writer.print("\nHyperLogLogs differ:\n  redis:    {s}\n  zoltraak: {s}\n", .{
+            texts[0], texts[1],
+        });
     }
     const format = "{d} commands, {d} unknown kinds of differences\n";
     try writer.print(format, .{ commands_count, self.unknown_count });

@@ -6,7 +6,7 @@ const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 const Writer = writer_mod.Writer;
 const object = @import("object.zig");
 const typeName = @import("keys.zig").typeName;
-const value_codec = @import("../storage/value_codec.zig");
+const value_dump = @import("../storage/value_dump.zig");
 const Storage = @import("../storage/memory.zig").Storage;
 const PubSub = @import("../storage/pubsub.zig").PubSub;
 const TxState = @import("transactions.zig").TxState;
@@ -344,7 +344,7 @@ pub fn cmdDebug(
         const value = storage.data.getPtr(key) orelse return try w.writeError("ERR no such key");
         const format = "Value at:0x0 refcount:1 encoding:{s} serializedlength:{d} lru:0 " ++
             "lru_seconds_idle:{d} type:{s}";
-        const dump = try value_codec.dump(allocator, value, storage.nowMs());
+        const dump = try value_dump.write(allocator, value, storage.nowMs());
         defer allocator.free(dump);
         const text = try std.fmt.allocPrint(allocator, format, .{
             object.encodingOf(storage, value), dump.len,
