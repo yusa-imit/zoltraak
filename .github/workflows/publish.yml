@@ -1,0 +1,43 @@
+# Publishes the newest version of CHANGELOG.md: its tag, and the page of its release.
+#
+# It starts only by hand: Actions, Publish, "Run workflow". There is nothing to fill in. The tag goes
+# to the commit that gave build.zig.zon the version, and not to the newest one of main. A tag and a
+# page that are there stay as they are.
+#
+# GitHub lets a workflow tag an older commit only if main has the same workflows still. So publish a
+# version before the next change to one of them.
+name: Publish
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only show the commit, the tag and the text
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+
+jobs:
+  publish:
+    name: Publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Make the tag and the page
+        run: bash .github/publish.sh publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run }}
+          NOTES: summary
+          CLOSING: 'All changes are in the [changelog], and the [README] says how to build it.'
