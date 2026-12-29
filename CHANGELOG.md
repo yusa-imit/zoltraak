@@ -11,6 +11,9 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 
 ### Added
 
+- `zoltraak --check-log` says where `appendonlydir` is damaged, what can be kept and how many commands
+  are lost. `zoltraak --repair-log` keeps that, and the damaged files under another name. Until now one
+  had to cut the files by hand. See [Data on disk](README.md#data-on-disk).
 - A server that has data already can be the first one of a [group](README.md#three-servers), and the
   others get its data. Until now each server of a group had to start with nothing.
 - A server can begin with the `dump.rdb` of a Redis or a Valkey, and a Redis with the one that `SAVE`
@@ -33,6 +36,8 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 
 ### Fixed
 
+- A server whose `appendonlydir` had a snapshot but no `wal` file any more began with nothing, or with an
+  old `dump.rdb`, and deleted the snapshot. Now it does not start, and `--repair-log` keeps the snapshot.
 - `RAFT NODES` says `voter` for a new server only when the group can go on with it in the place of an
   old one. It said so a moment too early: whoever stopped one of two old servers then had two servers
   that could not elect a leader until the other one came back.

@@ -18,6 +18,7 @@ const command_keys = @import("commands/command_keys.zig");
 const persistence = @import("storage/persistence.zig");
 const Map = @import("storage/key_map.zig").Map;
 const redis_file = @import("storage/redis_file.zig");
+const repair = @import("repair.zig");
 const RespValue = @import("protocol/parser.zig").RespValue;
 const Server = @import("server.zig").Server;
 const Storage = @import("storage/memory.zig").Storage;
@@ -55,6 +56,11 @@ pub fn restoreUsers(server: *Server) !void {
 pub fn restore(server: *Server) !void {
     const path = aof.default_path;
     try refuseLogOfRedis(server.io);
+    if (repair.isUnfinished(server.io)) {
+        std.log.err("There is no {s}, as a repair has ended before it was done. Finish it with " ++
+            "--repair-log.", .{path});
+        return error.RepairUnfinished;
+    }
     const directory = Directory.open(server.io, path, .{}) catch |err| {
         switch (err) {
             error.WouldBlock => std.log.err(
@@ -75,7 +81,7 @@ pub fn restore(server: *Server) !void {
 }
 
 /// A Redis has its log in a directory of the same name, with a list of its files.
-fn refuseLogOfRedis(io: std.Io) !void {
+pub fn refuseLogOfRedis(io: std.Io) !void {
     const path = aof.default_path;
     const directory = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch return;
     defer directory.close(io);
@@ -136,7 +142,7 @@ pub fn restoreLog(
     var start = overview.start orelse return false;
     const snapshot = directory.readSnapshot(io, gpa, start.lsn) catch |err| {
         if (!overview.was_ready) return false;
-        try problem.writeAll(" has a snapshot that cannot be read");
+        try problem.writeAll(" has a snapshot that cannot be read" ++ advice);
         return err;
     };
     defer gpa.free(snapshot);
@@ -147,7 +153,7 @@ pub fn restoreLog(
     server.turn.clock.stopped_ms = start.time_ms;
     defer server.turn.clock.go();
     const key_count = Persistence.loadFromBytes(server.databases, snapshot) catch |err| {
-        try problem.writeAll(" has a damaged snapshot");
+        try problem.writeAll(" has a damaged snapshot" ++ advice);
         return err;
     };
     var replay: Replay = undefined;
@@ -169,21 +175,24 @@ pub fn restoreLog(
     return true;
 }
 
-fn segmentName(place: aof_directory.Place) [wal.segment.name_size]u8 {
+pub fn segmentName(place: aof_directory.Place) [wal.segment.name_size]u8 {
     var name: [wal.segment.name_size]u8 = undefined;
     wal.segment.format_name(place.segment_index, &name);
     return name;
 }
 
+/// How each message about a damaged log goes on.
+const advice = ", so the server does not start. In the same directory, `zoltraak --check-log` " ++
+    "says what can be kept, and `zoltraak --repair-log` keeps it";
+
 fn tellDamage(place: ?aof_directory.Place, problem: *std.Io.Writer) !void {
-    const found = place orelse return problem.writeAll(" is damaged, so the server does not start");
-    if (found.segment_index == 0) {
-        return problem.writeAll(" is damaged, so the server does not start");
-    }
-    try problem.print("/{s} is damaged after byte {d}, so the server does not start. " ++
-        "To keep what comes before, cut the file there and delete the wal files after it", .{
-        &segmentName(found), found.offset,
-    });
+    if (place) |found| if (found.segment_index > 0) {
+        try problem.print("/{s} is damaged after byte {d}", .{
+            &segmentName(found), found.offset,
+        });
+        return problem.writeAll(advice);
+    };
+    try problem.writeAll(" is damaged" ++ advice);
 }
 
 /// The log has the data, so there should be no file of an older version. If a server has stopped
@@ -409,7 +418,7 @@ pub const Replay = struct {
         if (!std.mem.eql(u8, name, "SELECT")) self.count += 1;
     }
 
-    fn logFailures(self: *const Replay, path: []const u8) void {
+    pub fn logFailures(self: *const Replay, path: []const u8) void {
         if (self.failed_count == 0) return;
         std.log.warn("{d} commands from {s} failed", .{ self.failed_count, path });
     }

@@ -39,7 +39,7 @@ const start_header = "#ZOLTRAAK-AOF:3\r\n";
 
 const lock_name = "lock";
 const snapshot_format = "snapshot-{x:0>16}.rdb";
-const snapshot_name_len = "snapshot-".len + 16 + ".rdb".len;
+pub const snapshot_name_len = "snapshot-".len + 16 + ".rdb".len;
 
 /// More than a server ever has, as a checkpoint deletes the old ones. It costs 16 bytes for each
 /// while the log is read.
@@ -173,7 +173,17 @@ pub const Directory = struct {
             }
         }
         if (overview.start == null and overview.was_ready) return error.InvalidAof;
+        // The first file of the log is there before any snapshot. To begin again would delete that
+        if (reader.live_count == 0 and reader.file_count == 0 and try self.hasSnapshot(io)) {
+            return error.InvalidAof;
+        }
         return overview;
+    }
+
+    fn hasSnapshot(self: Directory, io: Io) !bool {
+        var it = self.dir.iterate();
+        while (try it.next(io)) |entry| if (snapshotLsn(entry.name) != null) return true;
+        return false;
     }
 
     /// Hand all commands from `start_lsn` on to `target`, or none if that is null. Then cut off
@@ -254,8 +264,7 @@ pub const Directory = struct {
         var has_deleted = false;
         var it = self.dir.iterate();
         while (try it.next(io)) |entry| {
-            if (entry.name.len != snapshot_name_len) continue;
-            if (!std.mem.startsWith(u8, entry.name, "snapshot-")) continue;
+            if (snapshotLsn(entry.name) == null) continue;
             if (std.mem.eql(u8, entry.name, kept)) continue;
             try self.dir.deleteFile(io, entry.name);
             has_deleted = true;
@@ -269,10 +278,17 @@ fn placeOf(reader: *const wal.Reader) Place {
     return .{ .segment_index = position.segment_index, .offset = position.offset };
 }
 
-fn snapshotName(buf: *[snapshot_name_len]u8, lsn: Lsn) []const u8 {
+pub fn snapshotName(buf: *[snapshot_name_len]u8, lsn: Lsn) []const u8 {
     return std.fmt.bufPrint(buf, snapshot_format, .{lsn}) catch |err| switch (err) {
         error.NoSpaceLeft => @panic("snapshot_name_len has room for every LSN"),
     };
+}
+
+/// The LSN of the start that a snapshot goes with, or null if the file is none.
+pub fn snapshotLsn(name: []const u8) ?Lsn {
+    if (name.len != snapshot_name_len or !std.mem.startsWith(u8, name, "snapshot-")) return null;
+    if (!std.mem.endsWith(u8, name, ".rdb")) return null;
+    return std.fmt.parseInt(Lsn, name["snapshot-".len..][0..16], 16) catch null;
 }
 
 /// The payload of a start.
@@ -283,7 +299,7 @@ pub fn startText(buf: *[64]u8, time_ms: i64) []const u8 {
     };
 }
 
-fn startTime(payload: []const u8) !i64 {
+pub fn startTime(payload: []const u8) !i64 {
     if (!std.mem.startsWith(u8, payload, start_header)) return error.InvalidAof;
     var reader: aof_file.Reader = .{ .data = payload[start_header.len..] };
     const record = (reader.next() catch return error.InvalidAof) orelse return error.InvalidAof;

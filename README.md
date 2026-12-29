@@ -87,6 +87,19 @@ server its own.
 The server does not start if it cannot read its data, and says where a file is damaged. The end of a
 log that a crash has cut off is no damage: what is left of the last write is removed.
 
+```
+$ zoltraak --check-log --dir data
+appendonlydir/wal-00000001.log is damaged after byte 29676.
+What can be kept: the snapshot of 2026-12-29 04:27:46 UTC and 7300 commands after it, until 2026-12-29 09:12:03 UTC.
+What is lost: all that is missing there, and 30 commands after it, until 2026-12-29 09:12:40 UTC. A replica, or a copy of the directory, may still have them.
+`zoltraak --repair-log` does that, and gives the damaged files another name.
+```
+
+`--repair-log` makes a new `appendonlydir` with the newest whole snapshot and the commands after it, up to
+the damage. The old one stays there as `appendonlydir.damaged`, and the commands after the damage only
+there: they may need what is missing. If no snapshot is whole, it changes nothing and says what else can
+help. A server of a group gets its data from the others instead, see below.
+
 The data survives a server that is killed. What survives a power failure is up to `appendfsync`:
 
 - `everysec`, which is the default: all but about the last second.

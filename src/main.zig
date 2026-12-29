@@ -3,6 +3,7 @@ const builtin = @import("builtin");
 const config_commands = @import("commands/config.zig");
 const group_mod = @import("group.zig");
 const options_mod = @import("options.zig");
+const repair = @import("repair.zig");
 const server_mod = @import("server.zig");
 const settings = @import("storage/settings.zig");
 const system_heap = @import("utils/system_heap.zig");
@@ -145,6 +146,41 @@ fn openData(arena: std.mem.Allocator, gpa: std.mem.Allocator, server_instance: *
     };
 }
 
+/// Why the server cannot serve.
+fn reasonFor(err: anyerror) []const u8 {
+    return switch (err) {
+        error.AddressInUse => "another server listens there",
+        error.AddressUnavailable => "this machine does not have the address",
+        error.AccessDenied => "this user may not have the port",
+        else => @errorName(err),
+    };
+}
+
+/// Check or repair the log and end the program, with 0 if a server can start with it now.
+fn workOnLog(server_instance: *Server, options: *const Options, task: repair.Task) noreturn {
+    const is_good = tryLog(server_instance, options, task) catch |err| {
+        // Some of these have been explained already
+        std.log.err("the log is as it was: {t}", .{err});
+        std.process.exit(1);
+    };
+    std.process.exit(if (is_good) 0 else 1);
+}
+
+fn tryLog(server_instance: *Server, options: *const Options, task: repair.Task) !bool {
+    const io = server_instance.io;
+    if (options.textOf("raft-nodes") != null) {
+        std.log.err("A server of a group gets its data from the others: start it in an empty " ++
+            "directory, with a raft-id that is new to them, after RAFT ADD.", .{});
+        return false;
+    }
+    try group_mod.refuseData(io);
+    var buffer: [4096]u8 = undefined;
+    var output = std.Io.File.stdout().writerStreaming(io, &buffer);
+    const is_good = try repair.run(server_instance, task, &output.interface);
+    try output.interface.flush();
+    return is_good;
+}
+
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     // The heap of the C library in an optimized build. In others it is one that finds mistakes,
@@ -170,6 +206,7 @@ pub fn main(init: std.process.Init) !void {
 
     // The file with the users comes later: it counts more than the password
     try applySettings(server_instance, &options);
+    if (options.task) |task| workOnLog(server_instance, &options, task);
     // Any error has been logged. A replica too starts with its own data, which has to be there if
     // the primary cannot be reached or if the replica takes its place.
     restore.restoreUsers(server_instance) catch std.process.exit(1);
@@ -199,13 +236,7 @@ pub fn main(init: std.process.Init) !void {
 
     // Serve until SHUTDOWN or a signal
     server_instance.startUntil(&stop_signal.event) catch |err| {
-        const why = switch (err) {
-            error.AddressInUse => "another server listens there",
-            error.AddressUnavailable => "this machine does not have the address",
-            error.AccessDenied => "this user may not have the port",
-            else => @errorName(err),
-        };
-        std.log.err("Cannot serve at {s}:{d}: {s}", .{ config.host, config.port, why });
+        std.log.err("Cannot serve at {s}:{d}: {s}", .{ config.host, config.port, reasonFor(err) });
         std.process.exit(1);
     };
     // The reason has been logged. Whoever watches over the server has to see that it has failed
@@ -225,6 +256,7 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("storage/counted_memory.zig");
     _ = @import("storage/slowlog.zig");
     _ = @import("options.zig");
+    _ = @import("utils/dates.zig");
     _ = @import("group.zig");
     _ = @import("commands/group_raft.zig");
     _ = @import("commands/group_rules.zig");

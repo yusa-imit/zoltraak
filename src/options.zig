@@ -7,6 +7,7 @@
 //! had asked for.
 
 const std = @import("std");
+const repair = @import("repair.zig");
 const settings = @import("storage/settings.zig");
 const settings_file = @import("storage/settings_file.zig");
 const version_mod = @import("version.zig");
@@ -32,6 +33,8 @@ pub const usage =
     \\  --raft-id NUMBER         Which of them this one is
     \\  --aclfile PATH           File with the users, see ACL SAVE
     \\  --SETTING VALUE          Any other setting that CONFIG SET can change
+    \\  --check-log              Start no server, but say whether appendonlydir is damaged
+    \\  --repair-log             The same, and keep all of a damaged one that can be kept
     \\  -h, --help               Show this help message
     \\  -v, --version            Show the version
     \\
@@ -39,6 +42,7 @@ pub const usage =
     \\  zoltraak --host 0.0.0.0 --port 6380 --requirepass secret
     \\  zoltraak zoltraak.toml
     \\  zoltraak --port 6380 --replicaof 127.0.0.1:6379
+    \\  zoltraak --check-log --dir data
     \\
 ;
 
@@ -51,6 +55,8 @@ pub const Options = struct {
     path: ?[]const u8 = null,
     /// What to show instead of starting the server.
     shows: ?enum { help, version } = null,
+    /// What to do with the log instead of starting the server.
+    task: ?repair.Task = null,
 
     /// Read the words after the name of the program, and the file. The result belongs to the
     /// arena. Null after writing to `problem` what is wrong.
@@ -85,6 +91,14 @@ pub const Options = struct {
             const word = words[i];
             if (isAmong(word, &.{ "-h", "--help" })) return .{ .shows = .help };
             if (isAmong(word, &.{ "-v", "--version" })) return .{ .shows = .version };
+            if (std.mem.eql(u8, word, "--check-log")) {
+                options.task = .check;
+                continue;
+            }
+            if (std.mem.eql(u8, word, "--repair-log")) {
+                options.task = .repair;
+                continue;
+            }
             const is_option = std.mem.startsWith(u8, word, "--") or std.mem.eql(u8, word, "-p");
             if (!is_option) {
                 if (word.len == 0 or word[0] == '-') {
