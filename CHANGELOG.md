@@ -13,7 +13,9 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 
 - A server that has data already can be the first one of a [group](README.md#three-servers), and the
   others get its data. Until now each server of a group had to start with nothing.
-
+- A server can begin with the `dump.rdb` of a Redis or a Valkey, and a Redis with the one that `SAVE`
+  writes here. See [From Redis and back](README.md#from-redis-and-back). Files of older versions are read
+  as before, but these cannot read the new ones.
 - `DUMP`, `RESTORE` and `MIGRATE` have the format of Redis, so values can go from a Redis or a Valkey to
   Zoltraak and back. It takes what any version from 2.6 on makes, and makes what 7.0 takes, or 7.4 for a
   hash with fields that expire. Dumps of Zoltraak 0.3.0 still work.

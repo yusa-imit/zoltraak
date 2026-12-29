@@ -1,9 +1,9 @@
 //! Brings the data back when the server starts, and opens the append-only log for what follows.
 //!
 //! The log leads to all the data by itself, so other files only count while there is none: the
-//! `appendonly.aof` of an older version, or else `dump.rdb`. The server does not start if it cannot
-//! read one of them: it would seem to work, with data missing, and write over what might still be
-//! saved.
+//! `appendonly.aof` of an older version, or else `dump.rdb`, which may come from a Redis. The
+//! server does not start if it cannot read one of them: it would seem to work, with data missing,
+//! and write over what might still be saved.
 //!
 //! The users come from a file of their own, which ACL SAVE writes.
 //!
@@ -17,6 +17,7 @@ const aof_file = @import("storage/aof_file.zig");
 const command_keys = @import("commands/command_keys.zig");
 const persistence = @import("storage/persistence.zig");
 const Map = @import("storage/key_map.zig").Map;
+const redis_file = @import("storage/redis_file.zig");
 const RespValue = @import("protocol/parser.zig").RespValue;
 const Server = @import("server.zig").Server;
 const Storage = @import("storage/memory.zig").Storage;
@@ -53,6 +54,7 @@ pub fn restoreUsers(server: *Server) !void {
 /// if it fails.
 pub fn restore(server: *Server) !void {
     const path = aof.default_path;
+    try refuseLogOfRedis(server.io);
     const directory = Directory.open(server.io, path, .{}) catch |err| {
         switch (err) {
             error.WouldBlock => std.log.err(
@@ -70,6 +72,29 @@ pub fn restore(server: *Server) !void {
     if (!is_new) return checkOldFile(server);
     // From now on the log has the data. The copy of the old file is only for the user.
     if (aof_file.exists(server.io)) try aof_file.remove(server.io);
+}
+
+/// A Redis has its log in a directory of the same name, with a list of its files.
+fn refuseLogOfRedis(io: std.Io) !void {
+    const path = aof.default_path;
+    const directory = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch return;
+    defer directory.close(io);
+    var is_of_redis = false;
+    var it = directory.iterate();
+    while (try it.next(io)) |entry| {
+        // Version 0.3.0 has begun its own log beside that of the Redis
+        if (std.mem.startsWith(u8, entry.name, "snapshot-")) return;
+        if (std.mem.endsWith(u8, entry.name, ".manifest")) is_of_redis = true;
+    }
+    if (is_of_redis) return failForRedis(path);
+}
+
+fn failForRedis(path: []const u8) anyerror {
+    std.log.err("{s} is the log of a Redis, which cannot be read. Let that Redis SAVE, and " ++
+        "start here in a directory that has nothing but its {s}.", .{
+        path, persistence.default_path,
+    });
+    return error.LogOfRedis;
 }
 
 /// Open the log in `directory`, which belongs to `server` after that, and stays the caller's if it
@@ -197,6 +222,9 @@ fn restoreFiles(server: *Server) !void {
     };
     defer server.allocator.free(data);
     if (data.len == 0) return loadSnapshot(server);
+    // No version of Zoltraak has written a file that begins so
+    const select = "*2\r\n$6\r\nSELECT\r\n";
+    if (redis_file.isOne(data) or std.mem.startsWith(u8, data, select)) return failForRedis(path);
 
     var reader = aof_file.Reader{ .data = data };
     const base = reader.base() catch |err| return failDamaged(err, 0);
@@ -226,6 +254,44 @@ fn loadSnapshot(server: *Server) !void {
         return err;
     };
     if (count > 0) std.log.info("loaded {d} keys from {s}", .{ count, path });
+    keepFileOfRedis(server.io) catch |err| {
+        std.log.err("could not give {s} a second name: {t}", .{ path, err });
+        return err;
+    };
+}
+
+/// The next SAVE will replace a file that a Redis has made. Let it stay there under another name.
+fn keepFileOfRedis(io: std.Io) !void {
+    const path = persistence.default_path;
+    const cwd = std.Io.Dir.cwd();
+    const file = cwd.openFile(io, path, .{}) catch |err| switch (err) {
+        error.FileNotFound => return,
+        else => return err,
+    };
+    defer file.close(io);
+    var start: [64]u8 = undefined;
+    const start_len = try file.readPositionalAll(io, &start, 0);
+    if (!redis_file.isOne(start[0..start_len]) or redis_file.isOwn(start[0..start_len])) return;
+
+    const stat = try file.stat(io);
+    for (1..100) |number| {
+        var buffer: [64]u8 = undefined;
+        var writer: std.Io.Writer = .fixed(&buffer);
+        try writer.print("{s}.redis", .{path});
+        if (number > 1) try writer.print("{d}", .{number});
+        const name = writer.buffered();
+        cwd.hardLink(path, cwd, name, io, .{}) catch |err| switch (err) {
+            error.PathAlreadyExists => {
+                // The server has ended before its own log was there
+                const found = cwd.statFile(io, name, .{}) catch continue;
+                if (found.inode == stat.inode) return;
+                continue;
+            },
+            // Not every file system has such names
+            else => try cwd.copyFile(path, cwd, name, io, .{}),
+        };
+        return std.log.info("{s} is from a Redis: it stays there as {s}", .{ path, name });
+    }
 }
 
 /// Load the snapshot that the file starts with and run the commands after it.

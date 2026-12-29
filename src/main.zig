@@ -24,6 +24,7 @@ pub const server_state = @import("storage/server_state.zig");
 pub const commands = @import("commands/strings.zig");
 pub const sorted_sets = @import("commands/sorted_sets.zig");
 pub const persistence = @import("storage/persistence.zig");
+pub const redis_file = @import("storage/redis_file.zig");
 pub const aof = @import("storage/aof.zig");
 pub const aof_directory = @import("storage/aof_directory.zig");
 pub const aof_file = @import("storage/aof_file.zig");
