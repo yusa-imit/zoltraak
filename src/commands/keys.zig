@@ -123,22 +123,17 @@ fn chooseKey(call: *Call) !?[]const u8 {
     if (places.count() == 0) return null;
     var source: std.Random.IoSource = .{ .io = call.storage.io };
     const random = source.interface();
-    var it = places.iterator();
     // Look at any place until one has a key, so that all are as likely
     for (0..100) |_| {
-        const index = random.uintLessThan(u32, places.capacity());
-        it.index = index;
-        const place = it.next() orelse continue;
-        const has_expired = place.value_ptr.slot.value.isExpired(now_ms);
-        if (it.index == index + 1 and !has_expired) return place.key_ptr.*;
+        const found = places.randomEntry(random) orelse continue;
+        if (!found.value_ptr.slot.value.isExpired(now_ms)) return found.key_ptr.*;
     }
     // There are few. Take the next one behind any place
-    it.index = random.uintLessThan(u32, places.capacity());
-    for (0..2) |_| {
-        while (it.next()) |place| {
-            if (!place.value_ptr.slot.value.isExpired(now_ms)) return place.key_ptr.*;
-        }
-        it.index = 0;
+    var place = places.randomPlace(random);
+    var places_left = places.capacity();
+    while (places_left > 0) {
+        const found = places.nextFrom(&place, &places_left) orelse continue;
+        if (!found.value_ptr.slot.value.isExpired(now_ms)) return found.key_ptr.*;
     }
     return null;
 }

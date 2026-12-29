@@ -91,7 +91,7 @@ fn scan(call: *Call) !void {
     var cursor = start;
     // Where there are few keys the steps find nothing for a while
     for (0..options.count *| 10) |_| {
-        cursor = try map_scan.step(map.places, std.hash_map.StringContext{}, cursor, &visitor);
+        cursor = try map.places.scan(cursor, &visitor);
         if (cursor == 0 or visitor.count >= options.count) break;
     }
     var found: std.ArrayList([]const u8) = .empty;

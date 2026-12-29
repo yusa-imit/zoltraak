@@ -493,7 +493,9 @@ const OldKeys = struct {
             if (!std.ascii.eqlIgnoreCase(command[0].bulk_string, name)) continue;
             var it = self.data.iterator();
             while (it.next()) |entry| self.free(entry.key_ptr.*, entry.value_ptr);
-            self.data.clearRetainingCapacity();
+            const gpa = self.data.gpa;
+            self.data.deinit();
+            self.data = .init(gpa);
         }
     }
 

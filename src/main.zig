@@ -315,6 +315,7 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("storage/stream_id.zig");
     _ = @import("utils/map_marks.zig");
     _ = @import("utils/map_scan.zig");
+    _ = @import("utils/parted_map.zig");
 }
 
 // Minimal test to ensure modules compile

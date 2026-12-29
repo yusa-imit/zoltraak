@@ -1490,6 +1490,22 @@ pub fn build(b: *std.Build) void {
     const run_expired_keys_tests = b.addRunArtifact(expired_keys_tests);
     test_step.dependOn(&run_expired_keys_tests.step);
 
+    // A database with many keys
+    const many_keys_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_many_keys.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(many_keys_tests, target);
+
+    const run_many_keys_tests = b.addRunArtifact(many_keys_tests);
+    test_step.dependOn(&run_many_keys_tests.step);
+
     // Many clients at the same time, over TCP
     const connections_tests = b.addTest(.{
         .root_module = b.createModule(.{
