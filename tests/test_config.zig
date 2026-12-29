@@ -36,6 +36,41 @@ test "CONFIG GET shows each setting once, under the names that fit" {
     });
 }
 
+test "DEBUG and MODULE LOAD run only where the server was started for them" {
+    const refusal = "ERR DEBUG command not allowed. If the enable-debug-command option is set to " ++
+        "\"local\", you can run it from a local connection, otherwise you need to set this " ++
+        "option in the configuration file, and then restart the server.";
+    const no_module = "ERR MODULE command not allowed. If the enable-module-command option is " ++
+        "set to \"local\", you can run it from a local connection, otherwise you need to set " ++
+        "this option in the configuration file, and then restart the server.";
+    try expect(&.{
+        .{ "CONFIG GET enable-debug-command", "[enable-debug-command no]" },
+        .{ "DEBUG SLEEP 0", refusal },
+        .{ "DEBUG", "ERR wrong number of arguments for 'debug' command" },
+        .{ "CONFIG SET enable-debug-command yes", failed ++
+            "'enable-debug-command') - can't set immutable config" },
+        .{ "MODULE LOAD /nowhere", no_module },
+        .{ "MODULE UNLOAD nothing", no_module },
+        .{ "MODULE LIST", "[]" },
+        .{ "MULTI", "OK" },
+        .{ "DEBUG SLEEP 0", refusal },
+        .{ "EXEC", "EXECABORT Transaction discarded because of previous errors." },
+    });
+    for ([_][]const u8{ "yes", "local" }) |choice| {
+        var running: Running = undefined;
+        try running.start();
+        defer running.deinit();
+        try running.server.state.config.setAtStart("enable-debug-command", choice);
+        try running.server.state.config.setAtStart("enable-module-command", choice);
+        const client = try running.connect();
+        defer client.close(testing.io);
+        try answers.expect(client, &.{
+            .{ "DEBUG SLEEP 0", "OK" },
+            .{ "MODULE UNLOAD nothing", "ERR No such module with that name" },
+        });
+    }
+}
+
 test "CONFIG SET takes what Redis takes, and says as Redis what is wrong" {
     try expect(&.{
         .{ "CONFIG SET maxmemory 1gb timeout 9", "OK" },
@@ -52,6 +87,9 @@ test "CONFIG SET takes what Redis takes, and says as Redis what is wrong" {
             "be one of the following: everysec, always, no" },
         .{ "CONFIG SET lazyfree-lazy-expire 1", failed ++ "'lazyfree-lazy-expire') - argument " ++
             "must be 'yes' or 'no'" },
+        .{ "CONFIG SET proto-max-bulk-len 513mb", failed ++ "'proto-max-bulk-len') - argument " ++
+            "must be between 1048576 and 536870912 inclusive" },
+        .{ "CONFIG SET proto-max-bulk-len 512mb", "OK" },
         .{ "CONFIG SET maxmemory 1 port 1", failed ++ "'port') - can't set immutable config" },
         .{ "CONFIG GET maxmemory timeout", "[maxmemory 1073741824 timeout 9]" },
         .{ "CONFIG GET client-output-buffer-limit", "[client-output-buffer-limit normal 0 0 0 " ++
@@ -81,4 +119,21 @@ test "a setting that does nothing here is refused, and what the server does is t
         .{ "CONFIG GET appendonly hz", "[appendonly yes hz 10]" },
         .{ "CONFIG REWRITE", "ERR The server is running without a config file" },
     });
+}
+
+test "a value longer than proto-max-bulk-len ends the connection before it arrives" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    const start = "*3\r\n$3\r\nSET\r\n$1\r\nk\r\n";
+    const value: [1048577]u8 = @splat('v');
+    try running_server.write_all(client, start ++ "$1048577\r\n");
+    try running_server.write_all(client, &value);
+    try running_server.write_all(client, "\r\n");
+    try running_server.expect_reply(client, "+OK\r\n");
+    try answers.expect(client, &.{.{ "CONFIG SET proto-max-bulk-len 1mb", "OK" }});
+    try running_server.write_all(client, start ++ "$1048577\r\n");
+    try running_server.expect_reply(client, "-ERR Protocol error: invalid bulk length\r\n");
 }

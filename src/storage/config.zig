@@ -56,7 +56,12 @@ pub const Config = struct {
     rewrite_limits: RewriteLimits = .{},
     /// After how many seconds a client goes that does nothing. 0 stands for never.
     idle_max_s: u32 = 0,
+    /// What `proto-max-bulk-len` says. Connections read it while others run commands.
+    word_len_max: std.atomic.Value(u64) = .init(512 << 20),
     frees_later: FreesLater = .{},
+    /// What `enable-debug-command` and `enable-module-command` say.
+    debug_permission: settings.Permission = .no,
+    module_permission: settings.Permission = .no,
 
     pub fn init(gpa: Allocator, io: std.Io, port: u16, bind: []const u8) !*Config {
         const config = try gpa.create(Config);
@@ -182,6 +187,8 @@ pub const Config = struct {
         @"auto-aof-rewrite-min-size",
         @"auto-aof-rewrite-percentage",
         @"client-output-buffer-limit",
+        @"enable-debug-command",
+        @"enable-module-command",
         @"latency-monitor-threshold",
         @"lazyfree-lazy-eviction",
         @"lazyfree-lazy-expire",
@@ -195,6 +202,7 @@ pub const Config = struct {
         @"min-replicas-max-lag",
         @"min-replicas-to-write",
         @"notify-keyspace-events",
+        @"proto-max-bulk-len",
         @"replica-ignore-maxmemory",
         @"slowlog-log-slower-than",
         @"slowlog-max-len",
@@ -211,6 +219,8 @@ pub const Config = struct {
             .@"auto-aof-rewrite-percentage" => self.rewrite_limits.percentage = small(value),
             .@"client-output-buffer-limit" => self.output_limits.change(value.text) catch
                 unreachable, // it comes from such limits
+            .@"enable-debug-command" => self.debug_permission = permission(value),
+            .@"enable-module-command" => self.module_permission = permission(value),
             .@"latency-monitor-threshold" => times.latency_ms = small(value),
             .@"lazyfree-lazy-eviction" => self.frees_later.evicted = value.flag,
             .@"lazyfree-lazy-expire" => self.frees_later.expired = value.flag,
@@ -226,11 +236,16 @@ pub const Config = struct {
             .@"notify-keyspace-events" => {
                 self.notification_flags = notifications.parse(value.text).?.flags;
             },
+            .@"proto-max-bulk-len" => self.word_len_max.store(@intCast(value.number), .monotonic),
             .@"replica-ignore-maxmemory" => limits.is_for_primary_only = value.flag,
             .@"slowlog-log-slower-than" => times.slow_us = std.math.cast(u64, value.number),
             .@"slowlog-max-len" => times.slow_len_max = small(value),
             .timeout => self.idle_max_s = small(value),
         }
+    }
+
+    fn permission(value: settings.Value) settings.Permission {
+        return std.meta.stringToEnum(settings.Permission, value.text).?;
     }
 
     /// Nobody waits or counts so long that the greatest u32 is not enough.

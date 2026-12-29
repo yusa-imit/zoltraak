@@ -92,6 +92,18 @@ pub const Histogram = struct {
         }
         self.counts[bounds_us.len - 1] += 1;
     }
+
+    /// The bound that so many calls of a thousand did not exceed. 0 if there was none.
+    pub fn percentile(self: *const Histogram, per_mille: u32) u32 {
+        var calls_count: u64 = 0;
+        for (self.counts) |count| calls_count += count;
+        var sum: u64 = 0;
+        for (bounds_us, self.counts) |bound_us, count| {
+            sum += count;
+            if (count > 0 and sum * 1000 >= calls_count * per_mille) return bound_us;
+        }
+        return 0;
+    }
 };
 
 test "a series keeps the last samples, and the longest one of each second" {
@@ -120,4 +132,22 @@ test "a histogram counts each time once" {
     }
     try testing.expectEqualSlices(u64, &.{ 2, 1, 2, 1 }, histogram.counts[0..4]);
     try testing.expectEqual(3, histogram.counts[20]);
+}
+
+test "a percentile is the time that so many of the calls did not exceed" {
+    var histogram: Histogram = .{};
+    try testing.expectEqual(0, histogram.percentile(500));
+    histogram.add(3);
+    for ([_]u32{ 500, 990, 999 }) |share| {
+        try testing.expectEqual(4, histogram.percentile(share));
+    }
+    // 990 calls of 1 us, 9 of about 100 us and one of a second
+    histogram = .{};
+    for (0..990) |_| histogram.add(1);
+    for (0..9) |_| histogram.add(100);
+    histogram.add(1_000_000);
+    try testing.expectEqual(1, histogram.percentile(500));
+    try testing.expectEqual(1, histogram.percentile(990));
+    try testing.expectEqual(132, histogram.percentile(999));
+    try testing.expectEqual(1_082_130, histogram.percentile(1000));
 }

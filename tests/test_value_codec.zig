@@ -250,6 +250,7 @@ test "nothing of a value gets lost on its way" {
     var running: Running = undefined;
     try running.start();
     defer running.deinit();
+    try running.allowDebug();
     var client = try connect(&running);
     defer client.deinit();
     for (values) |lines| {
@@ -390,6 +391,7 @@ test "a dump that someone has made up does no harm" {
     var running: Running = undefined;
     try running.startWith(small_pieces, null);
     defer running.deinit();
+    try running.allowDebug();
     var client = try connect(&running);
     defer client.deinit();
     var random_state = std.Random.DefaultPrng.init(testing.random_seed);

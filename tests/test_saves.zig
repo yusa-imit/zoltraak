@@ -28,6 +28,7 @@ const Saver = struct {
         try std.process.setCurrentDir(testing.io, self.dir.dir);
         try self.running.start();
         errdefer self.running.deinit();
+        try self.running.allowDebug();
         self.client = try self.running.connect();
     }
 

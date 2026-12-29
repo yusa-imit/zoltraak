@@ -881,7 +881,15 @@ test "readers wait for an entry, and each one of a group gets another" {
     try sendLine(readers[1], "XREAD BLOCK 0 STREAMS s $");
     try waitForClients(client, 2);
     try answers.expect(client, &.{.{ "XGROUP DESTROY s g", "1" }});
-    try running_server.expect_reply(readers[0], "-NOGROUP No such key 's' or consumer group 'g'");
+    const no_group = "-NOGROUP No such key 's' or consumer group 'g' in XREADGROUP with GROUP " ++
+        "option\r\n";
+    try running_server.expect_reply(readers[0], no_group);
+    // The same when the stream expires, though nobody asks for it
+    try answers.expect(client, &.{.{ "XGROUP CREATE s g $", "OK" }});
+    try sendLine(readers[0], "XREADGROUP GROUP g alice BLOCK 0 STREAMS s >");
+    try waitForClients(client, 2);
+    try answers.expect(client, &.{.{ "PEXPIRE s 20", "1" }});
+    try running_server.expect_reply(readers[0], no_group);
     try answers.expect(client, &.{ .{ "SET s text", "OK" }, .{ "DEL s", "1" } });
     try answers.expect(client, &.{.{ "XADD s 3 a 1", "3-0" }});
     const third = "*1\r\n*2\r\n$1\r\ns\r\n*1\r\n*2\r\n$3\r\n3-0\r\n*2\r\n$1\r\na\r\n$1\r\n1\r\n";

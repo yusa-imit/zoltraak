@@ -619,6 +619,7 @@ const Node = struct {
                 .replicaof_port = primary_port orelse 0,
             });
             errdefer server.deinit();
+            try server.state.config.setAtStart("enable-debug-command", "yes");
             self.* = .{
                 .server = server,
                 .port = port,

@@ -170,3 +170,27 @@ test "INFO commandstats and LATENCY HISTOGRAM count the commands by what became 
     const histogram = try ask(client, arena, "LATENCY HISTOGRAM set nosuch config");
     try testing.expect(std.mem.startsWith(u8, histogram, "*6 set *4 calls <n> histogram_usec *2 <n> <n> config|"));
 }
+
+test "INFO latencystats says how long the commands took" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    try exchange(client, "EVAL " ++ slow_script ++ "\r\nCONFIG SET timeout 0\r\n", ":1\r\n+OK\r\n");
+    const info = try ask(client, arena, "INFO latencystats");
+    // 20 ms or more, in microseconds
+    const start = "latency_percentiles_usec_eval:p50=";
+    const place = std.mem.find(u8, info, start) orelse return error.TestUnexpectedResult;
+    const line = info[place + start.len ..];
+    const median = line[0..std.mem.findScalar(u8, line, ',').?];
+    try testing.expect(try std.fmt.parseFloat(f64, median) >= 20_000);
+    const end = std.mem.findScalar(u8, line, ' ').?;
+    const all = try std.fmt.allocPrint(arena, "{s},p99={s},p99.9={s}", .{ median, median, median });
+    try testing.expectEqualStrings(all, line[0..end]);
+    try testing.expect(std.mem.find(u8, info, "latency_percentiles_usec_config|set:p50=") != null);
+    try testing.expect(std.mem.find(u8, info, "usec_get:") == null);
+}

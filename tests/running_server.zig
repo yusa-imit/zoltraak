@@ -61,6 +61,11 @@ pub const Running = struct {
         return error.NoFreePort;
     }
 
+    /// As if the server had been started with `--enable-debug-command yes`.
+    pub fn allowDebug(self: *Running) !void {
+        try self.server.state.config.setAtStart("enable-debug-command", "yes");
+    }
+
     /// Start `server`, which has its port and its data already. It is destroyed if that fails.
     pub fn serveWith(self: *Running, server: *Server) !void {
         errdefer server.deinit();

@@ -286,6 +286,7 @@ test "a list is one listpack up to the size in the settings" {
     var running: Running = undefined;
     try running.start();
     defer running.deinit();
+    try running.allowDebug();
     const client = try running.connect();
     defer client.close(testing.io);
     // As Redis does since version 7.2

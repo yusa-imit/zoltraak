@@ -29,6 +29,13 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   them is merged with a new one, elements that are in both count twice.
 - Nobody waits any more while the table of the keys grows. With 840,000 keys that took 90 ms, and with
   3.4 million 430 ms. Now some 1,600 keys move at once, which takes less than a millisecond.
+- `DEBUG`, `MODULE LOAD` and `MODULE UNLOAD` are errors, as in Redis 7.0, unless the server is started
+  with `--enable-debug-command yes` or `--enable-module-command yes`. With `local`, only clients of the
+  same machine may use them.
+- `CLUSTER MEET`, `CLUSTER ADDSLOTS` and others that would change a cluster are errors. They said `OK`
+  and did nothing.
+- `proto-max-bulk-len` can be 512 MB at most. A larger one was taken, but longer values were not. And a
+  value that is longer than a smaller limit ends the connection before it arrives, as in Redis.
 - Other clients go on during `SAVE`, `BGSAVE` and while a new replica gets its data. With a million keys
   they waited 0.7 s for each, and now some 10 ms. `BGSAVE` replies at once, and `INFO` says how far it is.
 - Clients that write at the same time get about a fifth more done: 50 of them that send one `SET` each
@@ -43,6 +50,9 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - A large sorted set is as quick as in Redis. To add, change or remove a member moved all that come after
   it: `ZPOPMIN` from 200,000 members ran 5,000 times per second, and now 416,000 times. And if members
   came and went all the time in a set of the same size, each took longer and longer to find.
+- `INFO latencystats` says how long the commands took, and was empty.
+- `COMMAND LIST` has subcommands such as `config|get`, takes any pattern, and says when a filter is wrong.
+- `XREADGROUP` with `BLOCK` ends with an error when the stream expires, and not only when it is deleted.
 - `RAFT NODES` says `voter` for a new server only when the group can go on with it in the place of an
   old one. It said so a moment too early: whoever stopped one of two old servers then had two servers
   that could not elect a leader until the other one came back.
