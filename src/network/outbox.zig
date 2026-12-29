@@ -115,6 +115,34 @@ pub const Outbox = struct {
         self.held = false;
     }
 
+    /// `hold`, and take out what nobody has begun to send. The caller puts something behind it,
+    /// which may take long, and gives it back. What others add meanwhile has to follow it.
+    pub fn takeHeld(self: *Outbox) std.ArrayList(u8) {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.held = true;
+        var bytes = self.waiting;
+        const rest_len = bytes.items.len - self.sent;
+        std.mem.copyForwards(u8, bytes.items[0..rest_len], bytes.items[self.sent..]);
+        bytes.shrinkRetainingCapacity(rest_len);
+        self.waiting = .empty;
+        self.sent = 0;
+        return bytes;
+    }
+
+    /// Put `bytes` before all that has come since `takeHeld`, and `release`. They have their memory
+    /// from `gpa`, and are empty after that.
+    pub fn giveBack(self: *Outbox, bytes: *std.ArrayList(u8)) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        assert(self.held and self.sent == 0);
+        self.held = false;
+        defer bytes.clearAndFree(self.gpa);
+        if (self.broken) return;
+        bytes.appendSlice(self.gpa, self.waiting.items) catch return self.breakOff();
+        std.mem.swap(std.ArrayList(u8), &self.waiting, bytes);
+    }
+
     /// Send what the socket takes now and leave the rest to the sending task.
     pub fn flush(self: *Outbox) void {
         self.mutex.lockUncancelable(self.io);
@@ -288,6 +316,34 @@ test "a peer that reads late gets everything in order, and nobody waits for it" 
     var writing = try testing.io.concurrent(appendNumbers, .{ pair.near, count / 2, count, .none });
     defer writing.await(testing.io);
     try pair.expectNumbers(count);
+}
+
+test "what takes long to make goes before all that has come since" {
+    const pair = try Pair.open();
+    defer pair.far.close(testing.io);
+    defer pair.near.destroy();
+    // More than the sockets hold, so that some of it has been sent
+    const count = 6 * 1024 * 1024;
+    appendNumbers(pair.near, 0, count / 3, .none);
+    var bytes = pair.near.takeHeld();
+    var writing = try testing.io.concurrent(appendNumbers, .{
+        pair.near, 2 * count / 3, count, .none,
+    });
+    for (count / 3..2 * count / 3) |i| {
+        const number = std.mem.nativeToLittle(u32, @intCast(i));
+        try bytes.appendSlice(testing.allocator, std.mem.asBytes(&number));
+    }
+    pair.near.giveBack(&bytes);
+    try testing.expectEqual(0, bytes.capacity);
+    writing.await(testing.io);
+    pair.near.flush();
+    try pair.expectNumbers(count);
+
+    bytes = pair.near.takeHeld();
+    try bytes.appendSlice(testing.allocator, "never read");
+    pair.near.disconnect();
+    pair.near.giveBack(&bytes);
+    try testing.expectEqual(0, bytes.capacity);
 }
 
 test "finish sends the rest" {

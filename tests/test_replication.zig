@@ -325,6 +325,41 @@ test "a replica keeps its data and goes on serving when the primary stops" {
     try replica.run(&.{.{ "GET s", "$1\r\n1\r\n" }});
 }
 
+test "others go on while a new replica gets its data, which misses nothing" {
+    var primary: Node = undefined;
+    try primary.start(null);
+    defer primary.stop();
+    try primary.run(&.{.{ "DEBUG POPULATE 30000 key 100", "+OK\r\n" }});
+    const client = try primary.connect();
+    defer client.close(testing.io);
+    var is_over: std.atomic.Value(bool) = .init(false);
+    var writing = try testing.io.concurrent(write_batches, .{ client, &is_over });
+    var replicas: [2]Node = undefined;
+    for (&replicas, 0..) |*replica, index| {
+        errdefer for (replicas[0..index]) |*other| other.stop();
+        try replica.start(primary.port);
+    }
+    defer for (&replicas) |*replica| replica.stop();
+
+    // Such a replica is gone before it has got anything
+    for (0..5) |_| {
+        const other = try primary.connect();
+        defer other.close(testing.io);
+        try streams.write_all(other, "PING\r\nPSYNC ? -1\r\n");
+    }
+    is_over.store(true, .monotonic);
+    try testing.expect(try writing.await(testing.io) > 0);
+    try exchange(client, "SET last 1\r\nWAIT 2 0\r\n", "+OK\r\n:2\r\n");
+    for (&replicas) |*replica| try expect_same_data(&primary, replica);
+}
+
+/// Returns how many there were.
+fn write_batches(client: Io.net.Stream, is_over: *const std.atomic.Value(bool)) !u32 {
+    var count: u32 = 0;
+    while (!is_over.load(.monotonic)) : (count += 1) try write_batch(client, count);
+    return count;
+}
+
 test "a replica links again when it has lost its primary, and misses nothing" {
     var primary: Node = undefined;
     try primary.start(null);

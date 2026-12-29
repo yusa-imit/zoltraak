@@ -507,7 +507,7 @@ test "persistence: a copy has the data as it was when it was taken" {
     const expected = try Persistence.saveToBytes(one(storage), gpa);
     defer gpa.free(expected);
 
-    var copies = [_]DataCopy{ try .take(one(storage)), try .takeBytes(one(storage)) };
+    var copies = [_]DataCopy{ try .take(one(storage), .snapshot), try .takeBytes(one(storage), .snapshot) };
     defer for (&copies) |*copy| copy.deinit();
     try std.testing.expectEqual(zoltraak.data_copy.can_fork, copies[0].source == .child);
     try storage.set("key:1", "other", null);
@@ -530,7 +530,7 @@ test "persistence: the child that copies has no file of the server, and ends wit
     const other = try std.Io.Dir.cwd().openFile(io, "/dev/null", .{});
     defer other.close(io);
 
-    var copy: DataCopy = try .take(one(storage));
+    var copy: DataCopy = try .take(one(storage), .snapshot);
     const pid = copy.source.child.pid;
     {
         defer copy.deinit();
@@ -556,7 +556,7 @@ test "persistence: a copy whose child has gone is an error" {
     defer storage.deinit();
     try fill(storage);
 
-    var copy: DataCopy = try .take(one(storage));
+    var copy: DataCopy = try .take(one(storage), .snapshot);
     defer copy.deinit();
     _ = std.c.kill(copy.source.child.pid, .KILL);
     var part: [70_000]u8 = undefined;

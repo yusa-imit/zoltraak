@@ -44,20 +44,33 @@ const end_marker: u8 = 0xFF;
 pub fn replaceFile(io: std.Io, path: []const u8, bytes: []const u8) !void {
     var tmp_buf: [512]u8 = undefined;
     const tmp_path = try std.fmt.bufPrint(&tmp_buf, "{s}.tmp", .{path});
-    const cwd = std.Io.Dir.cwd();
-    const old_permissions = if (cwd.statFile(io, path, .{})) |stat| stat.permissions else |_| null;
     {
-        const file = try cwd.createFile(io, tmp_path, .{
-            .permissions = old_permissions orelse .default_file,
-        });
+        const file = try createLike(io, path, tmp_path);
         defer file.close(io);
-        // What only some may read stays so: files with passwords come here too
-        if (old_permissions) |permissions| try file.setPermissions(io, permissions);
         try file.writeStreamingAll(io, bytes);
         try file.sync(io);
     }
+    const cwd = std.Io.Dir.cwd();
     try cwd.rename(tmp_path, cwd, path, io);
     try syncDirectoryOf(io, path);
+}
+
+/// Create the file at `new_path`, which will take the place of the one at `path`. What only some
+/// may read stays so: files with passwords come here too.
+pub fn createLike(io: std.Io, path: []const u8, new_path: []const u8) !std.Io.File {
+    const cwd = std.Io.Dir.cwd();
+    const old: ?std.Io.File.Stat = cwd.statFile(io, path, .{}) catch |err| switch (err) {
+        // The task hears it only once
+        error.Canceled => return err,
+        else => null,
+    };
+    const old_permissions = if (old) |stat| stat.permissions else null;
+    const file = try cwd.createFile(io, new_path, .{
+        .permissions = old_permissions orelse .default_file,
+    });
+    errdefer file.close(io);
+    if (old_permissions) |permissions| try file.setPermissions(io, permissions);
+    return file;
 }
 
 /// Bring the names in the directory of a file to the disk. To sync the file itself does not: after
@@ -85,10 +98,7 @@ pub const Persistence = struct {
         defer allocator.free(saved.bytes);
         try replaceFile(databases[0].io, path, saved.bytes);
         for (databases) |*storage| storage.updateLastSaveTime();
-        if (saved.counts.own_keys > 0) std.log.info(
-            "saved {d} keys to {s}, {d} of which Redis would leave out: it has no such values",
-            .{ saved.counts.keys, path, saved.counts.own_keys },
-        );
+        saved.counts.log();
     }
 
     /// Load the file at `path` into `databases` and return the number of keys. It is from `save`,

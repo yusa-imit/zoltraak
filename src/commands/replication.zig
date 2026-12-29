@@ -172,16 +172,9 @@ pub fn cmdReplconf(
 
 /// PSYNC replid offset
 ///
-/// Primary responds with `+FULLRESYNC <replid> <offset>\r\n` then sends the RDB.
-/// For Iteration 10, we always do a full resync regardless of replid/offset.
-///
-/// This function:
-///   1. Sends the FULLRESYNC line.
-///   2. Sends the RDB snapshot.
-///   3. Marks the replica as online.
-///
-/// The replica must already be added to `repl.replicas` at index `replica_idx`. What it has to get
-/// goes through its outbox, so other clients do not wait until it has received the snapshot.
+/// The replica gets all data, whatever it says that it has already. It has to be the one at
+/// `replica_idx` of `repl.replicas`. The server reads the data once the command is done, so that
+/// others can go on: see `FirstData`.
 pub fn cmdPsync(
     allocator: std.mem.Allocator,
     databases: []Storage,
@@ -192,21 +185,12 @@ pub fn cmdPsync(
         // What its primary writes would never get there
         return allocator.dupe(u8, "-NOMASTERLINK Can't SYNC, a replica passes nothing on\r\n");
     }
-    repl.sendSnapshot(replica_idx, databases) catch |err| {
-        std.log.warn("Replication: no snapshot for a replica: {any}", .{err});
+    repl.beginSync(replica_idx, databases) catch |err| {
+        std.log.warn("Replication: no snapshot for a replica: {t}", .{err});
         return error.ReplicationError;
     };
-
-    // Transition replica to online state
-    repl.setReplicaOnline(replica_idx);
-
-    std.log.info("Replication: snapshot on its way to replica {d}", .{replica_idx});
-
-    // The replica gets no reply but what is in its outbox
-    var w = Writer.init(allocator);
-    defer w.deinit();
-    _ = &w;
-    return try allocator.dupe(u8, "");
+    // It gets no reply but the data
+    return allocator.dupe(u8, "");
 }
 
 // ── WAIT ─────────────────────────────────────────────────────────────────────

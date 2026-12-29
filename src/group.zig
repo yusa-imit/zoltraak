@@ -823,7 +823,7 @@ pub const Group = struct {
         defer turn_clock.go();
         const copy = Copy.allocator.create(Copy) catch return error.StateMachineFailed;
         errdefer Copy.allocator.destroy(copy);
-        const data = DataCopy.take(self.server.databases) catch |err| {
+        const data = DataCopy.take(self.server.databases, .snapshot) catch |err| {
             std.log.err("could not make a snapshot for the group: {t}", .{err});
             return error.StateMachineFailed;
         };

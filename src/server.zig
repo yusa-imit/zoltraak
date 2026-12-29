@@ -20,6 +20,7 @@ const stream_io = @import("network/stream_io.zig");
 const clock = @import("utils/clock.zig");
 
 const CommandTurn = @import("storage/command_turn.zig").CommandTurn;
+const persistence = @import("storage/persistence.zig");
 const TurnRule = @import("commands/turn_rules.zig").TurnRule;
 const ReplyBatch = @import("network/reply_batch.zig").ReplyBatch;
 const Cleaner = @import("storage/expiry.zig").Cleaner;
@@ -474,6 +475,9 @@ pub const Server = struct {
         defer syncing.cancel(self.io);
         var rewriting = try self.io.concurrent(rewriteLog, .{self});
         defer rewriting.cancel(self.io);
+        self.state.saving.has_task = true;
+        var saving = try self.io.concurrent(saveFiles, .{self});
+        defer saving.cancel(self.io);
         var clients: std.Io.Group = .init;
         defer clients.cancel(self.io);
         while (self.running.load(.monotonic)) {
@@ -520,8 +524,9 @@ pub const Server = struct {
             const protection = self.io.swapCancelProtection(.blocked);
             defer _ = self.io.swapCancelProtection(protection);
             std.log.info("Saving RDB snapshot before shutdown...", .{});
-            const Persistence = @import("storage/persistence.zig").Persistence;
-            Persistence.save(self.databases, "dump.rdb", self.allocator) catch |err| {
+            self.state.saving.drop();
+            const path = persistence.default_path;
+            persistence.Persistence.save(self.databases, path, self.allocator) catch |err| {
                 if (!req.force) {
                     std.log.warn("Error saving RDB: {any}", .{err});
                     std.log.info("Shutdown aborted (use FORCE to override)", .{});
@@ -993,6 +998,33 @@ pub const Server = struct {
         });
     }
 
+    /// Write the files that SAVE and BGSAVE have begun. Has a task of its own.
+    fn saveFiles(self: *Server) void {
+        const saving = &self.state.saving;
+        const storage = &self.databases[0];
+        while (saving.wanted.wait(self.io)) |_| {
+            saving.wanted.reset();
+            const result = self.saveFile();
+            self.turn.takeUncancelable();
+            defer self.turn.pass();
+            saving.end(storage, result);
+            if (result == error.Canceled) break;
+        } else |_| if (saving.under_way != null) saving.end(storage, error.Canceled);
+        saving.has_task = false;
+    }
+
+    /// Whoever calls this must not have the turn: others go on while the file is written.
+    fn saveFile(self: *Server) !void {
+        const saving = &self.state.saving;
+        try saving.write(self.io);
+        {
+            try self.turn.take();
+            defer self.turn.pass();
+            try saving.putInPlace(self.io);
+        }
+        try persistence.syncDirectoryOf(self.io, persistence.default_path);
+    }
+
     /// Returns null if there is nothing to do.
     fn beginRewrite(self: *Server, aof: *Aof, may_be_unasked: bool) !?aof_mod.Rewrite {
         try self.turn.take();
@@ -1100,7 +1132,6 @@ pub const Server = struct {
             try self.repl.addReplica(outbox, connection.replica_port, limit);
             replica_index = self.repl.replicas.items.len - 1;
         }
-        defer connection.is_replica = is_psync and self.repl.keepsReplica(outbox);
         notePort(connection, texts);
 
         const database = self.client_registry.getSelectedDb(connection.id);
@@ -1120,6 +1151,7 @@ pub const Server = struct {
                 break :blk "-ERR Internal server error\r\n";
             },
         };
+        if (is_psync) connection.is_replica = self.repl.keepsReplica(outbox);
         const now_us = clock.awake_us(io);
         connection.active_ms.store(@divFloor(now_us, 1000), .monotonic);
         const elapsed_us: u64 = @intCast(@max(0, now_us - self.turn.started_us));
@@ -1159,10 +1191,34 @@ pub const Server = struct {
             self.settle(connection);
             self.deliver(connection);
         }
+        var first_data: ?repl_mod.FirstData = null;
+        if (is_psync) std.mem.swap(?repl_mod.FirstData, &first_data, &self.repl.first_data);
         if (rule == .alone or !self.turn.keep(now_us)) self.endTurn(connection);
+        if (first_data) |*data| {
+            defer data.deinit();
+            self.sendFirstData(connection, data) catch |err| {
+                if (err == error.Canceled) return error.Canceled;
+                std.log.warn("Replication: a replica did not get its data: {t}", .{err});
+                return .disconnect;
+            };
+        }
         const is_quit = std.ascii.eqlIgnoreCase(name, "QUIT");
         const is_last = is_quit or connection.killed;
         return if (is_last or !self.running.load(.monotonic)) .disconnect else .read_on;
+    }
+
+    /// Whoever calls this must not have the turn: others go on while the data is read.
+    fn sendFirstData(self: *Server, connection: *Connection, data: *repl_mod.FirstData) !void {
+        assert(!connection.has_turn and data.outbox == connection.outbox);
+        try data.read();
+        // Among the data there may be replies from before that wait for the disk
+        const sync_end = connection.sync_end;
+        connection.sync_end = 0;
+        if (sync_end > 0 and !self.syncChanges(sync_end)) return error.SyncFailed;
+        try self.turn.take();
+        defer self.turn.pass();
+        try self.repl.finishSync(data);
+        std.log.info("Replication: {d} bytes of data on their way to a replica", .{data.copy.len});
     }
 
     /// Take the turn for a command of a client.

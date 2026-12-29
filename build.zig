@@ -387,6 +387,22 @@ pub fn build(b: *std.Build) void {
     const run_redis_file_tests = b.addRunArtifact(redis_file_tests);
     test_step.dependOn(&run_redis_file_tests.step);
 
+    // SAVE and BGSAVE while others go on
+    const saves_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_saves.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(saves_tests, target);
+
+    const run_saves_tests = b.addRunArtifact(saves_tests);
+    test_step.dependOn(&run_saves_tests.step);
+
     // The commands that count different elements
     const hyperloglog_tests = b.addTest(.{
         .root_module = b.createModule(.{
