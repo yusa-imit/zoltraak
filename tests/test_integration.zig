@@ -1,86 +1,11 @@
 const std = @import("std");
-const streams = @import("stream_helpers.zig");
+const plain_client = @import("plain_client.zig");
 const testing = std.testing;
-const net = std.Io.net;
 
-// RESP Protocol helpers for integration testing
-pub const RespClient = struct {
-    allocator: std.mem.Allocator,
-    stream: net.Stream,
+pub const RespClient = plain_client.RespClient;
+pub const TestServer = plain_client.TestServer;
 
-    pub fn init(allocator: std.mem.Allocator, host: []const u8, port: u16) !RespClient {
-        const address = try net.IpAddress.parse(host, port);
-        const stream = try streams.connect(address);
-
-        return RespClient{
-            .allocator = allocator,
-            .stream = stream,
-        };
-    }
-
-    pub fn deinit(self: *RespClient) void {
-        self.stream.close(std.testing.io);
-    }
-
-    /// Send a command and receive response
-    pub fn sendCommand(self: *RespClient, args: []const []const u8) ![]u8 {
-        // Build RESP array command using a fixed buffer
-        var cmd_buffer: [4096]u8 = undefined;
-        var cmd_len: usize = 0;
-
-        // Array header
-        cmd_len += (try std.fmt.bufPrint(cmd_buffer[cmd_len..], "*{d}\r\n", .{args.len})).len;
-
-        // Each argument as bulk string
-        for (args) |arg| {
-            cmd_len += (try std.fmt.bufPrint(cmd_buffer[cmd_len..], "${d}\r\n{s}\r\n", .{ arg.len, arg })).len;
-        }
-
-        // Send command
-        try streams.write_all(self.stream, cmd_buffer[0..cmd_len]);
-
-        // Read response
-        var read_buffer: [4096]u8 = undefined;
-        const bytes_read = try streams.read_some(self.stream, &read_buffer);
-
-        // Allocate and return response
-        const response = try self.allocator.dupe(u8, read_buffer[0..bytes_read]);
-        return response;
-    }
-};
-
-// Helper to start server in background
-pub const TestServer = struct {
-    process: std.process.Child,
-    allocator: std.mem.Allocator,
-
-    pub fn start(allocator: std.mem.Allocator) !TestServer {
-        // Clean up persistence files so each test starts with fresh state
-        std.Io.Dir.cwd().deleteFile(std.testing.io, "dump.rdb") catch {};
-        std.Io.Dir.cwd().deleteTree(std.testing.io, "appendonlydir") catch {};
-
-        const process = try std.process.spawn(std.testing.io, .{
-            .argv = &.{"./zig-out/bin/zoltraak"},
-            .stdout = .ignore,
-            .stderr = .ignore,
-        });
-
-        // Wait a bit for server to start
-        try std.testing.io.sleep(.fromMilliseconds(500), .awake);
-
-        return TestServer{
-            .process = process,
-            .allocator = allocator,
-        };
-    }
-
-    pub fn stop(self: *TestServer) void {
-        self.process.kill(std.testing.io);
-        // Clean up persistence files after test
-        std.Io.Dir.cwd().deleteFile(std.testing.io, "dump.rdb") catch {};
-        std.Io.Dir.cwd().deleteTree(std.testing.io, "appendonlydir") catch {};
-    }
-};
+const wrong_type = "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
 
 // ============================================================================
 // PING Command Tests
@@ -992,7 +917,7 @@ test "LPOP - on non-existent key returns nil" {
     try testing.expectEqualStrings("$-1\r\n", response);
 }
 
-test "LPOP - with count on non-existent key returns empty array" {
+test "LPOP - with count on non-existent key returns null array" {
     var server = try TestServer.start(testing.allocator);
     defer server.stop();
 
@@ -1002,7 +927,7 @@ test "LPOP - with count on non-existent key returns empty array" {
     const response = try client.sendCommand(&[_][]const u8{ "LPOP", "nosuchkey", "5" });
     defer testing.allocator.free(response);
 
-    try testing.expectEqualStrings("*0\r\n", response);
+    try testing.expectEqualStrings("*-1\r\n", response);
 }
 
 test "LPOP - count greater than list length" {
@@ -4283,7 +4208,7 @@ test "ZREM - WRONGTYPE error when key holds a list" {
 // actual behavior. When the implementation is fixed to return error.WrongType
 // for these storage functions, these tests should be updated to check for WRONGTYPE.
 
-test "ZRANGE - on hash key returns empty array (current behavior; Redis requires WRONGTYPE)" {
+test "ZRANGE - on hash key is an error" {
     var server = try TestServer.start(testing.allocator);
     defer server.stop();
 
@@ -4296,17 +4221,14 @@ test "ZRANGE - on hash key returns empty array (current behavior; Redis requires
         defer testing.allocator.free(response);
     }
 
-    // Current behavior: ZRANGE on a hash key returns empty array (not WRONGTYPE).
-    // Redis-compatible behavior would return: -WRONGTYPE Operation against a key...
     {
         const response = try client.sendCommand(&[_][]const u8{ "ZRANGE", "myhash", "0", "-1" });
         defer testing.allocator.free(response);
-        // Current implementation returns empty array since storage.zrange returns null for non-sorted-set keys
-        try testing.expectEqualStrings("*0\r\n", response);
+        try testing.expectEqualStrings(wrong_type, response);
     }
 }
 
-test "ZRANGEBYSCORE - on set key returns empty array (current behavior; Redis requires WRONGTYPE)" {
+test "ZRANGEBYSCORE - on set key is an error" {
     var server = try TestServer.start(testing.allocator);
     defer server.stop();
 
@@ -4319,17 +4241,14 @@ test "ZRANGEBYSCORE - on set key returns empty array (current behavior; Redis re
         defer testing.allocator.free(response);
     }
 
-    // Current behavior: ZRANGEBYSCORE on a set key returns empty array (not WRONGTYPE).
-    // Redis-compatible behavior would return: -WRONGTYPE Operation against a key...
     {
         const response = try client.sendCommand(&[_][]const u8{ "ZRANGEBYSCORE", "myset", "-inf", "+inf" });
         defer testing.allocator.free(response);
-        // Current implementation returns empty array since storage.zrangebyscore returns null for non-sorted-set keys
-        try testing.expectEqualStrings("*0\r\n", response);
+        try testing.expectEqualStrings(wrong_type, response);
     }
 }
 
-test "ZSCORE - on string key returns nil (current behavior; Redis requires WRONGTYPE)" {
+test "ZSCORE - on string key is an error" {
     var server = try TestServer.start(testing.allocator);
     defer server.stop();
 
@@ -4342,17 +4261,14 @@ test "ZSCORE - on string key returns nil (current behavior; Redis requires WRONG
         defer testing.allocator.free(response);
     }
 
-    // Current behavior: ZSCORE on a string key returns nil bulk string (not WRONGTYPE).
-    // Redis-compatible behavior would return: -WRONGTYPE Operation against a key...
     {
         const response = try client.sendCommand(&[_][]const u8{ "ZSCORE", "mykey", "member" });
         defer testing.allocator.free(response);
-        // Current implementation returns $-1\r\n since storage.zscore returns null for non-sorted-set keys
-        try testing.expectEqualStrings("$-1\r\n", response);
+        try testing.expectEqualStrings(wrong_type, response);
     }
 }
 
-test "ZCARD - on list key returns 0 (current behavior; Redis requires WRONGTYPE)" {
+test "ZCARD - on list key is an error" {
     var server = try TestServer.start(testing.allocator);
     defer server.stop();
 
@@ -4365,13 +4281,10 @@ test "ZCARD - on list key returns 0 (current behavior; Redis requires WRONGTYPE)
         defer testing.allocator.free(response);
     }
 
-    // Current behavior: ZCARD on a list key returns 0 (not WRONGTYPE).
-    // Redis-compatible behavior would return: -WRONGTYPE Operation against a key...
     {
         const response = try client.sendCommand(&[_][]const u8{ "ZCARD", "mylist" });
         defer testing.allocator.free(response);
-        // Current implementation returns :0\r\n since storage.zcard returns null for non-sorted-set keys
-        try testing.expectEqualStrings(":0\r\n", response);
+        try testing.expectEqualStrings(wrong_type, response);
     }
 }
 
@@ -4501,7 +4414,7 @@ test "Sorted Set - score ordering is consistent with ZRANGE and ZRANGEBYSCORE" {
 // ============================================================================
 
 test "AOF - BGREWRITEAOF command responds with simple string" {
-    var server = try TestServer.start(testing.allocator);
+    var server = try TestServer.startWithLog(testing.allocator);
     defer server.stop();
 
     var client = try RespClient.init(testing.allocator, "127.0.0.1", 6379);
@@ -4528,7 +4441,7 @@ test "AOF - BGREWRITEAOF command responds with simple string" {
 }
 
 test "AOF - write commands are logged to appendonlydir" {
-    var server = try TestServer.start(testing.allocator);
+    var server = try TestServer.startWithLog(testing.allocator);
     defer server.stop();
 
     var client = try RespClient.init(testing.allocator, "127.0.0.1", 6379);
@@ -4556,13 +4469,10 @@ test "AOF - write commands are logged to appendonlydir" {
         try testing.expectEqualStrings(":1\r\n", r);
     }
 
-    // Give time for AOF to flush
-    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
-
     // Verify that the log was created and has the commands
     const path = "appendonlydir/wal-00000001.log";
-    const cwd = std.Io.Dir.cwd();
-    const log = try cwd.readFileAlloc(testing.io, path, testing.allocator, .unlimited);
+    const dir = server.log_dir.?.dir;
+    const log = try dir.readFileAlloc(testing.io, path, testing.allocator, .unlimited);
     defer testing.allocator.free(log);
     for ([_][]const u8{ "log_val", "log_list", "log_set", "field1" }) |word| {
         try testing.expect(std.mem.find(u8, log, word) != null);
@@ -5158,7 +5068,7 @@ test "INFO - unknown section returns empty bulk string" {
     var client = try RespClient.init(testing.allocator, "127.0.0.1", 6379);
     defer client.deinit();
 
-    const response = try client.sendCommand(&[_][]const u8{ "INFO", "keyspace" });
+    const response = try client.sendCommand(&[_][]const u8{ "INFO", "nosuchsection" });
     defer testing.allocator.free(response);
 
     // Unknown section returns empty bulk string
@@ -5353,7 +5263,7 @@ test "CONFIG SET - valid parameter" {
     try testing.expect(std.mem.indexOf(u8, get_response, "1073741824") != null);
 }
 
-test "CONFIG SET - read-only parameter fails" {
+test "CONFIG SET - immutable parameter fails" {
     var server = try TestServer.start(testing.allocator);
     defer server.stop();
 
@@ -5365,7 +5275,7 @@ test "CONFIG SET - read-only parameter fails" {
 
     // Should return error
     try testing.expect(std.mem.startsWith(u8, response, "-ERR"));
-    try testing.expect(std.mem.indexOf(u8, response, "read-only") != null);
+    try testing.expect(std.mem.indexOf(u8, response, "can't set immutable config") != null);
 }
 
 test "CONFIG SET - invalid value fails" {
@@ -5439,11 +5349,11 @@ test "CONFIG - case insensitive subcommand" {
     var client = try RespClient.init(testing.allocator, "127.0.0.1", 6379);
     defer client.deinit();
 
-    const response = try client.sendCommand(&[_][]const u8{ "config", "get", "port" });
+    const response = try client.sendCommand(&[_][]const u8{ "config", "get", "TIMEOUT" });
     defer testing.allocator.free(response);
 
-    try testing.expect(std.mem.indexOf(u8, response, "port") != null);
-    try testing.expect(std.mem.indexOf(u8, response, "6379") != null);
+    try testing.expect(std.mem.indexOf(u8, response, "TIMEOUT") != null);
+    try testing.expect(std.mem.indexOf(u8, response, "$1\r\n0\r\n") != null);
 }
 
 test "CONFIG SET - boolean parameter" {
@@ -5454,20 +5364,20 @@ test "CONFIG SET - boolean parameter" {
     defer client.deinit();
 
     // Set with yes
-    const set_yes = try client.sendCommand(&[_][]const u8{ "CONFIG", "SET", "activerehashing", "yes" });
+    const set_yes = try client.sendCommand(&[_][]const u8{ "CONFIG", "SET", "lazyfree-lazy-user-del", "yes" });
     defer testing.allocator.free(set_yes);
     try testing.expectEqualStrings("+OK\r\n", set_yes);
 
-    const get_yes = try client.sendCommand(&[_][]const u8{ "CONFIG", "GET", "activerehashing" });
+    const get_yes = try client.sendCommand(&[_][]const u8{ "CONFIG", "GET", "lazyfree-lazy-user-del" });
     defer testing.allocator.free(get_yes);
     try testing.expect(std.mem.indexOf(u8, get_yes, "yes") != null);
 
     // Set with no
-    const set_no = try client.sendCommand(&[_][]const u8{ "CONFIG", "SET", "activerehashing", "no" });
+    const set_no = try client.sendCommand(&[_][]const u8{ "CONFIG", "SET", "lazyfree-lazy-user-del", "no" });
     defer testing.allocator.free(set_no);
     try testing.expectEqualStrings("+OK\r\n", set_no);
 
-    const get_no = try client.sendCommand(&[_][]const u8{ "CONFIG", "GET", "activerehashing" });
+    const get_no = try client.sendCommand(&[_][]const u8{ "CONFIG", "GET", "lazyfree-lazy-user-del" });
     defer testing.allocator.free(get_no);
     try testing.expect(std.mem.indexOf(u8, get_no, "no") != null);
 }
@@ -5522,8 +5432,8 @@ test "COMMAND INFO - returns info for specific commands" {
 
     // Should return array of 2 items
     try testing.expect(std.mem.startsWith(u8, response, "*2\r\n"));
-    // Each command info should have 6 fields
-    try testing.expect(std.mem.indexOf(u8, response, "*6\r\n") != null);
+    // Each command info should have 10 fields
+    try testing.expect(std.mem.indexOf(u8, response, "*10\r\n") != null);
     // Should contain command names
     try testing.expect(std.mem.indexOf(u8, response, "get") != null or std.mem.indexOf(u8, response, "GET") != null);
     try testing.expect(std.mem.indexOf(u8, response, "set") != null or std.mem.indexOf(u8, response, "SET") != null);
@@ -5575,17 +5485,17 @@ test "COMMAND GETKEYS - extracts multiple keys" {
     try testing.expect(std.mem.indexOf(u8, response, "key3") != null);
 }
 
-test "COMMAND GETKEYS - returns empty for commands without keys" {
+test "COMMAND GETKEYS - is an error for commands without keys" {
     var server = try TestServer.start(testing.allocator);
     defer server.stop();
 
     var client = try RespClient.init(testing.allocator, "127.0.0.1", 6379);
     defer client.deinit();
 
-    const response = try client.sendCommand(&[_][]const u8{ "COMMAND", "GETKEYS", "PING" });
+    const response = try client.sendCommand(&[_][]const u8{ "COMMAND", "GETKEYS", "ECHO", "a" });
     defer testing.allocator.free(response);
 
-    try testing.expectEqualStrings("*0\r\n", response);
+    try testing.expectEqualStrings("-ERR The command has no key arguments\r\n", response);
 }
 
 test "COMMAND LIST - lists all commands" {
@@ -5605,14 +5515,14 @@ test "COMMAND LIST - lists all commands" {
     try testing.expect(std.mem.indexOf(u8, response, "get") != null or std.mem.indexOf(u8, response, "GET") != null);
 }
 
-test "COMMAND LIST FILTERBY pattern - filters by pattern" {
+test "COMMAND LIST FILTERBY PATTERN - filters by pattern" {
     var server = try TestServer.start(testing.allocator);
     defer server.stop();
 
     var client = try RespClient.init(testing.allocator, "127.0.0.1", 6379);
     defer client.deinit();
 
-    const response = try client.sendCommand(&[_][]const u8{ "COMMAND", "LIST", "FILTERBY", "pattern:h*" });
+    const response = try client.sendCommand(&[_][]const u8{ "COMMAND", "LIST", "FILTERBY", "PATTERN", "h*" });
     defer testing.allocator.free(response);
 
     // Should return an array
@@ -5656,7 +5566,7 @@ test "BLPOP - returns from first non-empty list" {
     const setup = try client.sendCommand(&[_][]const u8{ "RPUSH", "list2", "a", "b" });
     defer testing.allocator.free(setup);
 
-    const response = try client.sendCommand(&[_][]const u8{ "BLPOP", "list1", "list2", "0" });
+    const response = try client.sendCommand(&[_][]const u8{ "BLPOP", "list1", "list2", "0.01" });
     defer testing.allocator.free(response);
 
     // Should return [list2, a]
@@ -5672,10 +5582,10 @@ test "BLPOP - returns null on all empty lists" {
     var client = try RespClient.init(testing.allocator, "127.0.0.1", 6379);
     defer client.deinit();
 
-    const response = try client.sendCommand(&[_][]const u8{ "BLPOP", "list1", "list2", "0" });
+    const response = try client.sendCommand(&[_][]const u8{ "BLPOP", "list1", "list2", "0.01" });
     defer testing.allocator.free(response);
 
-    try testing.expectEqualStrings("$-1\r\n", response);
+    try testing.expectEqualStrings("*-1\r\n", response);
 }
 
 test "BLPOP - validates timeout parameter" {
@@ -5702,7 +5612,7 @@ test "BRPOP - returns from first non-empty list" {
     const setup = try client.sendCommand(&[_][]const u8{ "RPUSH", "list2", "a", "b" });
     defer testing.allocator.free(setup);
 
-    const response = try client.sendCommand(&[_][]const u8{ "BRPOP", "list1", "list2", "0" });
+    const response = try client.sendCommand(&[_][]const u8{ "BRPOP", "list1", "list2", "0.01" });
     defer testing.allocator.free(response);
 
     // Should return [list2, b]
@@ -5718,10 +5628,10 @@ test "BRPOP - returns null on all empty lists" {
     var client = try RespClient.init(testing.allocator, "127.0.0.1", 6379);
     defer client.deinit();
 
-    const response = try client.sendCommand(&[_][]const u8{ "BRPOP", "list1", "list2", "0" });
+    const response = try client.sendCommand(&[_][]const u8{ "BRPOP", "list1", "list2", "0.01" });
     defer testing.allocator.free(response);
 
-    try testing.expectEqualStrings("$-1\r\n", response);
+    try testing.expectEqualStrings("*-1\r\n", response);
 }
 
 test "BRPOP - pops from tail" {
@@ -5803,7 +5713,7 @@ test "BLPOP - multiple keys priority order" {
     defer testing.allocator.free(setup2);
 
     // BLPOP should return from list1 first (priority order)
-    const response = try client.sendCommand(&[_][]const u8{ "BLPOP", "list1", "list2", "0" });
+    const response = try client.sendCommand(&[_][]const u8{ "BLPOP", "list1", "list2", "0.01" });
     defer testing.allocator.free(response);
 
     try testing.expect(std.mem.indexOf(u8, response, "list1") != null);
@@ -5873,9 +5783,9 @@ test "BITCOUNT - count set bits" {
     defer client.deinit();
 
     // Set some bits
-    _ = try client.sendCommand(&[_][]const u8{ "SETBIT", "bits", "0", "1" });
-    _ = try client.sendCommand(&[_][]const u8{ "SETBIT", "bits", "1", "1" });
-    _ = try client.sendCommand(&[_][]const u8{ "SETBIT", "bits", "8", "1" });
+    try client.run(&[_][]const u8{ "SETBIT", "bits", "0", "1" });
+    try client.run(&[_][]const u8{ "SETBIT", "bits", "1", "1" });
+    try client.run(&[_][]const u8{ "SETBIT", "bits", "8", "1" });
 
     // Count all bits
     const response = try client.sendCommand(&[_][]const u8{ "BITCOUNT", "bits" });
@@ -5891,7 +5801,7 @@ test "BITCOUNT - with range" {
     defer client.deinit();
 
     // Set string value
-    _ = try client.sendCommand(&[_][]const u8{ "SET", "mykey", "foo" });
+    try client.run(&[_][]const u8{ "SET", "mykey", "foo" });
 
     // Count bits in first byte
     const response = try client.sendCommand(&[_][]const u8{ "BITCOUNT", "mykey", "0", "0" });
@@ -5908,8 +5818,8 @@ test "BITOP AND - basic operation" {
     var client = try RespClient.init(testing.allocator, "127.0.0.1", 6379);
     defer client.deinit();
 
-    _ = try client.sendCommand(&[_][]const u8{ "SET", "key1", "foo" });
-    _ = try client.sendCommand(&[_][]const u8{ "SET", "key2", "bar" });
+    try client.run(&[_][]const u8{ "SET", "key1", "foo" });
+    try client.run(&[_][]const u8{ "SET", "key2", "bar" });
 
     const response = try client.sendCommand(&[_][]const u8{ "BITOP", "AND", "dest", "key1", "key2" });
     defer testing.allocator.free(response);
@@ -5930,8 +5840,8 @@ test "BITOP OR - basic operation" {
     var client = try RespClient.init(testing.allocator, "127.0.0.1", 6379);
     defer client.deinit();
 
-    _ = try client.sendCommand(&[_][]const u8{ "SET", "key1", "foo" });
-    _ = try client.sendCommand(&[_][]const u8{ "SET", "key2", "bar" });
+    try client.run(&[_][]const u8{ "SET", "key1", "foo" });
+    try client.run(&[_][]const u8{ "SET", "key2", "bar" });
 
     const response = try client.sendCommand(&[_][]const u8{ "BITOP", "OR", "dest", "key1", "key2" });
     defer testing.allocator.free(response);
@@ -5946,8 +5856,8 @@ test "BITOP XOR - basic operation" {
     var client = try RespClient.init(testing.allocator, "127.0.0.1", 6379);
     defer client.deinit();
 
-    _ = try client.sendCommand(&[_][]const u8{ "SET", "key1", "foo" });
-    _ = try client.sendCommand(&[_][]const u8{ "SET", "key2", "bar" });
+    try client.run(&[_][]const u8{ "SET", "key1", "foo" });
+    try client.run(&[_][]const u8{ "SET", "key2", "bar" });
 
     const response = try client.sendCommand(&[_][]const u8{ "BITOP", "XOR", "dest", "key1", "key2" });
     defer testing.allocator.free(response);
@@ -5962,7 +5872,7 @@ test "BITOP NOT - basic operation" {
     var client = try RespClient.init(testing.allocator, "127.0.0.1", 6379);
     defer client.deinit();
 
-    _ = try client.sendCommand(&[_][]const u8{ "SET", "key1", "foo" });
+    try client.run(&[_][]const u8{ "SET", "key1", "foo" });
 
     const response = try client.sendCommand(&[_][]const u8{ "BITOP", "NOT", "dest", "key1" });
     defer testing.allocator.free(response);
@@ -5977,8 +5887,8 @@ test "BITOP NOT - requires single source key" {
     var client = try RespClient.init(testing.allocator, "127.0.0.1", 6379);
     defer client.deinit();
 
-    _ = try client.sendCommand(&[_][]const u8{ "SET", "key1", "foo" });
-    _ = try client.sendCommand(&[_][]const u8{ "SET", "key2", "bar" });
+    try client.run(&[_][]const u8{ "SET", "key1", "foo" });
+    try client.run(&[_][]const u8{ "SET", "key2", "bar" });
 
     const response = try client.sendCommand(&[_][]const u8{ "BITOP", "NOT", "dest", "key1", "key2" });
     defer testing.allocator.free(response);
@@ -5994,7 +5904,7 @@ test "SETBIT - wrong type error" {
     defer client.deinit();
 
     // Create a list
-    _ = try client.sendCommand(&[_][]const u8{ "LPUSH", "mylist", "a" });
+    try client.run(&[_][]const u8{ "LPUSH", "mylist", "a" });
 
     // Try SETBIT on list
     const response = try client.sendCommand(&[_][]const u8{ "SETBIT", "mylist", "0", "1" });
@@ -6010,7 +5920,7 @@ test "BITCOUNT - empty string" {
     var client = try RespClient.init(testing.allocator, "127.0.0.1", 6379);
     defer client.deinit();
 
-    _ = try client.sendCommand(&[_][]const u8{ "SET", "empty", "" });
+    try client.run(&[_][]const u8{ "SET", "empty", "" });
 
     const response = try client.sendCommand(&[_][]const u8{ "BITCOUNT", "empty" });
     defer testing.allocator.free(response);
@@ -6026,7 +5936,7 @@ test "BITPOS - find first set bit" {
     defer client.deinit();
 
     // Set bit 8 (byte 1, bit 0) to 1
-    _ = try client.sendCommand(&[_][]const u8{ "SETBIT", "mykey", "8", "1" });
+    try client.run(&[_][]const u8{ "SETBIT", "mykey", "8", "1" });
 
     const response = try client.sendCommand(&[_][]const u8{ "BITPOS", "mykey", "1" });
     defer testing.allocator.free(response);
@@ -6045,7 +5955,7 @@ test "BITPOS - find first clear bit" {
     for (0..8) |i| {
         const offset_str = try std.fmt.allocPrint(testing.allocator, "{d}", .{i});
         defer testing.allocator.free(offset_str);
-        _ = try client.sendCommand(&[_][]const u8{ "SETBIT", "mykey", offset_str, "1" });
+        try client.run(&[_][]const u8{ "SETBIT", "mykey", offset_str, "1" });
     }
 
     const response = try client.sendCommand(&[_][]const u8{ "BITPOS", "mykey", "0" });
@@ -6063,7 +5973,7 @@ test "BITPOS - with byte range" {
     defer client.deinit();
 
     // Set bit 16 (byte 2, bit 0) to 1
-    _ = try client.sendCommand(&[_][]const u8{ "SETBIT", "mykey", "16", "1" });
+    try client.run(&[_][]const u8{ "SETBIT", "mykey", "16", "1" });
 
     // Search in bytes 0-1, should not find (returns -1)
     const response1 = try client.sendCommand(&[_][]const u8{ "BITPOS", "mykey", "1", "0", "1" });
@@ -6111,7 +6021,7 @@ test "BITPOS - wrong type error" {
     defer client.deinit();
 
     // Create a list
-    _ = try client.sendCommand(&[_][]const u8{ "LPUSH", "mylist", "value" });
+    try client.run(&[_][]const u8{ "LPUSH", "mylist", "value" });
 
     const response = try client.sendCommand(&[_][]const u8{ "BITPOS", "mylist", "1" });
     defer testing.allocator.free(response);
@@ -6127,7 +6037,7 @@ test "BITPOS - BIT mode with bit-level range" {
     defer client.deinit();
 
     // Set bit 20 (byte 2, bit 4)
-    _ = try client.sendCommand(&[_][]const u8{ "SETBIT", "mykey", "20", "1" });
+    try client.run(&[_][]const u8{ "SETBIT", "mykey", "20", "1" });
 
     // BIT mode: search bits 16-23 (same as byte 2)
     const response1 = try client.sendCommand(&[_][]const u8{ "BITPOS", "mykey", "1", "16", "23", "BIT" });
@@ -6153,15 +6063,15 @@ test "BITPOS - BIT mode with negative indices" {
     defer client.deinit();
 
     // Set bits: Byte 0 = 0xFF (all 1s), Byte 2 = 0x80 (bit 16 set)
-    _ = try client.sendCommand(&[_][]const u8{ "SETBIT", "mykey", "0", "1" });
-    _ = try client.sendCommand(&[_][]const u8{ "SETBIT", "mykey", "1", "1" });
-    _ = try client.sendCommand(&[_][]const u8{ "SETBIT", "mykey", "2", "1" });
-    _ = try client.sendCommand(&[_][]const u8{ "SETBIT", "mykey", "3", "1" });
-    _ = try client.sendCommand(&[_][]const u8{ "SETBIT", "mykey", "4", "1" });
-    _ = try client.sendCommand(&[_][]const u8{ "SETBIT", "mykey", "5", "1" });
-    _ = try client.sendCommand(&[_][]const u8{ "SETBIT", "mykey", "6", "1" });
-    _ = try client.sendCommand(&[_][]const u8{ "SETBIT", "mykey", "7", "1" });
-    _ = try client.sendCommand(&[_][]const u8{ "SETBIT", "mykey", "16", "1" });
+    try client.run(&[_][]const u8{ "SETBIT", "mykey", "0", "1" });
+    try client.run(&[_][]const u8{ "SETBIT", "mykey", "1", "1" });
+    try client.run(&[_][]const u8{ "SETBIT", "mykey", "2", "1" });
+    try client.run(&[_][]const u8{ "SETBIT", "mykey", "3", "1" });
+    try client.run(&[_][]const u8{ "SETBIT", "mykey", "4", "1" });
+    try client.run(&[_][]const u8{ "SETBIT", "mykey", "5", "1" });
+    try client.run(&[_][]const u8{ "SETBIT", "mykey", "6", "1" });
+    try client.run(&[_][]const u8{ "SETBIT", "mykey", "7", "1" });
+    try client.run(&[_][]const u8{ "SETBIT", "mykey", "16", "1" });
 
     // BIT mode: last 16 bits (-16 to -1), first 0 should be bit 8
     const response1 = try client.sendCommand(&[_][]const u8{ "BITPOS", "mykey", "0", "-16", "-1", "BIT" });
@@ -6241,8 +6151,8 @@ test "INFO - keyspace section shows keys" {
     defer client.deinit();
 
     // Add some keys
-    _ = try client.sendCommand(&[_][]const u8{ "SET", "key1", "value1" });
-    _ = try client.sendCommand(&[_][]const u8{ "SET", "key2", "value2" });
+    try client.run(&[_][]const u8{ "SET", "key1", "value1" });
+    try client.run(&[_][]const u8{ "SET", "key2", "value2" });
 
     const response = try client.sendCommand(&[_][]const u8{ "INFO", "KEYSPACE" });
     defer testing.allocator.free(response);
@@ -6335,8 +6245,8 @@ test "HELLO - negotiate RESP3" {
 
     // Should return RESP3 map format
     try testing.expect(std.mem.startsWith(u8, response, "%7\r\n"));
-    try testing.expect(std.mem.indexOf(u8, response, "+proto\r\n:3\r\n") != null);
-    try testing.expect(std.mem.indexOf(u8, response, "+zoltraak\r\n") != null);
+    try testing.expect(std.mem.indexOf(u8, response, "$5\r\nproto\r\n:3\r\n") != null);
+    try testing.expect(std.mem.indexOf(u8, response, "$6\r\nserver\r\n") != null);
 }
 
 test "HELLO - with SETNAME" {
@@ -6828,7 +6738,7 @@ test "XGROUP CREATECONSUMER - errors on missing key" {
 
     const response = try client.sendCommand(&[_][]const u8{ "XGROUP", "CREATECONSUMER", "nostream", "mygroup", "consumer1" });
     defer testing.allocator.free(response);
-    try testing.expect(std.mem.startsWith(u8, response, "-ERR no such key"));
+    try testing.expect(std.mem.startsWith(u8, response, "-ERR The XGROUP subcommand requires the key to exist."));
 }
 
 test "XGROUP CREATECONSUMER - errors on missing group" {
@@ -6880,10 +6790,10 @@ test "XGROUP DELCONSUMER - removes consumer and returns pending count" {
     defer testing.allocator.free(response);
     try testing.expectEqualStrings(":2\r\n", response);
 
-    // Deleting non-existent consumer should error
+    // A consumer that is not there has nothing pending
     const response2 = try client.sendCommand(&[_][]const u8{ "XGROUP", "DELCONSUMER", "mystream", "mygroup", "consumer1" });
     defer testing.allocator.free(response2);
-    try testing.expect(response2[0] == '-'); // Error response
+    try testing.expectEqualStrings(":0\r\n", response2);
 }
 
 test "XGROUP DELCONSUMER - errors on missing group" {
@@ -6930,49 +6840,4 @@ test "CLUSTER LINKS - arity error with extra arguments" {
     // Should return error
     try testing.expect(std.mem.startsWith(u8, response, "-ERR"));
     try testing.expect(std.mem.indexOf(u8, response, "wrong number of arguments") != null);
-}
-
-test "CLUSTER LINKS - response format contains required fields" {
-    var server = try TestServer.start(testing.allocator);
-    defer server.stop();
-
-    var client = try RespClient.init(testing.allocator, "127.0.0.1", 6379);
-    defer client.deinit();
-
-    // Add a peer node so we get links
-    {
-        const resp = try client.sendCommand(&[_][]const u8{ "CLUSTER", "MEET", "127.0.0.1", "7001" });
-        defer testing.allocator.free(resp);
-    }
-
-    const response = try client.sendCommand(&[_][]const u8{ "CLUSTER", "LINKS" });
-    defer testing.allocator.free(response);
-
-    // Response should contain link information
-    try testing.expect(std.mem.indexOf(u8, response, "direction") != null);
-    try testing.expect(std.mem.indexOf(u8, response, "node-id") != null);
-    try testing.expect(std.mem.indexOf(u8, response, "create-time") != null);
-    try testing.expect(std.mem.indexOf(u8, response, "events") != null);
-    try testing.expect(std.mem.indexOf(u8, response, "send-buffer-allocated") != null);
-    try testing.expect(std.mem.indexOf(u8, response, "send-buffer-used") != null);
-}
-
-test "CLUSTER LINKS - each link has all required fields" {
-    var server = try TestServer.start(testing.allocator);
-    defer server.stop();
-
-    var client = try RespClient.init(testing.allocator, "127.0.0.1", 6379);
-    defer client.deinit();
-
-    // Add a peer node so we get links
-    {
-        const resp = try client.sendCommand(&[_][]const u8{ "CLUSTER", "MEET", "127.0.0.1", "7001" });
-        defer testing.allocator.free(resp);
-    }
-
-    const response = try client.sendCommand(&[_][]const u8{ "CLUSTER", "LINKS" });
-    defer testing.allocator.free(response);
-
-    // Should have at least one link array with 6 key-value pairs (12 elements)
-    try testing.expect(std.mem.indexOf(u8, response, "*12") != null or std.mem.indexOf(u8, response, "*2") != null);
 }

@@ -1,22 +1,24 @@
 const std = @import("std");
 const testing = std.testing;
-const test_integration = @import("test_integration.zig");
-const RespClient = test_integration.RespClient;
+const plain_client = @import("plain_client.zig");
+const RespClient = plain_client.RespClient;
 
-/// Integration tests for WAIT command with per-client replication offset tracking
-///
-/// These tests verify that WAIT correctly uses the client-specific replication offset
-/// rather than the global replication offset, as per Redis specification:
-/// "Redis remembers, for each client, the replication offset of the produced replication
-/// stream when a given write command was executed in the context of that client."
-///
-/// Test scenarios:
-/// 1. WAIT with no previous writes returns immediately (offset=0)
-/// 2. WAIT after client writes uses client-specific offset
-/// 3. Multiple clients with different write histories have independent offsets
-/// 4. WAIT timeout works correctly with per-client offsets
+// Integration tests for WAIT command with per-client replication offset tracking
+//
+// These tests verify that WAIT correctly uses the client-specific replication offset
+// rather than the global replication offset, as per Redis specification:
+// "Redis remembers, for each client, the replication offset of the produced replication
+// stream when a given write command was executed in the context of that client."
+//
+// Test scenarios:
+// 1. WAIT with no previous writes returns immediately (offset=0)
+// 2. WAIT after client writes uses client-specific offset
+// 3. Multiple clients with different write histories have independent offsets
+// 4. WAIT timeout works correctly with per-client offsets
 
 test "integration - WAIT with no replicas returns count of replicas" {
+    var server = try plain_client.TestServer.start(testing.allocator);
+    defer server.stop();
     const allocator = testing.allocator;
 
     // Connect to server
@@ -24,7 +26,7 @@ test "integration - WAIT with no replicas returns count of replicas" {
     defer client.deinit();
 
     // WAIT with 0 replicas should return immediately with 0
-    const response = try client.sendCommand(&[_][]const u8{ "WAIT", "1", "0" });
+    const response = try client.sendCommand(&[_][]const u8{ "WAIT", "1", "10" });
     defer allocator.free(response);
 
     // Should return :0\r\n (0 replicas available)
@@ -32,6 +34,8 @@ test "integration - WAIT with no replicas returns count of replicas" {
 }
 
 test "integration - WAIT uses per-client offset after write" {
+    var server = try plain_client.TestServer.start(testing.allocator);
+    defer server.stop();
     const allocator = testing.allocator;
 
     // Connect client 1
@@ -44,7 +48,7 @@ test "integration - WAIT uses per-client offset after write" {
     try testing.expectEqualStrings("+OK\r\n", set_resp);
 
     // WAIT should use client1's offset (after the SET command)
-    const wait_resp = try client1.sendCommand(&[_][]const u8{ "WAIT", "1", "0" });
+    const wait_resp = try client1.sendCommand(&[_][]const u8{ "WAIT", "1", "10" });
     defer allocator.free(wait_resp);
 
     // Should return :0\r\n (0 replicas, but offset was tracked)
@@ -56,6 +60,8 @@ test "integration - WAIT uses per-client offset after write" {
 }
 
 test "integration - Multiple clients have independent replication offsets" {
+    var server = try plain_client.TestServer.start(testing.allocator);
+    defer server.stop();
     const allocator = testing.allocator;
 
     // Connect two clients
@@ -76,11 +82,11 @@ test "integration - Multiple clients have independent replication offsets" {
     try testing.expectEqualStrings("+OK\r\n", set2_resp);
 
     // Both clients WAIT - each should use their own offset
-    const wait1_resp = try client1.sendCommand(&[_][]const u8{ "WAIT", "1", "0" });
+    const wait1_resp = try client1.sendCommand(&[_][]const u8{ "WAIT", "1", "10" });
     defer allocator.free(wait1_resp);
     try testing.expectEqualStrings(":0\r\n", wait1_resp);
 
-    const wait2_resp = try client2.sendCommand(&[_][]const u8{ "WAIT", "1", "0" });
+    const wait2_resp = try client2.sendCommand(&[_][]const u8{ "WAIT", "1", "10" });
     defer allocator.free(wait2_resp);
     try testing.expectEqualStrings(":0\r\n", wait2_resp);
 
@@ -93,6 +99,8 @@ test "integration - Multiple clients have independent replication offsets" {
 }
 
 test "integration - WAIT with timeout returns 0 when no replicas" {
+    var server = try plain_client.TestServer.start(testing.allocator);
+    defer server.stop();
     const allocator = testing.allocator;
 
     var client = try RespClient.init(allocator, "127.0.0.1", 6379);
@@ -118,13 +126,15 @@ test "integration - WAIT with timeout returns 0 when no replicas" {
 }
 
 test "integration - WAIT with no writes uses default offset 0" {
+    var server = try plain_client.TestServer.start(testing.allocator);
+    defer server.stop();
     const allocator = testing.allocator;
 
     var client = try RespClient.init(allocator, "127.0.0.1", 6379);
     defer client.deinit();
 
     // WAIT without any previous writes should use offset 0
-    const wait_resp = try client.sendCommand(&[_][]const u8{ "WAIT", "1", "0" });
+    const wait_resp = try client.sendCommand(&[_][]const u8{ "WAIT", "1", "10" });
     defer allocator.free(wait_resp);
 
     // Should return :0\r\n (no replicas)
@@ -132,6 +142,8 @@ test "integration - WAIT with no writes uses default offset 0" {
 }
 
 test "integration - WAIT error on invalid arguments" {
+    var server = try plain_client.TestServer.start(testing.allocator);
+    defer server.stop();
     const allocator = testing.allocator;
 
     var client = try RespClient.init(allocator, "127.0.0.1", 6379);
