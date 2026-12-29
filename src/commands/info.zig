@@ -612,7 +612,7 @@ fn averageTtl(map: *const Map, now_ms: i64) i64 {
     var count: i64 = 0;
     var it = map.places.iterator();
     while (it.next()) |place| {
-        if (it.index > places_max) break;
+        if (it.placesPassed() > places_max) break;
         const expires_at_ms = place.value_ptr.expires_at_ms;
         if (expires_at_ms == Map.never) continue;
         sum_ms +|= @max(0, expires_at_ms -| now_ms);

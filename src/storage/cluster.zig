@@ -1789,9 +1789,9 @@ pub const ClusterState = struct {
         if (slot >= CLUSTER_SLOTS) return 0;
 
         var count: usize = 0;
-        var it = data.keyIterator();
-        while (it.next()) |key| {
-            if (keySlot(key.*) == slot) {
+        var it = data.iterator();
+        while (it.next()) |entry| {
+            if (keySlot(entry.key_ptr.*) == slot) {
                 count += 1;
             }
         }
@@ -1816,11 +1816,11 @@ pub const ClusterState = struct {
         var keys = try std.ArrayList([]const u8).initCapacity(allocator, 0);
         errdefer keys.deinit(allocator);
 
-        var it = data.keyIterator();
-        while (it.next()) |key| {
-            if (keySlot(key.*) == slot) {
+        var it = data.iterator();
+        while (it.next()) |entry| {
+            if (keySlot(entry.key_ptr.*) == slot) {
                 // Duplicate key string for safety
-                const key_copy = try allocator.dupe(u8, key.*);
+                const key_copy = try allocator.dupe(u8, entry.key_ptr.*);
                 errdefer allocator.free(key_copy);
                 try keys.append(allocator, key_copy);
 

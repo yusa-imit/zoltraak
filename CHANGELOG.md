@@ -27,6 +27,8 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 
 - `PFCOUNT` says exactly what Redis says. HyperLogLogs of older versions go on as they were. If one of
   them is merged with a new one, elements that are in both count twice.
+- Nobody waits any more while the table of the keys grows. With 840,000 keys that took 90 ms, and with
+  3.4 million 430 ms. Now some 1,600 keys move at once, which takes less than a millisecond.
 - Other clients go on during `SAVE`, `BGSAVE` and while a new replica gets its data. With a million keys
   they waited 0.7 s for each, and now some 10 ms. `BGSAVE` replies at once, and `INFO` says how far it is.
 - Clients that write at the same time get about a fifth more done: 50 of them that send one `SET` each

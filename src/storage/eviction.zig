@@ -188,7 +188,7 @@ fn chooseAny(databases: []Storage, policy: Policy, random: std.Random) ?Candidat
         const storage = &databases[(first + index) % databases.len];
         const map = &storage.data.map;
         if (map.count() == 0) continue;
-        map.search_place = random.uintLessThan(u32, map.places.capacity());
+        map.search_place = map.places.randomPlace(random);
         var search: Search = .init(map, policy);
         const place = search.next() orelse continue;
         return .{ .storage = storage, .key = place.key_ptr.* };
@@ -201,7 +201,7 @@ const Search = struct {
     map: *Map,
     is_volatile: bool,
     /// How many places it still has to look at.
-    places_left: u32,
+    places_left: usize,
 
     fn init(map: *Map, policy: Policy) Search {
         const is_volatile = policy.isVolatile();
@@ -214,15 +214,9 @@ const Search = struct {
     }
 
     fn next(self: *Search) ?Map.Places.Entry {
-        var it = self.map.places.iterator();
-        it.index = self.map.search_place;
+        const map = self.map;
         while (self.places_left > 0) {
-            const start = it.index;
-            const found = it.next();
-            const end = if (found == null) self.map.places.capacity() else it.index;
-            self.places_left -|= @max(1, end -| start);
-            self.map.search_place = if (found == null) 0 else end;
-            it.index = self.map.search_place;
+            const found = map.places.nextFrom(&map.search_place, &self.places_left);
             const place = found orelse continue;
             if (!self.is_volatile) return place;
             if (place.value_ptr.expires_at_ms == Map.never) continue;

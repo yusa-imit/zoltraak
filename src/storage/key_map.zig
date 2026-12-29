@@ -9,7 +9,7 @@
 //! its place removes it there.
 //!
 //! A value stays where it is as long as it has its key, whatever happens to other keys. What moves
-//! when the map grows are only small places that point to the values.
+//! when the map grows are only small places that point to the values, and only some of them.
 //!
 //! Allocation: keys and values belong to the map and were made with the allocator of its storage.
 
@@ -17,25 +17,21 @@ const std = @import("std");
 const assert = std.debug.assert;
 const memory = @import("memory.zig");
 const Allocator = std.mem.Allocator;
-const Marks = @import("../utils/map_marks.zig").Marks;
+const PartedMap = @import("../utils/parted_map.zig").PartedMap;
 const Storage = memory.Storage;
 const Use = @import("eviction.zig").Use;
 const Value = memory.Value;
 
-/// Below so many places it is not worth to give memory back.
-const capacity_kept = 1024;
-
 /// Keys and values that are in no storage. Nothing in it expires by itself.
 pub const Map = struct {
     gpa: Allocator,
-    places: Places = .empty,
+    places: Places = .{},
     /// How many keys expire some day, or have something in them that does.
     expiring_count: u32 = 0,
-    marks: Marks = .{},
     /// Where the next search for a key that may go starts.
-    search_place: u32 = 0,
+    search_place: Places.Place = .{},
 
-    pub const Places = std.StringHashMapUnmanaged(Place);
+    pub const Places = PartedMap(Place);
 
     pub const Place = struct {
         slot: *Slot,
@@ -63,18 +59,10 @@ pub const Map = struct {
 
     /// The keys and values are for the caller to free.
     pub fn deinit(self: *Map) void {
-        self.clearRetainingCapacity();
+        var it = self.places.iterator();
+        while (it.next()) |place| self.gpa.destroy(place.value_ptr.slot);
         self.places.deinit(self.gpa);
         self.* = undefined;
-    }
-
-    /// The same, but the map can be used further.
-    pub fn clearRetainingCapacity(self: *Map) void {
-        var it = self.places.valueIterator();
-        while (it.next()) |place| self.gpa.destroy(place.slot);
-        self.places.clearRetainingCapacity();
-        self.expiring_count = 0;
-        self.marks = .{};
     }
 
     pub fn count(self: *const Map) usize {
@@ -105,40 +93,35 @@ pub const Map = struct {
         const slot = try self.gpa.create(Slot);
         errdefer self.gpa.destroy(slot);
         slot.* = .{ .value = value, .use = use };
-        try self.marks.prepareToAdd(self.gpa, &self.places);
-        self.addSlot(key, slot);
+        self.addSlot(try self.places.makeRoom(self.gpa, key), slot);
     }
 
-    fn addSlot(self: *Map, key: []const u8, slot: *Slot) void {
+    fn addSlot(self: *Map, room: Places.Room, slot: *Slot) void {
         const expires_at_ms = slot.value.firstExpiration() orelse never;
-        self.places.putAssumeCapacityNoClobber(key, .{
-            .slot = slot,
-            .expires_at_ms = expires_at_ms,
-        });
+        room.fill(.{ .slot = slot, .expires_at_ms = expires_at_ms });
         self.expiring_count += @intFromBool(expires_at_ms != never);
     }
 
     pub fn fetchRemove(self: *Map, key: []const u8) ?KV {
         const place = self.places.fetchRemove(key) orelse return null;
         defer self.gpa.destroy(place.value.slot);
-        self.noteRemoval(place.key, place.value);
+        self.noteRemoval(place.value);
         return .{ .key = place.key, .value = place.value.slot.value };
     }
 
-    fn noteRemoval(self: *Map, key: []const u8, place: Place) void {
+    fn noteRemoval(self: *Map, place: Place) void {
         self.expiring_count -= @intFromBool(place.expires_at_ms != never);
-        self.marks.noteRemoval(&self.places, key);
     }
 
     /// Give the value of a key to `target_key` of `target`, where that is not. After an error
     /// nothing has changed. Returns the old key, which is for the caller to free.
     pub fn moveTo(self: *Map, key: []const u8, target: *Map, target_key: []const u8) ![]const u8 {
         assert(!target.contains(target_key));
-        try target.marks.prepareToAdd(target.gpa, &target.places);
+        const room = try target.places.makeRoom(target.gpa, target_key);
         const place = self.places.fetchRemove(key).?;
-        self.noteRemoval(place.key, place.value);
+        self.noteRemoval(place.value);
         place.value.slot.version = 0;
-        target.addSlot(target_key, place.value.slot);
+        target.addSlot(room, place.value.slot);
         return place.key;
     }
 
@@ -161,11 +144,6 @@ pub const Map = struct {
         return @max(1, place.slot.version);
     }
 
-    /// If most of the places are empty, go on with fewer.
-    pub fn giveBack(self: *Map) !void {
-        try self.marks.giveBack(self.gpa, &self.places, capacity_kept);
-    }
-
     /// Keys may be removed on the way, but not added.
     pub fn iterator(self: *const Map) Iterator {
         return .{ .places = self.places.iterator() };
@@ -179,10 +157,6 @@ pub const Map = struct {
             return .{ .key_ptr = place.key_ptr, .value_ptr = &place.value_ptr.slot.value };
         }
     };
-
-    pub fn keyIterator(self: *const Map) Places.KeyIterator {
-        return self.places.keyIterator();
-    }
 };
 
 /// The field `data` of a `Storage`, which it finds from its own address. So it can be nothing else:
@@ -296,10 +270,6 @@ pub const KeyMap = struct {
 
     pub fn iterator(self: *const KeyMap) Map.Iterator {
         return self.map.iterator();
-    }
-
-    pub fn keyIterator(self: *const KeyMap) Map.Places.KeyIterator {
-        return self.map.keyIterator();
     }
 
     /// Counts the keys that have expired and that nobody has looked for since.
