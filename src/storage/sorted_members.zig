@@ -14,7 +14,7 @@ pub const Entry = struct {
     score: f64,
     member: []const u8,
 
-    fn isBefore(_: void, a: Entry, b: Entry) bool {
+    pub fn isBefore(_: void, a: Entry, b: Entry) bool {
         if (a.score != b.score) return a.score < b.score;
         return std.mem.lessThan(u8, a.member, b.member);
     }

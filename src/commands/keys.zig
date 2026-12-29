@@ -6,6 +6,7 @@ const memory = @import("../storage/memory.zig");
 const numbers = @import("../utils/numbers.zig");
 const system_heap = @import("../utils/system_heap.zig");
 const value_codec = @import("../storage/value_codec.zig");
+const value_dump = @import("../storage/value_dump.zig");
 const Call = @import("call.zig").Call;
 const Command = @import("call.zig").Command;
 
@@ -246,7 +247,7 @@ fn copy(call: *Call) !void {
 /// DUMP key
 fn dump(call: *Call) !void {
     const value = call.storage.readAny(call.key()) orelse return call.reply.nothing();
-    try call.reply.text(try value_codec.dump(call.arena, value, call.storage.nowMs()));
+    try call.reply.text(try value_dump.write(call.arena, value, call.storage.nowMs()));
 }
 
 /// RESTORE key ttl serialized-value [REPLACE] [ABSTTL] [IDLETIME seconds] [FREQ frequency]
@@ -259,18 +260,19 @@ fn restore(call: *Call) !void {
     }
     const time = try call.integer(2);
     if (time < 0) return call.fail("ERR Invalid TTL value, must be >= 0", .{});
-    var opened = value_codec.openDump(call.words[3]) orelse
-        return call.fail("ERR DUMP payload version or checksum are wrong", .{});
     const now_ms = call.storage.nowMs();
     const expires_at = if (options.is_absolute) time else time +| now_ms;
     const gpa = call.storage.allocator;
-    var value = value_codec.read(&opened.reader, opened.type, gpa, .{
+    var value = value_dump.read(gpa, call.words[3], .{
         .expires_at = if (time == 0) null else expires_at,
         .integers_max = call.storage.setIntegersMax(),
     }) catch |err| switch (err) {
         error.OutOfMemory => return err,
+        error.InvalidDump => {
+            return call.fail("ERR DUMP payload version or checksum are wrong", .{});
+        },
         else => return call.fail("ERR Bad data format", .{}),
-    } orelse return call.fail("ERR Bad data format", .{});
+    };
     errdefer value.deinit(gpa);
     if (value.isExpired(now_ms)) {
         value.deinit(gpa);

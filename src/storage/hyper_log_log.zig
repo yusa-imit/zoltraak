@@ -4,6 +4,8 @@
 //! which is one more than the number of zeros that the other 50 bits of the hash end in. Half of
 //! all elements have the rank 1, a quarter has 2, and so on, so a high one speaks of many.
 //!
+//! In Redis it is a string (`redis_registers.zig`), and the same elements make the same registers.
+//!
 //! Allocation: the registers are on their own, because the values of all types would take 16 KB
 //! if a `Value` had them in it.
 
@@ -13,9 +15,27 @@ const Allocator = std.mem.Allocator;
 
 pub const HyperLogLog = struct {
     registers: *Registers,
+    hash: Hash = .redis,
 
     pub const Registers = [registers_count]u8;
-    const registers_count = 1 << 14;
+    pub const registers_count = 1 << 14;
+
+    /// What has chosen the registers. An element that came before is known again only by the same.
+    pub const Hash = enum(u8) {
+        /// MurmurHash64A with the seed of Redis.
+        redis = 0,
+        /// The same with another seed: that of versions up to 0.3.0. A value of theirs keeps it.
+        old = 1,
+
+        fn of(self: Hash, element: []const u8) u64 {
+            const Murmur = std.hash.Murmur2_64;
+            return switch (self) {
+                .redis => Murmur.hashWithSeed(element, 0xadc83b19),
+                .old => Murmur.hash(element),
+            };
+        }
+    };
+
     const hash_bits_rest = 64 - 14;
     pub const rank_max = hash_bits_rest + 1;
 
@@ -33,7 +53,7 @@ pub const HyperLogLog = struct {
     pub fn clone(self: HyperLogLog, gpa: Allocator) !HyperLogLog {
         const registers = try gpa.create(Registers);
         registers.* = self.registers.*;
-        return .{ .registers = registers };
+        return .{ .registers = registers, .hash = self.hash };
     }
 
     /// Take over registers from a file.
@@ -51,7 +71,7 @@ pub const HyperLogLog = struct {
 
     /// Returns whether that changed a register.
     pub fn add(self: HyperLogLog, element: []const u8) bool {
-        const hash = std.hash.Murmur2_64.hash(element);
+        const hash = self.hash.of(element);
         const register = &self.registers[@as(u14, @truncate(hash))];
         const rank = @ctz(hash >> 14 | 1 << hash_bits_rest) + 1;
         assert(rank <= rank_max);
@@ -60,25 +80,34 @@ pub const HyperLogLog = struct {
         return true;
     }
 
-    /// Add the elements of another one.
-    pub fn merge(self: HyperLogLog, other: HyperLogLog) void {
+    /// Add the elements of another one. If that has another hash, those that are in both count
+    /// twice.
+    pub fn merge(self: *HyperLogLog, other: HyperLogLog) void {
+        const is_empty = std.mem.allEqual(u8, self.registers, 0);
+        if (is_empty) self.hash = other.hash;
         for (self.registers, other.registers) |*rank, other_rank| rank.* = @max(rank.*, other_rank);
     }
 
     pub fn count(self: HyperLogLog) u64 {
         var ranks_count: [rank_max + 1]f64 = @splat(0);
         for (self.registers) |rank| ranks_count[rank] += 1;
-        const all: f64 = registers_count;
-        const empty = ranks_count[0];
-        // The number of empty registers tells just as well how many elements there are, as long as
-        // there are few of them
-        const from_empty = if (empty > 0) all * @log(all / empty) else std.math.inf(f64);
-        if (from_empty <= 2 * all) return @intFromFloat(@round(from_empty));
         const from_ranks = countFromRanks(&ranks_count);
-        // This far apart they are only after `repair`, when the ranks say nothing
-        const is_repaired = empty >= 16 and from_empty > 1.25 * from_ranks;
         // A file may hold registers that mean infinitely many
-        return std.math.lossyCast(u63, @round(if (is_repaired) from_empty else from_ranks));
+        return std.math.lossyCast(u63, @round(switch (self.hash) {
+            .redis => from_ranks,
+            .old => countFromEmpty(ranks_count[0], from_ranks) orelse from_ranks,
+        }));
+    }
+
+    /// After `repair` the ranks say nothing. The number of empty registers tells just as well how
+    /// many elements there are, as long as there are few of them.
+    fn countFromEmpty(empty: f64, from_ranks: f64) ?f64 {
+        const all: f64 = registers_count;
+        if (empty == 0) return null;
+        const from_empty = all * @log(all / empty);
+        // Later both are far apart only if there was a repair
+        const is_repaired = empty >= 16 and from_empty > 1.25 * from_ranks;
+        return if (from_empty <= 2 * all or is_repaired) from_empty else null;
     }
 };
 
@@ -95,7 +124,8 @@ fn countFromRanks(ranks_count: *const [HyperLogLog.rank_max + 1]f64) f64 {
 
 /// x + the sum of x^(2^k) * 2^(k - 1) for all k from 1 on.
 fn sigma(x: f64) f64 {
-    assert(x >= 0 and x < 1);
+    assert(x >= 0 and x <= 1);
+    if (x == 1) return std.math.inf(f64);
     var sum = x;
     var power = x;
     var factor: f64 = 1;
@@ -168,6 +198,7 @@ test "the elements of two are counted once" {
 test "after a repair the count is right, and stays right when the elements come again" {
     var set = try HyperLogLog.init(testing.allocator);
     defer set.deinit(testing.allocator);
+    set.hash = .old;
     for ([_]usize{ 10_000, 50_000 }) |count| {
         addNumbers(set, 0, count);
         for (set.registers) |*rank| if (rank.* > 0) {
@@ -180,6 +211,28 @@ test "after a repair the count is right, and stays right when the elements come 
     }
     addNumbers(set, 50_000, 200_000);
     try expectAbout(200_000, set.count());
+}
+
+test "the hash of Redis, and the one from before" {
+    const gpa = testing.allocator;
+    var set = try HyperLogLog.init(gpa);
+    defer set.deinit(gpa);
+    // PFADD k a in Redis 7.0 puts a 1 into this register
+    try testing.expect(set.add("a"));
+    try testing.expectEqual(12_711, std.mem.findNone(u8, set.registers, "\x00"));
+    var old = try HyperLogLog.init(gpa);
+    defer old.deinit(gpa);
+    old.hash = .old;
+    addNumbers(old, 0, 10_000);
+    var copy = try HyperLogLog.init(gpa);
+    defer copy.deinit(gpa);
+    copy.merge(old);
+    addNumbers(copy, 0, 10_000);
+    try testing.expectEqual(old.count(), copy.count());
+    // It counts those twice that were there with both, and does not lose any
+    set.merge(old);
+    addNumbers(set, 0, 10_000);
+    try expectAbout(20_000, set.count());
 }
 
 test "registers of a file with a rank that no element has are refused" {

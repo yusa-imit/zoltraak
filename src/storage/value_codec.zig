@@ -1,12 +1,12 @@
-//! The bytes of a value, in snapshots and for DUMP, RESTORE and COPY.
+//! The bytes of a value, in snapshots and for COPY. DUMP has its own (`value_dump.zig`).
 //!
 //! The format is Zoltraak's own, not the one of Redis. Integers are little-endian, and a blob is
 //! its length in 4 bytes and then its bytes. An expiry is a flag byte, and if that is 1, Unix
 //! milliseconds in 8 bytes.
 //!
 //! Version 2 added the expiry of each hash field, the consumer groups of a stream and its
-//! idempotent producers. Version 3 has the right ranks in a HyperLogLog. Older versions are still
-//! read.
+//! idempotent producers. Version 3 has the right ranks in a HyperLogLog, and version 4 says which
+//! hash it has. Older versions are still read.
 //!
 //! What it reads may come from anyone. Of the types that Redis has too, it takes nothing that the
 //! commands could not make.
@@ -25,16 +25,18 @@ const StreamId = @import("stream_id.zig").StreamId;
 const producers = @import("producers.zig");
 
 const Allocator = std.mem.Allocator;
-const Crc64 = std.hash.crc.@"CRC-64/REDIS";
 const Value = memory.Value;
 
-pub const version_current: u8 = 3;
+pub const version_current: u8 = 4;
 
 /// First version with field expiries, consumer groups and idempotent producers.
 const version_groups: u8 = 2;
 
 /// First version where the ranks in a HyperLogLog are right.
 const version_ranks: u8 = 3;
+
+/// First version that says which hash a HyperLogLog has.
+const version_hashes: u8 = 4;
 
 /// The byte that stands for each type.
 pub const TypeByte = enum(u8) {
@@ -128,39 +130,6 @@ fn writeStreamId(w: ListWriter, id: StreamId) !void {
     try w.writeInt(u64, id.seq, .little);
 }
 
-/// A value on its own, as DUMP gives it to a client: TYPE[1], payload, VERSION[2], CRC64[8]. That
-/// is the frame of Redis, whose versions are below 256, so neither takes the other for its own.
-const dump_version_base: u16 = 'Z' << 8;
-const dump_end_size = 2 + 8;
-
-pub fn dump(gpa: Allocator, value: *const Value, now_ms: i64) ![]u8 {
-    var bytes = std.ArrayList(u8).empty;
-    errdefer bytes.deinit(gpa);
-    const w = ListWriter.init(&bytes, gpa);
-    try w.writeByte(@backingInt(TypeByte.of(value)));
-    try write(w, value, now_ms, gpa);
-    try w.writeInt(u16, dump_version_base | version_current, .little);
-    try w.writeInt(u64, Crc64.hash(bytes.items), .little);
-    return bytes.toOwnedSlice(gpa);
-}
-
-/// Returns null if it is not from `dump` or has changed since.
-pub fn openDump(bytes: []const u8) ?struct { type: TypeByte, reader: Reader } {
-    if (bytes.len <= dump_end_size) return null;
-    const checked = bytes[0 .. bytes.len - 8];
-    const checksum = std.mem.readInt(u64, bytes[checked.len..][0..8], .little);
-    if (checksum != Crc64.hash(checked)) return null;
-    const data = checked[0 .. checked.len - 2];
-    const version = std.mem.readInt(u16, checked[data.len..][0..2], .little);
-    if (version & 0xFF00 != dump_version_base) return null;
-    if (version & 0xFF == 0 or version & 0xFF > version_current) return null;
-    const type_byte = std.enums.fromInt(TypeByte, data[0]) orelse return null;
-    return .{
-        .type = type_byte,
-        .reader = .{ .data = data, .pos = 1, .version = @truncate(version) },
-    };
-}
-
 /// A value of its own with the same in it, fields of a hash that have expired left out.
 pub fn copy(gpa: Allocator, value: *const Value, now_ms: i64, options: ReadOptions) !Value {
     var bytes = std.ArrayList(u8).empty;
@@ -200,7 +169,10 @@ pub fn write(w: ListWriter, value: *const Value, now: i64, allocator: Allocator)
             try writeStreamGroups(w, &s.data);
             try writeStreamProducers(w, &s.data.producers);
         },
-        .hyperloglog => |*hll| try writeBlob(w, hll.data.registers),
+        .hyperloglog => |*hll| {
+            try writeBlob(w, hll.data.registers);
+            try w.writeByte(@backingInt(hll.data.hash));
+        },
         .json => |j| {
             const text = try j.root.stringify(allocator);
             defer allocator.free(text);
@@ -379,6 +351,10 @@ fn readRegisters(reader: *Reader, gpa: Allocator) !HyperLogLog {
     errdefer set.deinit(gpa);
     set.copyFrom(try reader.blob()) catch return error.InvalidData;
     if (reader.version < version_ranks) set.repair();
+    set.hash = if (reader.version < version_hashes)
+        .old
+    else
+        std.enums.fromInt(HyperLogLog.Hash, try reader.int(u8)) orelse return error.InvalidData;
     return set;
 }
 

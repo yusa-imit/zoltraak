@@ -21,8 +21,9 @@ Redis and to Zoltraak and compares each reply and what is stored.
 - **The file with settings is TOML**, and not a `redis.conf`. See [Settings](#settings) for how to move one.
 - **After a power failure the last second of writes can be missing**, unless `appendfsync` is `always`.
   See [Data on disk](#data-on-disk).
-- **Files and values are not those of Redis.** `dump.rdb`, `appendonlydir` and the answer of `DUMP` have
-  formats of their own, so `RESTORE` and `MIGRATE` do not work between the two.
+- **Files are not those of Redis.** `dump.rdb` and `appendonlydir` have formats of their own. Single values
+  can go to a Redis 7.0 or later and back, with `MIGRATE`, or with `DUMP` and `RESTORE`. Those that
+  Redis has no type for cannot, such as `JSON.SET` and `BF.ADD` make.
 - **It has fewer settings.** `CONFIG SET` refuses a change that would do nothing here. See
   [Settings](#settings).
 - A HyperLogLog is a type of its own, and not a string that `GET` can read.

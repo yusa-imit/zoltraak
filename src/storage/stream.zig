@@ -279,7 +279,7 @@ pub const Stream = struct {
 
     /// Which entry `id` is, counted from the first that was ever added. Null if that is not known,
     /// because of what has gone since.
-    fn countUpTo(self: *const Stream, id: StreamId) ?u64 {
+    pub fn countUpTo(self: *const Stream, id: StreamId) ?u64 {
         if (id.isBefore(self.deleted_id_max)) return null;
         const first = self.entries.first() orelse return self.added_count;
         if (id.isBefore(first.id)) return null;
