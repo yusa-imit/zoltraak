@@ -773,12 +773,15 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_repair_tests.step);
 
     // The same with processes that are killed and frozen, and networks that are cut or slow
+    const failures_mod = synod_dep.module("synod_failures");
+    failures_mod.addImport("strata", strata_mod);
     const group_failures = b.addExecutable(.{
         .name = "group-failures",
         .root_module = b.createModule(.{
             .root_source_file = b.path("tests/group_failures.zig"),
             .target = target,
             .optimize = .ReleaseSafe,
+            .imports = &.{.{ .name = "synod_failures", .module = failures_mod }},
         }),
     });
     // And one on a disk whose power can go off
@@ -791,7 +794,7 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
             .imports = &.{
                 .{ .name = "zoltraak", .module = zoltraak_mod },
-                .{ .name = "strata", .module = strata_mod },
+                .{ .name = "synod_failures", .module = failures_mod },
             },
         }),
     });

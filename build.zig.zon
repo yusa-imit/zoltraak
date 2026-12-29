@@ -19,9 +19,10 @@
             .hash = "strata-0.7.0-eginAcxUIACL0midq_uFuDzyomIpiY0bccnL0YGIYAZy",
         },
         .synod = .{
-            // v0.6.0, and a new server that is a voter only when the group can go on with it
-            .url = "https://github.com/yusa-imit/synod/archive/9cee352e8d6401bac42a4a4439a9c0b8842ca30e.tar.gz",
-            .hash = "synod-0.6.0-yMxxPyDBIgCZ92ykj2vnWAo-eDKYLqrg8ShUzFPJe7By",
+            // v0.6.0, and since then a new server that is a voter only when the group can go on with
+            // it, and the tools of `zig build test-group`
+            .url = "https://github.com/yusa-imit/synod/archive/24dcdfd56869586ef180947ce911723230451574.tar.gz",
+            .hash = "synod-0.6.0-yMxxP0WAIwC8g4668K1ckSZHFBILXoE3MyJDT6F3IBJO",
         },
         .zuda = .{
             .url = "https://github.com/yusa-imit/zuda/archive/refs/tags/v3.0.0.tar.gz",
