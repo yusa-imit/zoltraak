@@ -309,6 +309,52 @@ test "group: all servers get what chance and time have done on the one that lead
     try expectSoon(other, "DBSIZE\r\n", ":3\r\n");
 }
 
+test "group: commands that arrive together all get their reply, in order" {
+    var cluster: Cluster = undefined;
+    try cluster.start(3);
+    defer cluster.deinit();
+    const client = try (try cluster.leader()).connect();
+    defer client.close(io);
+    var requests: std.ArrayList(u8) = .empty;
+    defer requests.deinit(gpa);
+    var replies: std.ArrayList(u8) = .empty;
+    defer replies.deinit(gpa);
+    // More than may wait for the disk at once
+    const value: [20_000]u8 = @splat('v');
+    for (1..401) |number| {
+        try requests.print(gpa, "INCR n\r\nSET long {s}\r\nGET n\r\n", .{value});
+        try requests.appendSlice(gpa, "GET\r\nPING\r\nMULTI\r\nINCR m\r\nEXEC\r\n");
+        try replies.print(gpa, ":{d}\r\n+OK\r\n${d}\r\n{d}\r\n", .{
+            number, std.fmt.count("{d}", .{number}), number,
+        });
+        try replies.print(gpa, "-ERR wrong number of arguments for 'get' command\r\n" ++
+            "+PONG\r\n+OK\r\n+QUEUED\r\n*1\r\n:{d}\r\n", .{number});
+    }
+    var sending = try io.concurrent(write_all, .{ client, requests.items });
+    defer sending.cancel(io) catch {};
+    try expect_reply(client, replies.items);
+    try sending.await(io);
+}
+
+test "group: of commands that arrive together none has a reply before the others have it" {
+    var cluster: Cluster = undefined;
+    try cluster.start(3);
+    defer cluster.deinit();
+    const leader = try cluster.leader();
+    const client = try leader.connect();
+    defer client.close(io);
+    const reader = try leader.connect();
+    defer reader.close(io);
+    try exchange(reader, "SET a 0\r\n", "+OK\r\n");
+    for (0..3) |index| if (&cluster.servers[index] != leader) cluster.stopOne(index);
+    // Another server could lead by now, for all that this one knows
+    try write_all(reader, "PING\r\nGET a\r\nPING\r\n");
+    // The last one changes nothing, but tells of what the first one has done
+    try write_all(client, "INCR a\r\nPING\r\nGET a\r\n");
+    try expect_disconnected(reader);
+    try expect_disconnected(client);
+}
+
 test "group: a command that is too long for the log is refused before it changes anything" {
     var cluster: Cluster = undefined;
     try cluster.start(1);

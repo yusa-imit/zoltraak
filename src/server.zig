@@ -600,6 +600,9 @@ pub const Server = struct {
         sync_end: u64 = 0,
         /// The same if this server is one of a group
         awaited: ?Awaited = null,
+        /// What the last command of this turn has done with the data of a group, if one has done
+        /// anything. The end of the turn makes `awaited` of it.
+        group_use: ?enum { read, change } = null,
         /// For one command at a time
         arena: std.heap.ArenaAllocator,
 
@@ -802,6 +805,11 @@ pub const Server = struct {
     /// the log that its replies can tell of. Others go on while it is written.
     fn endTurn(self: *Server, connection: *Connection) void {
         if (!connection.has_turn) return;
+        if (connection.group_use) |last| {
+            connection.group_use = null;
+            connection.awaited = self.repl.group.?.awaited(last == .change);
+            if (connection.awaited == null) connection.outbox.disconnect();
+        }
         const late = self.settleLater(connection);
         connection.has_turn = false;
         self.turn.pass();
@@ -1054,7 +1062,8 @@ pub const Server = struct {
             if (!has_recorded and GroupUse.of(words) != .data) return true;
             // Then the client has asked for what may be old
             if (self.repl.role == .replica) return true;
-            connection.awaited = group.awaited(has_recorded) orelse return false;
+            if (!group.isPrimary()) return false;
+            connection.group_use = if (has_recorded) .change else .read;
             connection.outbox.hold();
             return true;
         }
@@ -1108,8 +1117,11 @@ pub const Server = struct {
         const outbox = connection.outbox;
         const texts = try protocol.texts(arena, words);
         const info = command_table.findCalled(texts);
-        // A group waits for others after nearly every command, and has to have room for each
-        const rule: TurnRule = if (self.repl.group == null) .of(texts, info) else .alone;
+        const rule: TurnRule = .of(texts, info);
+        // A group has to have room for each command
+        if (self.repl.group) |group| {
+            if (connection.has_turn and !group.admitsNext()) self.endTurn(connection);
+        }
         switch (rule) {
             .shared => {},
             .settled => if (connection.has_turn) self.settle(connection),
@@ -1143,13 +1155,15 @@ pub const Server = struct {
         const database = self.client_registry.getSelectedDb(connection.id);
         const storage = &self.databases[database];
         self.turn.started_us = clock.awake_us(io);
+        // What a group has to say of a change comes with each command, see `holdReplies`
+        const is_batched = rule == .shared and self.repl.group == null;
         var is_logged = true;
         var reply = self.runCommand(arena, storage, .{ .array = words }, .{
             .tx = &connection.tx,
             .stream = outbox.stream,
             .replica_index = replica_index,
             .id = connection.id,
-        }, if (rule == .shared) &is_logged else null) catch |err| switch (err) {
+        }, if (is_batched) &is_logged else null) catch |err| switch (err) {
             error.Canceled => return error.Canceled,
             error.ClientGone => return .disconnect,
             else => blk: {
@@ -1183,7 +1197,7 @@ pub const Server = struct {
         const is_message = std.ascii.endsWithIgnoreCase(name, "subscribe") and reply[0] != '-';
         if (self.client_registry.endReply(connection.id) and !is_message) reply = "";
         // A long one is not copied once more
-        if (rule == .shared and (!is_logged or reply.len <= batched_len_max)) {
+        if (is_batched and (!is_logged or reply.len <= batched_len_max)) {
             try connection.batch.add(reply, !is_logged);
         } else {
             self.settle(connection);
