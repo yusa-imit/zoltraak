@@ -36,6 +36,7 @@ pub const Value = union(enum) {
         var scanner: Scanner = .initCompleteInput(gpa, text);
         defer scanner.deinit();
         var parser: Parser = .{ .gpa = gpa, .scanner = &scanner, .text_len = text.len };
+        defer parser.deinit();
         var value = try parser.value(try parser.next(), depth_max);
         errdefer value.deinit(gpa);
         if (try parser.next() != .end_of_document) return error.InvalidJson;
@@ -95,7 +96,7 @@ pub const Value = union(enum) {
             .object => |object| {
                 var value: Value = try .emptyObject(gpa);
                 errdefer value.deinit(gpa);
-                try value.object.ensureTotalCapacity(gpa, object.count());
+                try reserve(gpa, value.object, object.count());
                 for (object.keys(), object.values()) |name, item| {
                     const name_copy = try gpa.dupe(u8, name);
                     errdefer gpa.free(name_copy);
@@ -199,10 +200,27 @@ pub const Value = union(enum) {
     }
 };
 
+/// Take the memory for that many names at once, and none for others.
+fn reserve(gpa: Allocator, object: *Object, count: usize) Allocator.Error!void {
+    try object.entries.setCapacity(gpa, count);
+    try object.ensureTotalCapacity(gpa, count);
+}
+
 const Parser = struct {
     gpa: Allocator,
     scanner: *Scanner,
     text_len: usize,
+    /// What is in the arrays and objects that have not ended yet. How much memory one of them needs
+    /// is known only at its end. If it had to grow, it would leave holes in the memory.
+    items: Array = .empty,
+    names: std.ArrayList([]const u8) = .empty,
+
+    fn deinit(self: *Parser) void {
+        for (self.items.items) |*item| item.deinit(self.gpa);
+        self.items.deinit(self.gpa);
+        for (self.names.items) |name| self.gpa.free(name);
+        self.names.deinit(self.gpa);
+    }
 
     fn next(self: *Parser) ParseError!std.json.Token {
         // No text in it can be longer than all of it
@@ -239,38 +257,56 @@ const Parser = struct {
     }
 
     fn array(self: *Parser, levels: usize) ParseError!Value {
-        var parsed: Value = try .emptyArray(self.gpa);
-        errdefer parsed.deinit(self.gpa);
+        const start = self.items.items.len;
         while (true) {
             const token = try self.next();
-            if (token == .array_end) {
-                parsed.array.shrinkAndFree(self.gpa, parsed.array.items.len);
-                return parsed;
-            }
-            var item = try self.value(token, levels - 1);
-            errdefer item.deinit(self.gpa);
-            try parsed.array.append(self.gpa, item);
+            if (token == .array_end) break;
+            try self.keep(try self.value(token, levels - 1));
         }
+        var parsed: Value = try .emptyArray(self.gpa);
+        errdefer parsed.deinit(self.gpa);
+        const items = self.items.items[start..];
+        try parsed.array.ensureTotalCapacityPrecise(self.gpa, items.len);
+        parsed.array.appendSliceAssumeCapacity(items);
+        self.items.shrinkRetainingCapacity(start);
+        return parsed;
+    }
+
+    fn keep(self: *Parser, item: Value) Allocator.Error!void {
+        var kept = item;
+        errdefer kept.deinit(self.gpa);
+        try self.items.append(self.gpa, kept);
     }
 
     /// Of a name that comes twice the last value counts.
     fn object(self: *Parser, levels: usize) ParseError!Value {
-        var parsed: Value = try .emptyObject(self.gpa);
-        errdefer parsed.deinit(self.gpa);
+        const items_start = self.items.items.len;
+        const names_start = self.names.items.len;
         while (true) {
             const token = try self.next();
-            if (token == .object_end) {
-                parsed.object.shrinkAndFree(self.gpa, parsed.object.count());
-                return parsed;
-            }
+            if (token == .object_end) break;
             const name = try self.owned(token);
-            const found = found: {
-                defer self.gpa.free(name);
-                break :found try parsed.member(self.gpa, name);
-            };
-            // Nothing is put into this object before its value is there
-            found.replace(self.gpa, try self.value(try self.next(), levels - 1));
+            {
+                errdefer self.gpa.free(name);
+                try self.names.append(self.gpa, name);
+            }
+            try self.keep(try self.value(try self.next(), levels - 1));
         }
+        var parsed: Value = try .emptyObject(self.gpa);
+        errdefer parsed.deinit(self.gpa);
+        const names = self.names.items[names_start..];
+        try reserve(self.gpa, parsed.object, names.len);
+        for (names, self.items.items[items_start..]) |name, item| {
+            const entry = parsed.object.getOrPutAssumeCapacity(name);
+            if (entry.found_existing) {
+                self.gpa.free(name);
+                entry.value_ptr.deinit(self.gpa);
+            }
+            entry.value_ptr.* = item;
+        }
+        self.names.shrinkRetainingCapacity(names_start);
+        self.items.shrinkRetainingCapacity(items_start);
+        return parsed;
     }
 };
 
