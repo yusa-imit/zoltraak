@@ -3,12 +3,12 @@
 
 const std = @import("std");
 const group_mod = @import("../group.zig");
-const group_nodes = @import("../group_nodes.zig");
 const Call = @import("call.zig").Call;
 const Command = @import("call.zig").Command;
+const synod_group = @import("synod").group;
 
 const Group = group_mod.Group;
-const Node = group_nodes.Node;
+const Node = synod_group.Node;
 
 pub const commands = [_]struct { []const u8, Command }{
     .{ "RAFT", raft },
@@ -27,7 +27,7 @@ fn raft(call: *Call) !void {
 
 /// RAFT ADD id host:port[@port]
 fn add(call: *Call, group: *Group) !void {
-    var node = Node.parseAddress(call.words[3]) catch return call.fail(
+    var node = Node.parse_address(call.words[3]) catch return call.fail(
         "ERR The address of a server looks like this: 10.0.0.4:6379",
         .{},
     );
@@ -55,11 +55,11 @@ fn failChange(call: *Call, group: *Group, err: Group.ChangeError) Call.Error {
         error.NotRecorded => call.fail("ERR The log of the group could not take that", .{}),
         error.TooManyNodes => call.fail(
             "ERR A group has at most {d} servers",
-            .{group_nodes.nodes_max},
+            .{synod_group.nodes_max},
         ),
         error.AddressTaken => call.fail("ERR Another server of the group is there", .{}),
         error.NumberUsed => call.fail("ERR No server gets a number again, as it could come back " ++
-            "without its data. Take {d}", .{group.nodes.id_last +| 1}),
+            "without its data. Take {d}", .{group.servers.nodes.id_last +| 1}),
         error.NodeLeaving => call.fail("ERR That server is about to leave the group", .{}),
         error.UnknownNode => call.fail("ERR The group has no server with that number", .{}),
         error.NoMajority => call.fail("ERR Most of the servers that would stay are not there, " ++
@@ -70,15 +70,15 @@ fn failChange(call: *Call, group: *Group, err: Group.ChangeError) Call.Error {
 /// RAFT NODES
 fn nodes(call: *Call, group: *Group) !void {
     const leader = group.leaderNow();
-    try call.reply.array(group.nodes.all().len);
-    for (group.nodes.all()) |*node| {
+    try call.reply.array(group.servers.nodes.all().len);
+    for (group.servers.nodes.all()) |*node| {
         try call.reply.map(6);
         try call.reply.texts(&.{ "id", try text(call, node.id) });
         try call.reply.texts(&.{ "ip", node.host });
         try call.reply.texts(&.{ "port", try text(call, node.port) });
         try call.reply.texts(&.{ "raft-port", try text(call, node.group_port) });
         try call.reply.texts(&.{ "role", if (node == leader) "master" else "slave" });
-        try call.reply.texts(&.{ "state", @tagName(group.membershipOf(node)) });
+        try call.reply.texts(&.{ "state", @tagName(group.servers.membership_of(node)) });
     }
 }
 
