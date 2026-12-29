@@ -1072,18 +1072,22 @@ pub const Server = struct {
         connection.outbox.hold();
     }
 
-    /// A replica only says how much of the stream it has: REPLCONF ACK <offset>.
+    /// A replica only says how much of the stream it has, and how much of that is on its disk:
+    /// REPLCONF ACK <offset> [FACK <offset>].
     fn hearReplica(
         self: *Server,
         connection: *Connection,
         words: []const protocol.RespValue,
     ) !void {
         const texts = try protocol.texts(connection.arena.allocator(), words);
-        if (texts.len != 3 or !std.ascii.eqlIgnoreCase(texts[1], "ACK")) return;
+        if (texts.len < 3 or !std.ascii.eqlIgnoreCase(texts[1], "ACK")) return;
         const offset = std.fmt.parseInt(i64, texts[2], 10) catch return;
+        const has_synced = texts.len >= 5 and std.ascii.eqlIgnoreCase(texts[3], "FACK");
+        const synced_offset =
+            if (has_synced) std.fmt.parseInt(i64, texts[4], 10) catch return else null;
         try self.turn.take();
         defer self.turn.pass();
-        self.repl.noteAcknowledged(connection.outbox, offset);
+        self.repl.noteAcknowledged(connection.outbox, offset, synced_offset);
     }
 
     /// Before PSYNC a replica says where it listens: REPLCONF listening-port <port>.

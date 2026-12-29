@@ -82,6 +82,8 @@ pub const ReplicaInfo = struct {
     port: u16,
     /// Bytes the replica has acknowledged
     repl_offset: i64,
+    /// Bytes whose changes are on its disk, or -1 if it has not said that yet
+    synced_offset: i64 = -1,
     /// When it has done so last. Null until then: replicas of older versions never do.
     heard_ms: ?i64 = null,
     /// Current handshake / sync state
@@ -430,16 +432,44 @@ pub const ReplicationState = struct {
         return count;
     }
 
-    /// A replica has all bytes of the stream up to `offset`.
-    pub fn noteAcknowledged(self: *ReplicationState, outbox: *Outbox, offset: i64) void {
+    /// A replica has all bytes of the stream up to `offset`, and on its disk those up to
+    /// `synced_offset`, if it has said that.
+    pub fn noteAcknowledged(
+        self: *ReplicationState,
+        outbox: *Outbox,
+        offset: i64,
+        synced_offset: ?i64,
+    ) void {
         const replica = self.findReplica(outbox) orelse return;
         replica.repl_offset = @min(offset, self.repl_offset);
+        if (synced_offset) |synced| replica.synced_offset = @min(synced, self.repl_offset);
         replica.heard_ms = clock.awake_ms(self.io);
     }
 
+    /// What somebody can wait for.
+    pub const Kept = enum { in_memory, on_disk };
+
     /// Ask all replicas how much they have, for those who wait for it.
-    pub fn askReplicas(self: *ReplicationState) void {
-        self.sendToReplicas("*3\r\n$8\r\nREPLCONF\r\n$6\r\nGETACK\r\n$1\r\n*\r\n");
+    pub fn askReplicas(self: *ReplicationState, kept: Kept) void {
+        // Redis has `*` there and does not look at it. A Zoltraak brings to its disk what it has
+        // when it is asked for that, instead of waiting for the next time it would do so
+        self.sendToReplicas(switch (kept) {
+            .in_memory => "*3\r\n$8\r\nREPLCONF\r\n$6\r\nGETACK\r\n$1\r\n*\r\n",
+            .on_disk => "*3\r\n$8\r\nREPLCONF\r\n$6\r\nGETACK\r\n$3\r\nAOF\r\n",
+        });
+    }
+
+    /// How many replicas have all bytes of the stream up to `offset`.
+    pub fn countKeeping(self: *const ReplicationState, offset: i64, kept: Kept) u32 {
+        var count: u32 = 0;
+        for (self.replicas.items) |replica| {
+            const has = switch (kept) {
+                .in_memory => replica.repl_offset,
+                .on_disk => replica.synced_offset,
+            };
+            if (replica.state == .online and has >= offset) count += 1;
+        }
+        return count;
     }
 
     /// Give up replicas that have said nothing for so long. Their machine may be gone.

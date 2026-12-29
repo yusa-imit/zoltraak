@@ -602,7 +602,14 @@ pub fn executeCommand(
             if (repl) |r| {
                 const str_args = try arrayToStrings(allocator, array);
                 defer allocator.free(str_args);
-                break :blk try repl_cmds.cmdWaitaof(allocator, r, aof, str_args);
+                break :blk try repl_cmds.cmdWaitaof(
+                    allocator,
+                    r,
+                    aof,
+                    client_registry,
+                    client_id,
+                    str_args,
+                );
             }
             var w = Writer.init(allocator);
             defer w.deinit();

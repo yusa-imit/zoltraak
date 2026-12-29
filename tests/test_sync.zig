@@ -272,6 +272,112 @@ test "with everysec the changes get to the disk while nobody waits for them" {
     try testing.expect(logged.isSynced());
 }
 
+test "WAITAOF waits until replicas have it on their disk" {
+    var primary: Running = undefined;
+    try primary.start();
+    defer primary.deinit();
+    const client = try primary.connect();
+    defer client.close(testing.io);
+    var replica: Logged = undefined;
+    try replica.start();
+    defer replica.deinit();
+    {
+        const admin = try replica.running.connect();
+        defer admin.close(testing.io);
+        var buffer: [64]u8 = undefined;
+        const format = "REPLICAOF 127.0.0.1 {d}\r\nCONFIG SET appendfsync no\r\n";
+        const request = try std.fmt.bufPrint(&buffer, format, .{primary.port});
+        try exchange(admin, request, "+OK\r\n+OK\r\n");
+    }
+    // Nothing brings it to that disk by itself, so it has to be asked to
+    try exchange(client, "SET k v\r\nWAITAOF 0 1 0\r\n", "+OK\r\n*2\r\n:0\r\n:1\r\n");
+    try testing.expect(replica.isSynced());
+
+    // It has the change, but only in memory and with the system
+    Disk.set(.waits);
+    try exchange(client, "SET k w\r\nWAIT 1 0\r\n", "+OK\r\n:1\r\n");
+    try exchange(client, "WAITAOF 0 1 50\r\n", "*2\r\n:0\r\n:0\r\n");
+    try testing.expect(!replica.isSynced());
+    Disk.set(.works);
+    try exchange(client, "WAITAOF 0 1 0\r\n", "*2\r\n:0\r\n:1\r\n");
+    try testing.expect(replica.isSynced());
+    try exchange(client, "WAITAOF 0 2 50\r\n", "*2\r\n:0\r\n:1\r\n");
+
+    // A disk that takes nothing more has nothing
+    Disk.set(.fails);
+    try exchange(client, "SET k x\r\nWAITAOF 0 1 200\r\n", "+OK\r\n*2\r\n:0\r\n:0\r\n");
+    Disk.set(.works);
+    try exchange(client, "SET k y\r\nWAITAOF 0 1 0\r\n", "+OK\r\n*2\r\n:0\r\n:1\r\n");
+    try testing.expect(replica.isSynced());
+}
+
+test "a replica says without being asked what is on its disk" {
+    var primary: Running = undefined;
+    try primary.start();
+    defer primary.deinit();
+    const client = try primary.connect();
+    defer client.close(testing.io);
+    var replica: Logged = undefined;
+    try replica.start();
+    defer replica.deinit();
+    const admin = try replica.running.connect();
+    defer admin.close(testing.io);
+    var buffer: [64]u8 = undefined;
+    const request = try std.fmt.bufPrint(&buffer, "REPLICAOF 127.0.0.1 {d}\r\n", .{primary.port});
+    try exchange(admin, request, "+OK\r\n");
+    try exchange(client, "SET k v\r\nWAIT 1 0\r\n", "+OK\r\n:1\r\n");
+    const repl = &primary.server.repl;
+    for (0..poll_count_max) |_| {
+        {
+            primary.server.turn.takeUncancelable();
+            defer primary.server.turn.pass();
+            if (repl.replicas.items[0].synced_offset >= repl.repl_offset) break;
+        }
+        try testing.io.sleep(.fromMilliseconds(1), .awake);
+    } else return error.NothingSaid;
+    try testing.expect(replica.isSynced());
+}
+
+test "WAITAOF refuses what makes no sense" {
+    var logged: Logged = undefined;
+    try logged.start();
+    defer logged.deinit();
+    const client = try logged.running.connect();
+    defer client.close(testing.io);
+    const range = "-ERR value is out of range, ";
+    for ([_][2][]const u8{
+        .{ "WAITAOF 0 0", "-ERR wrong number of arguments for 'waitaof' command" },
+        .{ "WAITAOF 2 0 0", range ++ "value must between 0 and 1" },
+        .{ "WAITAOF x 0 0", range ++ "value must between 0 and 1" },
+        .{ "WAITAOF 0 -1 0", range ++ "must be positive" },
+        .{ "WAITAOF 0 0 -1", "-ERR timeout is negative" },
+        .{ "WAITAOF 0 0 x", "-ERR timeout is not an integer or out of range" },
+        .{ "WAIT 0 -1", "-ERR timeout is negative" },
+        .{ "WAIT 0 x", "-ERR timeout is not an integer or out of range" },
+    }) |case| {
+        var request_buf: [64]u8 = undefined;
+        var reply_buf: [128]u8 = undefined;
+        const request = try std.fmt.bufPrint(&request_buf, "{s}\r\n", .{case[0]});
+        const reply = try std.fmt.bufPrint(&reply_buf, "{s}\r\n", .{case[1]});
+        try exchange(client, request, reply);
+    }
+    // What is there already counts without waiting for it
+    Disk.set(.waits);
+    try exchange(client, "SET k v\r\nWAITAOF 0 0 0\r\n", "+OK\r\n*2\r\n:0\r\n:0\r\n");
+    Disk.set(.works);
+    try exchange(client, "WAITAOF 1 0 0\r\n", "*2\r\n:1\r\n:0\r\n");
+    try exchange(client, "WAITAOF 0 0 0\r\n", "*2\r\n:1\r\n:0\r\n");
+
+    // Without a log there is nothing to wait for
+    var plain: Running = undefined;
+    try plain.start();
+    defer plain.deinit();
+    const other = try plain.connect();
+    defer other.close(testing.io);
+    const no_log = "-ERR WAITAOF cannot be used when numlocal is set but appendonly is disabled.\r\n";
+    try exchange(other, "WAITAOF 1 0 0\r\n", no_log);
+}
+
 test "a change that the disk has not taken is not told, and the next snapshot has it" {
     var logged: Logged = undefined;
     try logged.start();

@@ -155,6 +155,9 @@ A replica that loses its primary keeps its data, links again by itself and gets 
 that is more than `repl-backlog-size` (1 MB), it takes all data anew. Nobody takes the place of a
 primary that is gone: send `REPLICAOF NO ONE` to the replica that shall do so.
 
+A client that must not lose what it has written can wait: `WAIT 1 100` until a replica has it, or 100 ms,
+and `WAITAOF 1 1 100` until it is on the disk of this server and of a replica.
+
 ### Three servers
 
 Three servers can be a group that goes on when one of them is gone, and loses nothing that a client got
