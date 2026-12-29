@@ -266,6 +266,7 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("storage/intset.zig");
     _ = @import("storage/set_members.zig");
     _ = @import("storage/sorted_members.zig");
+    _ = @import("storage/sorted_tree.zig");
     _ = @import("storage/hyper_log_log.zig");
     _ = @import("storage/list_elements.zig");
     _ = @import("protocol/reply.zig");
@@ -312,6 +313,7 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("storage/id_map.zig");
     _ = @import("storage/producers.zig");
     _ = @import("storage/stream_id.zig");
+    _ = @import("utils/map_marks.zig");
     _ = @import("utils/map_scan.zig");
 }
 

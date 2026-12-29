@@ -6,9 +6,11 @@
 //! Allocation: the allocator is the same in all calls. Names are copied into it.
 
 const std = @import("std");
+const Marks = @import("../utils/map_marks.zig").Marks;
 const StreamId = @import("stream_id.zig").StreamId;
 
 const Allocator = std.mem.Allocator;
+const assert = std.debug.assert;
 
 pub const duration_max_s = 86_400;
 pub const count_limit = 10_000;
@@ -26,6 +28,7 @@ pub const Producers = struct {
 
     const Producer = struct {
         entries: std.StringHashMapUnmanaged(StreamId) = .empty,
+        marks: Marks = .{},
         /// The oldest first. The messages are the keys of `entries`.
         records: std.Deque(Record) = .empty,
 
@@ -38,7 +41,9 @@ pub const Producers = struct {
 
         fn forgetOldest(self: *Producer, gpa: Allocator) void {
             const oldest = self.records.popFront().?;
-            _ = self.entries.remove(oldest.message);
+            const is_removed = self.entries.remove(oldest.message);
+            assert(is_removed);
+            self.marks.noteRemoval(&self.entries, oldest.message);
             gpa.free(oldest.message);
         }
 
@@ -108,7 +113,7 @@ pub const Producers = struct {
         const producer = self.all.getPtr(name).?;
         while (producer.records.len >= self.count_max) producer.forgetOldest(gpa);
         try producer.records.ensureUnusedCapacity(gpa, 1);
-        try producer.entries.ensureUnusedCapacity(gpa, 1);
+        try producer.marks.prepareToAdd(gpa, &producer.entries);
         var owned = record;
         owned.message = try gpa.dupe(u8, record.message);
         producer.records.pushBackAssumeCapacity(owned);

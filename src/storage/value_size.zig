@@ -112,10 +112,8 @@ fn sizeOfHash(hash: *const Value.HashValue) u64 {
 
 fn sizeOfSortedSet(set: *const Value.SortedSetValue) u64 {
     var sample: Sample = .{};
-    for (set.data.entries.items) |entry| {
-        if (sample.isFull()) break;
-        sample.add(sizeOf(entry.member.len) + 128);
-    }
+    var it = set.data.iterator(.{ .start = 0, .end = set.data.count() });
+    while (!sample.isFull()) sample.add(sizeOf((it.next() orelse break).member.len) + 128);
     return sample.of(set.data.count());
 }
 

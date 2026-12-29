@@ -232,6 +232,16 @@ const Search = struct {
             for (0..ptr.len) |index| try self.walk(ptr.atPtr(index));
             return;
         }
+        if (@hasDecl(T, "partsFrom")) {
+            // A tree, whose nodes only it can tell apart
+            self.check(@intFromPtr(ptr.root.node.leaf));
+            var parts = ptr.partsFrom(0);
+            while (parts.next()) |part| {
+                self.check(@intFromPtr(part.ptr));
+                for (part) |*entry| try self.walk(entry);
+            }
+            return;
+        }
         if (@hasField(T, "items") and @hasField(T, "capacity")) {
             if (ptr.capacity == 0) return;
             self.check(@intFromPtr(ptr.items.ptr));

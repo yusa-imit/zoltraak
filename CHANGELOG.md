@@ -38,6 +38,9 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 
 - A server whose `appendonlydir` had a snapshot but no `wal` file any more began with nothing, or with an
   old `dump.rdb`, and deleted the snapshot. Now it does not start, and `--repair-log` keeps the snapshot.
+- A large sorted set is as quick as in Redis. To add, change or remove a member moved all that come after
+  it: `ZPOPMIN` from 200,000 members ran 5,000 times per second, and now 416,000 times. And if members
+  came and went all the time in a set of the same size, each took longer and longer to find.
 - `RAFT NODES` says `voter` for a new server only when the group can go on with it in the place of an
   old one. It said so a moment too early: whoever stopped one of two old servers then had two servers
   that could not elect a leader until the other one came back.

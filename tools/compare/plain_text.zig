@@ -123,8 +123,10 @@ fn writePlain(writer: *Writer, reply: Reply, has_scores: bool) Writer.Error!void
 }
 
 /// The same text for a score from both. Redis 7.0 writes 17 digits, and a power of ten if the score
-/// is large. Newer ones write as few digits as tell it apart from others, like zoltraak.
+/// is large. Newer ones write as few digits as tell it apart from others, like zoltraak. Redis keeps
+/// the sign of a zero in a large set, and loses it in a small one.
 fn writeScore(writer: *Writer, text: []const u8) !void {
+    if (std.mem.eql(u8, text, "-0")) return writer.writeByte('0');
     const is_long = text.len > 15 and std.mem.findNone(u8, text, "0123456789.e+-") == null;
     const score = if (is_long) std.fmt.parseFloat(f64, text) catch null else null;
     if (score) |number| return writer.print("{d}", .{number});

@@ -126,7 +126,8 @@ fn readElements(call: *Call, options: *Options) ![][]const u8 {
         },
         .sorted_set => |*set| {
             const elements = try call.arena.alloc([]const u8, set.data.count());
-            for (elements, set.data.entries.items) |*element, entry| element.* = entry.member;
+            var it = set.data.iterator(.{ .start = 0, .end = elements.len });
+            for (elements) |*element| element.* = it.next().?.member;
             return elements;
         },
         else => return error.WrongType,

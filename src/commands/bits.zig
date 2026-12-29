@@ -79,8 +79,8 @@ const Range = struct { start: usize, end: usize };
 /// Options from the word `index` on: [start [end [BYTE | BIT]]]. The result is in bits.
 fn parseRange(call: *Call, index: usize, length: usize) !Range {
     const words_count = call.words.len - index;
-    const first = if (words_count > 0) try call.integer(index) else 0;
     if (words_count > 3) return call.failSyntax();
+    const first = if (words_count > 0) try call.integer(index) else 0;
     const is_bit = call.is(index + 2, "BIT");
     if (words_count == 3 and !is_bit and !call.is(index + 2, "BYTE")) return call.failSyntax();
     const last = if (words_count > 1) try call.integer(index + 1) else -1;
