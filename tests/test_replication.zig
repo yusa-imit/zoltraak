@@ -531,7 +531,8 @@ test "primary and replica give each other up when one says nothing any more" {
     const replicaof = try std.fmt.bufPrint(&command_buf, format, .{primary.port});
     try replica.run(&.{ .{ "CONFIG SET repl-timeout 1", "+OK\r\n" }, .{ replicaof, "+OK\r\n" } });
     try replica.wait_for_link(true);
-    try replica.wait_for_link(false);
+    // It makes a new link at once, so nobody may ever see it without one
+    try primary.wait_for_another_sync();
     try replica.run(&.{.{ "REPLICAOF NO ONE", "+OK\r\n" }});
     try primary.wait_for(&.{"WAIT 0 0"}, ":0\r\n");
 }
@@ -880,6 +881,23 @@ const Node = struct {
             try testing.io.sleep(.fromMilliseconds(10), .awake);
         }
         return if (is_up) error.LinkStillDown else error.LinkStillUp;
+    }
+
+    /// Wait until a replica that was here before, or a new one, asks for data again.
+    fn wait_for_another_sync(self: *Node) !void {
+        const count = self.syncs_count();
+        for (0..poll_count_max) |_| {
+            if (self.syncs_count() > count) return;
+            try testing.io.sleep(.fromMilliseconds(10), .awake);
+        }
+        return error.NoOtherSync;
+    }
+
+    fn syncs_count(self: *Node) u64 {
+        self.server.turn.takeUncancelable();
+        defer self.server.turn.pass();
+        const syncs = self.server.repl.syncs;
+        return syncs.full + syncs.partial;
     }
 
     fn wait_for_blocked_client(self: *Node) !void {
