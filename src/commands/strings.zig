@@ -583,7 +583,7 @@ pub fn executeCommand(
         } else if (std.mem.eql(u8, cmd_upper, "PSYNC")) {
             if (repl) |r| {
                 if (replica_idx) |idx| {
-                    break :blk try repl_cmds.cmdPsync(allocator, databases, r, idx);
+                    break :blk try repl_cmds.cmdPsync(allocator, databases, r, idx, words);
                 }
             }
             var w = Writer.init(allocator);
@@ -646,7 +646,7 @@ pub fn executeCommand(
             // Build server stats using real tracked values from Storage
             const state = storage.server;
             const server_stats = info_cmds.ServerStats{
-                .client_count = client_registry.count(),
+                .client_count = client_registry.countWithoutReplicas(),
                 .total_commands_processed = state.total_commands_processed.load(.monotonic),
                 .total_connections_received = state.total_connections_received.load(.monotonic),
                 .start_time_seconds = state.start_time_s,
@@ -2184,7 +2184,7 @@ fn recordWrite(
     repl: ?*ReplicationState,
     client_id: u64,
 ) !void {
-    const replicas = if (repl) |r| r.role == .primary and r.replicas.items.len > 0 else false;
+    const replicas = if (repl) |r| r.passesOn() else false;
     const watched = tx.watched_keys.items.len > 0;
     const observed = if (storage.turn) |turn| turn.hasObservers() else watched;
     const cached = storage.server.tracking.clients.count() > 0;

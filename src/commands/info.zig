@@ -90,7 +90,7 @@ pub fn cmdInfo(
         try buildPersistenceSection(&buf, allocator, stats.log, storage);
     }
     if (show_all or show_everything or show_default or std.mem.eql(u8, section, "STATS")) {
-        try buildStatsSection(&buf, allocator, stats.total_commands_processed, stats.total_connections_received, storage);
+        try buildStatsSection(&buf, allocator, stats, repl, storage);
     }
     if (show_all or show_everything or show_default or std.mem.eql(u8, section, "REPLICATION")) {
         try buildReplicationSection(&buf, allocator, repl, storage);
@@ -291,7 +291,7 @@ fn buildMemorySection(
     try bw.print("mem_fragmentation_ratio:{d:.2}\r\n", .{numbers_now.fragmentation()});
     try bw.print("mem_fragmentation_bytes:{d}\r\n", .{numbers_now.fragmentationBytes()});
     try bw.print("mem_not_counted_for_evict:{d}\r\n", .{numbers_now.replicas});
-    try bw.writeAll("mem_replication_backlog:0\r\n");
+    try bw.print("mem_replication_backlog:{d}\r\n", .{numbers_now.backlog});
     try bw.print("mem_total_replication_buffers:{d}\r\n", .{numbers_now.replicas});
     try bw.print("mem_clients_slaves:{d}\r\n", .{numbers_now.replicas});
     try bw.writeAll("mem_clients_normal:0\r\n");
@@ -369,15 +369,15 @@ fn writeLogFields(bw: ListWriter, aof_or_group: ?*const Aof) !void {
 fn buildStatsSection(
     buf: *std.ArrayList(u8),
     allocator: std.mem.Allocator,
-    total_commands_processed: u64,
-    total_connections_received: u64,
+    stats: ServerStats,
+    repl: *const ReplicationState,
     storage: *Storage,
 ) !void {
     const bw = ListWriter.init(buf, allocator);
 
     try bw.writeAll("# Stats\r\n");
-    try bw.print("total_connections_received:{d}\r\n", .{total_connections_received});
-    try bw.print("total_commands_processed:{d}\r\n", .{total_commands_processed});
+    try bw.print("total_connections_received:{d}\r\n", .{stats.total_connections_received});
+    try bw.print("total_commands_processed:{d}\r\n", .{stats.total_commands_processed});
     try bw.writeAll("instantaneous_ops_per_sec:0\r\n");
     try bw.writeAll("total_net_input_bytes:0\r\n");
     try bw.writeAll("total_net_output_bytes:0\r\n");
@@ -386,9 +386,9 @@ fn buildStatsSection(
     try bw.writeAll("instantaneous_input_kbps:0.00\r\n");
     try bw.writeAll("instantaneous_output_kbps:0.00\r\n");
     try bw.writeAll("rejected_connections:0\r\n");
-    try bw.writeAll("sync_full:0\r\n");
-    try bw.writeAll("sync_partial_ok:0\r\n");
-    try bw.writeAll("sync_partial_err:0\r\n");
+    try bw.print("sync_full:{d}\r\n", .{repl.syncs.full});
+    try bw.print("sync_partial_ok:{d}\r\n", .{repl.syncs.partial});
+    try bw.print("sync_partial_err:{d}\r\n", .{repl.syncs.refused});
     try bw.print("expired_keys:{d}\r\n", .{storage.getExpiredKeysCount()});
     try bw.writeAll("expired_stale_perc:0.00\r\n");
     try bw.writeAll("expired_time_cap_reached_count:0\r\n");
@@ -516,11 +516,13 @@ fn buildReplicationSection(
     try bw.writeAll("master_replid2:0000000000000000000000000000000000000000\r\n");
     try bw.print("master_repl_offset:{d}\r\n", .{repl.repl_offset});
     try bw.writeAll("second_repl_offset:-1\r\n");
-    // There is none: a replica that comes back gets everything anew
-    try bw.writeAll("repl_backlog_active:0\r\n");
-    try bw.writeAll("repl_backlog_size:0\r\n");
-    try bw.writeAll("repl_backlog_first_byte_offset:0\r\n");
-    try bw.writeAll("repl_backlog_histlen:0\r\n");
+    try bw.print("repl_backlog_active:{d}\r\n", .{@intFromBool(repl.backlog != null)});
+    const size = storage.config.integer("repl-backlog-size");
+    try bw.print("repl_backlog_size:{d}\r\n", .{size});
+    const first = if (repl.backlog) |*backlog| backlog.start() + 1 else 0;
+    try bw.print("repl_backlog_first_byte_offset:{d}\r\n", .{first});
+    const len = if (repl.backlog) |*backlog| backlog.len else 0;
+    try bw.print("repl_backlog_histlen:{d}\r\n", .{len});
     try bw.writeAll("\r\n");
 }
 

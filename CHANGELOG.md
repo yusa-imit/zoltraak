@@ -25,6 +25,9 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 
 ### Changed
 
+- A replica whose link was cut for a moment goes on where it was, and gets only what it has missed. It got
+  all data anew each time. The primary keeps the last `repl-backlog-size` bytes (1 MB) for that, for
+  `repl-backlog-ttl` seconds after the last replica has gone.
 - `PFCOUNT` says exactly what Redis says. HyperLogLogs of older versions go on as they were. If one of
   them is merged with a new one, elements that are in both count twice.
 - Nobody waits any more while the table of the keys grows. With 840,000 keys that took 90 ms, and with
@@ -50,6 +53,8 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - A large sorted set is as quick as in Redis. To add, change or remove a member moved all that come after
   it: `ZPOPMIN` from 200,000 members ran 5,000 times per second, and now 416,000 times. And if members
   came and went all the time in a set of the same size, each took longer and longer to find.
+- `CLIENT LIST` and `CLIENT KILL` with `TYPE replica` find the links of replicas, and `connected_clients` in
+  `INFO` leaves them out.
 - `INFO latencystats` says how long the commands took, and was empty.
 - `COMMAND LIST` has subcommands such as `config|get`, takes any pattern, and says when a filter is wrong.
 - `XREADGROUP` with `BLOCK` ends with an error when the stream expires, and not only when it is deleted.

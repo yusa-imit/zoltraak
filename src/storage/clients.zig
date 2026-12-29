@@ -58,6 +58,8 @@ pub const Client = struct {
     last_command: []const u8 = "NULL",
     /// The link of a replica to its primary.
     is_primary: bool = false,
+    /// The link of a replica to this server.
+    is_replica: bool = false,
     /// Another client has ended it. It is gone for all, though its connection may not know yet.
     has_ended: bool = false,
     protocol: RespProtocol = .RESP2,
@@ -100,6 +102,7 @@ pub const Client = struct {
 
     pub fn kind(self: *const Client) Kind {
         if (self.is_primary) return .master;
+        if (self.is_replica) return .replica;
         return if (self.listens()) .pubsub else .normal;
     }
 };
@@ -230,6 +233,14 @@ pub const ClientRegistry = struct {
         self.lock();
         defer self.unlock();
         return self.clients.count();
+    }
+
+    pub fn countWithoutReplicas(self: *ClientRegistry) usize {
+        self.lock();
+        defer self.unlock();
+        var found: usize = 0;
+        for (self.clients.values()) |*client| found += @intFromBool(!client.is_replica);
+        return found;
     }
 
     pub fn contains(self: *ClientRegistry, client_id: u64) bool {
@@ -506,6 +517,12 @@ pub const ClientRegistry = struct {
         return client_id;
     }
 
+    pub fn setReplica(self: *ClientRegistry, client_id: u64) void {
+        self.lock();
+        defer self.unlock();
+        if (self.clients.getPtr(client_id)) |client| client.is_replica = true;
+    }
+
     // CLIENT REPLY
 
     pub fn setSilence(self: *ClientRegistry, client_id: u64, wanted: enum { on, off, skip }) void {
@@ -659,6 +676,7 @@ pub fn writeLine(writer: *Io.Writer, client: *const Client, details: Details, no
 fn writeFlags(writer: *Io.Writer, client: *const Client, details: Details) !void {
     const flags = [_]struct { bool, u8 }{
         .{ client.is_monitoring, 'O' },
+        .{ client.is_replica, 'S' },
         .{ client.is_primary, 'M' },
         .{ client.listens(), 'P' },
         .{ client.multi_count >= 0, 'x' },
@@ -702,6 +720,14 @@ test "a client is known until it goes" {
         " multi=2 watch=1 ",
         " cmd=get user=default redir=0 resp=3 lib-name= lib-ver=",
     }) |part| try testing.expect(std.mem.find(u8, text.written(), part) != null);
+
+    try testing.expectEqual(.normal, clients[0].kind());
+    registry.setReplica(first);
+    const replica = (try registry.snapshot(arena))[0];
+    try testing.expectEqual(.replica, replica.kind());
+    text.clearRetainingCapacity();
+    try writeLine(&text.writer, &replica, .{}, 0);
+    try testing.expect(std.mem.find(u8, text.written(), " flags=Sx ") != null);
 
     registry.unregisterClient(first);
     try testing.expectEqual(.RESP2, registry.getProtocol(first));

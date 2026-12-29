@@ -1153,7 +1153,10 @@ pub const Server = struct {
                 break :blk "-ERR Internal server error\r\n";
             },
         };
-        if (is_psync) connection.is_replica = self.repl.keepsReplica(outbox);
+        if (is_psync and self.repl.keepsReplica(outbox)) {
+            connection.is_replica = true;
+            self.client_registry.setReplica(connection.id);
+        }
         const now_us = clock.awake_us(io);
         connection.active_ms.store(@divFloor(now_us, 1000), .monotonic);
         const elapsed_us: u64 = @intCast(@max(0, now_us - self.turn.started_us));
@@ -1456,8 +1459,11 @@ pub const Server = struct {
     }
 
     fn tendReplicas(self: *Server) void {
-        if (self.repl.replicas.items.len == 0) return;
         const now_ms = clock.awake_ms(self.io);
+        const config = self.state.config;
+        const alone_max_ms = config.count("repl-backlog-ttl") *| 1000;
+        self.repl.tendBacklog(config.count("repl-backlog-size"), now_ms, alone_max_ms);
+        if (self.repl.replicas.items.len == 0) return;
         const timeout_s = self.state.config.count("repl-timeout");
         self.repl.dropSilentReplicas(now_ms, timeout_s *| 1000);
         const period_s = self.state.config.count("repl-ping-replica-period");
@@ -1522,7 +1528,7 @@ pub const Server = struct {
     /// as well. They need not know of it if none has.
     fn tellOfExpired(self: *Server) void {
         const count = self.state.expired_keys.load(.monotonic);
-        if (count == self.expired_told_count or self.repl.replicas.items.len == 0) return;
+        if (count == self.expired_told_count or !self.repl.passesOn()) return;
         self.expired_told_count = count;
         self.repl.propagateTime(self.turn.clock.stopped_ms.?);
     }

@@ -64,6 +64,7 @@ pub fn cmdReplicaof(
     if (repl.role == .primary) if (repl.turn) |turn| turn.becomeReplica();
     // What the replicas of this server get from it would end here without a word
     repl.dropReplicas();
+    repl.dropBacklog();
     repl.stopFollowing();
     if (repl.primary_host) |old| repl.allocator.free(old);
     repl.primary_host = host;
@@ -172,20 +173,31 @@ pub fn cmdReplconf(
 
 /// PSYNC replid offset
 ///
-/// The replica gets all data, whatever it says that it has already. It has to be the one at
-/// `replica_idx` of `repl.replicas`. The server reads the data once the command is done, so that
+/// A replica that has all but the last bytes of the stream gets those, and any other one all data.
+/// `offset` is the first byte that it has not got, or -1. The replica has to be the one at
+/// `replica_idx` of `repl.replicas`. The server reads all data once the command is done, so that
 /// others can go on: see `FirstData`.
 pub fn cmdPsync(
     allocator: std.mem.Allocator,
     databases: []Storage,
     repl: *ReplicationState,
     replica_idx: usize,
+    args: []const []const u8,
 ) ![]const u8 {
     if (repl.role != .primary) {
         // What its primary writes would never get there
         return allocator.dupe(u8, "-NOMASTERLINK Can't SYNC, a replica passes nothing on\r\n");
     }
-    repl.beginSync(replica_idx, databases) catch |err| {
+    const next_offset = numbers.parseInt(i64, args[2]) catch -1;
+    if (!std.mem.eql(u8, args[1], "?") and next_offset > 0) {
+        const position: ReplicationState.Position = .{
+            .replid = args[1],
+            .next_offset = next_offset,
+        };
+        if (try repl.goOn(allocator, replica_idx, position)) |missed| return missed;
+    }
+    const backlog_size = databases[0].config.count("repl-backlog-size");
+    repl.beginSync(replica_idx, databases, backlog_size) catch |err| {
         std.log.warn("Replication: no snapshot for a replica: {t}", .{err});
         return error.ReplicationError;
     };

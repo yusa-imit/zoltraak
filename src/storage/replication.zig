@@ -1,5 +1,6 @@
 const std = @import("std");
 const assert = std.debug.assert;
+const Backlog = @import("backlog.zig").Backlog;
 const clock = @import("../utils/clock.zig");
 const DataCopy = @import("data_copy.zig").DataCopy;
 const memory_mod = @import("memory.zig");
@@ -162,6 +163,16 @@ pub const ReplicasNeeded = struct {
     }
 };
 
+/// How replicas have got their data since the server started.
+pub const Syncs = struct {
+    /// All of it.
+    full: u64 = 0,
+    /// Only what they had missed.
+    partial: u64 = 0,
+    /// All of it, though they asked for what they had missed.
+    refused: u64 = 0,
+};
+
 /// Central replication state shared across all connections.
 ///
 /// On the primary: tracks connected replicas and the current offset.
@@ -196,6 +207,15 @@ pub const ReplicationState = struct {
 
     /// Task that links to the primary and applies what it sends (replica-side only)
     follower: ?std.Io.Future(void) = null,
+
+    /// What replicas have got last, for those that come back. Everything that changes goes in as
+    /// long as it is there, also while no replica is (primary-side only)
+    backlog: ?Backlog = null,
+
+    /// Since when there is a backlog and no replica (primary-side only)
+    alone_since_ms: ?i64 = null,
+
+    syncs: Syncs = .{},
 
     /// Database that the replicas have selected; null when they still have to be told
     /// (primary-side only)
@@ -289,6 +309,7 @@ pub const ReplicationState = struct {
     /// Free all owned memory.
     pub fn deinit(self: *ReplicationState) void {
         self.replicas.deinit(self.allocator);
+        self.dropBacklog();
 
         self.stopFollowing();
 
@@ -347,6 +368,47 @@ pub const ReplicationState = struct {
     pub fn dropReplicas(self: *ReplicationState) void {
         for (self.replicas.items) |replica| if (replica.outbox) |outbox| outbox.disconnect();
         self.replicas.clearRetainingCapacity();
+    }
+
+    /// Whether there are replicas, or may be again, so that somebody has to get what changes.
+    pub fn passesOn(self: *const ReplicationState) bool {
+        return self.role == .primary and (self.replicas.items.len > 0 or self.backlog != null);
+    }
+
+    /// From now on a replica that comes back gets all data.
+    pub fn dropBacklog(self: *ReplicationState) void {
+        if (self.backlog) |*backlog| backlog.deinit(self.allocator);
+        self.backlog = null;
+        self.alone_since_ms = null;
+    }
+
+    /// Make sure that there is a backlog of `size` bytes. A new one begins a new history: what has
+    /// changed before may have got nowhere, and no replica may go on from there.
+    fn needBacklog(self: *ReplicationState, size: usize) !void {
+        self.alone_since_ms = null;
+        if (self.backlog) |*backlog| return backlog.resize(self.allocator, size);
+        self.backlog = try .init(self.allocator, size, self.repl_offset);
+        self.regenerateReplid();
+    }
+
+    /// Follow the settings: how large the backlog is, and after how long without a replica it is
+    /// given up. 0 stands for never.
+    pub fn tendBacklog(
+        self: *ReplicationState,
+        size: usize,
+        now_ms: i64,
+        alone_max_ms: u64,
+    ) void {
+        const backlog = if (self.backlog) |*backlog| backlog else return;
+        // Without memory for another size it stays as it is
+        backlog.resize(self.allocator, size) catch {};
+        if (self.replicas.items.len > 0 or alone_max_ms == 0) {
+            self.alone_since_ms = null;
+            return;
+        }
+        const since_ms = self.alone_since_ms orelse now_ms;
+        self.alone_since_ms = since_ms;
+        if (now_ms - since_ms > alone_max_ms) self.dropBacklog();
     }
 
     /// Whether as many replicas keep up as there have to be for a command that writes. A replica
@@ -470,6 +532,7 @@ pub const ReplicationState = struct {
 
     fn sendToReplicas(self: *ReplicationState, data: []const u8) void {
         self.repl_offset += @intCast(data.len);
+        if (self.backlog) |*backlog| backlog.append(data);
 
         var i: usize = 0;
         while (i < self.replicas.items.len) {
@@ -491,14 +554,56 @@ pub const ReplicationState = struct {
         }
     }
 
+    /// Where a replica says that it is: what it had last from the primary with this ID.
+    pub const Position = struct { replid: []const u8, next_offset: i64 };
+
+    /// Go on with a replica that has all but the last bytes of the stream. Returns what to answer:
+    /// those bytes, and all that `propagate` gets from now on follows. Null if it needs all data.
+    pub fn goOn(
+        self: *ReplicationState,
+        gpa: std.mem.Allocator,
+        index: usize,
+        position: Position,
+    ) !?[]const u8 {
+        const is_known = std.mem.eql(u8, position.replid, &self.replid);
+        const missed = if (self.backlog) |*backlog|
+            if (is_known) backlog.since(position.next_offset - 1) else null
+        else
+            null;
+        const parts = missed orelse {
+            self.syncs.refused += 1;
+            return null;
+        };
+        const reply = try std.mem.concat(gpa, u8, &.{
+            "+CONTINUE ", &self.replid, "\r\n", parts[0], parts[1],
+        });
+        const replica = &self.replicas.items[index];
+        replica.repl_offset = position.next_offset - 1;
+        replica.snapshot_len = reply.len;
+        self.setReplicaOnline(index);
+        self.alone_since_ms = null;
+        self.syncs.partial += 1;
+        return reply;
+    }
+
     /// Begin to send all data to a replica. The commands that `propagate` gets from now on follow
     /// it. Whoever calls this has the turn, and gives it away before `FirstData.read`.
-    pub fn beginSync(self: *ReplicationState, index: usize, databases: []Storage) !void {
+    pub fn beginSync(
+        self: *ReplicationState,
+        index: usize,
+        databases: []Storage,
+        backlog_size: usize,
+    ) !void {
         assert(self.first_data == null);
+        self.needBacklog(backlog_size) catch {
+            std.log.warn("Replication: no memory for the backlog", .{});
+            self.dropBacklog();
+        };
         const outbox = self.replicas.items[index].outbox.?;
         const copy: DataCopy = try .take(databases, .snapshot);
         self.first_data = .init(outbox, copy, &self.replid, self.repl_offset);
         self.setReplicaOnline(index);
+        self.syncs.full += 1;
     }
 
     /// Let the data go to its replica, if that is still one.
@@ -589,6 +694,34 @@ test "replication - initPrimary sets role and valid replid" {
         const valid = (c >= '0' and c <= '9') or (c >= 'a' and c <= 'f');
         try std.testing.expect(valid);
     }
+}
+
+test "a backlog goes when no replica has come for long enough" {
+    var state = try ReplicationState.initPrimary(std.testing.allocator, std.testing.io);
+    defer state.deinit();
+    const replid_first = state.replid;
+    state.tendBacklog(100, 0, 1000);
+    try std.testing.expect(!state.passesOn());
+
+    try state.needBacklog(100);
+    // What came before is in no backlog, so nobody may go on from there
+    try std.testing.expect(!std.mem.eql(u8, &replid_first, &state.replid));
+    const replid = state.replid;
+    state.propagate(0, 1, "*1\r\n$4\r\nPING\r\n");
+    state.tendBacklog(200, 5000, 1000);
+    state.tendBacklog(200, 6000, 1000);
+    try std.testing.expect(state.passesOn());
+    try std.testing.expectEqual(200, state.backlog.?.bytes.len);
+    // 0 is for ever, and then the time begins anew
+    state.tendBacklog(200, 9000, 0);
+    state.tendBacklog(200, 9500, 1000);
+    try state.needBacklog(200);
+    try std.testing.expectEqualStrings(&replid, &state.replid);
+    state.tendBacklog(200, 10400, 1000);
+    state.tendBacklog(200, 11400, 1000);
+    try std.testing.expect(state.passesOn());
+    state.tendBacklog(200, 11401, 1000);
+    try std.testing.expect(!state.passesOn());
 }
 
 test "replication - initReplica sets role and host" {

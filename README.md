@@ -151,8 +151,9 @@ slow, blocked or does not read its replies delays nobody else.
 `zoltraak --port 6380 --replicaof 127.0.0.1:6379`, or `REPLICAOF host port`, makes a copy of another
 Zoltraak that clients can read. It cannot be a replica of a Redis, or of another replica.
 
-A replica that loses its primary keeps its data, links again by itself and takes all data anew. Nobody
-takes the place of a primary that is gone: send `REPLICAOF NO ONE` to the replica that shall do so.
+A replica that loses its primary keeps its data, links again by itself and gets what it has missed. If
+that is more than `repl-backlog-size` (1 MB), it takes all data anew. Nobody takes the place of a
+primary that is gone: send `REPLICAOF NO ONE` to the replica that shall do so.
 
 ### Three servers
 
