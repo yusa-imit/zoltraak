@@ -11,6 +11,11 @@ A data store in memory that speaks the protocol of Redis, written in Zig.
 It has the data types and almost every command of Redis 7.0. CI sends the same 40,000 random commands to
 Redis and to Zoltraak and compares each reply and what is stored.
 
+The job queue BullMQ runs on it as it is. CI does one of each thing that it can do on both and compares
+what comes out, and kills the server three times while 50 connections add and do jobs: none is lost.
+Sidekiq 8.1, Celery 5.7, RQ 3.1, Dramatiq 2.2 and Huey 3.6 have done the same on both too, when they were
+tried once in December 2026.
+
 ## What Differs from Redis 7.0
 
 - **No cluster and no Sentinel.** Their commands answer for a server that stands alone, and
@@ -336,6 +341,7 @@ restart:
 |---|---|
 | `zig build test` | All tests that need nothing but Zig and LuaJIT |
 | `zig build compare` | Sends random commands to the `redis-server` of this machine and to Zoltraak, and compares every reply. With `-- --servers 3` to a group, where the others must have the same data as the one that leads |
+| `npm ci --ignore-scripts`, then `npm run features` and `npm run killed`, in `tests/queue` | Runs BullMQ on `zig-out/bin/zoltraak`, and on the `redis-server` of this machine to compare |
 | `zig build test-group` | Kills, freezes and cuts off the server that leads a group, 100 times each, while clients work, and 20 times in a slow network. Cuts the power 100 times, of all three at once every other time, on a model of a disk that loses what no sync has covered |
 
 The [changelog](CHANGELOG.md) says what has changed. [`docs/PRD.md`](docs/PRD.md) is a plan, and not a list

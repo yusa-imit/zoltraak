@@ -1,0 +1,14 @@
+{
+  "name": "zoltraak-queue-tests",
+  "description": "Runs the job queue BullMQ as it is, on Zoltraak",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "killed": "node killed.mjs ../../zig-out/bin/zoltraak",
+    "features": "node features.mjs ../../zig-out/bin/zoltraak redis-server"
+  },
+  "dependencies": {
+    "bullmq": "6.9.4",
+    "ioredis": "6.2.0"
+  }
+}
