@@ -253,7 +253,8 @@ pub const Source = struct {
     }
 };
 
-/// Read a value of a type. `source` may have more after it.
+/// Read a value of a type. `source` may have more after it. A collection without anything in it is
+/// `error.EmptyValue`, as there is no such key.
 pub fn read(source: *Source, value_type: Type, gpa: Allocator, options: ReadOptions) !Value {
     const expires_at = options.expires_at;
     var value: Value = switch (value_type) {
@@ -293,7 +294,7 @@ pub fn read(source: *Source, value_type: Type, gpa: Allocator, options: ReadOpti
     };
     if (!is_empty) return value;
     value.deinit(gpa);
-    return error.InvalidData;
+    return error.EmptyValue;
 }
 
 fn readString(source: *Source, gpa: Allocator, expires_at: ?i64) !Value {

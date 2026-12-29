@@ -1,8 +1,8 @@
 //! Snapshots: every database of a server and its functions as one file or one byte string.
 //!
-//! `SAVE`, `BGSAVE` and `SHUTDOWN SAVE` write them to `dump.rdb`, a primary sends one to each new
-//! replica, and the server reads one when it starts. The format is Zoltraak's own, not the one of
-//! Redis. Integers are little-endian:
+//! The append-only log begins with one, and a primary sends one to each new replica. Up to version
+//! 0.3.0 `dump.rdb` was one too. Now it has the format of Redis (`redis_file.zig`), and this one is
+//! Zoltraak's own. Integers are little-endian:
 //!
 //!   MAGIC[8] = "ZOLTRAAK", VERSION[1]
 //!   for each library of functions:
@@ -21,6 +21,7 @@
 
 const std = @import("std");
 const memory = @import("memory.zig");
+const redis_file = @import("redis_file.zig");
 const value_codec = @import("value_codec.zig");
 const Problem = @import("../scripting/libraries.zig").Problem;
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
@@ -77,16 +78,21 @@ pub const Persistence = struct {
     /// Of what comes before it, at the end.
     pub const checksum_len = 4;
 
-    /// Write a snapshot of `databases` to the file at `path`, which is replaced as a whole.
+    /// Write all of `databases` to the file at `path`, which is replaced as a whole. A Redis can
+    /// read it.
     pub fn save(databases: []Storage, path: []const u8, allocator: Allocator) !void {
-        const bytes = try saveToBytes(databases, allocator);
-        defer allocator.free(bytes);
-        try replaceFile(databases[0].io, path, bytes);
+        const saved = try redis_file.save(databases, allocator);
+        defer allocator.free(saved.bytes);
+        try replaceFile(databases[0].io, path, saved.bytes);
         for (databases) |*storage| storage.updateLastSaveTime();
+        if (saved.counts.own_keys > 0) std.log.info(
+            "saved {d} keys to {s}, {d} of which Redis would leave out: it has no such values",
+            .{ saved.counts.keys, path, saved.counts.own_keys },
+        );
     }
 
-    /// Load the snapshot in the file at `path` into `databases` and return the number of keys.
-    /// Returns 0 if there is no such file.
+    /// Load the file at `path` into `databases` and return the number of keys. It is from `save`,
+    /// from a Redis or from an older version. Returns 0 if there is no such file.
     pub fn load(databases: []Storage, path: []const u8, allocator: Allocator) !usize {
         const cwd = std.Io.Dir.cwd();
         const io = databases[0].io;
@@ -95,6 +101,7 @@ pub const Persistence = struct {
             else => return err,
         };
         defer allocator.free(data);
+        if (redis_file.isOne(data)) return redis_file.load(databases, data);
         return loadFromBytes(databases, data);
     }
 
@@ -111,16 +118,9 @@ pub const Persistence = struct {
         defer unlockAll(databases);
         var list = std.ArrayList(u8).empty;
         errdefer list.deinit(allocator);
-        var scratch: std.heap.ArenaAllocator = .init(allocator);
-        defer scratch.deinit();
-        const whole: struct {
-            scratch: *std.heap.ArenaAllocator,
-
-            fn partIsDone(self: @This(), _: *std.ArrayList(u8)) !void {
-                _ = self.scratch.reset(.{ .retain_with_limit = 64 * 1024 });
-            }
-        } = .{ .scratch = &scratch };
-        try write(databases, &list, allocator, scratch.allocator(), whole);
+        var whole: Whole = .init(allocator);
+        defer whole.deinit();
+        try write(databases, &list, allocator, whole.scratch.allocator(), &whole);
         try list.appendNTimes(allocator, 0, checksum_len);
         return list.toOwnedSlice(allocator);
     }
@@ -259,15 +259,32 @@ pub const Persistence = struct {
     }
 };
 
+/// What `write` gets to have all of it in the list.
+pub const Whole = struct {
+    scratch: std.heap.ArenaAllocator,
+
+    pub fn init(gpa: Allocator) Whole {
+        return .{ .scratch = .init(gpa) };
+    }
+
+    pub fn deinit(self: *Whole) void {
+        self.scratch.deinit();
+    }
+
+    pub fn partIsDone(self: *Whole, _: *std.ArrayList(u8)) !void {
+        _ = self.scratch.reset(.{ .retain_with_limit = 64 * 1024 });
+    }
+};
+
 /// Replace the functions of a server.
-fn loadLibraries(arena: Allocator, storage: *Storage, codes: []const []const u8) !void {
+pub fn loadLibraries(arena: Allocator, storage: *Storage, codes: []const []const u8) !void {
     const scripts = &storage.server.scripts;
     if (codes.len == 0 and scripts.engine == null) return;
     const engine = try scripts.getEngine();
     var problem: Problem = .{ .arena = arena };
     scripts.libraries.loadAll(engine, codes, false, true, &problem) catch |err| {
         if (err == error.OutOfMemory) return err;
-        std.log.err("could not load a library of functions: {s}", .{problem.text});
+        std.log.warn("could not load a library of functions: {s}", .{problem.text});
         return error.InvalidRdbFile;
     };
 }

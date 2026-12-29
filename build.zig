@@ -371,6 +371,22 @@ pub fn build(b: *std.Build) void {
     const run_value_codec_tests = b.addRunArtifact(value_codec_tests);
     test_step.dependOn(&run_value_codec_tests.step);
 
+    // Files of Redis
+    const redis_file_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_redis_file.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+            },
+        }),
+    });
+    link_luajit(redis_file_tests, target);
+
+    const run_redis_file_tests = b.addRunArtifact(redis_file_tests);
+    test_step.dependOn(&run_redis_file_tests.step);
+
     // The commands that count different elements
     const hyperloglog_tests = b.addTest(.{
         .root_module = b.createModule(.{

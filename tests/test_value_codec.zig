@@ -4,6 +4,7 @@
 const std = @import("std");
 const testing = std.testing;
 const answers = @import("answers.zig");
+const change_bytes = @import("change_bytes.zig");
 const running_server = @import("running_server.zig");
 const stored_data = @import("stored_data.zig");
 
@@ -385,33 +386,6 @@ test "forms of older and newer versions of Redis" {
     );
 }
 
-/// Change a few bytes, or a number of eight.
-fn changeBytes(random: std.Random, bytes: []u8) void {
-    for (0..random.intRangeAtMost(usize, 1, 3)) |_| {
-        const place = random.uintLessThan(usize, bytes.len);
-        switch (random.uintLessThan(u8, 5)) {
-            0 => bytes[place] = random.int(u8),
-            1 => bytes[place] = 0,
-            2 => bytes[place] = 0xFF,
-            3 => bytes[place] +%= 1,
-            else => {
-                const numbers = [_]u64{
-                    0,
-                    1 << 31,
-                    1 << 61,
-                    std.math.maxInt(i64),
-                    std.math.maxInt(u64),
-                    @bitCast(std.math.nan(f64)),
-                    @bitCast(-std.math.inf(f64)),
-                };
-                const number = numbers[random.uintLessThan(usize, numbers.len)];
-                const size = @min(8, bytes.len - place);
-                @memcpy(bytes[place..][0..size], std.mem.asBytes(&number)[0..size]);
-            },
-        }
-    }
-}
-
 test "a dump that someone has made up does no harm" {
     var running: Running = undefined;
     try running.startWith(small_pieces, null);
@@ -430,7 +404,7 @@ test "a dump that someone has made up does no harm" {
                 try unhex(arena, foreign_dumps[place - values.len][0])
             else
                 try unhex(arena, foreign_streams[place - values.len - foreign_dumps.len]);
-            changeBytes(random, dump[1 .. dump.len - 10]);
+            change_bytes.change(random, dump[1 .. dump.len - 10]);
             const checked = dump[0 .. dump.len - 8];
             std.mem.writeInt(u64, dump[checked.len..][0..8], Crc64.hash(checked), .little);
             if (!std.mem.eql(u8, "OK", try client.restore("k", dump))) continue;

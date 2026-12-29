@@ -511,14 +511,141 @@ test "files of an older version are converted" {
     }
 }
 
+/// What the files in `tests/files` have, but for a string of 200 letters.
+const state_of_redis =
+    \\0 hash -1 hash (1 (-1)) (2 (-1)) (a b)
+    \\0 list -1 list (a b 3)
+    \\0 long -1 string {s}
+    \\0 number 33177117420000 string 1234
+    \\0 numbers -1 set (1 2 3)
+    \\0 set -1 set (a b)
+    \\0 sorted -1 zset (b -inf a 1.5)
+    \\0 stream -1 stream ((name group consumers 1 pending 1 last-delivered-id 1-1 entries-read 1 lag 1)) (1-1 reader 1) ((1-1 (a b)) (2-1 (c d)))
+    \\0 text -1 string hello
+    \\9 text -1 string other
+    \\[library_name lib engine LUA functions [[name f description nil flags []]] library_code #!lua name=lib
+    \\redis.register_function('f', function() return 7 end)]
+    \\
+;
+
+test "a server goes on with the data of a Redis" {
+    const long: [200]u8 = @splat('x');
+    const state = try std.fmt.allocPrint(testing.allocator, state_of_redis, .{&long});
+    defer testing.allocator.free(state);
+    for ([_][]const u8{
+        @embedFile("files/redis-7.0.15.rdb"), @embedFile("files/valkey-7.2.14.rdb"),
+    }) |file| {
+        var server: Process = undefined;
+        try server.init();
+        defer server.deinit();
+        try server.stop(.kill);
+        try server.dir.dir.deleteTree(testing.io, log_dir_path);
+        try server.write(rdb_path, &.{file});
+        // The one that a Redis had here before stays as well
+        try server.write(rdb_path ++ ".redis", &.{"older"});
+        try server.start();
+        try server.expectState(state);
+        try server.run("SAVE");
+        try server.expectSameAfter(.kill);
+        try server.expectFile(rdb_path ++ ".redis2", file);
+        try server.expectFile(rdb_path ++ ".redis", "older");
+
+        // Its own file is not one of a Redis
+        try server.stop(.kill);
+        try server.dir.dir.deleteTree(testing.io, log_dir_path);
+        try server.start();
+        try server.expectState(state);
+        try server.expectNoFile(rdb_path ++ ".redis3");
+    }
+}
+
+test "a file has values of every type" {
+    var server: Process = undefined;
+    try server.init();
+    defer server.deinit();
+    for ([_][]const u8{
+        "SET string v",
+        "RPUSH list a b c",
+        "SADD set a b c",
+        "SADD numbers 1 2 3",
+        "ZADD sorted 1.5 a -inf b",
+        "HSET hash a 1 b 2",
+        "HPEXPIREAT hash 33177117420000 FIELDS 1 a",
+        "PFADD log a b c",
+        "XADD stream 1-1 a b",
+        "XADD produced IDMP producer message * a b",
+        "SELECT 9",
+        "JSON.SET json $ {\"a\":[1,2.5,null]}",
+        "PEXPIREAT json 33177117420000",
+        "TS.ADD series 1 2.5",
+        "BF.ADD bloom a",
+        "CF.ADD cuckoo a",
+        "CMS.INITBYDIM counts 20 3",
+        "TOPK.RESERVE top 3",
+        "TDIGEST.CREATE digest",
+        "VADD vectors VALUES 3 1 2 3 a",
+        "SELECT 15",
+        "SET short v PX 30",
+        "FUNCTION LOAD #!lua^name=a|redis.register_function('f',function()end)",
+        "SAVE",
+    }) |line| try server.run(line);
+    try testing.io.sleep(.fromMilliseconds(40), .awake);
+    const state = try stored_data.read(server.client);
+    defer testing.allocator.free(state);
+    try server.stop(.kill);
+    try server.dir.dir.deleteTree(testing.io, log_dir_path);
+    try server.start();
+    try server.expectState(state);
+}
+
+test "the log of a Redis is not taken for one of Zoltraak" {
+    var server: Process = undefined;
+    try server.init();
+    defer server.deinit();
+    try server.stop(.kill);
+    const dir = server.dir.dir;
+    try dir.deleteTree(testing.io, log_dir_path);
+    try dir.createDirPath(testing.io, log_dir_path);
+    const manifest_path = log_dir_path ++ "/appendonly.aof.manifest";
+    try server.write(manifest_path, &.{"file appendonly.aof.1.incr.aof seq 1 type i\n"});
+    try server.write(rdb_path, &.{@embedFile("files/redis-7.0.15.rdb")});
+    try server.expectNoStart("appendonlydir is the log of a Redis, which cannot be read");
+    try server.expectNoFile(log_dir_path ++ "/lock");
+
+    // That of a Redis before 7.0, with and without a snapshot in front
+    try dir.deleteTree(testing.io, log_dir_path);
+    const command = "*2\r\n$6\r\nSELECT\r\n$1\r\n0\r\n*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$1\r\nv\r\n";
+    for ([_][]const u8{ @embedFile("files/redis-7.0.15.rdb"), command }) |log| {
+        try server.write(aof_path, &.{log});
+        try server.expectNoStart("appendonly.aof is the log of a Redis, which cannot be read");
+        try server.expectFile(aof_path, log);
+    }
+    try dir.deleteFile(testing.io, aof_path);
+    try server.start();
+    try server.run("SELECT 9");
+    try server.run("RENAME text k");
+
+    // Version 0.3.0 has begun its own log there
+    try server.write(manifest_path, &.{""});
+    try server.expectSameAfter(.kill);
+}
+
 test "a file from before the log is converted, once" {
     var server: Process = undefined;
     try server.init();
     defer server.deinit();
-    for ([_][]const u8{ "SELECT 3", "RPUSH l a", "SET n 5" }) |line| try server.run(line);
-    try server.stop(.shutdown_save);
-    const snapshot = try server.read(rdb_path);
-    defer testing.allocator.free(snapshot);
+    try server.stop(.kill);
+    try server.dir.dir.deleteTree(testing.io, log_dir_path);
+
+    // SELECT 3, RPUSH l a, SET n 5, SAVE in 0.3.0. The file for the log had a snapshot like that
+    const digits = "5a4f4c545241414b03fe030000010000006e01000000350100010000006c010000000100000061ff" ++
+        "69b40407";
+    var snapshot: [digits.len / 2]u8 = undefined;
+    _ = try std.fmt.hexToBytes(&snapshot, digits);
+    try server.write(rdb_path, &.{&snapshot});
+    try server.start();
+    try server.expectState("3 l -1 list (a)\n3 n -1 string 5\n");
+    try server.stop(.kill);
     try server.dir.dir.deleteTree(testing.io, log_dir_path);
     try server.dir.dir.deleteFile(testing.io, rdb_path);
 
@@ -529,7 +656,7 @@ test "a file from before the log is converted, once" {
     const commands = "\r\n#TS:2\r\n*2\r\n$6\r\nSELECT\r\n$1\r\n3\r\n" ++
         "*1\r\n$5\r\nMULTI\r\n*2\r\n$4\r\nINCR\r\n$1\r\nn\r\n*1\r\n$4\r\nEXEC\r\n";
     const cut = "*1\r\n$5\r\nMULTI\r\n*2\r\n$4\r\nINCR\r\n$1\r\nn\r\n";
-    try server.write(aof_path, &.{ head, snapshot, commands, cut });
+    try server.write(aof_path, &.{ head, &snapshot, commands, cut });
     const old = try server.read(aof_path);
     defer testing.allocator.free(old);
     try server.start();

@@ -21,13 +21,13 @@ Redis and to Zoltraak and compares each reply and what is stored.
 - **The file with settings is TOML**, and not a `redis.conf`. See [Settings](#settings) for how to move one.
 - **After a power failure the last second of writes can be missing**, unless `appendfsync` is `always`.
   See [Data on disk](#data-on-disk).
-- **Files are not those of Redis.** `dump.rdb` and `appendonlydir` have formats of their own. Single values
-  can go to a Redis 7.0 or later and back, with `MIGRATE`, or with `DUMP` and `RESTORE`. Those that
-  Redis has no type for cannot, such as `JSON.SET` and `BF.ADD` make.
+- **The log is not that of Redis.** `appendonlydir` has a format of its own, and `SYNC` is missing, so
+  neither can be a replica of the other. `dump.rdb` and single values go
+  [from one to the other](#from-redis-and-back).
 - **It has fewer settings.** `CONFIG SET` refuses a change that would do nothing here. See
   [Settings](#settings).
 - A HyperLogLog is a type of its own, and not a string that `GET` can read.
-- `SYNC`, `RESTORE-ASKING`, `PFDEBUG` and `PFSELFTEST` are missing.
+- `RESTORE-ASKING`, `PFDEBUG` and `PFSELFTEST` are missing.
 - It is slower. Commands run one at a time as in Redis, but each connection has a thread.
 
 CI runs on Linux. Other systems are not tested.
@@ -74,9 +74,9 @@ server its own.
   10 ms for each GB of data until that is there, and the machine needs memory for what they change
   until it is done. The files are written by [strata](https://github.com/yusa-imit/strata). They
   belong together, so copy the whole directory, while the server is stopped.
-- `dump.rdb` is the snapshot of `SAVE`. The server only reads it while there is no
-  `appendonlydir`. To go back to a snapshot, stop the server, move `appendonlydir` away and start it
-  again.
+- `dump.rdb` is the snapshot of `SAVE`, in the format of Redis. The server only reads it while there is
+  no `appendonlydir`. To go back to a snapshot, stop the server, move `appendonlydir` away and start
+  it again.
 
 The server does not start if it cannot read its data, and says where a file is damaged. The end of a
 log that a crash has cut off is no damage: what is left of the last write is removed.
@@ -97,6 +97,24 @@ now.
 
 If there is a new `appendonly.aof` beside `appendonlydir`, from an older version that ran here in
 between, the server does not start until you move one of the two away.
+
+### From Redis and back
+
+To take the data of a Redis or a Valkey, let no client write to it any more, send it `SAVE`, and start
+Zoltraak in an empty directory with a copy of its `dump.rdb`. All databases, functions and times to
+expire come along. That file stays there as `dump.rdb.redis`. It may be from any version since 2.6. The
+server does not start with one that has a value it cannot read, such as those of modules, and names the
+key. An `appendonlydir` or `appendonly.aof` of a Redis is not read, so `SAVE` is needed also there.
+
+The other way it is the same: `SAVE` here, and start a Redis 7.0 or later with the `dump.rdb`, and with
+`appendonly no`, which `CONFIG SET appendonly yes` can change once the data is there. If a field of a
+hash expires, it has to be 7.4 or later. Redis leaves out what it has no type for, such as the values
+that `JSON.SET` and `BF.ADD` make, and streams with `XADD ... IDMP`. The log of Zoltraak says how many
+keys these are.
+
+Single keys go both ways with `MIGRATE`, or with `DUMP` and `RESTORE`, while clients go on. All of this
+is tested with Redis 7.0 and Valkey 7.2. What only later versions write is read as the source of Redis
+says, and has not been tried with one of them.
 
 ### Many clients
 

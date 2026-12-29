@@ -1,6 +1,7 @@
 //! Sends the same random commands to redis-server and to zoltraak, and tells where a reply or what
 //! is stored afterwards differs. In the end each gets the values of the other one with DUMP and
-//! RESTORE, and has to have the same as before. Finds commands that end zoltraak as well.
+//! RESTORE, and has to have the same as before. Now and then new servers begin with the files that
+//! both have saved, each with that of the other one. Finds commands that end zoltraak as well.
 //!
 //! `zig build compare -- [--commands COUNT] [--seed SEED] [--servers 1|3]` needs `redis-server` 7.0
 //! in the path. The same seed makes the same commands, so that a run on another machine finds the
@@ -100,13 +101,28 @@ const Server = struct {
     dir_path: []const u8,
     connection: Connection,
 
+    const dump_name = "dump.rdb";
+
     /// `self` must stay where it is.
     fn start(self: *Server, io: Io, arena: Allocator, port: u16, argv: []const []const u8) !void {
+        return self.startWith(io, arena, port, argv, null);
+    }
+
+    /// Start a server that begins with a file, if there is one.
+    fn startWith(
+        self: *Server,
+        io: Io,
+        arena: Allocator,
+        port: u16,
+        argv: []const []const u8,
+        dump: ?[]const u8,
+    ) !void {
         const cwd = Io.Dir.cwd();
         self.dir_path = try std.fmt.allocPrint(arena, ".zig-cache/tmp/compare-{d}", .{port});
         try cwd.createDirPath(io, self.dir_path);
         var dir = try cwd.openDir(io, self.dir_path, .{});
         defer dir.close(io);
+        if (dump) |data| try dir.writeFile(io, .{ .sub_path = dump_name, .data = data });
         const log = try dir.createFile(io, "log", .{});
         defer log.close(io);
         const port_text = try std.fmt.allocPrint(arena, "{d}", .{port});
@@ -123,6 +139,16 @@ const Server = struct {
             try io.sleep(.fromMilliseconds(10), .awake);
         }
         return error.ServerNotListening;
+    }
+
+    /// Let it save its file, and return that.
+    fn save(self: *Server, io: Io, arena: Allocator) ![]const u8 {
+        // It may still have a transaction, or be in another database
+        _ = try self.connection.ask(arena, &.{"RESET"});
+        const reply = try self.connection.ask(arena, &.{"SAVE"});
+        if (reply != .status) return error.NotSaved;
+        const path = try std.fs.path.join(arena, &.{ self.dir_path, dump_name });
+        return Io.Dir.cwd().readFileAlloc(io, path, arena, .unlimited);
     }
 
     fn writeLog(self: *Server, io: Io, arena: Allocator, writer: *Io.Writer) !void {
@@ -234,6 +260,8 @@ const Comparison = struct {
     io: Io,
     /// redis-server, and zoltraak or the one that leads its group.
     servers: [2]*Server,
+    /// What starts one of each kind.
+    argvs: [2][]const []const u8,
     /// Those of the group that do not lead.
     followers: []const *Server = &.{},
     /// What has been told already, so that each kind is told once.
@@ -354,6 +382,22 @@ const Comparison = struct {
             }
             if (!std.mem.eql(u8, texts[0], texts[1])) return texts;
             if (try self.exchange(arena)) |difference| return difference;
+        }
+        return null;
+    }
+
+    /// Let a new server of each kind begin with the file of the other one. Returns the first
+    /// difference between what it has and what the other one has.
+    fn filesDiffer(self: *Comparison, arena: Allocator) !?[2][]const u8 {
+        for (self.servers, 0..) |server, place| {
+            const dump = try server.save(self.io, arena);
+            var new: Server = undefined;
+            const port = try freePort(self.io);
+            try new.startWith(self.io, arena, port, self.argvs[1 - place], dump);
+            defer new.stop(self.io);
+            // In the order that they are told in
+            const pair: [2]*Server = if (place == 0) .{ server, &new } else .{ &new, server };
+            if (try dataDiffers(arena, pair[0], pair[1])) |texts| return texts;
         }
         return null;
     }
@@ -532,16 +576,17 @@ fn compare(
     options: *const Options,
     writer: *Io.Writer,
 ) !u32 {
-    var redis: Server = undefined;
-    try redis.start(io, arena, try freePort(io), &.{ "redis-server", "--save", "" });
-    defer redis.stop(io);
     const path = try Io.Dir.cwd().realPathFileAlloc(io, options.zoltraak_path, arena);
+    const argvs: [2][]const []const u8 = .{ &.{ "redis-server", "--save", "" }, &.{path} };
+    var redis: Server = undefined;
+    try redis.start(io, arena, try freePort(io), argvs[0]);
+    defer redis.stop(io);
     var group: [3]Server = undefined;
     const servers = group[0..options.servers_count];
     var leader: usize = 0;
     if (servers.len == group.len) {
         leader = try startGroup(io, arena, path, &group);
-    } else try group[0].start(io, arena, try freePort(io), &.{path});
+    } else try group[0].start(io, arena, try freePort(io), argvs[1]);
     defer for (servers) |*server| server.stop(io);
     var followers: std.ArrayList(*Server) = .empty;
     for (servers, 0..) |*server, place| {
@@ -552,6 +597,7 @@ fn compare(
     var self: Comparison = .{
         .io = io,
         .servers = .{ &redis, &group[leader] },
+        .argvs = argvs,
         .followers = followers.items,
         .arena = arena,
     };
@@ -562,7 +608,9 @@ fn compare(
     defer round_arena_state.deinit();
     const round_arena = round_arena_state.allocator();
     var commands_count: u64 = 0;
-    while (commands_count < options.commands_count) {
+    const rounds_per_file = 20;
+    var rounds_count: u64 = 0;
+    while (commands_count < options.commands_count) : (rounds_count += 1) {
         defer _ = round_arena_state.reset(.retain_capacity);
         const round = try generator.round(round_arena);
         self.check(round_arena, writer, round) catch |err| switch (err) {
@@ -576,6 +624,13 @@ fn compare(
             else => return err,
         };
         commands_count += round.commands.len;
+        if (rounds_count % rounds_per_file > 0) continue;
+        const texts = try self.filesDiffer(round_arena) orelse continue;
+        self.unknown_count += 1;
+        try writer.writeAll("\nWhat comes out of a file differs after these:\n");
+        try writeCommands(writer, round, round.commands);
+        try writer.print("  redis:    {s}\n  zoltraak: {s}\n", .{ texts[0], texts[1] });
+        try writer.flush();
     }
     if (try self.countsDiffer(round_arena)) |texts| {
         self.unknown_count += 1;
