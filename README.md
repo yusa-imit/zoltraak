@@ -148,7 +148,6 @@ cannot know whether its command was done, as with any server that is gone.
   its greatest length, the same on all servers. A command that changes more than about an eighth of
   that at once is refused.
 - **What each server has for itself:** the users, the settings and the list of clients. Set them on all.
-- **What does not work yet:** starting a group with the data of a server that stood alone.
 
 A group of five goes on without two of them. With two servers nothing is gained: it stops when one is
 gone.
@@ -172,6 +171,16 @@ one that leads. It is refused if too few of the others are there to go on.
   server has had, which `RAFT ADD` sees to.
 - **`raft-nodes` counts only at the first start.** From then on the group itself knows its servers. If
   one moves to another address, `RAFT ADD` with its old number tells the others.
+
+**A server that has data already** can be the first one of a group. Stop it, and start it again in the
+same directory as a group of one. Then take the others in, one after the other, as above:
+
+```bash
+zoltraak --host 10.0.0.1 --requirepass secret --raft-id 1 --raft-nodes 1=10.0.0.1:6379
+```
+
+The data goes into the log of the group, and the others get all of it. What the server had before stays
+in `appendonlydir.before-group`, which nobody reads any more: delete it when the group works.
 
 ### Users
 

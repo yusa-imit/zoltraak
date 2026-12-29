@@ -552,6 +552,98 @@ test "a file from before the log is converted, once" {
     try server.expectNoStart("appendonly.aof and appendonlydir both have data");
 }
 
+test "the data of a server that stood alone is the first of a group" {
+    var server: Process = undefined;
+    try server.init();
+    defer server.deinit();
+    for ([_][]const u8{ "SELECT 0", "SELECT 3" }) |select| {
+        try server.run(select);
+        var lines: write_script.DataLines = .{};
+        while (lines.next()) |line| try server.run(line);
+    }
+    const alone = try stored_data.read(server.client);
+    defer testing.allocator.free(alone);
+    try server.run("SET soon v PX 50");
+    try server.stop(.kill);
+    try testing.io.sleep(.fromMilliseconds(50), .awake);
+    server.raft = .{ .number = 1, .port = try freePort(0) };
+    try server.start();
+    try server.expectState(alone);
+
+    // From now on only the log of the group counts
+    try server.run("SELECT 3");
+    try server.run("SET more v");
+    try server.expectSameAfter(.kill);
+    try server.expectNoFile(log_dir_path);
+    try server.expectFile(log_dir_path ++ ".before-group/lock", "");
+
+    // Another one gets what was there before the group, too
+    var other: Process = undefined;
+    try other.init();
+    defer other.deinit();
+    try other.stop(.kill);
+    try other.dir.dir.deleteTree(testing.io, log_dir_path);
+    var buffers: [2][64]u8 = undefined;
+    const raft = &server.raft.?;
+    other.raft = .{ .number = 2, .port = try freePort(0), .others = try std.fmt.bufPrint(
+        &buffers[0],
+        "1=127.0.0.1:{d}@{d},",
+        .{ server.port, raft.port },
+    ) };
+    try other.start();
+    try server.run(try std.fmt.bufPrint(&buffers[1], "RAFT ADD 2 127.0.0.1:{d}@{d}", .{
+        other.port, other.raft.?.port,
+    }));
+    try other.waitForLog("loaded a snapshot of the group");
+    try other.run("READONLY");
+    const data = try stored_data.read(server.client);
+    defer testing.allocator.free(data);
+    try other.expectStateSoon(data);
+}
+
+test "a group begins with the data of one server only when that is all of it" {
+    var server: Process = undefined;
+    try server.init();
+    defer server.deinit();
+    try server.run("SET k v");
+    try server.stop(.kill);
+    server.raft = .{ .number = 1, .port = try freePort(0), .others = "2=127.0.0.1:1@2,", .sign = "" };
+    try server.expectNoStart("appendonlydir has data that the others of the group do not have");
+
+    // It can end at any moment before the log of the group has the data, and begin again
+    server.raft.?.others = "";
+    try server.dir.dir.createDirPath(testing.io, "raftdir");
+    try server.start();
+    try server.expectState("0 k -1 string v\n");
+    try server.stop(.kill);
+    for ([_][]const u8{ "raftdir/log", "raftdir/snapshots" }) |path| {
+        try server.dir.dir.deleteTree(testing.io, path);
+    }
+    const dir = server.dir.dir;
+    try dir.rename(log_dir_path ++ ".before-group", dir, log_dir_path, testing.io);
+    try server.start();
+    try server.expectState("0 k -1 string v\n");
+    try server.run("SELECT 0");
+    try server.run("SET k new");
+    try server.stop(.kill);
+
+    // Or before the old log has its new name, for which there can already be another one
+    try dir.createDirPath(testing.io, log_dir_path);
+    try server.start();
+    try server.expectState("0 k -1 string new\n");
+    try server.expectNoFile(log_dir_path);
+    try dir.access(testing.io, log_dir_path ++ ".before-group/lock", .{});
+    try dir.access(testing.io, log_dir_path ++ ".before-group2", .{});
+
+    // Alone again, it does not go back to what it had before the group
+    try server.run("SAVE");
+    try server.stop(.kill);
+    try dir.deleteTree(testing.io, "raftdir");
+    server.raft = null;
+    try server.start();
+    try server.expectState("0 k -1 string new\n");
+}
+
 /// The server program, and one connection to it.
 const Process = struct {
     exe_path: [:0]const u8,
@@ -565,14 +657,27 @@ const Process = struct {
     users_path: ?[]const u8 = null,
     /// The server starts with this file of settings, if it is not null.
     settings_path: ?[]const u8 = null,
+    /// The server is one of a group, if this is not null.
+    raft: ?Raft = null,
     port: u16,
     client: Io.net.Stream,
+
+    const Raft = struct {
+        number: u8,
+        /// For the others.
+        port: u16,
+        /// With a comma after each.
+        others: []const u8 = "",
+        /// It comes into a group that is there.
+        sign: []const u8 = "+",
+    };
 
     fn init(self: *Process) !void {
         self.primary_port = null;
         self.port_min = 0;
         self.users_path = null;
         self.settings_path = null;
+        self.raft = null;
         const cwd = Io.Dir.cwd();
         const path = @import("build_options").zoltraak_path;
         self.exe_path = try cwd.realPathFileAlloc(testing.io, path, testing.allocator);
@@ -595,6 +700,8 @@ const Process = struct {
             errdefer self.child.kill(testing.io);
             errdefer self.printLog();
             if (try self.isListening()) {
+                const is_alone = if (self.raft) |*raft| raft.others.len == 0 else false;
+                if (is_alone) try self.waitForLog("this server leads the group now");
                 self.client = try self.connect();
                 return;
             }
@@ -642,13 +749,15 @@ const Process = struct {
         const primary = try std.fmt.bufPrint(&primary_buf, "127.0.0.1:{d}", .{
             self.primary_port orelse 0,
         });
-        var argv_buf: [8][]const u8 = undefined;
+        var argv_buf: [12][]const u8 = undefined;
         var argv = std.ArrayList([]const u8).initBuffer(&argv_buf);
         argv.appendAssumeCapacity(self.exe_path);
         if (self.settings_path) |path| argv.appendAssumeCapacity(path);
         argv.appendSliceAssumeCapacity(&.{ "--port", port_text });
         if (self.primary_port != null) argv.appendSliceAssumeCapacity(&.{ "--replicaof", primary });
         if (self.users_path) |path| argv.appendSliceAssumeCapacity(&.{ "--aclfile", path });
+        var raft_buf: [256]u8 = undefined;
+        argv.appendSliceAssumeCapacity(&try self.raftWords(port_text, &raft_buf));
         self.child = try std.process.spawn(testing.io, .{
             .argv = argv.items,
             .cwd = .{ .dir = self.dir.dir },
@@ -656,6 +765,16 @@ const Process = struct {
             .stdout = .{ .file = log },
             .stderr = .{ .file = log },
         });
+    }
+
+    /// The settings for a server of a group. Those of one that stands alone say the same as none.
+    fn raftWords(self: *const Process, port: []const u8, buffer: *[256]u8) ![4][]const u8 {
+        const raft = self.raft orelse return .{ "--raft-id", "0", "--raft-nodes", "" };
+        const number = try std.fmt.bufPrint(buffer[0..8], "{d}", .{raft.number});
+        const nodes = try std.fmt.bufPrint(buffer[8..], "{s}{s}{d}=127.0.0.1:{s}@{d}", .{
+            raft.others, if (raft.others.len > 0) raft.sign else "", raft.number, port, raft.port,
+        });
+        return .{ "--raft-id", number, "--raft-nodes", nodes };
     }
 
     fn connect(self: *Process) !Io.net.Stream {
@@ -688,7 +807,9 @@ const Process = struct {
     }
 
     fn expectNoStartAt(self: *Process, port: []const u8, message: []const u8) !void {
-        const users = [_][]const u8{ "--port", port, "--aclfile", self.users_path orelse "" };
+        var raft_buf: [256]u8 = undefined;
+        const users = [_][]const u8{ "--port", port, "--aclfile", self.users_path orelse "" } ++
+            try self.raftWords(port, &raft_buf);
         const all_words = .{ self.exe_path, self.settings_path orelse "" } ++ users;
         const words = .{self.exe_path} ++ users;
         const result = try std.process.run(testing.allocator, testing.io, .{
@@ -737,6 +858,21 @@ const Process = struct {
         const actual = try self.read(path);
         defer testing.allocator.free(actual);
         try testing.expectEqualStrings(expected, actual);
+    }
+
+    fn expectNoFile(self: *Process, path: []const u8) !void {
+        try testing.expectError(error.FileNotFound, self.dir.dir.access(testing.io, path, .{}));
+    }
+
+    /// Wait until the server has that data and no other.
+    fn expectStateSoon(self: *Process, expected: []const u8) !void {
+        for (0..poll_count_max) |_| {
+            const actual = try stored_data.read(self.client);
+            defer testing.allocator.free(actual);
+            if (std.mem.eql(u8, actual, expected)) return;
+            try testing.io.sleep(.fromMilliseconds(10), .awake);
+        }
+        return self.expectState(expected);
     }
 
     fn expectSameAfter(self: *Process, how: Stop) !void {

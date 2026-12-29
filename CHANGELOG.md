@@ -9,6 +9,11 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 
 ## [Unreleased]
 
+### Added
+
+- A server that has data already can be the first one of a [group](README.md#three-servers), and the
+  others get its data. Until now each server of a group had to start with nothing.
+
 ### Changed
 
 - Clients that write at the same time get about a fifth more done: 50 of them that send one `SET` each
