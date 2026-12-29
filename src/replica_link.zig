@@ -15,6 +15,8 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const Stream = Io.net.Stream;
 
+const Aof = @import("storage/aof.zig").Aof;
+const Lsn = @import("storage/aof.zig").Lsn;
 const clock = @import("utils/clock.zig");
 const commands = @import("commands/strings.zig");
 const protocol = @import("protocol/parser.zig");
@@ -283,7 +285,8 @@ const Primary = struct {
         var requests = RequestReader.init(server.allocator);
         defer requests.deinit();
         var link: Link = .{ .heard_ms = clock.awake_ms(io), .told_ms = clock.awake_ms(io) };
-        try self.acknowledge();
+        var synced: Synced = .{};
+        try self.acknowledge(&synced);
         while (true) {
             if (try self.read(&requests, &link)) {
                 const unread_len = requests.unreadLen();
@@ -299,9 +302,12 @@ const Primary = struct {
             }
             const now_ms = clock.awake_ms(io);
             if (!link.is_asked and now_ms - link.told_ms < ack_interval_ms) continue;
+            // Whoever has asked would otherwise wait until this server does so by itself
+            if (link.is_asked_for_disk) if (server.aof) |aof| try self.bringToDisk(aof);
             link.is_asked = false;
+            link.is_asked_for_disk = false;
             link.told_ms = now_ms;
-            try self.acknowledge();
+            try self.acknowledge(&synced);
         }
     }
 
@@ -312,6 +318,8 @@ const Primary = struct {
         told_ms: i64,
         /// The primary wants to know now
         is_asked: bool = false,
+        /// and how much is on the disk
+        is_asked_for_disk: bool = false,
     };
 
     /// Returns false if nothing has arrived for a while.
@@ -344,8 +352,11 @@ const Primary = struct {
         while (try requests.next(arena_state.allocator())) |words| {
             defer _ = arena_state.reset(.{ .retain_with_limit = arena_kept_max });
             if (words.len == 3 and isWord(words[0], "REPLCONF")) {
-                // Only `TIME <Unix ms>` and `GETACK *` ever come
-                link.is_asked = link.is_asked or isWord(words[1], "GETACK");
+                // Only `TIME <Unix ms>`, `GETACK *` and `GETACK AOF` ever come
+                if (isWord(words[1], "GETACK")) {
+                    link.is_asked = true;
+                    if (isWord(words[2], "AOF")) link.is_asked_for_disk = true;
+                }
                 if (!isWord(words[1], "TIME")) continue;
                 progress.time_ms = std.fmt.parseInt(i64, words[2].bulk_string, 10) catch null;
                 continue;
@@ -365,16 +376,73 @@ const Primary = struct {
         return std.ascii.eqlIgnoreCase(value.bulk_string, word);
     }
 
-    /// Tell the primary how much has arrived and is applied.
-    fn acknowledge(self: *Primary) !void {
-        var text_buf: [32]u8 = undefined;
-        const offset = self.server.repl.repl_offset; // Only this task changes it
-        const text = std.fmt.bufPrint(&text_buf, "{d}", .{offset}) catch unreachable; // 20 digits
-        var ack_buf: [96]u8 = undefined;
-        const format = "*3\r\n$8\r\nREPLCONF\r\n$3\r\nACK\r\n${d}\r\n{s}\r\n";
-        const ack = std.fmt.bufPrint(&ack_buf, format, .{ text.len, text }) catch
-            unreachable; // 40 bytes and the number
-        try stream_io.write_all_timeout(self.server.io, self.stream, ack, self.wait);
+    /// Others can use the server meanwhile.
+    fn bringToDisk(self: *Primary, aof: *Aof) !void {
+        aof.syncTo(aof.end()) catch {
+            const server = self.server;
+            try server.turn.take();
+            defer server.turn.pass();
+            aof.invalidate();
+            // It logs a failure, and the next call tries again
+            aof.commit(server.databases) catch {};
+        };
+    }
+
+    /// Tell the primary how much has arrived and is applied, and how much of it is on the disk.
+    fn acknowledge(self: *Primary, synced: *Synced) !void {
+        const server = self.server;
+        const offset = server.repl.repl_offset; // Only this task changes it
+        const synced_offset = if (server.aof) |aof| looked: {
+            try server.turn.take();
+            defer server.turn.pass();
+            break :looked synced.look(aof, offset);
+        } else null;
+        var buffer: [256]u8 = undefined;
+        var writer: Io.Writer = .fixed(&buffer);
+        // A Zoltraak 0.3.0 does not understand the second one, so it does not replace the first
+        writeAcknowledgement(&writer, offset, null) catch unreachable; // proof: 60 bytes
+        if (synced_offset != null) {
+            writeAcknowledgement(&writer, offset, synced_offset) catch
+                unreachable; // proof: 100 bytes
+        }
+        try stream_io.write_all_timeout(server.io, self.stream, writer.buffered(), self.wait);
+    }
+};
+
+fn writeAcknowledgement(
+    writer: *Io.Writer,
+    offset: i64,
+    synced_offset: ?i64,
+) Io.Writer.Error!void {
+    const words_count: u32 = if (synced_offset == null) 3 else 5;
+    try writer.print("*{d}\r\n$8\r\nREPLCONF\r\n$3\r\nACK\r\n", .{words_count});
+    try writer.print("${d}\r\n{d}\r\n", .{ std.fmt.count("{d}", .{offset}), offset });
+    const synced = synced_offset orelse return;
+    try writer.print("$4\r\nFACK\r\n${d}\r\n{d}\r\n", .{ std.fmt.count("{d}", .{synced}), synced });
+}
+
+/// How much of what the primary has sent on this link is on the disk of this server.
+const Synced = struct {
+    /// Null until something is.
+    offset: ?i64 = null,
+    /// What had arrived when somebody looked, and up to where the log had it. That was not on the
+    /// disk then.
+    waiting: ?struct { offset: i64, end: Lsn } = null,
+
+    /// `offset` is how much has arrived. Whoever calls this has the turn.
+    fn look(self: *Synced, aof: *const Aof, offset: i64) ?i64 {
+        if (self.waiting) |waiting| if (aof.isSynced(waiting.end)) {
+            self.offset = waiting.offset;
+            self.waiting = null;
+        };
+        // The log does not have everything then
+        if (aof.failing or aof.stale) return self.offset;
+        if (self.waiting != null or self.offset == offset) return self.offset;
+        const end = aof.end();
+        if (aof.isSynced(end)) self.offset = offset else {
+            self.waiting = .{ .offset = offset, .end = end };
+        }
+        return self.offset;
     }
 };
 

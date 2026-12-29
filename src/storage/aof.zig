@@ -36,7 +36,8 @@ const strata = @import("strata");
 
 const Allocator = std.mem.Allocator;
 const Directory = aof_directory.Directory;
-const Lsn = aof_directory.Lsn;
+/// A place in the log.
+pub const Lsn = aof_directory.Lsn;
 const assert = std.debug.assert;
 const wal = strata.wal;
 

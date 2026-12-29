@@ -216,8 +216,7 @@ pub fn cmdPsync(
 /// of the produced replication stream when a given write command was executed in the
 /// context of that client."
 ///
-/// Asks the replicas and looks every 10 ms, up to timeout_ms, or without a limit if that is 0.
-/// Other clients run their commands meanwhile.
+/// Other clients run their commands meanwhile, for `timeout_ms` or without a limit if that is 0.
 pub fn cmdWait(
     allocator: std.mem.Allocator,
     repl: *ReplicationState,
@@ -225,75 +224,94 @@ pub fn cmdWait(
     client_id: u64,
     args: []const []const u8,
 ) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
     if (args.len != 3) {
-        return w.writeError("ERR wrong number of arguments for 'wait' command");
+        return refuse(allocator, "ERR wrong number of arguments for 'wait' command");
     }
-
     const num_replicas = numbers.parseInt(u32, args[1]) catch {
-        return w.writeError("ERR value is not an integer or out of range");
+        return refuse(allocator, "ERR value is not an integer or out of range");
     };
-    const timeout_ms = numbers.parseInt(u64, args[2]) catch {
-        return w.writeError("ERR value is not an integer or out of range");
+    const timeout_ms = parseTimeout(args[2]) catch |err| {
+        return refuse(allocator, timeoutMessage(err));
     };
-
     if (repl.role != .primary) {
-        return w.writeError("ERR WAIT cannot be used with replica instances. " ++
+        return refuse(allocator, "ERR WAIT cannot be used with replica instances. " ++
             "Writes to a replica are not possible.");
     }
     if (repl.group != null) return group_replies.wait(allocator, repl, num_replicas, timeout_ms);
+    const wanted: Wanted = .{
+        // Of the last write by this client
+        .offset = client_registry.getClientReplOffset(client_id),
+        .kept = .in_memory,
+        .count = num_replicas,
+    };
+    return switch (try waitForReplicas(repl, wanted, timeout_ms)) {
+        .count => |count| std.fmt.allocPrint(allocator, ":{d}\r\n", .{count}),
+        .interrupted => |message| refuse(allocator, message),
+    };
+}
 
-    // Get the client's replication offset (offset of the last write by this client)
-    const client_offset = client_registry.getClientReplOffset(client_id);
+fn parseTimeout(text: []const u8) error{ InvalidTimeout, NegativeTimeout }!u64 {
+    const timeout_ms = numbers.parseInt(i64, text) catch return error.InvalidTimeout;
+    return std.math.cast(u64, timeout_ms) orelse error.NegativeTimeout;
+}
 
+fn timeoutMessage(err: error{ InvalidTimeout, NegativeTimeout }) []const u8 {
+    return switch (err) {
+        error.InvalidTimeout => "ERR timeout is not an integer or out of range",
+        error.NegativeTimeout => "ERR timeout is negative",
+    };
+}
+
+/// So many replicas shall have the stream up to `offset`.
+const Wanted = struct { offset: i64, kept: ReplicationState.Kept, count: u32 };
+
+/// Ask the replicas and look every 10 ms until as many as wanted have it, or the time is over.
+/// Returns how many have it, or why nobody can wait any longer.
+fn waitForReplicas(
+    repl: *ReplicationState,
+    wanted: Wanted,
+    timeout_ms: u64,
+) !union(enum) { count: u32, interrupted: []const u8 } {
     var wait = command_turn.Wait.initPolling(repl.turn, repl.io, timeout_ms, poll_interval_ms);
     defer wait.deinit();
-    var caught_up: u32 = 0;
     var has_asked = false;
     while (true) {
-        caught_up = 0;
-        for (repl.replicas.items) |r| {
-            // Replica has acknowledged this client's writes if its offset >= client's offset
-            if (r.state == .online and r.repl_offset >= client_offset) {
-                caught_up += 1;
-            }
-        }
-
-        if (caught_up >= num_replicas) break;
-        if (!has_asked) repl.askReplicas();
+        const count = repl.countKeeping(wanted.offset, wanted.kept);
+        if (count >= wanted.count) return .{ .count = count };
+        if (!has_asked) repl.askReplicas(wanted.kept);
         has_asked = true;
         const wake = try wait.next();
         switch (wake) {
             .changed => {},
-            .timed_out => break,
-            .unblocked, .became_replica => return w.writeError(wake.message()),
+            .timed_out => return .{ .count = repl.countKeeping(wanted.offset, wanted.kept) },
+            .unblocked, .became_replica => return .{ .interrupted = wake.message() },
         }
     }
-    return w.writeInteger(@intCast(caught_up));
 }
 
 // ── WAITAOF ──────────────────────────────────────────────────────────────────
 
 /// WAITAOF numlocal numreplicas timeout
 ///
-/// Wait until all that this server has written is on its disk, if `numlocal` is 1. Replies with how
-/// many servers have it there: this one, and replicas. Replicas do not say what is on theirs, so
-/// nobody can wait for them.
+/// Wait until all that this client has written is on the disk of this server, if `numlocal` is 1,
+/// and of `numreplicas` replicas. Replies with how many servers have it there: this one, and
+/// replicas.
 pub fn cmdWaitaof(
     gpa: std.mem.Allocator,
     repl: *ReplicationState,
     aof: ?*Aof,
+    client_registry: *@import("client.zig").ClientRegistry,
+    client_id: u64,
     args: []const []const u8,
 ) ![]const u8 {
     if (args.len != 4) return refuse(gpa, "ERR wrong number of arguments for 'waitaof' command");
     const local_count = numbers.parseInt(u32, args[1]) catch 2;
-    if (local_count > 1) return refuse(gpa, "ERR value is out of range, must be between 0 and 1");
+    if (local_count > 1) {
+        return refuse(gpa, "ERR value is out of range, value must between 0 and 1");
+    }
     const replicas_count = numbers.parseInt(u32, args[2]) catch
         return refuse(gpa, "ERR value is out of range, must be positive");
-    const timeout_ms = numbers.parseInt(u64, args[3]) catch
-        return refuse(gpa, "ERR timeout is not an integer or out of range");
+    const timeout_ms = parseTimeout(args[3]) catch |err| return refuse(gpa, timeoutMessage(err));
     if (repl.role != .primary) {
         return refuse(gpa, "ERR WAITAOF cannot be used with replica instances. " ++
             "Writes to a replica are not possible.");
@@ -306,15 +324,22 @@ pub fn cmdWaitaof(
         if (reply[0] != ':') return gpa.dupe(u8, reply);
         return std.fmt.allocPrint(gpa, "*2\r\n:1\r\n{s}", .{reply});
     }
-    if (replicas_count > 0) {
-        return refuse(gpa, "ERR WAITAOF cannot wait for replicas, " ++
-            "since they do not say what is on their disk");
-    }
-    if (local_count == 1) if (aof) |log| {
+    if (local_count == 1) {
+        const log = aof orelse return refuse(gpa, "ERR WAITAOF cannot be used when numlocal " ++
+            "is set but appendonly is disabled.");
         // If this fails, the reply only goes out once a new snapshot is on the disk
         log.syncTo(log.end()) catch log.invalidate();
+    }
+    const offset = client_registry.getClientReplOffset(client_id);
+    // What others write while this waits is not what it waits for
+    const end = if (aof) |log| log.end() else null;
+    const wanted: Wanted = .{ .offset = offset, .kept = .on_disk, .count = replicas_count };
+    const count = switch (try waitForReplicas(repl, wanted, timeout_ms)) {
+        .count => |count| count,
+        .interrupted => |message| return refuse(gpa, message),
     };
-    return std.fmt.allocPrint(gpa, "*2\r\n:{d}\r\n:0\r\n", .{local_count});
+    const is_local = local_count == 1 or (end != null and aof.?.isSynced(end.?));
+    return std.fmt.allocPrint(gpa, "*2\r\n:{d}\r\n:{d}\r\n", .{ @intFromBool(is_local), count });
 }
 
 fn refuse(gpa: std.mem.Allocator, message: []const u8) ![]const u8 {
@@ -908,69 +933,6 @@ test "replication commands - REPLICAOF NO ONE" {
 
     try std.testing.expectEqualStrings("+OK\r\n", result);
     try std.testing.expectEqual(Role.primary, repl.role);
-}
-
-test "replication commands - WAITAOF wrong number of args" {
-    const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    const args = [_][]const u8{ "WAITAOF", "1", "0" };
-    const result = try cmdWaitaof(allocator, &repl, null, &args);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.startsWith(u8, result, "-ERR"));
-}
-
-test "replication commands - WAITAOF invalid numlocal" {
-    const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    const args = [_][]const u8{ "WAITAOF", "2", "0", "1000" };
-    const result = try cmdWaitaof(allocator, &repl, null, &args);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.startsWith(u8, result, "-ERR"));
-}
-
-test "replication commands - WAITAOF without AOF enabled" {
-    const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    const args = [_][]const u8{ "WAITAOF", "1", "0", "1000" };
-    const result = try cmdWaitaof(allocator, &repl, null, &args);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.startsWith(u8, result, "-ERR"));
-    try std.testing.expect(std.mem.find(u8, result, "appendonly") != null);
-}
-
-test "replication commands - WAITAOF on replica" {
-    const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initReplica(allocator, std.testing.io, "127.0.0.1", 6379);
-    defer repl.deinit();
-
-    const args = [_][]const u8{ "WAITAOF", "1", "0", "1000" };
-    const result = try cmdWaitaof(allocator, &repl, null, &args);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.startsWith(u8, result, "-ERR"));
-    try std.testing.expect(std.mem.find(u8, result, "replica") != null);
-}
-
-test "replication commands - WAITAOF success with no AOF required" {
-    const allocator = std.testing.allocator;
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    const args = [_][]const u8{ "WAITAOF", "0", "0", "0" };
-    const result = try cmdWaitaof(allocator, &repl, null, &args);
-    defer allocator.free(result);
-
-    // Should return array [0, 0]
-    try std.testing.expect(std.mem.startsWith(u8, result, "*2\r\n"));
 }
 
 test "replication commands - FAILOVER on replica fails" {

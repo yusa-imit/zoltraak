@@ -29,6 +29,9 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   only with the text and never explodes.
   `JSON.GET` takes several paths, and `INDENT`, `NEWLINE` and `SPACE`.
 
+- `WAITAOF 1 1 100` waits until replicas have it on their disk too. It was an error to ask for that.
+  Replicas bring it there at once when somebody waits for it, whatever their `appendfsync` says.
+
 ### Changed
 
 - Commands for JSON answer as RedisJSON does. A path that starts with `$` finds any number of places, so
