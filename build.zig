@@ -1663,6 +1663,23 @@ pub fn build(b: *std.Build) void {
     const run_restart_tests = b.addRunArtifact(restart_tests);
     test_step.dependOn(&run_restart_tests.step);
 
+    // A damaged log, and the program that repairs it
+    const repair_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/test_repair.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zoltraak", .module = zoltraak_mod },
+                .{ .name = "build_options", .module = restart_options.createModule() },
+            },
+        }),
+    });
+    link_luajit(repair_tests, target);
+
+    const run_repair_tests = b.addRunArtifact(repair_tests);
+    test_step.dependOn(&run_repair_tests.step);
+
     // Commands must not store addresses of the connection arena or the read buffer
     const arena_escape_tests = b.addTest(.{
         .root_module = b.createModule(.{
