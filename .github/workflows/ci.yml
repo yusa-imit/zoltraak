@@ -61,6 +61,35 @@ jobs:
       - name: Send some to three servers that are a group as well
         run: zig build compare -- --commands 20000 --seed 1 --servers 3
 
+  job-queue:
+    name: Job Queue
+    # Its redis-server is 7.0.15, which BullMQ sees the same things on
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Zig
+        uses: mlugg/setup-zig@v2
+
+      - name: Install LuaJIT and Redis
+        run: sudo apt-get update && sudo apt-get install -y libluajit-5.1-dev redis-server
+
+      - name: Install BullMQ
+        working-directory: tests/queue
+        run: npm ci --ignore-scripts
+
+      - name: Build
+        run: zig build
+
+      - name: Do each thing that a queue can do, as on Redis
+        working-directory: tests/queue
+        run: npm run features
+
+      - name: Kill the server while 50 connections work
+        working-directory: tests/queue
+        run: npm run killed
+
   three-servers:
     name: Three Servers
     runs-on: ubuntu-latest
