@@ -41,6 +41,7 @@ pub const keys_commands = @import("commands/keys.zig");
 pub const lists_commands = @import("commands/lists.zig");
 pub const sets_commands = @import("commands/sets.zig");
 pub const blocking = @import("storage/blocking.zig");
+pub const cluster_table = @import("cluster/table.zig");
 pub const command_turn = @import("storage/command_turn.zig");
 pub const expiry = @import("storage/expiry.zig");
 pub const key_map = @import("storage/key_map.zig");
