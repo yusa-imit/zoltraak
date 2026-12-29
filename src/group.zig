@@ -479,6 +479,18 @@ pub const Group = struct {
         return has_room;
     }
 
+    /// The same for another command in a turn that goes on. A command that has changed nothing
+    /// leaves the room that there was.
+    pub fn admitsNext(self: *Group) bool {
+        self.updateRole();
+        return !self.server.turn.has_recorded or self.admits();
+    }
+
+    /// Whether this server still leads.
+    pub fn isPrimary(self: *const Group) bool {
+        return self.host.leads();
+    }
+
     /// Wait until less is on its way to the disk. It need not be the turn of whoever calls this.
     pub fn awaitRoom(self: *Group) Io.Cancelable!void {
         self.host.room_wait() catch |err| switch (err) {

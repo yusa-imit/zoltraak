@@ -20,9 +20,9 @@
         },
         .synod = .{
             // v0.6.0, and since then a new server that is a voter only when the group can go on with
-            // it, and the tools of `zig build test-group`
-            .url = "https://github.com/yusa-imit/synod/archive/24dcdfd56869586ef180947ce911723230451574.tar.gz",
-            .hash = "synod-0.6.0-yMxxP0WAIwC8g4668K1ckSZHFBILXoE3MyJDT6F3IBJO",
+            // it, the tools of `zig build test-group`, and one sync for all that has come together
+            .url = "https://github.com/yusa-imit/synod/archive/0cb5e198e189c0e5693bf188254a6f31e9a974da.tar.gz",
+            .hash = "synod-0.6.0-yMxxP6K-IwB-29eMSGwk5b83c2IV0PmjP-LI8wsr7hv4",
         },
         .zuda = .{
             .url = "https://github.com/yusa-imit/zuda/archive/refs/tags/v3.0.0.tar.gz",
