@@ -8,6 +8,8 @@ const slot_mod = @import("../cluster/slot.zig");
 const table_mod = @import("../cluster/table.zig");
 const synod_group = @import("synod").group;
 const Call = @import("call.zig").Call;
+const command_turn = @import("../storage/command_turn.zig");
+const links_mod = @import("../cluster/links.zig");
 const Cluster = @import("../cluster/cluster.zig").Cluster;
 const Group = @import("../group.zig").Group;
 
@@ -26,10 +28,12 @@ const subcommands: std.StaticStringMapWithEql(
     .{ "addslots", addSlots },
     .{ "addslotsrange", addSlotsRange },
     .{ "countkeysinslot", countKeysInSlot },
+    .{ "facts", tradeFacts },
     .{ "getkeysinslot", getKeysInSlot },
     .{ "info", info },
     .{ "keyslot", keySlot },
     .{ "links", links },
+    .{ "meet", meet },
     .{ "myid", myId },
     .{ "myshardid", myShardId },
     .{ "nodes", nodes },
@@ -174,6 +178,102 @@ fn writeNode(
     try writer.print(" 0 0 {d} connected", .{members.group.term});
 }
 
+// ---- other groups -------------------------------------------------------------------------------
+
+/// CLUSTER FACTS digest [facts]: what another group says when it knows something new, or asks
+/// whether this one does. See `links.zig`.
+fn tradeFacts(call: *Call, group: *Group) !void {
+    try call.atMost(4);
+    _ = try ownId(call, group);
+    try refuseUnlessLeading(call, group);
+    if (call.words.len == 4) try learn(call, group, call.words[3]);
+    // What may still be undone is told when it is there for good, or with the reply to this
+    if (call.words.len == 3 and !group.isClusterSettled()) return call.reply.text("");
+    const facts = try links_mod.factsOf(call.arena, &group.cluster.?.table);
+    const is_same = std.mem.eql(u8, call.words[2], &links_mod.digestOf(facts));
+    try call.reply.text(if (is_same) "" else facts);
+}
+
+fn refuseUnlessLeading(call: *Call, group: *const Group) !void {
+    if (group.server.repl.role == .primary) return;
+    return call.fail("READONLY The server that leads the group has to do that", .{});
+}
+
+/// Take what another group says. That can be how this one joins a cluster.
+fn learn(call: *Call, group: *Group, facts: []const u8) !void {
+    const table = &group.cluster.?.table;
+    if (table.cluster == null) {
+        if (!table_mod.namesCluster(facts)) return call.fail("ERR One of the groups has to " ++
+            "begin a cluster before they meet: CLUSTER ADDSLOTSRANGE 0 {d}", .{slot_count - 1});
+        try refuseKeys(call);
+    }
+    _ = group.learn(facts) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.OtherCluster => call.fail("ERR The groups are in different clusters", .{}),
+        error.TooManyGroups => call.fail("ERR A cluster has at most {d} groups", .{
+            table_mod.groups_max,
+        }),
+        error.InvalidFacts => call.fail("ERR These are no facts about a cluster", .{}),
+        else => call.fail("ERR The log of the group could not take that", .{}),
+    };
+}
+
+fn refuseKeys(call: *Call) !void {
+    for (call.databases) |*storage| if (storage.data.count() > 0) {
+        return call.fail("ERR A group that joins a cluster must not have any keys", .{});
+    };
+}
+
+/// CLUSTER MEET host port: from now on the group of that server and this one are in one cluster.
+/// One of them is in it already, and the other one has no keys.
+fn meet(call: *Call, group: *Group) !void {
+    try call.atMost(5); // Redis can take the port for its cluster bus too
+    if (call.client.is_in_exec or call.client.is_in_script) return call.fail("ERR CLUSTER MEET " ++
+        "has to wait for another server, so it is not possible here", .{});
+    _ = try ownId(call, group);
+    try refuseUnlessLeading(call, group);
+    const table = &group.cluster.?.table;
+    if (table.cluster == null) try refuseKeys(call);
+    const facts = try links_mod.factsOf(call.arena, table);
+    var trade: links_mod.Asking = undefined;
+    try trade.start(group, .{
+        .host = call.words[2],
+        .port = std.fmt.parseInt(u16, call.words[3], 10) catch 0,
+        .words = &.{ "CLUSTER", "FACTS", &links_mod.digestOf(facts), facts },
+    });
+    defer trade.end(group.io);
+    try awaitAnswer(call, group, &trade);
+    const answer = trade.outcome catch |err| return call.fail("ERR No answer from {s}:{s}: {t}", .{
+        call.words[2], call.words[3], err,
+    });
+    switch (answer) {
+        .refusal => |message| return call.fail("ERR {s}:{s} says: {s}", .{
+            call.words[2], call.words[3], message,
+        }),
+        .facts => |known| {
+            try refuseUnlessLeading(call, group); // Much can have happened meanwhile
+            if (known.len > 0) try learn(call, group, known);
+        },
+    }
+    try call.reply.ok();
+}
+
+/// Others have the turn meanwhile.
+fn awaitAnswer(call: *Call, group: *Group, trade: *links_mod.Asking) !void {
+    const poll_ms = 5;
+    const repl = &group.server.repl;
+    var wait: command_turn.Wait = .initPolling(repl.turn, group.io, links_mod.answer_ms, poll_ms);
+    defer wait.deinit();
+    while (!trade.is_done.isSet()) {
+        const wake = try wait.next();
+        switch (wake) {
+            .changed => {},
+            .timed_out => return,
+            .unblocked, .became_replica => return call.fail("{s}", .{wake.message()}),
+        }
+    }
+}
+
 // ---- slots --------------------------------------------------------------------------------------
 
 /// CLUSTER SLOTS
@@ -305,8 +405,7 @@ fn addSlotsRange(call: *Call, group: *Group) !void {
 /// Make a cluster of this group, which has all slots at first.
 fn begin(call: *Call, group: *Group, count: usize) !void {
     const own = try ownId(call, group);
-    if (group.server.repl.role != .primary) return call.fail("READONLY The server that leads " ++
-        "the group has to do that", .{});
+    try refuseUnlessLeading(call, group);
     if (group.cluster.?.table.cluster != null) return call.fail("ERR The slots have been given " ++
         "to groups already. They can only be moved", .{});
     if (count != slot_count) return call.fail("ERR A cluster begins with one group that has all " ++

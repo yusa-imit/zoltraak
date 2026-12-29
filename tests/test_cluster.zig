@@ -224,7 +224,7 @@ test "cluster: what needs more than one database is refused" {
     try expectSoon(client, begin, "+OK\r\n");
     try exchange(client, "SELECT 0\r\nSELECT 1\r\n", "+OK\r\n" ++
         "-ERR SELECT is not allowed in cluster mode\r\n");
-    try exchange(client, "CLUSTER KEYSLOT\r\nCLUSTER MEET 127.0.0.1 7000\r\n", "-ERR wrong " ++
+    try exchange(client, "CLUSTER KEYSLOT\r\nCLUSTER RESET\r\n", "-ERR wrong " ++
         "number of arguments for 'cluster|keyslot' command\r\n-ERR That is not possible in a " ++
         "cluster of groups. RAFT ADD and RAFT REMOVE change the servers of a group\r\n");
     try exchange(client, "MOVE a 1\r\n", "-ERR MOVE is not allowed in cluster mode\r\n");
@@ -233,4 +233,93 @@ test "cluster: what needs more than one database is refused" {
     try testing.expect(std.mem.find(u8, hello, "$7\r\ncluster\r\n") != null);
     const info = try ask(client, "INFO cluster\r\n", &buffer);
     try testing.expect(std.mem.find(u8, info, "cluster_enabled:1") != null);
+}
+
+fn meet(client: Io.net.Stream, port: u16, reply: []const u8) !void {
+    var buffer: [64]u8 = undefined;
+    const request = try std.fmt.bufPrint(&buffer, "CLUSTER MEET 127.0.0.1 {d}\r\n", .{port});
+    try exchange(client, request, reply);
+}
+
+/// Wait until the reply has that in it.
+fn expectSoonIn(client: Io.net.Stream, request: []const u8, part: []const u8) !void {
+    var buffer: [4096]u8 = undefined;
+    for (0..running_group.poll_count_max) |_| {
+        if (std.mem.find(u8, try ask(client, request, &buffer), part) != null) return;
+        try io.sleep(.fromMilliseconds(1), .awake);
+    }
+    return error.NeverSo;
+}
+
+test "cluster: groups that have met know of all others, and of new leaders" {
+    var groups: [3]RunningGroup = undefined;
+    for (&groups, [_]usize{ 3, 1, 1 }, 0..) |*group, count, started| {
+        errdefer for (groups[0..started]) |*other| other.deinit();
+        try group.startInCluster(count);
+    }
+    defer for (&groups) |*group| group.deinit();
+    var clients: [3]Io.net.Stream = undefined;
+    var ports: [3]u16 = undefined;
+    for (&groups, &clients, &ports) |*group, *client, *port| {
+        const leader = try group.leader();
+        port.* = leader.port;
+        client.* = try leader.connect();
+    }
+    defer for (clients) |client| client.close(io);
+    try expectSoon(clients[0], begin, "+OK\r\n");
+    try expectSoonIn(clients[1], "CLUSTER MYSHARDID\r\n", "$40\r\n");
+    try expectSoonIn(clients[2], "CLUSTER MYSHARDID\r\n", "$40\r\n");
+    // One that is in the cluster meets another one, and another one meets it
+    try meet(clients[0], ports[1], "+OK\r\n");
+    try meet(clients[2], ports[1], "+OK\r\n");
+    var buffer: [64]u8 = undefined;
+    const moved = "-MOVED 12182 127.0.0.1:{d}\r\n";
+    for (clients) |client| {
+        try expectSoonIn(client, "CLUSTER INFO\r\n", "cluster_known_nodes:5\r\n");
+        if (client.socket.handle == clients[0].socket.handle) continue;
+        try exchange(client, "GET foo\r\n", try std.fmt.bufPrint(&buffer, moved, .{ports[0]}));
+    }
+    // Twice is no harm
+    try meet(clients[1], ports[0], "+OK\r\n");
+
+    const old = try groups[0].leader();
+    for (groups[0].servers[0..3], 0..) |*running, index| {
+        if (running == old) groups[0].stopOne(index);
+    }
+    const next = try groups[0].leader();
+    for (clients[1..]) |client| {
+        try expectSoon(client, "GET foo\r\n", try std.fmt.bufPrint(&buffer, moved, .{next.port}));
+    }
+}
+
+test "cluster: groups that cannot be in one cluster say why" {
+    var groups: [2]RunningGroup = undefined;
+    try groups[0].startInCluster(1);
+    defer groups[0].deinit();
+    try groups[1].startInCluster(1);
+    defer groups[1].deinit();
+    const a = try groups[0].leader();
+    const b = try groups[1].leader();
+    const client = try a.connect();
+    defer client.close(io);
+    const other = try b.connect();
+    defer other.close(io);
+    for ([_]Io.net.Stream{ client, other }) |asked| {
+        try expectSoonIn(asked, "CLUSTER MYSHARDID\r\n", "$40\r\n");
+    }
+    var buffer: [256]u8 = undefined;
+    try meet(client, b.port, try std.fmt.bufPrint(&buffer, "-ERR 127.0.0.1:{d} says: ERR One of " ++
+        "the groups has to begin a cluster before they meet: CLUSTER ADDSLOTSRANGE 0 16383\r\n", .{
+        b.port,
+    }));
+    try exchange(client, "MULTI\r\nCLUSTER MEET 127.0.0.1 1\r\nEXEC\r\n", "+OK\r\n+QUEUED\r\n" ++
+        "*1\r\n-ERR CLUSTER MEET has to wait for another server, so it is not possible here\r\n");
+    try exchange(client, begin, "+OK\r\n");
+    try exchange(other, begin, "+OK\r\n");
+    try meet(client, b.port, try std.fmt.bufPrint(&buffer, "-ERR 127.0.0.1:{d} says: ERR The " ++
+        "groups are in different clusters\r\n", .{b.port}));
+    // Nobody listens there
+    const port = try running_server.free_port();
+    const reply = try std.fmt.bufPrint(&buffer, "-ERR No answer from 127.0.0.1:{d}: ", .{port});
+    try meet(client, port, reply);
 }

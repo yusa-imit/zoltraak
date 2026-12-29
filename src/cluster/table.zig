@@ -120,6 +120,44 @@ pub const Table = struct {
         return is_new;
     }
 
+    /// Write those of `facts` that `merge` would learn something from. It has to be able to take
+    /// them.
+    pub fn writeNews(self: *const Table, facts: []const u8, writer: *Io.Writer) !void {
+        var lines: Lines = .init(facts);
+        while (try lines.next()) |fact| switch (fact) {
+            .cluster => |id| if (self.cluster == null) try writer.print("cluster {s}\n", .{id}),
+            .group => |group| {
+                if (self.find(group.id)) |place| {
+                    const known = &self.groups.items[place];
+                    if (group.version <= known.version and group.term <= known.term) continue;
+                }
+                try writer.print("group {s} {d} {d} {d} {s}\n", .{
+                    group.id, group.version, group.term, group.leader, group.nodes,
+                });
+            },
+            .slots => |slots| try self.writeNewSlots(&slots, writer),
+        };
+    }
+
+    fn writeNewSlots(self: *const Table, fact: *const Fact.Slots, writer: *Io.Writer) !void {
+        var has_new = false;
+        var ranges = std.mem.splitScalar(u8, fact.ranges, ' ');
+        while (ranges.next()) |text| {
+            const range: Range = try .parse(text);
+            var slot: u32 = range.first;
+            while (slot < range.end()) : (slot += 1) {
+                const first = slot;
+                while (slot < range.end() and self.owners[slot].epoch < fact.epoch) slot += 1;
+                if (slot == first) continue;
+                if (!has_new) try writer.print("slots {s} {d}", .{ fact.id, fact.epoch });
+                has_new = true;
+                const new: Range = .{ .first = @intCast(first), .last = @intCast(slot - 1) };
+                try writer.print(" {f}", .{new});
+            }
+        }
+        if (has_new) try writer.writeByte('\n');
+    }
+
     /// Whether `merge` could take them.
     pub fn check(self: *const Table, gpa: Allocator, facts: []const u8) Error!void {
         var cluster = self.cluster;
@@ -314,6 +352,11 @@ const Fact = union(enum) {
         }
     }
 };
+
+/// Whether `facts` are those of a group that is in a cluster.
+pub fn namesCluster(facts: []const u8) bool {
+    return std.mem.startsWith(u8, facts, "cluster ");
+}
 
 const Lines = struct {
     lines: std.mem.SplitIterator(u8, .scalar),
