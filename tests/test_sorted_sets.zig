@@ -4,6 +4,7 @@ const std = @import("std");
 const testing = std.testing;
 const answers = @import("answers.zig");
 const running_server = @import("running_server.zig");
+const stored_data = @import("stored_data.zig");
 
 const Running = running_server.Running;
 const exchange = running_server.exchange;
@@ -190,6 +191,50 @@ test "sorted sets and sets can be combined" {
         .{ "ZUNION 1 a WEIGHTS x", "ERR weight value is not a float" },
         .{ "ZDIFF 1 a WEIGHTS 1", "ERR syntax error" },
         .{ "ZUNIONSTORE d 1 a WITHSCORES", "ERR syntax error" },
+    });
+}
+
+test "a large set answers what a small one does" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    // The last one comes first, and there are ten for each score
+    for (0..1000) |index| {
+        defer _ = arena_state.reset(.retain_capacity);
+        const number = 999 - index;
+        var buffer: [64]u8 = undefined;
+        const format = "ZADD z {d} m{d:0>3}";
+        const line = try std.fmt.bufPrint(&buffer, format, .{ number / 10, number });
+        _ = try stored_data.send(client, arena_state.allocator(), line);
+    }
+    try answers.expect(client, &.{
+        .{ "ZCARD z", "1000" },
+        .{ "ZRANGE z 498 501", "[m498 m499 m500 m501]" },
+        .{ "ZRANGE z 0 1 REV WITHSCORES", "[m999 99 m998 99]" },
+        .{ "ZRANGE z (49 50 BYSCORE LIMIT 9 100", "[m509]" },
+        .{ "ZREVRANGEBYSCORE z 50 -inf LIMIT 9 3", "[m500 m499 m498]" },
+        .{ "ZCOUNT z 10 (20", "100" },
+        .{ "ZRANK z m777", "777" },
+        .{ "ZREVRANK z m777", "222" },
+        .{ "ZINCRBY z 0.5 m123", "12.5" },
+        .{ "ZRANGE z 127 130", "[m128 m129 m123 m130]" },
+        .{ "ZINCRBY z -100 m999", "-1" },
+        .{ "ZRANGE z 0 1", "[m999 m000]" },
+        .{ "ZPOPMIN z", "[m999 -1]" },
+        .{ "ZPOPMAX z 2", "[m998 99 m997 99]" },
+        .{ "ZREM z m500 m501 none", "2" },
+        .{ "ZRANGESTORE some z 50 50 BYSCORE", "8" },
+        .{ "ZRANGE some 0 0", "[m502]" },
+        .{ "ZREMRANGEBYRANK z 10 -11", "975" },
+        .{ "ZRANGE z 8 11", "[m008 m009 m987 m988]" },
+        .{ "ZREMRANGEBYSCORE z 0 98", "13" },
+        .{ "ZRANGE z 0 -1", "[m990 m991 m992 m993 m994 m995 m996]" },
+        .{ "ZREMRANGEBYLEX z - +", "7" },
+        .{ "EXISTS z", "0" },
     });
 }
 

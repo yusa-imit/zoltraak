@@ -158,8 +158,10 @@ pub fn write(w: ListWriter, value: *const Value, now: i64, allocator: Allocator)
             }
         },
         .sorted_set => |z| {
-            try w.writeInt(u32, @intCast(z.data.count()), .little);
-            for (z.data.entries.items) |scored| {
+            const len = z.data.count();
+            try w.writeInt(u32, @intCast(len), .little);
+            var it = z.data.iterator(.{ .start = 0, .end = len });
+            while (it.next()) |scored| {
                 try w.writeInt(u64, @bitCast(scored.score), .little);
                 try writeBlob(w, scored.member);
             }

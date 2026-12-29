@@ -488,7 +488,7 @@ test "keys that come and go do not make it slower to look for others" {
         for (map.places.metadata.?[0..2048]) |place| {
             marks_count += @intFromBool(place.isTombstone());
         }
-        try testing.expect(marks_count <= map.marks_count);
+        try testing.expect(marks_count <= map.marks.count);
         // Whoever looks for a key goes on until it comes to a place without key and mark
         try testing.expect(marks_count <= (2048 - stays_count) / 2 + 1);
     }

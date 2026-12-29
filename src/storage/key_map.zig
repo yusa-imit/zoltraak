@@ -17,6 +17,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const memory = @import("memory.zig");
 const Allocator = std.mem.Allocator;
+const Marks = @import("../utils/map_marks.zig").Marks;
 const Storage = memory.Storage;
 const Use = @import("eviction.zig").Use;
 const Value = memory.Value;
@@ -30,9 +31,7 @@ pub const Map = struct {
     places: Places = .empty,
     /// How many keys expire some day, or have something in them that does.
     expiring_count: u32 = 0,
-    /// How many places have a mark, or more if new keys took some of them. A key that goes leaves
-    /// one where it was, as others may stand behind, and whoever looks for a key has to pass it.
-    marks_count: u32 = 0,
+    marks: Marks = .{},
     /// Where the next search for a key that may go starts.
     search_place: u32 = 0,
 
@@ -75,7 +74,7 @@ pub const Map = struct {
         while (it.next()) |place| self.gpa.destroy(place.slot);
         self.places.clearRetainingCapacity();
         self.expiring_count = 0;
-        self.marks_count = 0;
+        self.marks = .{};
     }
 
     pub fn count(self: *const Map) usize {
@@ -106,47 +105,8 @@ pub const Map = struct {
         const slot = try self.gpa.create(Slot);
         errdefer self.gpa.destroy(slot);
         slot.* = .{ .value = value, .use = use };
-        try self.prepareToAdd();
+        try self.marks.prepareToAdd(self.gpa, &self.places);
         self.addSlot(key, slot);
-    }
-
-    fn prepareToAdd(self: *Map) !void {
-        const capacity = self.places.capacity();
-        try self.places.ensureUnusedCapacity(self.gpa, 1);
-        if (self.places.capacity() == capacity) {
-            // At least a fifth of the places have no key
-            const marks_max = (capacity - self.places.count()) / 2;
-            if (self.marks_count <= marks_max) return;
-            self.marks_count = self.countMarks();
-            if (self.marks_count <= marks_max / 2) return;
-            self.places.rehash(std.hash_map.StringContext{});
-        }
-        self.marks_count = 0;
-    }
-
-    fn countMarks(self: *const Map) u32 {
-        const places = self.places.metadata.?[0..self.places.capacity()];
-        var marks_count: u32 = 0;
-        for (places) |place| marks_count += @intFromBool(place.isTombstone());
-        return marks_count;
-    }
-
-    /// Whoever looks for a key goes on until it comes to a free place. So a mark right before one
-    /// is of no use. Take such marks away where a key has just gone.
-    fn clearMarks(self: *Map, key: []const u8) void {
-        const capacity = self.places.capacity();
-        const places = self.places.metadata.?[0..capacity];
-        const first = std.hash_map.StringContext.hash(.{}, key) & (capacity - 1);
-        for (0..capacity) |distance| {
-            const index = (first + distance) & (capacity - 1);
-            if (!places[index].isFree()) continue;
-            for (1..capacity) |distance_back| {
-                const place = &places[(index -% distance_back) & (capacity - 1)];
-                if (!place.isTombstone()) return;
-                place.* = .{};
-                self.marks_count -|= 1;
-            }
-        }
     }
 
     fn addSlot(self: *Map, key: []const u8, slot: *Slot) void {
@@ -167,15 +127,14 @@ pub const Map = struct {
 
     fn noteRemoval(self: *Map, key: []const u8, place: Place) void {
         self.expiring_count -= @intFromBool(place.expires_at_ms != never);
-        self.marks_count += 1;
-        self.clearMarks(key);
+        self.marks.noteRemoval(&self.places, key);
     }
 
     /// Give the value of a key to `target_key` of `target`, where that is not. After an error
     /// nothing has changed. Returns the old key, which is for the caller to free.
     pub fn moveTo(self: *Map, key: []const u8, target: *Map, target_key: []const u8) ![]const u8 {
         assert(!target.contains(target_key));
-        try target.prepareToAdd();
+        try target.marks.prepareToAdd(target.gpa, &target.places);
         const place = self.places.fetchRemove(key).?;
         self.noteRemoval(place.key, place.value);
         place.value.slot.version = 0;
@@ -204,18 +163,7 @@ pub const Map = struct {
 
     /// If most of the places are empty, go on with fewer.
     pub fn giveBack(self: *Map) !void {
-        const capacity = self.places.capacity();
-        if (capacity <= capacity_kept or self.places.count() >= capacity / 8) return;
-        var places: Places = .empty;
-        // Keys may come as quickly as they have gone
-        try places.ensureTotalCapacity(self.gpa, @max(self.places.count() * 2, capacity_kept / 2));
-        var it = self.places.iterator();
-        while (it.next()) |place| {
-            places.putAssumeCapacityNoClobber(place.key_ptr.*, place.value_ptr.*);
-        }
-        self.places.deinit(self.gpa);
-        self.places = places;
-        self.marks_count = 0;
+        try self.marks.giveBack(self.gpa, &self.places, capacity_kept);
     }
 
     /// Keys may be removed on the way, but not added.

@@ -140,10 +140,10 @@ pub fn write(w: ListWriter, value: *const Value, now_ms: i64, scratch: Allocator
         },
         .sorted_set => |*set| {
             // Redis is fastest when the highest comes first
-            const entries = set.data.entries.items;
-            try writeLen(w, entries.len);
-            for (0..entries.len) |index| {
-                const entry = entries[entries.len - 1 - index];
+            const len = set.data.count();
+            try writeLen(w, len);
+            var it = set.data.reverseIterator(.{ .start = 0, .end = len });
+            while (it.next()) |entry| {
                 try writeString(w, entry.member);
                 try w.writeInt(u64, @bitCast(entry.score), .little);
             }

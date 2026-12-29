@@ -13,9 +13,28 @@ pub const Round = struct {
     commands: []const Command,
 };
 
-const Form = struct { words: []const []const u8, is_fixed: bool };
+const Form = struct {
+    words: []const []const u8,
+    is_fixed: bool,
 
-/// What a round begins with, one of these for each key. `K` is the key, `;` ends a command.
+    /// Whether two servers may do it differently with a large sorted set. Each goes through that in
+    /// an order of its own, and its scores are no places on the earth: all are as far away.
+    fn isLeftToChance(self: Form, size: Size) bool {
+        if (size == .small) return false;
+        if (std.mem.eql(u8, self.words[0], "ZSCAN")) return true;
+        if (std.mem.startsWith(u8, self.words[0], "GEO")) return true;
+        if (size == .large_same_score) return false;
+        // Redis finds the ends of a range of names by chance then
+        for (self.words) |word| if (std.mem.eql(u8, word, "L")) return true;
+        return false;
+    }
+};
+
+/// Of the largest sorted set in a round.
+const Size = enum { small, large_same_score, large };
+
+/// What a round begins with, one of these for each key. `K` is the key, `;` ends a command. `S` is a
+/// score and `M` a member, many times, so that the servers store the set in another way.
 const beginnings = [_][]const u8{
     "",
     "",
@@ -31,6 +50,8 @@ const beginnings = [_][]const u8{
     "ZADD K 1 a 2 b 3 c",
     "ZADD K 1 a 1 b 1 c 1 d",
     "ZADD K 1.5 a -1 x inf d",
+    "ZADD K S M",
+    "ZADD K 1 M",
     "GEOADD K 13.361389 38.115556 a 15.087269 37.502669 b 2.35 48.85 c",
     "XADD K 1-1 a b;XADD K 2-0 c d;XADD K 3-5 a 1",
     "XADD K 1-1 a b;XGROUP CREATE K g 0;XREADGROUP GROUP g c COUNT 1 STREAMS K >",
@@ -74,6 +95,8 @@ const wrong_words = [_][]const u8{
 pub const Generator = struct {
     random: Random,
     forms: []const Form,
+    /// In this round.
+    size: Size = .small,
 
     pub fn init(arena: Allocator, random: Random, source: []const u8) !Generator {
         var forms: std.ArrayList(Form) = .empty;
@@ -91,6 +114,7 @@ pub const Generator = struct {
     /// Commands that stand on their own: no command needs what one of another round did.
     pub fn round(self: *Generator, arena: Allocator) !Round {
         var commands: std.ArrayList(Command) = .empty;
+        self.size = .small;
         for (keys) |key| {
             const beginning = beginnings[self.random.uintLessThan(usize, beginnings.len)];
             var lines = std.mem.tokenizeScalar(u8, beginning, ';');
@@ -99,7 +123,8 @@ pub const Generator = struct {
                 for (words) |*word| if (std.mem.eql(u8, word.*, "K")) {
                     word.* = key;
                 };
-                try commands.append(arena, words);
+                const is_large = std.mem.eql(u8, words[words.len - 1], "M");
+                try commands.append(arena, if (is_large) try self.many(arena, words) else words);
             }
         }
         const is_transaction = self.random.uintLessThan(u8, 8) == 0;
@@ -115,8 +140,34 @@ pub const Generator = struct {
         return .{ .protocol = protocol, .commands = commands.items };
     }
 
+    /// The command with a score and a member many times in place of its last two words.
+    fn many(self: *Generator, arena: Allocator, form: Command) !Command {
+        const start = form[0 .. form.len - 2];
+        const has_same_score = form[form.len - 2][0] != 'S';
+        const size: Size = if (has_same_score) .large_same_score else .large;
+        self.size = @fromBackingInt(@max(@backingInt(self.size), @backingInt(size)));
+        const count = self.random.intRangeAtMost(usize, 129, 400);
+        const words = try arena.alloc([]const u8, start.len + 2 * count);
+        @memcpy(words[0..start.len], start);
+        for (0..count) |index| {
+            const score = if (has_same_score) 1 else self.random.uintLessThan(u32, 40);
+            // Some have the names that the commands ask for
+            const is_known = index % 40 == 0;
+            words[start.len + 2 * index ..][0..2].* = .{
+                try std.fmt.allocPrint(arena, "{d}", .{score}),
+                if (is_known) self.one(&members) else try std.fmt.allocPrint(arena, "{c}{d}", .{
+                    self.random.intRangeAtMost(u8, 'a', 'd'), self.random.int(u8),
+                }),
+            };
+        }
+        return words;
+    }
+
     fn command(self: *Generator, arena: Allocator) !Command {
-        const form = self.forms[self.random.uintLessThan(usize, self.forms.len)];
+        const form = while (true) {
+            const form = self.forms[self.random.uintLessThan(usize, self.forms.len)];
+            if (!form.isLeftToChance(self.size)) break form;
+        };
         var words: std.ArrayList([]const u8) = .empty;
         for (form.words) |word| try self.fill(arena, &words, word);
         const is_changed = !form.is_fixed and self.random.uintLessThan(u8, 3) == 0;

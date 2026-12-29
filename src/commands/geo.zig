@@ -389,7 +389,8 @@ fn find(call: *Call, places: *const SortedMembers, search: Search) ![]const Hit 
             .{ .score = first },
             .{ .score = end, .is_included = false },
         );
-        for (places.entries.items[found.start..found.end]) |entry| {
+        var it = places.iterator(found);
+        while (it.next()) |entry| {
             if (hits.items.len == hits_max) break;
             const point = geohash.decode(numberOf(entry.score));
             const distance_m = shape.distanceTo(search.middle, point) orelse continue;

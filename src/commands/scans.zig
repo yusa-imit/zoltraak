@@ -185,7 +185,8 @@ fn zscan(call: *Call) !void {
     const start, const options, const set = try begin(call, .sorted_set) orelse return;
     var visitor: MemberVisitor = .{ .arena = call.arena, .options = &options };
     if (isSmall(call)) {
-        for (set.data.entries.items) |*entry| try visitor.visit(entry.member, &entry.score);
+        var it = set.data.iterator(.{ .start = 0, .end = set.data.count() });
+        while (it.next()) |entry| try visitor.visit(entry.member, &entry.score);
         return reply(call, 0, visitor.found.items);
     }
     var cursor = start;

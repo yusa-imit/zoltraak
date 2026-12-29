@@ -63,6 +63,7 @@ test "BITCOUNT and BITPOS look at a range of bytes or bits" {
         .{ "BITPOS k 0", "0" },
         .{ "BITPOS k 1 2 -1 BIT", "2" },
         .{ "BITPOS k 1 -1 -3", "-1" },
+        .{ "BITPOS k 1 x 1 BIT x", syntax_error },
         .{ "SETBIT ones 0 1", "0" },
         .{ "BITFIELD ones SET u16 0 65535", "[32768]" },
         // All bits are 0 behind the end, unless the command says where to stop

@@ -253,7 +253,7 @@ fn rank(call: *Call, is_reverse: bool) !void {
         return if (with_score) call.reply.noArray() else call.reply.nothing();
     if (with_score) try call.reply.array(2);
     try call.reply.integer(if (is_reverse) set.?.count() - 1 - place else place);
-    if (with_score) try call.reply.double(set.?.entries.items[place].score);
+    if (with_score) try call.reply.double(set.?.at(place).score);
 }
 
 /// ZCOUNT key min max
@@ -374,12 +374,10 @@ fn zrevrangebylex(call: *Call) !void {
 fn range(call: *Call, defaults: Query) !void {
     const query, const limits = try parseQuery(call, 2, defaults);
     const set = try readSet(call, call.key()) orelse return call.reply.array(0);
-    const entries = select(set, query, limits);
-    try replyPairs(call, entries.len, query.with_scores);
-    for (0..entries.len) |i| {
-        const entry = entries[if (query.is_reverse) entries.len - 1 - i else i];
-        try replyEntry(call, entry, query.with_scores);
-    }
+    const places = select(set, query, limits);
+    try replyPairs(call, places.count(), query.with_scores);
+    var it = if (query.is_reverse) set.reverseIterator(places) else set.iterator(places);
+    while (it.next()) |entry| try replyEntry(call, entry, query.with_scores);
 }
 
 /// In RESP3 a member and its score are an array of their own.
@@ -431,28 +429,33 @@ fn parseQuery(call: *Call, start: usize, defaults: Query) !struct { Query, Limit
     return .{ query, try .parse(call, query.unit, least, most) };
 }
 
-/// The entries that a query is about, in the order of the set.
-fn select(set: *const SortedMembers, query: Query, limits: Limits) []const Entry {
-    const places = limits.of(set, query.is_reverse);
-    const entries = set.entries.items;
+/// The entries that a query is about.
+fn select(set: *const SortedMembers, query: Query, limits: Limits) Places {
+    const found = limits.of(set, query.is_reverse);
     if (query.unit == .rank) {
-        if (!query.is_reverse) return entries[places.start..places.end];
+        if (!query.is_reverse) return found;
         // Ranks count from the other end
-        return entries[entries.len - places.end .. entries.len - places.start];
+        const len = set.count();
+        return .{ .start = len - found.end, .end = len - found.start };
     }
-    const found = entries[places.start..places.end];
-    const offset = std.math.cast(usize, query.offset) orelse return &.{};
-    if (offset >= found.len) return &.{};
-    const count = @min(std.math.cast(usize, query.limit) orelse found.len, found.len - offset);
-    if (query.is_reverse) return found[found.len - offset - count ..][0..count];
-    return found[offset..][0..count];
+    const offset = std.math.cast(usize, query.offset) orelse return .none;
+    const len = found.count();
+    if (offset >= len) return .none;
+    const count = @min(std.math.cast(usize, query.limit) orelse len, len - offset);
+    const start = if (query.is_reverse) found.end - offset - count else found.start + offset;
+    return .{ .start = start, .end = start + count };
 }
 
 /// ZRANGESTORE destination source start stop [BYSCORE|BYLEX] [REV] [LIMIT offset count]
 fn zrangestore(call: *Call) !void {
     const query, const limits = try parseQuery(call, 3, .{ .is_open = true });
     const set = try readSet(call, call.words[2]);
-    const entries = if (set) |present| select(present, query, limits) else &.{};
+    const places: Places = if (set) |present| select(present, query, limits) else .none;
+    const entries = try call.arena.alloc(Entry, places.count());
+    if (set) |present| {
+        var it = present.iterator(places);
+        for (entries) |*entry| entry.* = it.next().?;
+    }
     try store(call, call.key(), entries, "zrangestore");
 }
 
@@ -536,15 +539,15 @@ fn pop(
     count: usize,
     is_nested: bool,
 ) !void {
-    const len = set.count();
-    for (0..count) |i| {
-        const entry = set.entries.items[if (is_last) len - 1 - i else i];
+    const start = if (is_last) set.count() - count else 0;
+    const places: Places = .{ .start = start, .end = start + count };
+    var it = if (is_last) set.reverseIterator(places) else set.iterator(places);
+    while (it.next()) |entry| {
         if (is_nested) try call.reply.array(2);
         try call.reply.text(entry.member);
         try call.reply.double(entry.score);
     }
-    const start = if (is_last) len - count else 0;
-    set.removePlaces(call.storage.allocator, .{ .start = start, .end = start + count });
+    set.removePlaces(call.storage.allocator, places);
     noteRemoval(call, if (is_last) "zpopmax" else "zpopmin", key, set);
 }
 
@@ -614,17 +617,16 @@ fn zrandmember(call: *Call) !void {
     if (call.words.len == 2) {
         const set = try readSet(call, call.key()) orelse return call.reply.nothing();
         const places = try call.randomPlaces(set.count(), 1);
-        return call.reply.text(set.entries.items[places[0]].member);
+        return call.reply.text(set.at(places[0]).member);
     }
     const count = try call.choiceCount(2);
     const with_scores = call.is(3, "WITHSCORES");
     if (call.words.len > 4 or (call.words.len == 4 and !with_scores)) return call.failSyntax();
     if (with_scores) try call.refuseManyPairs(count);
     const set = try readSet(call, call.key()) orelse return call.reply.array(0);
-    const entries = set.entries.items;
-    const places = try call.choosePlaces(entries.len, count);
+    const places = try call.choosePlaces(set.count(), count);
     try replyPairs(call, places.len, with_scores);
-    for (places) |place| try replyEntry(call, entries[place], with_scores);
+    for (places) |place| try replyEntry(call, set.at(place), with_scores);
 }
 
 const Operation = enum { @"union", inter, diff };
@@ -671,7 +673,7 @@ const Source = struct {
     fn entries(self: Source, arena: std.mem.Allocator) ![]const Entry {
         switch (self.members) {
             .none => return &.{},
-            .sorted => |sorted| return sorted.entries.items,
+            .sorted => |sorted| return sorted.all(arena),
             .set => |set| {
                 const all = try arena.alloc(Entry, set.count());
                 for (all, try set.copyAll(arena)) |*entry, member| {
