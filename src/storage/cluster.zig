@@ -5,96 +5,10 @@ const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 /// Redis Cluster uses CRC16-CCITT with 16,384 slots (0-16383)
 pub const CLUSTER_SLOTS = 16384;
 
-/// CRC16 lookup table for CCITT polynomial (0x1021)
-const crc16_tab: [256]u16 = blk: {
-    @setEvalBranchQuota(10000);
-    var tab: [256]u16 = undefined;
-    for (&tab, 0..) |*entry, i| {
-        var crc: u16 = @intCast(i << 8);
-        for (0..8) |_| {
-            if (crc & 0x8000 != 0) {
-                crc = (crc << 1) ^ 0x1021;
-            } else {
-                crc = crc << 1;
-            }
-        }
-        entry.* = crc;
-    }
-    break :blk tab;
-};
-
-/// Calculate CRC16 checksum for a byte slice
-/// Uses CRC16-CCITT polynomial (0x1021) compatible with Redis Cluster
-fn crc16(data: []const u8) u16 {
-    var crc: u16 = 0;
-    for (data) |byte| {
-        const idx = @as(u8, @truncate((crc >> 8) ^ byte));
-        crc = (crc << 8) ^ crc16_tab[idx];
-    }
-    return crc;
-}
-
-/// Extract hash tag from key if present
-/// Hash tags are denoted by curly braces: {tag}
-/// Returns the substring inside the first matching pair of braces,
-/// or the full key if no valid hash tag is found.
-///
-/// Redis semantics:
-/// - Find first '{' then find next '}'
-/// - Return substring between them if non-empty
-/// - If no valid tag found, return full key
-///
-/// Examples:
-/// - "user:{123}:profile" -> "123"
-/// - "key{tag}suffix" -> "tag"
-/// - "no_tag_key" -> "no_tag_key"
-/// - "key{}" -> "key{}" (empty tag is invalid)
-/// - "}{tag}" -> "}{tag}" (opening must come before closing)
-fn extractHashTag(key: []const u8) []const u8 {
-    // Find first '{'
-    var start_idx: ?usize = null;
-    for (key, 0..) |char, i| {
-        if (char == '{') {
-            start_idx = i;
-            break;
-        }
-    }
-
-    if (start_idx == null) {
-        return key; // No opening brace
-    }
-
-    const start = start_idx.? + 1;
-
-    // Find first '}' after '{'
-    for (key[start..], 0..) |char, offset| {
-        if (char == '}') {
-            const end = start + offset;
-            // Only return tag if it's non-empty
-            if (end > start) {
-                return key[start..end];
-            } else {
-                return key; // Empty tag {} is invalid
-            }
-        }
-    }
-
-    // No closing brace found
-    return key;
-}
-
-/// Calculate the Redis Cluster slot for a given key
-/// Uses CRC16(key) mod 16384
-/// Supports hash tags: {tag} inside key name
-///
-/// Examples:
-/// - keySlot("user:123") -> CRC16("user:123") mod 16384
-/// - keySlot("user:{123}:profile") -> CRC16("123") mod 16384
-pub fn keySlot(key: []const u8) u16 {
-    const hash_key = extractHashTag(key);
-    const crc = crc16(hash_key);
-    return @intCast(crc % CLUSTER_SLOTS);
-}
+const slot_mod = @import("../cluster/slot.zig");
+pub const keySlot = slot_mod.keySlot;
+const crc16 = slot_mod.crc16;
+const extractHashTag = slot_mod.tagOf;
 
 /// Cluster node state
 pub const ClusterNode = struct {

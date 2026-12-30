@@ -56,6 +56,8 @@ const tdigest_cmds = @import("tdigest.zig");
 const vector_cmds = @import("vectors.zig");
 const utility_cmds = @import("utility.zig");
 const memory_cmds = @import("memory.zig");
+const cluster_rules = @import("cluster_rules.zig");
+const group_cluster = @import("group_cluster.zig");
 const group_raft = @import("group_raft.zig");
 const group_rules = @import("group_rules.zig");
 const group_sentinel = @import("group_sentinel.zig");
@@ -345,6 +347,19 @@ pub fn executeCommand(
     // ── A server in a group ───────────────────────────────────────────────────
     if (repl) |r| if (r.group != null) {
         const is_write = write_cmds.isWrite(cmd_upper, array);
+        if (try cluster_rules.refusal(
+            allocator,
+            r.group.?,
+            storage,
+            tx,
+            words,
+            is_write,
+            client_id,
+        )) |message| {
+            // EXEC says this as it is too, and the transaction is over
+            if (tx.active and is_exec) tx.reset();
+            return std.fmt.allocPrint(allocator, "-{s}\r\n", .{message});
+        }
         const reason = try group_rules.refusal(allocator, r, storage, words, is_write, client_id);
         if (reason) |message| return refuseCommand(allocator, tx, cmd_upper, message);
         // What EXEC runs has passed this when it was queued. A script may go on for ever
@@ -481,9 +496,7 @@ pub fn executeCommand(
             // Module command found - execute via module handler
             break :blk try module_cmd.cmdfunc(allocator, storage, array);
         }
-        const is_in_group = if (repl) |r| r.group != null else false;
-        const is_for_group = is_in_group and std.mem.eql(u8, cmd_upper, "SENTINEL");
-        if (if (is_for_group) group_sentinel.sentinel else calls.get(cmd_upper)) |command| {
+        if (commandOfGroup(repl, cmd_upper) orelse calls.get(cmd_upper)) |command| {
             const session: Session = .{
                 .aof = aof,
                 .ps = ps,
@@ -1899,6 +1912,15 @@ fn mayRunBesideScript(words: []const []const u8) bool {
             std.ascii.eqlIgnoreCase(words[1], "STATS"));
     }
     return info.hasFlag("allow_busy");
+}
+
+/// The commands that a server of a group has instead of those of others.
+fn commandOfGroup(repl: ?*const ReplicationState, name: []const u8) ?call_mod.Command {
+    const group = (repl orelse return null).group orelse return null;
+    if (std.mem.eql(u8, name, "SENTINEL")) return group_sentinel.sentinel;
+    if (group.cluster == null) return null;
+    if (std.mem.eql(u8, name, "CLUSTER")) return group_cluster.cluster;
+    return if (std.mem.eql(u8, name, "ASKING")) group_cluster.asking else null;
 }
 
 const no_cluster_reply = "-ERR This instance has cluster support disabled\r\n";

@@ -7,6 +7,7 @@ const RespValue = protocol.RespValue;
 const Writer = writer_mod.Writer;
 const Storage = storage_mod.Storage;
 const CommandTurn = @import("../storage/command_turn.zig").CommandTurn;
+const Slots = @import("../cluster/cluster.zig").Slots;
 
 /// A queued command for transaction execution.
 /// Stores the raw RESP-encoded bytes to replay during EXEC.
@@ -60,6 +61,8 @@ pub const TxState = struct {
     may_need_memory: bool = false,
     /// Whether this is for the commands that a script runs. Then `is_in_exec` is set too.
     is_in_script: bool = false,
+    /// In a cluster: where the keys are of the commands in `queue`, or that the script has used.
+    slots: Slots = .none,
 
     pub fn init(allocator: std.mem.Allocator) TxState {
         return TxState{
@@ -95,6 +98,7 @@ pub const TxState = struct {
         self.may_write = false;
         self.has_write = false;
         self.may_need_memory = false;
+        self.slots = .none;
     }
 
     /// Queue a raw command (takes ownership of `data`)

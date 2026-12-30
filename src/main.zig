@@ -41,6 +41,7 @@ pub const keys_commands = @import("commands/keys.zig");
 pub const lists_commands = @import("commands/lists.zig");
 pub const sets_commands = @import("commands/sets.zig");
 pub const blocking = @import("storage/blocking.zig");
+pub const cluster_table = @import("cluster/table.zig");
 pub const command_turn = @import("storage/command_turn.zig");
 pub const expiry = @import("storage/expiry.zig");
 pub const key_map = @import("storage/key_map.zig");
@@ -267,6 +268,8 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("group.zig");
     _ = @import("commands/group_raft.zig");
     _ = @import("commands/group_rules.zig");
+    _ = @import("commands/cluster_rules.zig");
+    _ = @import("cluster/slot.zig");
     _ = @import("commands/turn_rules.zig");
     _ = @import("commands/group_sentinel.zig");
     _ = @import("storage/settings_file.zig");

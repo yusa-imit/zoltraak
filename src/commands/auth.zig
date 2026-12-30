@@ -78,13 +78,15 @@ fn hello(call: *Call) !void {
 fn writeServer(call: *Call) !void {
     const session = call.client.session;
     const is_replica = if (session.repl) |repl| repl.role == .replica else false;
+    const group = if (session.repl) |repl| repl.group else null;
+    const is_in_cluster = group != null and group.?.cluster != null;
     const reply = &call.reply;
     try reply.map(7);
     try reply.texts(&.{ "server", "zoltraak", "version", version_mod.own, "proto" });
     try reply.integer(@as(i64, if (reply.is_resp3) 3 else 2));
     try reply.text("id");
     try reply.integer(session.client_id);
-    try reply.texts(&.{ "mode", if (call.storage.cluster.enabled) "cluster" else "standalone" });
+    try reply.texts(&.{ "mode", if (is_in_cluster) "cluster" else "standalone" });
     try reply.texts(&.{ "role", if (is_replica) "replica" else "master", "modules" });
     try reply.array(0);
 }

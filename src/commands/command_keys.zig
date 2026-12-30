@@ -195,6 +195,14 @@ pub fn find(arena: Allocator, words: []const []const u8) ![]const Key {
     return findInTable(arena, name, words);
 }
 
+/// The names of shard channels that a client wants to use. They are in slots as keys are. Null if
+/// the command is about something else.
+pub fn shardChannels(words: []const []const u8) ?[]const []const u8 {
+    if (std.ascii.eqlIgnoreCase(words[0], "SSUBSCRIBE")) return words[1..];
+    if (std.ascii.eqlIgnoreCase(words[0], "SPUBLISH")) return words[1..@min(2, words.len)];
+    return null;
+}
+
 /// These may only read or only write, as their options say.
 fn flagsOf(name: []const u8, words: []const []const u8) ?[]const u8 {
     if (std.mem.eql(u8, name, "SET")) {
