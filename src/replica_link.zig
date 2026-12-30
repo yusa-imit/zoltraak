@@ -13,14 +13,13 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
-const Stream = Io.net.Stream;
 
 const Aof = @import("storage/aof.zig").Aof;
 const Lsn = @import("storage/aof.zig").Lsn;
 const clock = @import("utils/clock.zig");
 const commands = @import("commands/strings.zig");
+const Peer = @import("network/peer.zig").Peer;
 const protocol = @import("protocol/parser.zig");
-const reply_line = @import("network/reply_line.zig");
 const RequestReader = @import("network/request.zig").RequestReader;
 const Persistence = @import("storage/persistence.zig").Persistence;
 const replid_len = @import("storage/replication.zig").REPLID_LEN;
@@ -112,31 +111,22 @@ fn setState(server: *Server, state: State) Io.Cancelable!void {
 fn follow(server: *Server, host: []const u8, port: u16, progress: *Progress) !noreturn {
     const io = server.io;
     try setState(server, .connecting);
-    const stream = try connect(io, host, port);
-    defer stream.close(io);
+    const wait = seconds(server.state.config.count("repl-timeout"));
+    const peer: Peer = try .connect(io, host, port, wait);
+    defer peer.close();
 
     var arena_state: std.heap.ArenaAllocator = .init(server.allocator);
     defer arena_state.deinit();
     var primary: Primary = .{
         .server = server,
-        .stream = stream,
+        .peer = peer,
         .progress = progress,
-        .wait = seconds(server.state.config.count("repl-timeout")),
     };
     try primary.shakeHands(arena_state.allocator());
     try setState(server, .syncing);
     try primary.catchUp(arena_state.allocator());
     _ = arena_state.reset(.free_all);
     try primary.applyCommands(&arena_state);
-}
-
-fn connect(io: Io, host: []const u8, port: u16) !Stream {
-    if (Io.net.IpAddress.parse(host, port)) |address| {
-        return address.connect(io, .{ .mode = .stream });
-    } else |_| {
-        const name = try Io.net.HostName.init(host);
-        return name.connect(io, port, .{ .mode = .stream });
-    }
 }
 
 fn seconds(count: u64) Io.Timeout {
@@ -147,28 +137,12 @@ fn seconds(count: u64) Io.Timeout {
 /// The primary, as long as one link to it lasts.
 const Primary = struct {
     server: *Server,
-    stream: Stream,
+    /// It sends a PING now and then if there is nothing else.
+    peer: Peer,
     progress: *Progress,
-    /// How long it may send nothing. It sends a PING now and then if there is nothing else.
-    wait: Io.Timeout,
-
-    /// Send a command and return the line that answers it, without its end.
-    fn ask(self: *Primary, arena: Allocator, words: []const []const u8) ![]const u8 {
-        var request: std.ArrayList(u8) = .empty;
-        try request.print(arena, "*{d}\r\n", .{words.len});
-        for (words) |word| try request.print(arena, "${d}\r\n{s}\r\n", .{ word.len, word });
-        try stream_io.write_all(self.server.io, self.stream, request.items);
-        return self.line(arena);
-    }
-
-    fn line(self: *Primary, arena: Allocator) ![]const u8 {
-        const io = self.server.io;
-        const text = try reply_line.read_reply_line(io, arena, self.stream, self.wait);
-        return std.mem.trimEnd(u8, text, "\r\n");
-    }
 
     fn expectOk(self: *Primary, arena: Allocator, words: []const []const u8) !void {
-        const reply = try self.ask(arena, words);
+        const reply = try self.peer.ask(arena, words);
         if (std.mem.eql(u8, reply, "+OK")) return;
         std.log.warn("Replication: the primary answers {s} with: {s}", .{ words[0], reply });
         return error.HandshakeFailed;
@@ -176,15 +150,11 @@ const Primary = struct {
 
     /// Say who we are.
     fn shakeHands(self: *Primary, arena: Allocator) !void {
-        const config = self.server.state.config;
-        const user = try config.text(arena, "masteruser") orelse "";
-        const password = try config.text(arena, "masterauth") orelse "";
-        if (user.len > 0) {
-            try self.expectOk(arena, &.{ "AUTH", user, password });
-        } else if (password.len > 0) {
-            try self.expectOk(arena, &.{ "AUTH", password });
+        if (try self.peer.logIn(arena, self.server.state.config)) |reply| {
+            std.log.warn("Replication: the primary answers AUTH with: {s}", .{reply});
+            return error.HandshakeFailed;
         }
-        const pong = try self.ask(arena, &.{"PING"});
+        const pong = try self.peer.ask(arena, &.{"PING"});
         if (!std.mem.eql(u8, pong, "+PONG")) {
             std.log.warn("Replication: the primary answers PING with: {s}", .{pong});
             return error.HandshakeFailed;
@@ -200,8 +170,8 @@ const Primary = struct {
         // Only this task changes the ID and the offset
         const reply = if (self.progress.is_exact) reply: {
             const offset = try std.fmt.allocPrint(arena, "{d}", .{server.repl.repl_offset + 1});
-            break :reply try self.ask(arena, &.{ "PSYNC", &server.repl.replid, offset });
-        } else try self.ask(arena, &.{ "PSYNC", "?", "-1" });
+            break :reply try self.peer.ask(arena, &.{ "PSYNC", &server.repl.replid, offset });
+        } else try self.peer.ask(arena, &.{ "PSYNC", "?", "-1" });
         if (!std.mem.startsWith(u8, reply, "+CONTINUE")) return self.takeData(arena, reply);
         if (!self.progress.is_exact) return error.HandshakeFailed;
         std.log.info("Replication: the primary goes on where the link was cut", .{});
@@ -218,22 +188,11 @@ const Primary = struct {
             std.log.warn("Replication: the primary answers PSYNC with: {s}", .{reply});
             return error.HandshakeFailed;
         };
-        const header = try self.line(arena);
+        const header = try self.peer.line(arena);
         if (header.len < 2 or header[0] != '$') return error.HandshakeFailed;
         const len = std.fmt.parseInt(usize, header[1..], 10) catch return error.HandshakeFailed;
         const snapshot = try arena.alloc(u8, len);
-        var received: usize = 0;
-        while (received < len) {
-            const rest = snapshot[received..];
-            const count = try stream_io.read_some_timeout(
-                self.server.io,
-                self.stream,
-                rest,
-                self.wait,
-            );
-            if (count == 0) return error.PrimaryClosedConnection;
-            received += count;
-        }
+        try self.peer.read(snapshot);
         try self.replaceData(snapshot, start_point);
         self.progress.restart();
         std.log.info("Replication: got {d} bytes of data from the primary", .{len});
@@ -274,8 +233,8 @@ const Primary = struct {
         const io = server.io;
         const registry = &server.client_registry;
         var addr_buf: [64]u8 = undefined;
-        const addr = try std.fmt.bufPrint(&addr_buf, "{f}", .{self.stream.socket.address});
-        const handle = self.stream.socket.handle;
+        const addr = try std.fmt.bufPrint(&addr_buf, "{f}", .{self.peer.stream.socket.address});
+        const handle = self.peer.stream.socket.handle;
         const client_id = try registry.registerPrimaryLink(addr, handle, "");
         defer registry.unregisterClient(client_id);
         const progress = self.progress;
@@ -329,10 +288,11 @@ const Primary = struct {
         const interval: Io.Timeout = .{
             .duration = .{ .raw = .fromMilliseconds(ack_interval_ms), .clock = .awake },
         };
-        const len = stream_io.read_some_timeout(io, self.stream, buffer, interval) catch |err| {
+        const stream = self.peer.stream;
+        const len = stream_io.read_some_timeout(io, stream, buffer, interval) catch |err| {
             if (err != error.Timeout) return err;
             const silent_ms = clock.awake_ms(io) - link.heard_ms;
-            if (silent_ms < self.wait.duration.raw.toMilliseconds()) return false;
+            if (silent_ms < self.peer.wait.duration.raw.toMilliseconds()) return false;
             return error.PrimaryIsSilent;
         };
         if (len == 0) return error.PrimaryClosedConnection;
@@ -405,7 +365,8 @@ const Primary = struct {
             writeAcknowledgement(&writer, offset, synced_offset) catch
                 unreachable; // proof: 100 bytes
         }
-        try stream_io.write_all_timeout(server.io, self.stream, writer.buffered(), self.wait);
+        const peer = &self.peer;
+        try stream_io.write_all_timeout(server.io, peer.stream, writer.buffered(), peer.wait);
     }
 };
 

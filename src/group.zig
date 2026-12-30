@@ -34,6 +34,7 @@ const DataCopy = @import("storage/data_copy.zig").DataCopy;
 const aof_file = @import("storage/aof_file.zig");
 const aof_mod = @import("storage/aof.zig");
 const clock = @import("utils/clock.zig");
+const cluster_links = @import("cluster/links.zig");
 const cluster_table = @import("cluster/table.zig");
 const persistence = @import("storage/persistence.zig");
 const restore_mod = @import("restore.zig");
@@ -270,6 +271,10 @@ pub const Group = struct {
     servers: synod.group.Group,
     /// What the group knows of its cluster, if it is a part of one.
     cluster: ?Cluster,
+    /// Where in the log the last thing is that this server has put there about the cluster.
+    cluster_position: ?synod.host.Position = null,
+    /// Set when the other groups should hear something.
+    cluster_news: Io.Event = .unset,
     /// What they were when this server started for the first time.
     nodes_first: Nodes,
     /// Who led when the role of the server was set last.
@@ -457,6 +462,7 @@ pub const Group = struct {
         try self.tasks.concurrent(io, run, .{self});
         try self.tasks.concurrent(io, followLeadership, .{self});
         try self.tasks.concurrent(io, followMembers, .{self});
+        if (self.cluster != null) try self.tasks.concurrent(io, cluster_links.run, .{self});
         try self.transport.start(&self.listener, self.host.receiver());
     }
 
@@ -776,12 +782,48 @@ pub const Group = struct {
         defer record.deinit();
         change.write(&record.writer) catch return error.OutOfMemory;
         self.noteTime(self.server.databases[0].nowMs());
-        _ = try self.host.append_now(record.written());
+        self.cluster_position = try self.host.append_now(record.written());
         self.noteRecorded();
+        self.cluster_news.set(self.io);
         cluster.follow(self.gpa, change) catch |err| {
             self.host.append_failed();
             return err;
         };
+    }
+
+    /// Learn from another group what it knows of the cluster. Returns whether anything is new.
+    pub fn learn(self: *Group, facts: []const u8) ClusterError!bool {
+        const table = &self.cluster.?.table;
+        try table.check(self.gpa, facts);
+        var news: Io.Writer.Allocating = .init(self.gpa);
+        defer news.deinit();
+        table.writeNews(facts, &news.writer) catch |err| return switch (err) {
+            error.InvalidFacts => error.InvalidFacts,
+            error.WriteFailed => error.OutOfMemory,
+        };
+        if (news.written().len == 0) return false;
+        try self.changeCluster(.{ .facts = news.written() });
+        return true;
+    }
+
+    /// Wait without the turn until what this server has put into the log about the cluster is there
+    /// for good, or until nobody can say.
+    pub fn settleCluster(self: *Group) Io.Cancelable!void {
+        const position = position: {
+            try self.server.turn.take();
+            defer self.server.turn.pass();
+            break :position self.cluster_position orelse return;
+        };
+        _ = try self.settle(&.{ .position = position, .has_read = false });
+    }
+
+    /// Whether all that this server knows of the cluster is there for good, if it leads.
+    pub fn isClusterSettled(self: *Group) bool {
+        const position = self.cluster_position orelse return true;
+        self.host.mutex.lockUncancelable(self.io);
+        defer self.host.mutex.unlock(self.io);
+        // If the group has had another leader since, this one has begun again with what was there
+        return self.host.settled(position) catch true;
     }
 
     // ---- where the records of the server go: `aof.Sink` ----------------------------------------

@@ -562,6 +562,7 @@ const subcommand_lines =
     \\cluster|countkeysinslot 3 0 0 0 stale
     \\cluster|delslots -3 0 0 0 admin stale no_async_loading @admin @dangerous
     \\cluster|delslotsrange -4 0 0 0 admin stale no_async_loading @admin @dangerous
+    \\cluster|facts -3 0 0 0 admin noscript stale @admin @dangerous
     \\cluster|failover -2 0 0 0 admin stale no_async_loading @admin @dangerous
     \\cluster|flushslots 2 0 0 0 admin stale no_async_loading @admin @dangerous
     \\cluster|forget 3 0 0 0 admin stale no_async_loading @admin @dangerous

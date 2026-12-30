@@ -217,3 +217,24 @@ test "groups that hear of everything at some time all know the same" {
         }
     }
 }
+
+test "news are what a table does not have, and as good as all facts" {
+    var table: Table = .{};
+    defer table.deinit(gpa);
+    const known = "cluster " ++ id_a ++ "\n" ++ group_a ++ "slots " ++ id_a ++ " 3 0-9 20-29\n";
+    _ = try table.merge(gpa, known);
+    try expectNews(&table, known, "");
+    // Slots that have an older owner, others that have a newer one, and some that have none
+    try expectNews(&table, "slots " ++ id_b ++ " 4 5-24\n", "slots " ++ id_b ++ " 4 5-24\n");
+    try expectNews(&table, "slots " ++ id_b ++ " 2 5-24 26 40\n", "slots " ++ id_b ++
+        " 2 10-19 40\n");
+    try expectNews(&table, "cluster " ++ id_a ++ "\n" ++ group_a ++ group_b, group_b);
+    try expectNews(&table, "slots " ++ id_a ++ " 3 0-9 20-29\n" ++ group_a, "");
+}
+
+fn expectNews(table: *const Table, facts: []const u8, news: []const u8) !void {
+    var text: std.Io.Writer.Allocating = .init(gpa);
+    defer text.deinit();
+    try table.writeNews(facts, &text.writer);
+    try testing.expectEqualStrings(news, text.written());
+}
