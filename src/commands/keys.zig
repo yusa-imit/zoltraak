@@ -226,7 +226,7 @@ fn copy(call: *Call) !void {
     }
     const value = call.storage.readAny(call.key()) orelse return call.reply.integer(0);
     if (!may_replace and target.data.contains(new_key)) return call.reply.integer(0);
-    var new_value = try value_codec.copy(target.allocator, value, call.storage.nowMs(), .{
+    var new_value = try value_codec.copy(target.allocator, value, call.storage.expiryMs(), .{
         .expires_at = value.getExpiration(),
         .integers_max = target.setIntegersMax(),
     });
@@ -269,7 +269,7 @@ fn restore(call: *Call) !void {
         else => return call.fail("ERR Bad data format", .{}),
     };
     errdefer value.deinit(gpa);
-    if (value.isExpired(now_ms)) {
+    if (value.isExpired(call.storage.expiryMs())) {
         value.deinit(gpa);
         if (has_key) call.removeKey(key);
         return call.reply.ok();
@@ -390,7 +390,7 @@ fn setExpiry(call: *Call, unit: Call.TimeUnit) !void {
     if (!Storage.mayExpireAt(value.getExpiration(), expires_at, options)) {
         return call.reply.integer(0);
     }
-    if (expires_at > now_ms) {
+    if (expires_at > call.storage.expiryMs()) {
         value.setExpiration(expires_at);
         call.noteChange(.generic, "expire", key);
     } else call.removeKey(key);

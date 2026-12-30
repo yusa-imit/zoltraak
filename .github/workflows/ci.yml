@@ -61,6 +61,9 @@ jobs:
       - name: Send some to three servers that are a group as well
         run: zig build compare -- --commands 20000 --seed 1 --servers 3
 
+      - name: Send some to Redis only, which Zoltraak follows
+        run: zig build compare -- --follow --commands 20000 --seed 1
+
   job-queue:
     name: Job Queue
     # Its redis-server is 7.0.15, which BullMQ sees the same things on

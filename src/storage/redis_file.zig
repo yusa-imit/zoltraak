@@ -217,7 +217,7 @@ pub fn load(databases: []Storage, data: []const u8) !usize {
     var loading: Loading = .{
         .databases = databases,
         .storage = &databases[0],
-        .now_ms = databases[0].nowMs(),
+        .now_ms = databases[0].expiryMs(),
         .source = .{ .data = try contentOf(data), .arena = scratch.allocator() },
         .scratch = &scratch,
         .arena = arena_state.allocator(),
@@ -229,6 +229,11 @@ pub fn load(databases: []Storage, data: []const u8) !usize {
     };
     try persistence.loadLibraries(loading.arena, &databases[0], loading.codes.items);
     return loading.keys_count;
+}
+
+/// Whether nobody has changed the file since it was made.
+pub fn check(data: []const u8) !void {
+    _ = try contentOf(data);
 }
 
 /// What comes between the version and the checksum, if the file has not changed since it was made.

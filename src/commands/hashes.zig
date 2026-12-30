@@ -58,7 +58,7 @@ fn find(call: *Call) !?*HashFields {
 
 fn get(call: *Call, hash: ?*const HashFields, name: []const u8) ?HashFields.Field {
     const fields = hash orelse return null;
-    return fields.get(name, call.storage.nowMs());
+    return fields.get(name, call.storage.expiryMs());
 }
 
 fn replyWithValue(call: *Call, field: ?HashFields.Field) !void {
@@ -99,7 +99,7 @@ fn putPairs(call: *Call, pairs: []const []const u8, expiry: HashFields.Expiry) !
     var added: usize = 0;
     for (0..pairs.len / 2) |index| {
         const name, const data = pairs[2 * index ..][0..2].*;
-        if (try hash.data.put(name, data, expiry, call.storage.nowMs())) added += 1;
+        if (try hash.data.put(name, data, expiry, call.storage.expiryMs())) added += 1;
     }
     return added;
 }
@@ -126,7 +126,7 @@ fn hmget(call: *Call) !void {
 /// HGETALL key
 fn hgetall(call: *Call) !void {
     const hash = try read(call) orelse return call.reply.map(0);
-    const now_ms = call.storage.nowMs();
+    const now_ms = call.storage.expiryMs();
     try call.reply.map(hash.count(now_ms));
     var it = hash.iterator(now_ms);
     while (it.next()) |entry| try call.reply.texts(&.{ entry.name, entry.field.data });
@@ -135,7 +135,7 @@ fn hgetall(call: *Call) !void {
 /// HKEYS key
 fn hkeys(call: *Call) !void {
     const hash = try read(call) orelse return call.reply.array(0);
-    const now_ms = call.storage.nowMs();
+    const now_ms = call.storage.expiryMs();
     try call.reply.array(hash.count(now_ms));
     var it = hash.iterator(now_ms);
     while (it.next()) |entry| try call.reply.text(entry.name);
@@ -144,7 +144,7 @@ fn hkeys(call: *Call) !void {
 /// HVALS key
 fn hvals(call: *Call) !void {
     const hash = try read(call) orelse return call.reply.array(0);
-    const now_ms = call.storage.nowMs();
+    const now_ms = call.storage.expiryMs();
     try call.reply.array(hash.count(now_ms));
     var it = hash.iterator(now_ms);
     while (it.next()) |entry| try call.reply.text(entry.field.data);
@@ -153,7 +153,7 @@ fn hvals(call: *Call) !void {
 /// HLEN key
 fn hlen(call: *Call) !void {
     const hash = try read(call) orelse return call.reply.integer(0);
-    try call.reply.integer(hash.count(call.storage.nowMs()));
+    try call.reply.integer(hash.count(call.storage.expiryMs()));
 }
 
 /// HSTRLEN key field
@@ -177,7 +177,7 @@ fn hrandfield(call: *Call) !void {
     const hash = try read(call) orelse
         return if (has_count) call.reply.array(0) else call.reply.nothing();
     // Only a replica can find some that have expired, and has to leave them out
-    const now_ms = call.storage.nowMs();
+    const now_ms = call.storage.expiryMs();
     const present: ?[]const HashFields.Entry =
         if (hash.mayHaveExpired(now_ms)) try hash.list(call.arena, now_ms) else null;
     const end = if (present) |entries| entries.len else hash.storedCount();
@@ -199,7 +199,7 @@ fn hdel(call: *Call) !void {
     const hash = try find(call) orelse return call.reply.integer(0);
     var removed: usize = 0;
     for (call.words[2..]) |name| {
-        if (hash.remove(name, call.storage.nowMs())) removed += 1;
+        if (hash.remove(name, call.storage.expiryMs())) removed += 1;
     }
     if (removed > 0) noteRemoval(call, hash);
     try call.reply.integer(removed);
@@ -272,7 +272,7 @@ fn expireFields(call: *Call, unit: Call.TimeUnit) !void {
     } else .none;
     const names = try parseNames(call, if (condition == .none) 3 else 4);
     const hash = try find(call) orelse return replyWithSame(call, names.len, -2);
-    const now_ms = call.storage.nowMs();
+    const now_ms = call.storage.expiryMs();
     var expiring: usize = 0;
     var gone: usize = 0;
     try call.reply.array(names.len);
@@ -360,7 +360,7 @@ fn hpersist(call: *Call) !void {
 fn persist(call: *Call, hash: *HashFields, name: []const u8) bool {
     const field = get(call, hash, name) orelse return false;
     if (field.expires_at == null) return false;
-    assert(hash.expire(name, null, call.storage.nowMs()));
+    assert(hash.expire(name, null, call.storage.expiryMs()));
     return true;
 }
 
@@ -419,7 +419,7 @@ fn hgetdel(call: *Call) !void {
     var removed: usize = 0;
     for (names) |name| {
         try replyWithValue(call, get(call, hash, name));
-        if (hash) |found| removed += @intFromBool(found.remove(name, call.storage.nowMs()));
+        if (hash) |found| removed += @intFromBool(found.remove(name, call.storage.expiryMs()));
     }
     if (removed > 0) noteRemoval(call, hash.?);
 }
@@ -481,7 +481,7 @@ fn hgetex(call: *Call) !void {
             if (has_changed) noteChange(call, "hpersist");
         },
         .at_ms => |expires_at| {
-            const now_ms = call.storage.nowMs();
+            const now_ms = call.storage.expiryMs();
             const is_over = expires_at <= now_ms;
             var changed: usize = 0;
             for (names) |name| changed += @intFromBool(if (is_over)
@@ -511,7 +511,7 @@ fn hsetex(call: *Call) !void {
         .none, .persist => _ = try putPairs(call, pairs, .{ .at_ms = null }),
         .keep => _ = try putPairs(call, pairs, .keep),
         .at_ms => |expires_at| {
-            if (expires_at <= call.storage.nowMs()) {
+            if (expires_at <= call.storage.expiryMs()) {
                 if (hash) |found| removeNames(call, found, pairs);
                 return call.reply.yes(true);
             }
@@ -527,7 +527,7 @@ fn hsetex(call: *Call) !void {
 fn removeNames(call: *Call, hash: *HashFields, pairs: []const []const u8) void {
     var removed: usize = 0;
     for (0..pairs.len / 2) |index| {
-        removed += @intFromBool(hash.remove(pairs[2 * index], call.storage.nowMs()));
+        removed += @intFromBool(hash.remove(pairs[2 * index], call.storage.expiryMs()));
     }
     if (removed > 0) noteRemoval(call, hash);
 }

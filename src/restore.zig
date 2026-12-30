@@ -403,11 +403,12 @@ pub const Replay = struct {
         }
         const command: RespValue = .{ .array = words };
         const server = self.server;
+        const time: Server.RunTime = if (self.time_ms) |time_ms| .{ .ms = time_ms } else .now;
         // A group has the turn already
         const reply = if (server.repl.group != null)
-            try server.applyInTurn(arena, command, &self.tx, self.client_id, self.time_ms)
+            try server.applyInTurn(arena, command, &self.tx, self.client_id, time)
         else
-            try server.applyCommand(arena, command, &self.tx, self.client_id, self.time_ms);
+            try server.applyCommand(arena, command, &self.tx, self.client_id, time);
         if (std.mem.startsWith(u8, reply, "-")) {
             if (self.failed_count == 0) std.log.warn("a restored {s} failed: {s}", .{
                 name, std.mem.trimEnd(u8, reply, "\r\n"),

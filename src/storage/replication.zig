@@ -237,6 +237,10 @@ pub const ReplicationState = struct {
     /// told one (replica-side only)
     applied_until_ms: ?i64 = null,
 
+    /// Commands of the primary that have failed here, so that this server may have other data
+    /// (replica-side only)
+    failed_count: u64 = 0,
+
     /// The group that this server is one of. It decides about the role, and there are no replicas
     /// or primaries beside it.
     group: ?*Group = null,

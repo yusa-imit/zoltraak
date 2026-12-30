@@ -81,6 +81,8 @@ pub const ServerState = struct {
     evicted_keys: Atomic(u64) = .init(0),
     /// By the name of the command.
     command_stats: std.StringHashMapUnmanaged(memory.CommandStatEntry) = .empty,
+    /// How many commands have answered with an error, also in transactions and scripts.
+    failed_calls: u64 = 0,
     error_stats_mutex: std.Io.Mutex = .init,
     /// How often each kind of error was answered.
     error_stats: std.StringHashMapUnmanaged(u64) = .empty,

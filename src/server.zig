@@ -1600,20 +1600,28 @@ pub const Server = struct {
     /// Subscriber ID of the link to the primary, which never subscribes. Clients count from 1.
     const primary_subscriber_id = 0;
 
-    /// Run a command that has already run once, on the primary or before a restart, at `time_ms`
-    /// if that is known. The link has a client ID from `registerPrimaryLink`.
+    /// Run a command that has already run once, on the primary or before a restart. The link has a
+    /// client ID from `registerPrimaryLink`.
     pub fn applyCommand(
         self: *Server,
         arena: std.mem.Allocator,
         cmd: protocol.RespValue,
         tx: *commands.TxState,
         client_id: u64,
-        time_ms: ?i64,
+        time: RunTime,
     ) ![]const u8 {
         try self.turn.take();
         defer self.turn.pass();
-        return self.applyInTurn(arena, cmd, tx, client_id, time_ms);
+        return self.applyInTurn(arena, cmd, tx, client_id, time);
     }
+
+    /// When a command ran that is applied.
+    pub const RunTime = union(enum) {
+        now,
+        ms: i64,
+        /// Nobody says so. What has expired meanwhile may have been there for the command.
+        unknown,
+    };
 
     /// `applyCommand` for whoever has the turn.
     pub fn applyInTurn(
@@ -1622,7 +1630,30 @@ pub const Server = struct {
         cmd: protocol.RespValue,
         tx: *commands.TxState,
         client_id: u64,
-        time_ms: ?i64,
+        time: RunTime,
+    ) ![]const u8 {
+        defer self.endApplied();
+        return self.applyOne(arena, cmd, tx, client_id, time);
+    }
+
+    /// Bring what `applyOne` has done to the log and to whoever listens.
+    pub fn endApplied(self: *Server) void {
+        const protection = self.io.swapCancelProtection(.blocked);
+        defer _ = self.io.swapCancelProtection(protection);
+        // It logs a failure, and the next call tries again
+        if (self.repl.group == null) if (self.aof) |log| log.commit(self.databases) catch {};
+        self.deliver(null);
+    }
+
+    /// `applyInTurn` for one of several commands. `endApplied` has to follow the last one, before
+    /// the turn ends.
+    pub fn applyOne(
+        self: *Server,
+        arena: std.mem.Allocator,
+        cmd: protocol.RespValue,
+        tx: *commands.TxState,
+        client_id: u64,
+        time: RunTime,
     ) ![]const u8 {
         // The log of a group is where it comes from
         const aof = if (self.repl.group == null) self.aof else null;
@@ -1632,8 +1663,12 @@ pub const Server = struct {
 
         // If it is one that waits, it does not here: it was recorded when it had ended
         self.turn.startCommand(null);
-        if (time_ms) |time| self.turn.clock.stopped_ms = time;
-        const result = commands.executeCommand(
+        switch (time) {
+            .now => {},
+            .ms => |time_ms| self.turn.clock.stopped_ms = time_ms,
+            .unknown => self.turn.clock.keeps_expired = true,
+        }
+        return commands.executeCommand(
             arena,
             &self.databases[self.client_registry.getSelectedDb(client_id)],
             cmd,
@@ -1652,10 +1687,6 @@ pub const Server = struct {
             self.databases,
             self.num_databases,
         );
-        // It logs a failure, and the next call tries again
-        if (aof) |log| log.commit(self.databases) catch {};
-        self.deliver(null);
-        return result;
     }
 };
 

@@ -51,9 +51,17 @@ pub const CommandClock = struct {
     least_ms: i64 = std.math.minInt(i64),
     /// When it was `least_ms` here, while the wall clock said something earlier.
     anchor: ?struct { ms: i64, unix_ms: i64 } = null,
+    /// The command comes from a primary that does not say what time it was there, as a Redis. What
+    /// has expired here is still there for it, until it says that this is gone.
+    keeps_expired: bool = false,
 
     pub fn nowMs(self: *CommandClock, io: Io) i64 {
         return self.stopped_ms orelse self.runningMs(unix_ms(io));
+    }
+
+    /// The time by which something has expired, for the command that runs.
+    pub fn expiryMs(self: *CommandClock, io: Io) i64 {
+        return if (self.keeps_expired) 0 else self.nowMs(io);
     }
 
     /// What time it is while no command runs. If the wall clock is behind, time goes on from the
@@ -72,11 +80,13 @@ pub const CommandClock = struct {
 
     /// Stop at the present time: a command starts, or has waited and goes on.
     pub fn stop(self: *CommandClock, io: Io) void {
+        self.keeps_expired = false;
         self.stopped_ms = self.runningMs(unix_ms(io));
     }
 
     /// The command has ended.
     pub fn go(self: *CommandClock) void {
+        self.keeps_expired = false;
         self.stopped_ms = null;
     }
 };

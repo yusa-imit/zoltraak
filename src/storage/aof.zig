@@ -115,6 +115,8 @@ pub const Aof = struct {
     /// Database and time of the last command. Null where a reader could not know them.
     database: ?u16 = null,
     time_ms: ?i64 = null,
+    /// The time that the last start says.
+    start_ms: ?i64 = null,
     /// The log no longer leads to what is in the databases, so `commit` has to start it again.
     stale: bool = false,
     /// Something has changed since the last `commit`, whether that one worked or not.
@@ -538,7 +540,12 @@ pub const Aof = struct {
     fn startOver(self: *Aof, databases: []Storage) !Rewrite {
         var snapshot: DataCopy = try .take(databases, .snapshot);
         errdefer snapshot.deinit();
-        const start_lsn = try self.appendStart(databases[0].nowMs());
+        // What has expired since the last command is still in the snapshot. A replica may get a
+        // command for it yet, because its primary had it for longer
+        const now_ms = databases[0].expiryMs();
+        const time_ms = @min(now_ms, self.time_ms orelse self.start_ms orelse now_ms);
+        const start_lsn = try self.appendStart(time_ms);
+        self.start_ms = time_ms;
         self.database = null;
         self.time_ms = null;
         return .{ .start_lsn = start_lsn, .snapshot = snapshot };

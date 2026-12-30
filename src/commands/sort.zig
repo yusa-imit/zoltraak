@@ -195,7 +195,7 @@ fn lookUp(call: *Call, pattern: []const u8, element: []const u8) !?[]const u8 {
     const value = call.storage.readAny(key) orelse return null;
     if (field_name) |name| {
         if (value.* != .hash) return null;
-        const field = value.hash.data.get(name, call.storage.nowMs()) orelse return null;
+        const field = value.hash.data.get(name, call.storage.expiryMs()) orelse return null;
         return field.data;
     }
     return if (value.* == .string) value.string.data else null;

@@ -26,8 +26,8 @@ tried once in December 2026.
 - **The file with settings is TOML**, and not a `redis.conf`. See [Settings](#settings) for how to move one.
 - **After a power failure the last second of writes can be missing**, unless `appendfsync` is `always`.
   See [Data on disk](#data-on-disk).
-- **The log is not that of Redis.** `appendonlydir` has a format of its own, and `SYNC` is missing, so
-  neither can be a replica of the other. `dump.rdb` and single values go
+- **The log is not that of Redis.** `appendonlydir` has a format of its own. Zoltraak can be a replica of
+  a Redis, but not the other way. `dump.rdb` and single values go
   [from one to the other](#from-redis-and-back).
 - **It has fewer settings.** `CONFIG SET` refuses a change that would do nothing here. See
   [Settings](#settings).
@@ -119,11 +119,27 @@ between, the server does not start until you move one of the two away.
 
 ### From Redis and back
 
-To take the data of a Redis or a Valkey, let no client write to it any more, send it `SAVE`, and start
-Zoltraak in an empty directory with a copy of its `dump.rdb`. All databases, functions and times to
-expire come along. That file stays there as `dump.rdb.redis`. It may be from any version since 2.6. The
-server does not start with one that has a value it cannot read, such as those of modules, and names the
-key. An `appendonlydir` or `appendonly.aof` of a Redis is not read, so `SAVE` is needed also there.
+Zoltraak can take the place of a Redis or a Valkey while clients go on. It is a replica of it first:
+
+1. Start Zoltraak with `--replicaof host:port`. If the Redis wants a password, `CONFIG SET masterauth`
+   says it, and `masteruser` the name that belongs to it.
+2. Wait until `INFO replication` says `master_link_status:up` here. It has all databases and functions
+   then, follows whatever changes, and clients can read here already.
+3. Look whether `unexpected_error_replies` in `INFO stats` is 0 here. It counts the commands of the Redis
+   that are not possible here, and the log names them. Some data would be missing.
+4. Send the Redis `CLIENT PAUSE 5000 WRITE`, which lets clients wait that want to write. When `INFO
+   replication` has the same `master_repl_offset` on both, nothing is on its way any more.
+5. Send `REPLICAOF NO ONE` to Zoltraak, and let the clients go there. It can be the first one of
+   [three servers](#three-servers) after its next start.
+
+If the link is cut for a moment, it goes on where it was. The Redis needs memory for that as for any
+replica, and Zoltraak needs memory for a copy of the whole `dump.rdb` until the data is in its place.
+
+With a file it goes without a link between the two. Let no client write to the Redis any more, send it
+`SAVE`, and start Zoltraak in an empty directory with a copy of its `dump.rdb`. That file stays there as
+`dump.rdb.redis`. It may be from any version since 2.6. The server does not start with one that has a
+value it cannot read, such as those of modules, and names the key. An `appendonlydir` or
+`appendonly.aof` of a Redis is not read, so `SAVE` is needed also there.
 
 The other way it is the same: `SAVE` here, and start a Redis 7.0 or later with the `dump.rdb`, and with
 `appendonly no`, which `CONFIG SET appendonly yes` can change once the data is there. If a field of a
@@ -149,7 +165,8 @@ slow, blocked or does not read its replies delays nobody else.
 ### Replicas
 
 `zoltraak --port 6380 --replicaof 127.0.0.1:6379`, or `REPLICAOF host port`, makes a copy of another
-Zoltraak that clients can read. It cannot be a replica of a Redis, or of another replica.
+Zoltraak that clients can read, or [of a Redis](#from-redis-and-back). It cannot be a replica of another
+replica of Zoltraak.
 
 A replica that loses its primary keeps its data, links again by itself and gets what it has missed. If
 that is more than `repl-backlog-size` (1 MB), it takes all data anew. Nobody takes the place of a
@@ -403,7 +420,7 @@ letters of ASCII, but not the functions and the arithmetic of Redis 8.10:
 | Command | What it does |
 |---|---|
 | `zig build test` | All tests that need nothing but Zig and LuaJIT |
-| `zig build compare` | Sends random commands to the `redis-server` of this machine and to Zoltraak, and compares every reply. With `-- --servers 3` to a group, where the others must have the same data as the one that leads |
+| `zig build compare` | Sends random commands to the `redis-server` of this machine and to Zoltraak, and compares every reply. With `-- --servers 3` to a group, where the others must have the same data as the one that leads. With `-- --follow` only to Redis, which Zoltraak follows |
 | `npm ci --ignore-scripts`, then `npm run features` and `npm run killed`, in `tests/queue` | Runs BullMQ on `zig-out/bin/zoltraak`, and on the `redis-server` of this machine to compare |
 | `zig build test-group` | Kills, freezes and cuts off the server that leads a group, 100 times each, while clients work, and 20 times in a slow network. Cuts the power 100 times, of all three at once every other time, on a model of a disk that loses what no sync has covered. Then does the same, but not in a slow network, with two groups between which slots move all the time |
 

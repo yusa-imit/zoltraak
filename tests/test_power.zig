@@ -362,7 +362,7 @@ const Client = struct {
         const values = try arena.alloc(RespValue, words.len);
         for (values, words) |*value, word| value.* = .{ .bulk_string = word };
         const command: RespValue = .{ .array = values };
-        return self.server.applyCommand(arena, command, &self.tx, self.id, null);
+        return self.server.applyCommand(arena, command, &self.tx, self.id, .now);
     }
 };
 
