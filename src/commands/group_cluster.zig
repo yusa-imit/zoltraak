@@ -9,6 +9,7 @@ const table_mod = @import("../cluster/table.zig");
 const synod_group = @import("synod").group;
 const Call = @import("call.zig").Call;
 const command_turn = @import("../storage/command_turn.zig");
+const moves = @import("cluster_moves.zig");
 const links_mod = @import("../cluster/links.zig");
 const Cluster = @import("../cluster/cluster.zig").Cluster;
 const Group = @import("../group.zig").Group;
@@ -27,13 +28,17 @@ const subcommands: std.StaticStringMapWithEql(
 ) = .initComptime(.{
     .{ "addslots", addSlots },
     .{ "addslotsrange", addSlotsRange },
+    .{ "cancelslotmigrations", moves.cancel },
     .{ "countkeysinslot", countKeysInSlot },
     .{ "facts", tradeFacts },
     .{ "getkeysinslot", getKeysInSlot },
+    .{ "getslotmigrations", moves.list },
+    .{ "import", moves.import },
     .{ "info", info },
     .{ "keyslot", keySlot },
     .{ "links", links },
     .{ "meet", meet },
+    .{ "migrateslots", moves.migrate },
     .{ "myid", myId },
     .{ "myshardid", myShardId },
     .{ "nodes", nodes },
@@ -97,7 +102,7 @@ const Members = struct {
 };
 
 /// It stays the same as long as the server is in its group.
-fn nodeId(shard: *const Id, number: u32) Id {
+pub fn nodeId(shard: *const Id, number: u32) Id {
     var hash: std.crypto.hash.Sha1 = .init(.{});
     hash.update(shard);
     hash.update(std.mem.asBytes(&std.mem.nativeToLittle(u32, number)));
@@ -106,9 +111,20 @@ fn nodeId(shard: *const Id, number: u32) Id {
     return std.fmt.bytesToHex(digest, .lower);
 }
 
-fn ownId(call: *Call, group: *const Group) !*const Id {
+pub fn ownId(call: *Call, group: *const Group) !*const Id {
     if (group.cluster.?.own) |*id| return id;
     return call.fail("CLUSTERDOWN The group of this server has had no leader yet", .{});
+}
+
+/// The group that has a server with this ID, or this ID itself.
+pub fn findGroup(own: *const Group, id: []const u8) ?*const table_mod.Group {
+    if (!table_mod.isId(id)) return null;
+    for (own.cluster.?.table.groups.items) |*group| {
+        if (std.mem.eql(u8, &group.id, id)) return group;
+        const members: Members = .init(own, group);
+        for (members.items()) |node| if (std.mem.eql(u8, &members.idOf(node), id)) return group;
+    }
+    return null;
 }
 
 fn myId(call: *Call, group: *Group) !void {
@@ -186,28 +202,38 @@ fn tradeFacts(call: *Call, group: *Group) !void {
     try call.atMost(4);
     _ = try ownId(call, group);
     try refuseUnlessLeading(call, group);
-    if (call.words.len == 4) try learn(call, group, call.words[3]);
+    const has_learned = call.words.len == 4 and try learn(call, group, call.words[3]);
     // What may still be undone is told when it is there for good, or with the reply to this
-    if (call.words.len == 3 and !group.isClusterSettled()) return call.reply.text("");
+    if (!has_learned and !group.isClusterSettled()) return call.reply.text("");
     const facts = try links_mod.factsOf(call.arena, &group.cluster.?.table);
     const is_same = std.mem.eql(u8, call.words[2], &links_mod.digestOf(facts));
     try call.reply.text(if (is_same) "" else facts);
 }
 
-fn refuseUnlessLeading(call: *Call, group: *const Group) !void {
+pub fn refuseUnlessLeading(call: *Call, group: *const Group) !void {
     if (group.server.repl.role == .primary) return;
     return call.fail("READONLY The server that leads the group has to do that", .{});
 }
 
-/// Take what another group says. That can be how this one joins a cluster.
-fn learn(call: *Call, group: *Group, facts: []const u8) !void {
+/// Take what another group says. That can be how this one joins a cluster. Returns whether anything
+/// is new.
+pub fn learn(call: *Call, group: *Group, facts: []const u8) !bool {
     const table = &group.cluster.?.table;
     if (table.cluster == null) {
         if (!table_mod.namesCluster(facts)) return call.fail("ERR One of the groups has to " ++
             "begin a cluster before they meet: CLUSTER ADDSLOTSRANGE 0 {d}", .{slot_count - 1});
         try refuseKeys(call);
     }
-    _ = group.learn(facts) catch |err| return switch (err) {
+    return group.learn(facts) catch |err| failToChange(call, err);
+}
+
+/// Put something new about the cluster into the log.
+pub fn change(call: *Call, group: *Group, record: Cluster.Record) !void {
+    group.changeCluster(record) catch |err| return failToChange(call, err);
+}
+
+fn failToChange(call: *Call, err: Group.ClusterError) (Call.Error || error{OutOfMemory}) {
+    return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.OtherCluster => call.fail("ERR The groups are in different clusters", .{}),
         error.TooManyGroups => call.fail("ERR A cluster has at most {d} groups", .{
@@ -252,7 +278,7 @@ fn meet(call: *Call, group: *Group) !void {
         }),
         .facts => |known| {
             try refuseUnlessLeading(call, group); // Much can have happened meanwhile
-            if (known.len > 0) try learn(call, group, known);
+            if (known.len > 0) _ = try learn(call, group, known);
         },
     }
     try call.reply.ok();
@@ -390,16 +416,21 @@ fn addSlots(call: *Call, group: *Group) !void {
 fn addSlotsRange(call: *Call, group: *Group) !void {
     if (call.words.len % 2 != 0) return call.fail("ERR wrong number of arguments for " ++
         "'cluster|addslotsrange' command", .{});
-    var given: std.StaticBitSet(slot_count) = .empty;
-    var index: usize = 2;
-    while (index < call.words.len) : (index += 2) {
+    return begin(call, group, (try slotsAt(call, 2, call.words.len)).count());
+}
+
+/// The words from `first_index` on are the first and the last slot of each range.
+pub fn slotsAt(call: *Call, first_index: usize, end: usize) !table_mod.SlotSet {
+    var given: table_mod.SlotSet = .empty;
+    var index = first_index;
+    while (index < end) : (index += 2) {
         const first = try slotAt(call, index);
         const last = try slotAt(call, index + 1);
         if (first > last) return call.fail("ERR start slot number {d} is greater than end slot " ++
             "number {d}", .{ first, last });
-        given.setRangeValue(.{ .start = first, .end = @as(usize, last) + 1 }, true);
+        (Range{ .first = first, .last = last }).addTo(&given);
     }
-    return begin(call, group, given.count());
+    return given;
 }
 
 /// Make a cluster of this group, which has all slots at first.
@@ -416,10 +447,7 @@ fn begin(call: *Call, group: *Group, count: usize) !void {
     const facts = try std.fmt.allocPrint(call.arena, "cluster {s}\nslots {s} 1 0-{d}\n", .{
         Cluster.randomId(group.io), own, slot_count - 1,
     });
-    group.changeCluster(.{ .facts = facts }) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return call.fail("ERR The log of the group could not take that", .{}),
-    };
+    try change(call, group, .{ .facts = facts });
     try call.reply.ok();
 }
 

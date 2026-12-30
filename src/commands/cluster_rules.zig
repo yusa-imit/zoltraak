@@ -37,6 +37,10 @@ pub fn refusal(
     const is_apart = tx.is_in_script and tx.slots.join(slots) == .many;
     if (is_apart and slots != .none) return try gpa.dupe(u8, "ERR Script attempted to access " ++
         "keys that do not hash to the same slot");
+    if (group.migration) |migration| if (tx.is_in_script and migration.holdsBack(slots)) {
+        return try gpa.dupe(u8, "TRYAGAIN The slot of a key that the script did not name is on " ++
+            "its way to another group");
+    };
     const route = cluster.route(slots, .{
         .is_primary = group.server.repl.role == .primary,
         .leader = group.leaderNow(),

@@ -98,6 +98,8 @@ pub const Sink = struct {
     /// Put a record behind all others. This does not wait. After an error the group will never have
     /// it, and what it says will be undone here.
     append: *const fn (*anyopaque, record: []const u8) error{NotRecorded}!void,
+    /// A command has changed something, which will be in a record.
+    note: *const fn (*anyopaque, database: u16, words: []const []const u8) void,
     /// It takes no longer record than that.
     record_len_max: u64,
     /// Something has changed and nobody can say what, so it has to be undone.
@@ -250,6 +252,7 @@ pub const Aof = struct {
     /// Note a command that has just changed `database`. It is in the log after `commit`.
     pub fn append(self: *Aof, database: u16, time_ms: i64, words: []const []const u8) void {
         self.noteChange();
+        if (self.place == .group) self.place.group.note(self.place.group.context, database, words);
         if (self.stale) return;
         self.appendCommand(database, time_ms, words) catch |err| switch (err) {
             // Without this command the log is worth nothing, but a snapshot can take its place
