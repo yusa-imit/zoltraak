@@ -213,6 +213,7 @@ fn mget(call: *Call) !void {
     for (keys) |key| {
         const string = call.storage.read(key, .string) catch |err| switch (err) {
             error.WrongType => null,
+            error.OutOfMemory => return err,
         };
         if (string) |found| try call.reply.text(found.data) else try call.reply.nothing();
     }
@@ -398,8 +399,12 @@ fn setrange(call: *Call) !void {
 fn lcs(call: *Call) !void {
     var texts: [2][]const u8 = undefined;
     for (&texts, call.words[1..3]) |*text, key| {
-        const string = call.storage.read(key, .string) catch
-            return call.fail("ERR The specified keys must contain string values", .{});
+        const string = call.storage.read(key, .string) catch |err| switch (err) {
+            error.WrongType => {
+                return call.fail("ERR The specified keys must contain string values", .{});
+            },
+            error.OutOfMemory => return err,
+        };
         text.* = if (string) |found| found.data else "";
     }
     var is_len = false;

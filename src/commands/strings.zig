@@ -249,14 +249,21 @@ pub fn executeCommand(
     defer allocator.free(words);
 
     tx.has_run = false;
-    // A command that is not queued in a MULTI block has been refused, and EXEC must run none
+    // A command that is not queued in a MULTI block has been refused, and EXEC must run none. It is
+    // the same with those that are never queued, if they are refused before they run
     const queued_count = tx.queue.items.len;
     const should_queue = tx.active and !runsInBlock(cmd_upper);
     defer if (should_queue and tx.queue.items.len == queued_count) {
         tx.has_refused = true;
     };
 
-    if (try refuseForm(allocator, storage, words)) |reply| return reply;
+    if (try refuseForm(allocator, storage, words)) |reply| {
+        if (tx.active) tx.has_refused = true;
+        if (!std.mem.eql(u8, cmd_upper, "EXEC")) return reply;
+        defer allocator.free(reply);
+        const message = std.mem.trimEnd(u8, reply["-ERR ".len..], "\r\n");
+        return refuseCommand(allocator, tx, cmd_upper, message);
+    }
     const source: access.Source = .init(client_registry, client_id, tx);
     if (access.refuseHarmful(storage, source, words)) |message| {
         return refuseCommand(allocator, tx, cmd_upper, message);
@@ -1972,7 +1979,7 @@ fn refuseForm(
     return try std.fmt.allocPrint(gpa, message, .{command.name});
 }
 
-/// EXEC runs nothing if it is refused.
+/// EXEC runs nothing if it is refused, or any other command of the transaction was.
 fn refuseCommand(
     gpa: std.mem.Allocator,
     tx: *TxState,
@@ -1980,7 +1987,7 @@ fn refuseCommand(
     message: []const u8,
 ) ![]const u8 {
     const is_exec = std.mem.eql(u8, name, "EXEC");
-    if (is_exec) tx.reset();
+    if (is_exec) tx.reset() else if (tx.active) tx.has_refused = true;
     const start = if (is_exec) "EXECABORT Transaction discarded because of: " else "";
     return std.fmt.allocPrint(gpa, "-{s}{s}\r\n", .{ start, message });
 }

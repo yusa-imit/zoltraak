@@ -76,6 +76,12 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 
 ### Fixed
 
+- A HyperLogLog is a string for all commands that take one, as in Redis: `GET` and `SET` copy it.
+  `GET` was an error, and `MGET` said that there was nothing. One that a version up to 0.3.0 made stays as
+  it was, because its elements would not be known again in Redis.
+- `EXEC` runs nothing if `WATCH`, `MULTI`, `DISCARD` or `RESET` was refused in the transaction, for example
+  because of a wrong number of arguments. An `EXEC` that is refused itself ends the transaction.
+- `BLMOVE` and `BRPOPLPUSH` answer `*-1` in RESP2 when their time is over, as Redis does, and not `$-1`.
 - `INFO server clients` gives both parts, as in Redis 7.0. It gave only the first one. And without a name
   `INFO` has the numbers of errors too.
 - **Numbers in JSON stay what they are.** Integers above 2^53 were rounded without a word: version 0.3.0

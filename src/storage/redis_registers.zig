@@ -9,6 +9,7 @@
 
 const std = @import("std");
 const HyperLogLog = @import("hyper_log_log.zig").HyperLogLog;
+const Value = @import("memory.zig").Value;
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
 const Allocator = std.mem.Allocator;
@@ -86,6 +87,31 @@ pub fn read(gpa: Allocator, bytes: []const u8) Allocator.Error!?HyperLogLog {
     if (is_whole) return set;
     set.deinit(gpa);
     return null;
+}
+
+/// Give a HyperLogLog the form of a string, for a command that takes one. With the hash of an older
+/// version it would count wrong in Redis, so such a one stays what it is.
+pub fn toString(gpa: Allocator, value: *Value) Allocator.Error!void {
+    if (value.* != .hyperloglog) return;
+    const old = &value.hyperloglog;
+    if (old.data.hash != .redis) return;
+    var bytes: std.ArrayList(u8) = .empty;
+    errdefer bytes.deinit(gpa);
+    try write(.init(&bytes, gpa), old.data);
+    const string = try bytes.toOwnedSlice(gpa);
+    const expires_at = old.expires_at;
+    old.deinit(gpa);
+    value.* = .{ .string = .{ .data = string, .expires_at = expires_at } };
+}
+
+/// The way back. A string that is none stays what it is.
+pub fn fromString(gpa: Allocator, value: *Value) Allocator.Error!void {
+    if (value.* != .string) return;
+    const old = &value.string;
+    const set = try read(gpa, old.data) orelse return;
+    const expires_at = old.expires_at;
+    old.deinit(gpa);
+    value.* = .{ .hyperloglog = .{ .data = set, .expires_at = expires_at } };
 }
 
 fn readDense(registers: *Registers, bytes: []const u8) bool {

@@ -5683,7 +5683,7 @@ test "BLMOVE - returns null on empty source" {
     const response = try client.sendCommand(&[_][]const u8{ "BLMOVE", "nosrc", "dst", "LEFT", "LEFT", "0.5" });
     defer testing.allocator.free(response);
 
-    try testing.expectEqualStrings("$-1\r\n", response);
+    try testing.expectEqualStrings("*-1\r\n", response);
 }
 
 test "BLMOVE - validates direction arguments" {

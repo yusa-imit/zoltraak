@@ -38,6 +38,7 @@ pub const BlockingQueue = blocking_mod.BlockingQueue;
 const CommandTurn = @import("command_turn.zig").CommandTurn;
 const HashFields = @import("hash_fields.zig").HashFields;
 pub const HyperLogLog = @import("hyper_log_log.zig").HyperLogLog;
+const redis_registers = @import("redis_registers.zig");
 const value_dump = @import("value_dump.zig");
 const KeyMap = @import("key_map.zig").KeyMap;
 const Map = @import("key_map.zig").Map;
@@ -776,13 +777,23 @@ pub const Storage = struct {
         return @FieldType(Value, @tagName(tag));
     }
 
+    fn FindError(comptime tag: ValueType) type {
+        const changes_form = tag == .string or tag == .hyperloglog;
+        return if (changes_form) error{ WrongType, OutOfMemory } else error{WrongType};
+    }
+
     /// The value of a key that has to be of one type, or null if there is no such key.
     pub fn find(
         self: *Storage,
         key: []const u8,
         comptime tag: ValueType,
-    ) error{WrongType}!?*Payload(tag) {
+    ) FindError(tag)!?*Payload(tag) {
         const entry = self.data.getEntry(key) orelse return null;
+        switch (tag) {
+            .string => try redis_registers.toString(self.allocator, entry.value_ptr),
+            .hyperloglog => try redis_registers.fromString(self.allocator, entry.value_ptr),
+            else => {},
+        }
         return switch (entry.value_ptr.*) {
             tag => |*value| value,
             else => error.WrongType,
@@ -794,7 +805,7 @@ pub const Storage = struct {
         self: *Storage,
         key: []const u8,
         comptime tag: ValueType,
-    ) error{WrongType}!?*Payload(tag) {
+    ) FindError(tag)!?*Payload(tag) {
         return if (self.readAny(key) != null) self.find(key, tag) else null;
     }
 
