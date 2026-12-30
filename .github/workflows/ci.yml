@@ -93,7 +93,7 @@ jobs:
   three-servers:
     name: Three Servers
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -103,7 +103,7 @@ jobs:
       - name: Install LuaJIT
         run: sudo apt-get update && sudo apt-get install -y libluajit-5.1-dev
 
-      - name: Kill, freeze and cut off the one that leads, and cut the power, 100 times each
+      - name: Kill, freeze and cut off servers, and cut their power, also while slots move
         run: zig build test-group
 
   shell-integration-tests:
