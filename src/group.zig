@@ -37,6 +37,7 @@ const clock = @import("utils/clock.zig");
 const cluster_links = @import("cluster/links.zig");
 const cluster_table = @import("cluster/table.zig");
 const imports = @import("cluster/imports.zig");
+const Messages = @import("cluster/messages.zig").Messages;
 const Migration = @import("cluster/migration.zig").Migration;
 const strays = @import("cluster/strays.zig");
 const persistence = @import("storage/persistence.zig");
@@ -285,6 +286,8 @@ pub const Group = struct {
     cluster_news: Io.Event = .unset,
     /// The last move of slots to another group that this server was told to do.
     migration: ?*Migration = null,
+    /// What clients publish, for the other servers of the cluster.
+    messages: Messages = .{},
     /// Not set while commands for some slots wait, as these are about to move.
     slots_released: Io.Event = .unset,
     /// Since when this server leads and there have been no keys of slots that other groups have.
@@ -466,6 +469,7 @@ pub const Group = struct {
         self.servers.deinit();
         if (self.cluster) |*cluster| cluster.deinit(gpa);
         if (self.migration) |migration| migration.destroy();
+        self.messages.deinit(self.gpa);
         self.nodes_first.deinit(gpa);
         self.options.nodes.deinit(gpa);
         self.log.close(gpa);
@@ -829,6 +833,7 @@ pub const Group = struct {
         const cluster = &self.cluster.?;
         const databases = self.server.databases;
         if (change.* == .whole) return imports.join(&databases[imports.database], &change.whole);
+        self.messages.is_old = true;
         const had = cluster.ownSlots();
         switch (try cluster.follow(self.gpa, change)) {
             .keep => {},
@@ -1109,6 +1114,7 @@ pub const Group = struct {
     }
 
     fn restoreBytes(self: *Group, bytes: ?[]const u8) StateMachine.RestoreError!void {
+        self.messages.is_old = true;
         const databases = self.server.databases;
         const snapshot = bytes orelse {
             Persistence.clearLibraries(databases) catch return error.StateMachineFailed;

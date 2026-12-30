@@ -253,8 +253,9 @@ time, also back or to a third group. `CLUSTER CANCELSLOTMIGRATIONS` ends a move.
 - **Several keys in one command**, a transaction or a script have to be in one slot, or it is refused
   with `CROSSSLOT`. Keys are if they have the same word in braces: `{user:7}:name` and `{user:7}:mail`.
 - **Only database 0** is there, and `databases` has to be at least 2.
-- **Messages** of `PUBLISH` get only to clients of the same server. Those of `SPUBLISH` have a slot as
-  keys do, and get to whoever listens with `SSUBSCRIBE`.
+- **Messages** of `PUBLISH` get to whoever listens on any server of the cluster, and can be sent to any.
+  Those of `SPUBLISH` have a slot as keys do, and stay on the server that has it. As in Redis, a client
+  whose connection is gone for a moment misses what is sent meanwhile.
 - **Functions** that `FUNCTION LOAD` makes are in one group. Load them in each.
 - **The network:** groups talk to each other on the port for clients, with `masteruser` and `masterauth`.
   Set these if there is a password, the same on all servers.

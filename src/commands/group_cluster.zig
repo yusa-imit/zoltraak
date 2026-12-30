@@ -42,6 +42,7 @@ const subcommands: std.StaticStringMapWithEql(
     .{ "myid", myId },
     .{ "myshardid", myShardId },
     .{ "nodes", nodes },
+    .{ "publish", publish },
     .{ "replicas", replicas },
     .{ "shards", shards },
     .{ "slots", slots },
@@ -213,6 +214,17 @@ fn tradeFacts(call: *Call, group: *Group) !void {
 pub fn refuseUnlessLeading(call: *Call, group: *const Group) !void {
     if (group.server.repl.role == .primary) return;
     return call.fail("READONLY The server that leads the group has to do that", .{});
+}
+
+/// CLUSTER PUBLISH channel message [channel message ...]: what clients of another server say
+fn publish(call: *Call, _: *Group) !void {
+    const pairs = call.words[2..];
+    if (pairs.len % 2 != 0) return call.failSyntax();
+    var index: usize = 0;
+    while (index < pairs.len) : (index += 2) {
+        _ = try call.client.pubsub.publish(pairs[index], pairs[index + 1]);
+    }
+    try call.reply.ok();
 }
 
 /// Take what another group says. That can be how this one joins a cluster. Returns whether anything

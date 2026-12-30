@@ -13,6 +13,7 @@ test {
     _ = @import("test_bits.zig");
     _ = @import("test_client.zig");
     _ = @import("test_cluster.zig");
+    _ = @import("test_cluster_messages.zig");
     _ = @import("test_cluster_moves.zig");
     _ = @import("test_cluster_myshardid.zig");
     _ = @import("test_cluster_table.zig");

@@ -69,6 +69,10 @@ never needed: until step 4 the old owner has all keys. `ASKING` is taken and doe
 **Groups talk as clients do**, on the port for clients and with `masteruser` and `masterauth`. What
 a group sends can be seen, and there is one place that decides who may do what.
 
+**A message of `PUBLISH` goes to every server**, from the one that a client gave it to. Clients of
+Redis Cluster listen on any server and publish on any. It is not in a log, and is lost for a server
+that is not there just then, as in Redis.
+
 ## Consequences
 
 - No command has to know that a slot is on the move. Transactions, scripts and commands with

@@ -1312,14 +1312,16 @@ pub const Server = struct {
 
     /// Whether there is anything to `deliver`.
     fn hasMessages(self: *Server) bool {
-        return self.pubsub.receivers.items.len > 0 or self.client_registry.hasMessages() or
-            self.state.tracking.hasNews();
+        return self.pubsub.receivers.items.len > 0 or self.pubsub.outgoing.count > 0 or
+            self.client_registry.hasMessages() or self.state.tracking.hasNews();
     }
 
     /// Send what a command has caused for other clients than the one that it came from: published
     /// messages, keys that they have to forget, and commands that they monitor. `source` may get
     /// some as well. They follow the reply to its command, and go with that.
     pub fn deliver(self: *Server, source: ?*Connection) void {
+        const outgoing = &self.pubsub.outgoing;
+        if (outgoing.count > 0) if (self.repl.group) |group| group.messages.send(group, outgoing);
         while (self.pubsub.takeReceiver()) |id| {
             defer self.pubsub.drain(id);
             const target = self.connections.get(id) orelse continue;
