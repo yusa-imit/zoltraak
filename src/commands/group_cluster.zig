@@ -186,9 +186,9 @@ fn tradeFacts(call: *Call, group: *Group) !void {
     try call.atMost(4);
     _ = try ownId(call, group);
     try refuseUnlessLeading(call, group);
-    if (call.words.len == 4) try learn(call, group, call.words[3]);
+    const has_learned = call.words.len == 4 and try learn(call, group, call.words[3]);
     // What may still be undone is told when it is there for good, or with the reply to this
-    if (call.words.len == 3 and !group.isClusterSettled()) return call.reply.text("");
+    if (!has_learned and !group.isClusterSettled()) return call.reply.text("");
     const facts = try links_mod.factsOf(call.arena, &group.cluster.?.table);
     const is_same = std.mem.eql(u8, call.words[2], &links_mod.digestOf(facts));
     try call.reply.text(if (is_same) "" else facts);
@@ -199,15 +199,16 @@ fn refuseUnlessLeading(call: *Call, group: *const Group) !void {
     return call.fail("READONLY The server that leads the group has to do that", .{});
 }
 
-/// Take what another group says. That can be how this one joins a cluster.
-fn learn(call: *Call, group: *Group, facts: []const u8) !void {
+/// Take what another group says. That can be how this one joins a cluster. Returns whether anything
+/// is new.
+fn learn(call: *Call, group: *Group, facts: []const u8) !bool {
     const table = &group.cluster.?.table;
     if (table.cluster == null) {
         if (!table_mod.namesCluster(facts)) return call.fail("ERR One of the groups has to " ++
             "begin a cluster before they meet: CLUSTER ADDSLOTSRANGE 0 {d}", .{slot_count - 1});
         try refuseKeys(call);
     }
-    _ = group.learn(facts) catch |err| return switch (err) {
+    return group.learn(facts) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.OtherCluster => call.fail("ERR The groups are in different clusters", .{}),
         error.TooManyGroups => call.fail("ERR A cluster has at most {d} groups", .{
@@ -252,7 +253,7 @@ fn meet(call: *Call, group: *Group) !void {
         }),
         .facts => |known| {
             try refuseUnlessLeading(call, group); // Much can have happened meanwhile
-            if (known.len > 0) try learn(call, group, known);
+            if (known.len > 0) _ = try learn(call, group, known);
         },
     }
     try call.reply.ok();

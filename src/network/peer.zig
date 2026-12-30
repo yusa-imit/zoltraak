@@ -17,9 +17,32 @@ pub const Peer = struct {
     /// How long it may send nothing while this server waits for something.
     wait: Io.Timeout,
 
+    /// `wait` is also how long it may take to get there.
     pub fn connect(io: Io, host: []const u8, port: u16, wait: Io.Timeout) !Peer {
-        return .{ .io = io, .stream = try open(io, host, port), .wait = wait };
+        var opening: Opening = .{};
+        var future = try io.concurrent(Opening.run, .{ &opening, io, host, port });
+        opening.is_done.waitTimeout(io, wait) catch |err| {
+            future.cancel(io);
+            if (opening.outcome) |stream| stream.close(io) else |_| {}
+            return err;
+        };
+        future.await(io);
+        const stream = try opening.outcome;
+        // The end of a long request would wait until the peer has confirmed what came before
+        stream_io.set_client_options(stream, 0);
+        return .{ .io = io, .stream = stream, .wait = wait };
     }
+
+    /// A machine that is not there can take minutes to say nothing.
+    const Opening = struct {
+        outcome: anyerror!Stream = error.Timeout,
+        is_done: Io.Event = .unset,
+
+        fn run(self: *Opening, io: Io, host: []const u8, port: u16) void {
+            self.outcome = open(io, host, port);
+            self.is_done.set(io);
+        }
+    };
 
     fn open(io: Io, host: []const u8, port: u16) !Stream {
         if (Io.net.IpAddress.parse(host, port)) |address| {
@@ -39,7 +62,7 @@ pub const Peer = struct {
         var request: std.ArrayList(u8) = .empty;
         try request.print(arena, "*{d}\r\n", .{words.len});
         for (words) |word| try request.print(arena, "${d}\r\n{s}\r\n", .{ word.len, word });
-        try stream_io.write_all(self.io, self.stream, request.items);
+        try stream_io.write_all_timeout(self.io, self.stream, request.items, self.wait);
         return self.line(arena);
     }
 
