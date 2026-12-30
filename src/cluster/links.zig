@@ -4,10 +4,11 @@
 //! tells all of them at once when something is new, and every second it asks one of them whether
 //! both know the same, for what got lost. Both are the same command:
 //!
-//!     CLUSTER FACTS digest [facts]
+//!     CLUSTER FACTS digest [facts [MEET]]
 //!
 //! Whoever gets that learns from `facts` (see `table.zig`), and answers with all that it knows, or
-//! with nothing if `digest` is that of its own facts.
+//! with nothing if `digest` is that of its own facts. Only with MEET, which is there when somebody
+//! has said CLUSTER MEET, a group comes into a cluster by that.
 //!
 //! Nobody says what may still turn out never to have been: only facts that most servers of the
 //! group have in their logs are told.

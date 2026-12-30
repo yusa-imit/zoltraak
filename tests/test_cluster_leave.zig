@@ -98,7 +98,15 @@ test "leave: a group that has given its slots away can go, and come back" {
     try exchange(second, "CLUSTER RESET\r\n", has_slots);
     try pair.move(1, "12182 12182");
     const id = try pair.idOf(1, "CLUSTER MYSHARDID");
+    var buffer: [4096]u8 = undefined;
+    const facts = try ask(first, "CLUSTER FACTS x\r\n", &buffer);
     try expectSoon(second, "CLUSTER RESET\r\n", "+OK\r\n");
+    // What others have said before they heard of that does not bring it back
+    const alone = "-ERR This group is in no cluster\r\n";
+    try exchange(second, "CLUSTER FACTS x\r\n", alone);
+    try running_server.write_all(second, "*4\r\n$7\r\nCLUSTER\r\n$5\r\nFACTS\r\n$1\r\nx\r\n");
+    try running_server.write_all(second, facts);
+    try exchange(second, "", alone);
     for (pair.clients) |client| try expectNodes(client, 1);
     try testing.expect(!std.mem.eql(u8, &id, &try pair.idOf(1, "CLUSTER MYSHARDID")));
     try exchange(second, "GET foo\r\n", "-CLUSTERDOWN Hash slot not served\r\n");

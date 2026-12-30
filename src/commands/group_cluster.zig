@@ -200,13 +200,19 @@ fn writeNode(
 
 // ---- other groups -------------------------------------------------------------------------------
 
-/// CLUSTER FACTS digest [facts]: what another group says when it knows something new, or asks
-/// whether this one does. See `links.zig`.
+/// CLUSTER FACTS digest [facts [MEET]]: what another group says when it knows something new, or
+/// asks whether this one does. See `links.zig`.
 fn tradeFacts(call: *Call, group: *Group) !void {
-    try call.atMost(4);
+    try call.atMost(5);
+    const meets = call.words.len == 5;
+    if (meets and !call.is(4, "MEET")) return call.failSyntax();
     _ = try ownId(call, group);
     try refuseUnlessLeading(call, group);
-    const has_learned = call.words.len == 4 and try learn(call, group, call.words[3]);
+    // It may have left the cluster that this is about
+    if (group.cluster.?.table.cluster == null and !meets) {
+        return call.fail("ERR This group is in no cluster", .{});
+    }
+    const has_learned = call.words.len > 3 and try learn(call, group, call.words[3]);
     // What may still be undone is told when it is there for good, or with the reply to this
     if (!has_learned and !group.isClusterSettled()) return call.reply.text("");
     const facts = try links_mod.factsOf(call.arena, &group.cluster.?.table);
@@ -280,7 +286,7 @@ fn meet(call: *Call, group: *Group) !void {
     try trade.start(group, .{
         .host = call.words[2],
         .port = std.fmt.parseInt(u16, call.words[3], 10) catch 0,
-        .words = &.{ "CLUSTER", "FACTS", &links_mod.digestOf(facts), facts },
+        .words = &.{ "CLUSTER", "FACTS", &links_mod.digestOf(facts), facts, "MEET" },
     });
     defer trade.end(group.io);
     try awaitAnswer(call, group, &trade);
