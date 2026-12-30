@@ -35,7 +35,8 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - [Several groups](README.md#more-than-one-group) of three servers can divide the keys between them, for
   clients of Redis Cluster. Start the servers with `--cluster-enabled yes`. `CLUSTER MIGRATESLOTS` of
   Valkey 9 moves slots from one group to another while clients read and write them. None of the commands
-  that got a reply is lost, whichever server is stopped meanwhile.
+  that got a reply is lost, whichever server is stopped meanwhile. What a client sends with `PUBLISH`
+  gets to clients of all servers.
 
 ### Changed
 
