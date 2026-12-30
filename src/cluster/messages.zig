@@ -19,6 +19,7 @@ const Config = @import("../storage/config.zig").Config;
 const Group = @import("../group.zig").Group;
 const Outgoing = @import("../storage/pubsub.zig").Outgoing;
 const Peer = @import("../network/peer.zig").Peer;
+const Table = @import("table.zig").Table;
 const synod = @import("synod");
 
 const Allocator = std.mem.Allocator;
@@ -38,13 +39,17 @@ const pause_ms = 100;
 /// Of whoever has the turn.
 pub const Messages = struct {
     senders: std.ArrayList(*Sender) = .empty,
+    /// Those of servers that are none of the cluster any more. Their tasks are about to end.
+    leaving: std.ArrayList(*Sender) = .empty,
     /// Whether the cluster may have other servers than when `senders` was made.
     is_old: bool = true,
 
     /// The tasks have ended.
     pub fn deinit(self: *Messages, gpa: Allocator) void {
-        for (self.senders.items) |sender| sender.destroy();
-        self.senders.deinit(gpa);
+        for ([_]*std.ArrayList(*Sender){ &self.senders, &self.leaving }) |senders| {
+            for (senders.items) |sender| sender.destroy();
+            senders.deinit(gpa);
+        }
     }
 
     /// Send what `outgoing` has to all other servers, and empty it. That is lost for those for
@@ -61,15 +66,15 @@ pub const Messages = struct {
     fn follow(self: *Messages, group: *Group) !void {
         const table = &group.cluster.?.table;
         const own = group.cluster.?.own orelse return;
+        self.freeEnded();
         var index = self.senders.items.len;
         while (index > 0) {
             index -= 1;
             const sender = self.senders.items[index];
-            const is_there = for (table.groups.items) |*other| {
-                const known = if (other.nodes) |*nodes| nodes.all() else continue;
-                for (known) |*node| if (sender.isFor(node)) break;
-            } else false;
-            if (!is_there) self.senders.swapRemove(index).end();
+            if (sender.isInCluster(table)) continue;
+            try self.leaving.append(group.gpa, sender);
+            sender.end();
+            _ = self.senders.orderedRemove(index);
         }
         for (table.groups.items) |*other| {
             const known = if (other.nodes) |*nodes| nodes.all() else continue;
@@ -86,6 +91,15 @@ pub const Messages = struct {
         }
         self.is_old = false;
     }
+
+    fn freeEnded(self: *Messages) void {
+        var index = self.leaving.items.len;
+        while (index > 0) {
+            index -= 1;
+            if (!self.leaving.items[index].has_ended.load(.acquire)) continue;
+            self.leaving.swapRemove(index).destroy();
+        }
+    }
 };
 
 /// What sends to one other server.
@@ -98,9 +112,11 @@ const Sender = struct {
     mutex: Io.Mutex = .init,
     // Of `mutex`:
     waiting: Outgoing = .{},
-    /// The server is none of the cluster any more: the task ends, and this with it.
+    /// The server is none of the cluster any more.
     is_over: bool = false,
     has_more: Io.Event = .unset,
+    /// Whether the task has nothing to do with this any more.
+    has_ended: std.atomic.Value(bool) = .init(false),
 
     fn start(group: *Group, node: *const Node) !*Sender {
         const gpa = group.gpa;
@@ -128,6 +144,14 @@ const Sender = struct {
         return self.port == node.port and std.mem.eql(u8, self.host, node.host);
     }
 
+    fn isInCluster(self: *const Sender, table: *const Table) bool {
+        for (table.groups.items) |*group| {
+            const known = if (group.nodes) |*nodes| nodes.all() else continue;
+            for (known) |*node| if (self.isFor(node)) return true;
+        }
+        return false;
+    }
+
     fn end(self: *Sender) void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
@@ -146,10 +170,8 @@ const Sender = struct {
     }
 
     fn run(self: *Sender) Io.Cancelable!void {
-        const result = self.work();
-        // Otherwise it is still among those of `Messages`
-        if (self.is_over) self.destroy();
-        return result;
+        defer self.has_ended.store(true, .release);
+        return self.work();
     }
 
     fn work(self: *Sender) Io.Cancelable!void {

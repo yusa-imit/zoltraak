@@ -135,3 +135,48 @@ test "messages: a server that was away hears what comes later" {
     try exchange(writer, "PUBLISH news later\r\n", ":0\r\n");
     try expect_reply(listener, message("later"));
 }
+
+test "messages: what waits for a server is not lost when the cluster changes" {
+    var both: Both = undefined;
+    try both.start();
+    defer both.deinit();
+    const leader = try both.large.leader();
+    const writer = try leader.connect();
+    defer writer.close(io);
+    try exchange(writer, "PUBLISH news one\r\n", ":0\r\n");
+    const messages = &leader.server.repl.group.?.messages;
+    var before = try messages.senders.clone(gpa);
+    defer before.deinit(gpa);
+    try testing.expectEqual(3, before.items.len);
+    // Any news of the cluster, and then another message
+    messages.is_old = true;
+    try exchange(writer, "PUBLISH news two\r\n", ":0\r\n");
+    try testing.expect(!messages.is_old);
+    try testing.expectEqual(before.items.len, messages.senders.items.len);
+    for (before.items, messages.senders.items) |old, new| try testing.expect(old == new);
+}
+
+test "messages: nobody sends any to a server that has left its group" {
+    var both: Both = undefined;
+    try both.start();
+    defer both.deinit();
+    const leader = try both.large.leader();
+    const writer = try leader.connect();
+    defer writer.close(io);
+    const listener = try (try both.small.leader()).connect();
+    defer listener.close(io);
+    try exchange(listener, "SUBSCRIBE news\r\n", subscribed);
+    try exchange(writer, "PUBLISH news one\r\n", ":0\r\n");
+    try expect_reply(listener, message("one"));
+    var buffer: [64]u8 = undefined;
+    const id = (try both.large.follower()).server.repl.group.?.options.id;
+    try exchange(writer, try std.fmt.bufPrint(&buffer, "RAFT REMOVE {d}\r\n", .{id}), "+OK\r\n");
+    const senders = &leader.server.repl.group.?.messages.senders;
+    for (0..running_group.poll_count_max) |_| {
+        try exchange(writer, "PUBLISH others -\r\n", ":0\r\n");
+        if (senders.items.len == 2) break;
+        try io.sleep(.fromMilliseconds(1), .awake);
+    } else return error.NeverSo;
+    try exchange(writer, "PUBLISH news two\r\n", ":0\r\n");
+    try expect_reply(listener, message("two"));
+}
