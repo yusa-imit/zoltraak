@@ -67,7 +67,7 @@ pub fn passOn(
     repl: ?*ReplicationState,
     words: []const []const u8,
 ) !void {
-    const time_ms = storage.nowMs();
+    const time_ms = storage.expiryMs();
     if (aof) |log| log.append(storage.index, time_ms, words);
     const replicas = repl orelse return;
     if (!replicas.passesOn()) return;

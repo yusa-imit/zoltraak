@@ -153,7 +153,9 @@ pub const Persistence = struct {
             try w.writeByte(library_marker);
             try value_codec.writeBlob(w, library.code);
         }
-        const now = databases[0].nowMs();
+        // What has expired comes along, because a command of a primary may still find it. Whoever
+        // reads it says what time counts
+        const now = 0;
         for (databases, 0..) |*storage, index| {
             var selected = false;
             var it = storage.data.iterator();
@@ -227,7 +229,7 @@ pub const Persistence = struct {
     }
 
     fn readDatabases(databases: []Storage, reader: *Reader) !usize {
-        const now = databases[0].nowMs();
+        const now = databases[0].expiryMs();
         var arena_state = std.heap.ArenaAllocator.init(databases[0].allocator);
         defer arena_state.deinit();
         const arena = arena_state.allocator();

@@ -26,6 +26,7 @@ test {
     _ = @import("test_events.zig");
     _ = @import("test_expired_keys.zig");
     _ = @import("test_functions.zig");
+    _ = @import("test_follow_redis.zig");
     _ = @import("test_geo.zig");
     _ = @import("test_group.zig");
     _ = @import("test_hashes.zig");

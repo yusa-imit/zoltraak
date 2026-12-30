@@ -397,6 +397,7 @@ fn buildStatsSection(
     try bw.print("sync_full:{d}\r\n", .{repl.syncs.full});
     try bw.print("sync_partial_ok:{d}\r\n", .{repl.syncs.partial});
     try bw.print("sync_partial_err:{d}\r\n", .{repl.syncs.refused});
+    try bw.print("unexpected_error_replies:{d}\r\n", .{repl.failed_count});
     try bw.print("expired_keys:{d}\r\n", .{storage.getExpiredKeysCount()});
     try bw.writeAll("expired_stale_perc:0.00\r\n");
     try bw.writeAll("expired_time_cap_reached_count:0\r\n");

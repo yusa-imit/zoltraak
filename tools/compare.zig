@@ -3,10 +3,11 @@
 //! RESTORE, and has to have the same as before. Now and then new servers begin with the files that
 //! both have saved, each with that of the other one. Finds commands that end zoltraak as well.
 //!
-//! `zig build compare -- [--commands COUNT] [--seed SEED] [--servers 1|3]` needs `redis-server` 7.0
-//! in the path. The same seed makes the same commands, so that a run on another machine finds the
-//! same. With three servers of zoltraak, which are a group then, the two that do not lead must have
-//! the same data in the end as the one that got the commands.
+//! `zig build compare -- [--commands COUNT] [--seed SEED] [--servers 1|3 | --follow]` needs
+//! `redis-server` 7.0 in the path. The same seed makes the same commands, so that a run on another
+//! machine finds the same. With three servers of zoltraak, which are a group then, the two that do
+//! not lead must have the same data in the end as the one that got the commands. With `--follow`
+//! only redis-server gets the commands, and zoltraak is its replica.
 
 const std = @import("std");
 const commands = @import("compare/commands.zig");
@@ -61,6 +62,18 @@ const known_differences = [_]Known{
     },
     .{ .command = "XADD", .what = .data, .name = "\"lag\" ", .why = trimmed },
     .{ .command = "XTRIM", .what = .data, .name = "\"lag\" ", .why = trimmed },
+    .{
+        .command = "XREADGROUP",
+        .what = .followed,
+        .name = "\"entries-read\" ",
+        .why = "Redis does not tell its replicas",
+    },
+    .{
+        .command = "BITFIELD",
+        .word = "FAIL",
+        .what = .followed,
+        .why = "Redis makes the text longer and does not tell its replicas",
+    },
     .{ .command = "GEOHASH", .redis = "\"bp0", .why = "Redis goes round the earth for inf" },
     .{ .command = "XPENDING", .zoltraak = "-ERR syntax", .why = "Redis skips a word too many" },
     .{
@@ -77,11 +90,17 @@ const Options = struct {
     zoltraak_path: []const u8,
     /// Of zoltraak.
     servers_count: u64 = 1,
+    /// Whether zoltraak is a replica of redis-server.
+    follows: bool = false,
 
     fn parse(args: []const [:0]const u8) !Options {
         if (args.len < 2) return error.NoServer;
         var options: Options = .{ .zoltraak_path = args[1] };
         var index: usize = 2;
+        if (args.len > index and std.mem.eql(u8, args[index], "--follow")) {
+            options.follows = true;
+            index += 1;
+        }
         while (index + 1 < args.len) : (index += 2) {
             const number = try std.fmt.parseInt(u64, args[index + 1], 10);
             if (std.mem.eql(u8, args[index], "--commands")) {
@@ -97,6 +116,7 @@ const Options = struct {
 };
 
 const Server = struct {
+    port: u16,
     child: std.process.Child,
     dir_path: []const u8,
     connection: Connection,
@@ -118,6 +138,7 @@ const Server = struct {
         dump: ?[]const u8,
     ) !void {
         const cwd = Io.Dir.cwd();
+        self.port = port;
         self.dir_path = try std.fmt.allocPrint(arena, ".zig-cache/tmp/compare-{d}", .{port});
         try cwd.createDirPath(io, self.dir_path);
         var dir = try cwd.openDir(io, self.dir_path, .{});
@@ -219,12 +240,14 @@ const Difference = struct {
     /// Of redis-server, then of zoltraak. Of a follower: of the server that leads, then its own.
     texts: [2][]const u8,
 
-    const What = enum { reply, data, exchange, follower };
+    /// `followed` is the data of a zoltraak that follows redis-server.
+    const What = enum { reply, data, exchange, follower, followed };
 
     /// `round` are the commands up to the one after which it shows.
     fn isKnown(self: *const Difference, round: []const Command) bool {
         for (known_differences) |known| {
-            if (known.what != self.what) continue;
+            const is_data = self.what == .followed and known.what == .data;
+            if (known.what != self.what and !is_data) continue;
             if (std.mem.find(u8, self.texts[0], known.redis) == null) continue;
             if (std.mem.find(u8, self.texts[1], known.zoltraak) == null) continue;
             if (known.name) |name| if (!self.isValueOf(name)) continue;
@@ -267,6 +290,9 @@ const Comparison = struct {
     /// What has been told already, so that each kind is told once.
     told: std.StringHashMapUnmanaged(void) = .empty,
     unknown_count: u32 = 0,
+    follows: bool,
+    /// How many rounds only redis-server got.
+    leads_count: u32 = 0,
     /// Elements that a HyperLogLog has counted.
     numbers_count: u32 = 0,
     /// Keeps `told`.
@@ -274,6 +300,7 @@ const Comparison = struct {
 
     /// Send the commands to both. Returns the first difference.
     fn play(self: *Comparison, arena: Allocator, round: Round, is_slow: bool) !?Difference {
+        if (self.follows) return self.lead(arena, round, is_slow);
         for (self.servers) |server| {
             for ([_]Command{ &.{"RESET"}, &.{"FLUSHALL"} }) |words| {
                 _ = try server.connection.ask(arena, words);
@@ -322,6 +349,97 @@ const Comparison = struct {
             return .{ .index = index, .command = command, .what = .exchange, .texts = texts };
         }
         return self.followersDiffer(arena, round);
+    }
+
+    // ---- when zoltraak is a replica of redis-server ------------------------------------------------
+
+    /// Send the commands to redis-server. Returns the first difference between what the two have.
+    fn lead(self: *Comparison, arena: Allocator, round: Round, is_slow: bool) !?Difference {
+        const redis, const zoltraak = self.servers;
+        // What it had in the round before should not be there any more
+        for ([_]Command{ &.{"RESET"}, &.{"FLUSHALL"} }) |words| {
+            _ = try redis.connection.ask(arena, words);
+        }
+        const version = if (round.protocol == 3) "3" else "2";
+        for (self.servers) |server| {
+            _ = try server.connection.ask(arena, &.{ "HELLO", version });
+        }
+        self.leads_count += 1;
+        if (self.leads_count % 10 == 0) {
+            // It goes on where it was, among the commands
+            _ = try redis.connection.ask(arena, &.{ "CLIENT", "KILL", "TYPE", "replica" });
+        }
+        var is_in_transaction = false;
+        for (round.commands, 0..) |words, index| {
+            _ = try redis.connection.ask(arena, words);
+            is_in_transaction = std.mem.eql(u8, words[0], "MULTI") or
+                is_in_transaction and !isEnd(words);
+            // What expires soon has done so then on both sides
+            if (!is_slow or is_in_transaction) continue;
+            try self.io.sleep(.fromMilliseconds(120), .awake);
+            const texts = try self.replicaDiffers(arena) orelse continue;
+            return .{ .index = index, .command = words, .what = .followed, .texts = texts };
+        }
+        if (is_in_transaction) return null;
+        const index = round.commands.len - 1;
+        const last = round.commands[index];
+        if (try self.replicaDiffers(arena)) |texts| {
+            return .{ .index = index, .command = last, .what = .followed, .texts = texts };
+        }
+        if (self.leads_count % 20 != 1) return null;
+        // It goes on alone with what it has, and gets everything anew
+        _ = try zoltraak.connection.ask(arena, &.{ "REPLICAOF", "NO", "ONE" });
+        const alone = try dataDiffers(arena, redis, zoltraak);
+        const from_memory = if (self.leads_count % 40 == 1) "yes" else "no";
+        const diskless = "repl-diskless-sync";
+        _ = try redis.connection.ask(arena, &.{ "CONFIG", "SET", diskless, from_memory });
+        try self.follow(arena);
+        const texts = alone orelse try self.replicaDiffers(arena) orelse return null;
+        return .{ .index = index, .command = last, .what = .followed, .texts = texts };
+    }
+
+    /// The same as `countsDiffer` for elements that only redis-server gets.
+    fn countsFollowed(self: *Comparison, arena: Allocator) !?[2][]const u8 {
+        const redis = self.servers[0];
+        for ([_]Command{ &.{"RESET"}, &.{"FLUSHALL"} }) |words| {
+            _ = try redis.connection.ask(arena, words);
+        }
+        for ([_]u32{ 1, 100, 1000, 10_000, 100_000 }) |count| {
+            var words: std.ArrayList([]const u8) = .empty;
+            try words.appendSlice(arena, &.{ "PFADD", "count" });
+            for (0..count) |_| {
+                const number = self.numbers_count;
+                self.numbers_count += 1;
+                try words.append(arena, try std.fmt.allocPrint(arena, "element {d}", .{number}));
+            }
+            _ = try redis.connection.ask(arena, words.items);
+            _ = try redis.connection.ask(arena, &.{ "PFMERGE", "sum", "count", "sum" });
+            _ = try redis.connection.ask(arena, &.{ "WAIT", "1", "20000" });
+            var texts: [2][]const u8 = undefined;
+            for (self.servers, &texts) |server, *text| {
+                const all = try server.connection.ask(arena, &.{ "PFCOUNT", "count" });
+                const sum = try server.connection.ask(arena, &.{ "PFCOUNT", "sum" });
+                if (all != .integer or sum != .integer) return error.UnexpectedReply;
+                text.* = try std.fmt.allocPrint(arena, "{d} {d}", .{ all.integer, sum.integer });
+            }
+            if (!std.mem.eql(u8, texts[0], texts[1])) return texts;
+        }
+        return null;
+    }
+
+    fn follow(self: *Comparison, arena: Allocator) !void {
+        const redis, const zoltraak = self.servers;
+        const port = try std.fmt.allocPrint(arena, "{d}", .{redis.port});
+        const reply = try zoltraak.connection.ask(arena, &.{ "REPLICAOF", "127.0.0.1", port });
+        if (reply != .status) return error.UnexpectedReply;
+    }
+
+    /// The first difference once zoltraak has got everything that redis-server has done.
+    fn replicaDiffers(self: *Comparison, arena: Allocator) !?[2][]const u8 {
+        const redis, const zoltraak = self.servers;
+        const reply = try redis.connection.ask(arena, &.{ "WAIT", "1", "20000" });
+        if (reply != .integer or reply.integer != 1) return error.NoReplica;
+        return dataDiffers(arena, redis, zoltraak);
     }
 
     /// Give each server the values of the other one. Returns the first difference after that.
@@ -440,7 +558,8 @@ const Comparison = struct {
         writer: *Io.Writer,
         round: Round,
     ) !void {
-        if (try self.play(round_arena, round, false) == null) return;
+        const first = try self.play(round_arena, round, false) orelse return;
+        if (first.what == .followed and first.isKnown(round.commands)) return;
         const difference = try self.play(round_arena, round, true) orelse return;
         const told = round.commands[0 .. difference.index + 1];
         if (difference.isKnown(told)) return;
@@ -577,7 +696,8 @@ fn compare(
     writer: *Io.Writer,
 ) !u32 {
     const path = try Io.Dir.cwd().realPathFileAlloc(io, options.zoltraak_path, arena);
-    const argvs: [2][]const []const u8 = .{ &.{ "redis-server", "--save", "" }, &.{path} };
+    const redis_argv = &.{ "redis-server", "--save", "", "--repl-diskless-sync-delay", "0" };
+    const argvs: [2][]const []const u8 = .{ redis_argv, &.{path} };
     var redis: Server = undefined;
     try redis.start(io, arena, try freePort(io), argvs[0]);
     defer redis.stop(io);
@@ -599,8 +719,10 @@ fn compare(
         .servers = .{ &redis, &group[leader] },
         .argvs = argvs,
         .followers = followers.items,
+        .follows = options.follows,
         .arena = arena,
     };
+    if (self.follows) try self.follow(arena);
 
     var source: std.Random.DefaultPrng = .init(options.seed);
     var generator: Generator = try .init(arena, source.random(), @embedFile("compare/forms.txt"));
@@ -624,7 +746,7 @@ fn compare(
             else => return err,
         };
         commands_count += round.commands.len;
-        if (rounds_count % rounds_per_file > 0) continue;
+        if (self.follows or rounds_count % rounds_per_file > 0) continue;
         const texts = try self.filesDiffer(round_arena) orelse continue;
         self.unknown_count += 1;
         try writer.writeAll("\nWhat comes out of a file differs after these:\n");
@@ -632,7 +754,9 @@ fn compare(
         try writer.print("  redis:    {s}\n  zoltraak: {s}\n", .{ texts[0], texts[1] });
         try writer.flush();
     }
-    if (try self.countsDiffer(round_arena)) |texts| {
+    const texts_of_counts =
+        if (self.follows) try self.countsFollowed(round_arena) else try self.countsDiffer(round_arena);
+    if (texts_of_counts) |texts| {
         self.unknown_count += 1;
         try writer.print("\nHyperLogLogs differ:\n  redis:    {s}\n  zoltraak: {s}\n", .{
             texts[0], texts[1],

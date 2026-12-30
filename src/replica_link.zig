@@ -9,6 +9,9 @@
 //! The task has the turn only while it replaces the data and for one command at a time, so nobody
 //! waits for a primary that is slow or does not answer. Until the data is there, clients read what
 //! the replica had before, and see in INFO and ROLE that the link is down.
+//!
+//! The primary can be a Redis or a Valkey too, which sends its data as an RDB file. It does not say
+//! when its commands ran, so what has expired stays until it says that this is gone.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -18,10 +21,12 @@ const Aof = @import("storage/aof.zig").Aof;
 const Lsn = @import("storage/aof.zig").Lsn;
 const clock = @import("utils/clock.zig");
 const commands = @import("commands/strings.zig");
+const fixed_expiry = @import("fixed_expiry.zig");
 const Peer = @import("network/peer.zig").Peer;
 const protocol = @import("protocol/parser.zig");
 const RequestReader = @import("network/request.zig").RequestReader;
 const Persistence = @import("storage/persistence.zig").Persistence;
+const redis_file = @import("storage/redis_file.zig");
 const replid_len = @import("storage/replication.zig").REPLID_LEN;
 const Server = @import("server.zig").Server;
 const stream_io = @import("network/stream_io.zig");
@@ -29,8 +34,18 @@ const stream_io = @import("network/stream_io.zig");
 /// How long to wait before the next try.
 const pause: Io.Duration = .fromSeconds(1);
 
+/// The same if the primary has something that this server cannot have. It sends all data each time.
+const pause_after_refusal: Io.Duration = .fromSeconds(30);
+
+/// How often the primary hears of this server while it puts the data in its place. A Redis gives up
+/// a replica that says nothing for `repl-timeout`.
+const pulse_interval: Io.Duration = .fromSeconds(1);
+
 /// How often the primary learns how much the replica has, and not only when it asks.
 const ack_interval_ms = 1000;
+
+/// How many commands that fail are in the log, before there is only one in 1000 of them.
+const failures_told_max = 20;
 
 /// Memory that is kept from one command to the next.
 const arena_kept_max = 64 * 1024;
@@ -56,21 +71,40 @@ fn run(server: *Server, host: []const u8, port: u16) void {
     defer progress.deinit();
     while (true) {
         const start_ms = clock.awake_ms(server.io);
+        var is_refusal = false;
         follow(server, host, port, &progress) catch |err| {
             if (err == error.Canceled) return;
+            is_refusal = isRefusal(err);
             // Not every second while the primary is not there
             const is_news = @as(?anyerror, err) != err_logged or server.repl.link == .up;
             if (is_news) std.log.warn(
-                "Replication: no link to the primary {s}:{d}: {t}. Trying again every second.",
-                .{ host, port, err },
+                "Replication: no link to the primary {s}:{d}: {t}. Trying again every {s}.",
+                .{ host, port, err, if (is_refusal) "30 seconds" else "second" },
             );
             err_logged = err;
         };
         setState(server, .down) catch return;
         // A link that was good for a while is worth another try at once
         const lasted: Io.Duration = .fromMilliseconds(clock.awake_ms(server.io) - start_ms);
-        if (lasted.nanoseconds < pause.nanoseconds) server.io.sleep(pause, .awake) catch return;
+        if (is_refusal) {
+            server.io.sleep(pause_after_refusal, .awake) catch return;
+        } else if (lasted.nanoseconds < pause.nanoseconds) {
+            server.io.sleep(pause, .awake) catch return;
+        }
     }
+}
+
+/// Whether the next try would most likely end the same way.
+fn isRefusal(err: anyerror) bool {
+    return switch (err) {
+        error.InvalidData,
+        error.InvalidDatabaseIndex,
+        error.InvalidRdbFile,
+        error.UnsupportedRdbVersion,
+        error.UnsupportedValue,
+        => true,
+        else => false,
+    };
 }
 
 /// What one link leaves to the next, so that it can go on in the stream of the primary.
@@ -141,13 +175,6 @@ const Primary = struct {
     peer: Peer,
     progress: *Progress,
 
-    fn expectOk(self: *Primary, arena: Allocator, words: []const []const u8) !void {
-        const reply = try self.peer.ask(arena, words);
-        if (std.mem.eql(u8, reply, "+OK")) return;
-        std.log.warn("Replication: the primary answers {s} with: {s}", .{ words[0], reply });
-        return error.HandshakeFailed;
-    }
-
     /// Say who we are.
     fn shakeHands(self: *Primary, arena: Allocator) !void {
         if (try self.peer.logIn(arena, self.server.state.config)) |reply| {
@@ -160,23 +187,37 @@ const Primary = struct {
             return error.HandshakeFailed;
         }
         const port = try std.fmt.allocPrint(arena, "{d}", .{self.server.config.port});
-        try self.expectOk(arena, &.{ "REPLCONF", "listening-port", port });
-        try self.expectOk(arena, &.{ "REPLCONF", "capa", "eof", "capa", "psync2" });
+        // An old Redis does not know all of this, and goes on without it
+        _ = try self.peer.ask(arena, &.{ "REPLCONF", "listening-port", port });
+        _ = try self.peer.ask(arena, &.{ "REPLCONF", "capa", "eof", "capa", "psync2" });
+    }
+
+    /// The next line that says something. A Redis sends empty ones while it is busy, so that nobody
+    /// takes it for dead.
+    fn line(self: *Primary, arena: Allocator, first: ?[]const u8) ![]const u8 {
+        var text = first orelse try self.peer.line(arena);
+        while (text.len == 0) text = try self.peer.line(arena);
+        return text;
     }
 
     /// Ask for what has come since the last link, or for all data if there is no telling.
     fn catchUp(self: *Primary, arena: Allocator) !void {
         const server = self.server;
         // Only this task changes the ID and the offset
-        const reply = if (self.progress.is_exact) reply: {
+        const answer = if (self.progress.is_exact) answer: {
             const offset = try std.fmt.allocPrint(arena, "{d}", .{server.repl.repl_offset + 1});
-            break :reply try self.peer.ask(arena, &.{ "PSYNC", &server.repl.replid, offset });
+            break :answer try self.peer.ask(arena, &.{ "PSYNC", &server.repl.replid, offset });
         } else try self.peer.ask(arena, &.{ "PSYNC", "?", "-1" });
-        if (!std.mem.startsWith(u8, reply, "+CONTINUE")) return self.takeData(arena, reply);
+        const reply = try self.line(arena, answer);
+        const goes_on = "+CONTINUE";
+        if (!std.mem.startsWith(u8, reply, goes_on)) return self.takeData(arena, reply);
         if (!self.progress.is_exact) return error.HandshakeFailed;
         std.log.info("Replication: the primary goes on where the link was cut", .{});
         try server.turn.take();
         defer server.turn.pass();
+        // It has another ID if it has taken the place of the one before
+        const id = std.mem.trim(u8, reply[goes_on.len..], " ");
+        if (id.len == replid_len) server.repl.replid = id[0..replid_len].*;
         server.repl.heard_ms = clock.awake_ms(server.io);
         server.repl.link = .up;
     }
@@ -188,19 +229,57 @@ const Primary = struct {
             std.log.warn("Replication: the primary answers PSYNC with: {s}", .{reply});
             return error.HandshakeFailed;
         };
-        const header = try self.peer.line(arena);
-        if (header.len < 2 or header[0] != '$') return error.HandshakeFailed;
-        const len = std.fmt.parseInt(usize, header[1..], 10) catch return error.HandshakeFailed;
-        const snapshot = try arena.alloc(u8, len);
-        try self.peer.read(snapshot);
+        const header = try self.line(arena, null);
+        const gpa = self.server.allocator;
+        const snapshot = if (std.mem.cutPrefix(u8, header, "$EOF:")) |mark|
+            try self.readUntil(gpa, mark)
+        else snapshot: {
+            if (header.len < 2 or header[0] != '$') return error.HandshakeFailed;
+            const len = std.fmt.parseInt(usize, header[1..], 10) catch return error.HandshakeFailed;
+            const bytes = try gpa.alloc(u8, len);
+            errdefer gpa.free(bytes);
+            try self.peer.read(bytes);
+            break :snapshot bytes;
+        };
+        defer gpa.free(snapshot);
+        var pulse = try self.server.io.concurrent(beat, .{self.peer});
+        defer pulse.cancel(self.server.io);
         try self.replaceData(snapshot, start_point);
         self.progress.restart();
-        std.log.info("Replication: got {d} bytes of data from the primary", .{len});
+        std.log.info("Replication: got {d} bytes of data from the primary", .{snapshot.len});
+    }
+
+    /// Read what comes before `mark`. A Redis does not know how long its data is when it begins to
+    /// send it. After the mark it waits until it hears from the replica. The caller owns the bytes.
+    fn readUntil(self: *Primary, gpa: Allocator, mark: []const u8) ![]u8 {
+        // One that nobody has chosen at random could be in the data
+        if (mark.len != replid_len) return error.HandshakeFailed;
+        var bytes: std.ArrayList(u8) = .empty;
+        errdefer bytes.deinit(gpa);
+        while (!std.mem.endsWith(u8, bytes.items, mark)) {
+            try bytes.ensureUnusedCapacity(gpa, 64 * 1024);
+            const peer = &self.peer;
+            const space = bytes.unusedCapacitySlice();
+            const len = try stream_io.read_some_timeout(peer.io, peer.stream, space, peer.wait);
+            if (len == 0) return error.EndOfStream;
+            bytes.items.len += len;
+        }
+        bytes.items.len -= mark.len;
+        return bytes.toOwnedSlice(gpa);
+    }
+
+    /// Let the primary hear of this server until somebody cancels it.
+    fn beat(peer: Peer) void {
+        while (true) {
+            peer.io.sleep(pulse_interval, .awake) catch return;
+            stream_io.write_all_timeout(peer.io, peer.stream, "\n", peer.wait) catch return;
+        }
     }
 
     fn replaceData(self: *Primary, snapshot: []const u8, start_point: StartPoint) !void {
+        const is_redis = redis_file.isOne(snapshot);
         // Better old data than none
-        try Persistence.check(snapshot);
+        if (is_redis) try redis_file.check(snapshot) else try Persistence.check(snapshot);
         const server = self.server;
         const databases = server.databases;
         try server.turn.take();
@@ -208,6 +287,9 @@ const Primary = struct {
         const protection = server.io.swapCancelProtection(.blocked);
         defer _ = server.io.swapCancelProtection(protection);
 
+        // What has expired meanwhile may be there still for the next command of the primary
+        server.turn.clock.stop(server.io);
+        server.turn.clock.keeps_expired = true;
         for (databases) |*storage| storage.destroyAll(.now);
         errdefer for (databases) |*storage| storage.destroyAll(.now);
         defer {
@@ -219,7 +301,10 @@ const Primary = struct {
                 aof.commit(databases) catch {};
             }
         }
-        _ = try Persistence.loadFromBytes(databases, snapshot);
+        _ = if (is_redis)
+            try redis_file.load(databases, snapshot)
+        else
+            try Persistence.loadFromBytes(databases, snapshot);
         server.repl.replid = start_point.replid;
         server.repl.repl_offset = start_point.offset;
         server.repl.applied_until_ms = null;
@@ -309,6 +394,10 @@ const Primary = struct {
         link: *Link,
     ) !void {
         const progress = self.progress;
+        const server = self.server;
+        // Others get the turn after some commands and not after each one
+        var has_turn = false;
+        defer if (has_turn) self.endTurn();
         while (try requests.next(arena_state.allocator())) |words| {
             defer _ = arena_state.reset(.{ .retain_with_limit = arena_kept_max });
             if (words.len == 3 and isWord(words[0], "REPLCONF")) {
@@ -321,15 +410,61 @@ const Primary = struct {
                 progress.time_ms = std.fmt.parseInt(i64, words[2].bulk_string, 10) catch null;
                 continue;
             }
-            const arena = arena_state.allocator();
-            const command: protocol.RespValue = .{ .array = words };
-            const time_ms = progress.time_ms;
-            const reply =
-                try self.server.applyCommand(arena, command, &progress.tx, client_id, time_ms);
-            if (std.mem.startsWith(u8, reply, "-")) {
-                std.log.warn("Replication: a command of the primary failed: {s}", .{reply});
+            if (!has_turn) {
+                try server.turn.take();
+                has_turn = true;
+                server.turn.started_us = clock.awake_us(server.io);
             }
+            try self.apply(arena_state.allocator(), words, client_id);
+            if (server.turn.keep(clock.awake_us(server.io))) continue;
+            has_turn = false;
+            self.endTurn();
         }
+    }
+
+    fn endTurn(self: *Primary) void {
+        self.server.endApplied();
+        self.server.turn.pass();
+    }
+
+    /// Whoever calls this has the turn.
+    fn apply(
+        self: *Primary,
+        arena: Allocator,
+        sent: []const protocol.RespValue,
+        client_id: u64,
+    ) !void {
+        const server = self.server;
+        const progress = self.progress;
+        const time: Server.RunTime = if (progress.time_ms) |ms| .{ .ms = ms } else .unknown;
+        const words = if (time != .unknown) sent else words: {
+            server.turn.clock.stop(server.io);
+            break :words try fixed_expiry.of(arena, sent, server.turn.clock.nowMs(server.io));
+        };
+        const failed_before = server.state.failed_calls;
+        const command: protocol.RespValue = .{ .array = words };
+        const reply = try server.applyOne(arena, command, &progress.tx, client_id, time);
+        const has_failed = std.mem.startsWith(u8, reply, "-");
+        // What follows would go to another database
+        if (has_failed and isWord(words[0], "SELECT")) return error.InvalidDatabaseIndex;
+        if (has_failed) {
+            self.noteFailure(words[0].bulk_string, reply, 1);
+        } else if (isWord(words[0], "EXEC")) {
+            const count = server.state.failed_calls - failed_before;
+            if (count > 0) self.noteFailure("transaction", "it has some with errors", count);
+        }
+    }
+
+    /// Whoever calls this has the turn.
+    fn noteFailure(self: *Primary, name: []const u8, reply: []const u8, count: u64) void {
+        const total = &self.server.repl.failed_count;
+        total.* += count;
+        // There can be one with each command
+        if (total.* > failures_told_max and total.* % 1000 != 0) return;
+        const text = std.mem.trimEnd(u8, reply, "\r\n");
+        std.log.warn("Replication: a {s} of the primary failed, number {d}: {s}", .{
+            name, total.*, text,
+        });
     }
 
     fn isWord(value: protocol.RespValue, word: []const u8) bool {

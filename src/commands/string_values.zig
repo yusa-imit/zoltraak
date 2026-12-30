@@ -197,7 +197,7 @@ fn getex(call: *Call) !void {
     const expires_at = try options.expiresAt(call);
     try call.reply.text(string.data);
     if (expires_at) |time| {
-        if (time <= call.storage.nowMs()) return call.removeKey(call.key());
+        if (time <= call.storage.expiryMs()) return call.removeKey(call.key());
         string.expires_at = time;
         call.noteChange(.generic, "expire", call.key());
     } else if (options.expiry == .persist and string.expires_at != null) {

@@ -224,7 +224,7 @@ pub const KeyMap = struct {
         const value = entry.value_ptr;
         // Most keys never expire, and need no look at the clock
         if (value.getExpiration() == null and value.* != .hash) return false;
-        return value.isExpired(storage.nowMs());
+        return value.isExpired(storage.expiryMs());
     }
 
     /// Make place for a key, also where one that has expired would stay.

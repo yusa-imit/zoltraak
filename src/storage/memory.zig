@@ -544,7 +544,9 @@ pub const Storage = struct {
         entry.calls += 1;
         entry.usec += usec;
         entry.times.add(usec);
-        if (has_failed) entry.failed_calls += 1;
+        if (!has_failed) return;
+        entry.failed_calls += 1;
+        self.server.failed_calls += 1;
     }
 
     /// A command was refused before it ran.
@@ -710,7 +712,7 @@ pub const Storage = struct {
     pub fn expireFields(self: *Storage, entry: KeyMap.Entry) void {
         const fields = &entry.value_ptr.hash.data;
         if (fields.expires_from_ms == null) return;
-        if (fields.dropExpired(self.nowMs()) == 0) return;
+        if (fields.dropExpired(self.expiryMs()) == 0) return;
         assert(fields.storedCount() > 0); // Else the key has expired.
     }
 
@@ -1022,7 +1024,7 @@ pub const Storage = struct {
         var added: usize = 0;
         for (names, values) |name, value| {
             const expiry: HashFields.Expiry = .{ .at_ms = null };
-            if (try hash.data.put(name, value, expiry, self.nowMs())) added += 1;
+            if (try hash.data.put(name, value, expiry, self.expiryMs())) added += 1;
         }
         self.noteChange(key);
         return added;
@@ -1030,13 +1032,13 @@ pub const Storage = struct {
 
     pub fn hget(self: *Storage, key: []const u8, name: []const u8) ?[]const u8 {
         const hash = (self.find(key, .hash) catch return null) orelse return null;
-        const field = hash.data.get(name, self.nowMs()) orelse return null;
+        const field = hash.data.get(name, self.expiryMs()) orelse return null;
         return field.data;
     }
 
     pub fn hlen(self: *Storage, key: []const u8) ?usize {
         const hash = (self.find(key, .hash) catch return null) orelse return null;
-        return hash.data.count(self.nowMs());
+        return hash.data.count(self.expiryMs());
     }
 
     /// Each name with its value after it. Only the slice is for the caller to free.
@@ -1044,7 +1046,7 @@ pub const Storage = struct {
         const hash = (self.find(key, .hash) catch return null) orelse return null;
         var parts: std.ArrayList([]const u8) = .empty;
         errdefer parts.deinit(allocator);
-        var it = hash.data.iterator(self.nowMs());
+        var it = hash.data.iterator(self.expiryMs());
         while (it.next()) |entry| {
             try parts.appendSlice(allocator, &.{ entry.name, entry.field.data });
         }
@@ -1088,6 +1090,12 @@ pub const Storage = struct {
     /// What time it is for the command that is running, in Unix milliseconds.
     pub fn nowMs(self: *const Storage) i64 {
         if (self.turn) |turn| return turn.clock.nowMs(self.io);
+        return clock.unix_ms(self.io);
+    }
+
+    /// The time by which something has expired, for the command that is running.
+    pub fn expiryMs(self: *const Storage) i64 {
+        if (self.turn) |turn| return turn.clock.expiryMs(self.io);
         return clock.unix_ms(self.io);
     }
 
