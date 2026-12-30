@@ -34,14 +34,15 @@ pub fn sendWords(
     return exchange(client, arena, request.written());
 }
 
+/// For one reply. To allocate it for each would take longer than all the rest.
+threadlocal var reply_buffer: [1 << 20]u8 = undefined;
+
 fn exchange(client: Io.net.Stream, arena: Allocator, request: []const u8) !RespValue {
     var writer = client.writer(testing.io, &.{});
     try writer.interface.writeAll(request);
 
     // The reply is a copy, so that many of them fit into the arena
-    const buffer = try testing.allocator.alloc(u8, 1 << 20);
-    defer testing.allocator.free(buffer);
-    var reader = client.reader(testing.io, buffer);
+    var reader = client.reader(testing.io, &reply_buffer);
     while (true) {
         try reader.interface.fillMore();
         var parser = zoltraak.protocol.Parser.init(arena);
