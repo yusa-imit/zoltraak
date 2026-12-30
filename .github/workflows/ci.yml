@@ -91,9 +91,14 @@ jobs:
         run: npm run killed
 
   three-servers:
-    name: Three Servers
+    name: Three Servers (${{ matrix.groups == 1 && 'one group' || 'two groups' }})
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # With two groups, slots move between them all the time
+        groups: [1, 2]
     steps:
       - uses: actions/checkout@v4
 
@@ -103,8 +108,8 @@ jobs:
       - name: Install LuaJIT
         run: sudo apt-get update && sudo apt-get install -y libluajit-5.1-dev
 
-      - name: Kill, freeze and cut off servers, and cut their power, also while slots move
-        run: zig build test-group
+      - name: Kill, freeze and cut off servers, and cut their power
+        run: zig build test-group -Dgroups=${{ matrix.groups }}
 
   shell-integration-tests:
     name: Shell Integration Tests
