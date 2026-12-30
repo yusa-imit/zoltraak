@@ -318,12 +318,22 @@ const Run = struct {
 
 /// Bring back the data of the log in `dir`, which belongs to `server` afterwards.
 fn start(server: *Server, io: Io, dir: Io.Dir, policy: strata.file.file.SyncPolicy) !void {
-    const directory = Directory.take(io, dir, .{
+    const options: zoltraak.aof_directory.Options = .{
         .sync_policy = policy,
         .segment_bytes_max = 1500,
-    }) catch |err| {
-        dir.close(testing.io);
-        return err;
+    };
+    var try_count: u32 = 0;
+    const directory = while (true) : (try_count += 1) {
+        break Directory.take(io, dir, options) catch |err| {
+            // The process that writes a snapshot begins with all open files of this one. So for a
+            // moment it has the locks of the other tasks too.
+            if (err == error.WouldBlock and try_count < 1000) {
+                try testing.io.sleep(.fromMilliseconds(1), .awake);
+                continue;
+            }
+            dir.close(testing.io);
+            return err;
+        };
     };
     errdefer directory.close(io);
     var problem: Io.Writer.Allocating = .init(gpa);
