@@ -98,7 +98,7 @@ test "facts that are none change nothing" {
         "slots " ++ id_b[1..] ++ " 3 7\n", "slots " ++ idOf('B') ++ " 3 7\n",
         "slots " ++ id_b ++ " 3 -7\n",     "slots " ++ id_b ++ " 281474976710656 7\n",
         "group " ++ id_b ++ " 9 1\n",      "group " ++ id_b ++ " 9 1 5 5 5=a\n",
-        "group " ++ id_b ++ " 9 1 5 \n",   "group " ++ id_b ++ " 0 1 5 5 5=a:1@2\n",
+        "group " ++ id_b ++ " 9 1 5 5\n",  "group " ++ id_b ++ " 0 1 5 5 5=a:1@2\n",
         "cluster\n",                       "cluster " ++ idOf('1') ++ " \n",
     }) |wrong| {
         const text = try std.mem.concat(gpa, u8, &.{ news, wrong, news });
@@ -237,4 +237,26 @@ fn expectNews(table: *const Table, facts: []const u8, news: []const u8) !void {
     defer text.deinit();
     try table.writeNews(facts, &text.writer);
     try testing.expectEqualStrings(news, text.written());
+}
+
+test "a group that is gone can come back" {
+    var table: Table = .{};
+    defer table.deinit(gpa);
+    try testing.expect(try table.merge(gpa, cluster_line ++ group_a ++ group_b));
+    const gone = "group " ++ id_b ++ " 10 1 5 \n";
+    var news: Io.Writer.Allocating = .init(gpa);
+    defer news.deinit();
+    try table.writeNews(gone, &news.writer);
+    try testing.expectEqualStrings(gone, news.written());
+    try testing.expect(try table.merge(gpa, gone));
+    const group = &table.groups.items[table.find(&id_b).?];
+    try testing.expect(group.isGone() and !table.groups.items[table.find(&id_a).?].isGone());
+    try testing.expectEqual(null, group.leading());
+    try expectText(cluster_line ++ group_a ++ gone, &table);
+    // What was known before is older
+    try testing.expect(!try table.merge(gpa, group_b));
+    try testing.expect(group.isGone());
+    const back = "group " ++ id_b ++ " 11 1 5 5 5=10.0.0.5:6379@16379\n";
+    try testing.expect(try table.merge(gpa, back));
+    try testing.expect(!group.isGone());
 }

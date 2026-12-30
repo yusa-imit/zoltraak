@@ -9,6 +9,7 @@ const table_mod = @import("../cluster/table.zig");
 const synod_group = @import("synod").group;
 const Call = @import("call.zig").Call;
 const command_turn = @import("../storage/command_turn.zig");
+const leaving = @import("cluster_leave.zig");
 const moves = @import("cluster_moves.zig");
 const links_mod = @import("../cluster/links.zig");
 const Cluster = @import("../cluster/cluster.zig").Cluster;
@@ -31,6 +32,7 @@ const subcommands: std.StaticStringMapWithEql(
     .{ "cancelslotmigrations", moves.cancel },
     .{ "countkeysinslot", countKeysInSlot },
     .{ "facts", tradeFacts },
+    .{ "forget", leaving.forget },
     .{ "getkeysinslot", getKeysInSlot },
     .{ "getslotmigrations", moves.list },
     .{ "import", moves.import },
@@ -44,6 +46,7 @@ const subcommands: std.StaticStringMapWithEql(
     .{ "nodes", nodes },
     .{ "publish", publish },
     .{ "replicas", replicas },
+    .{ "reset", leaving.reset },
     .{ "shards", shards },
     .{ "slots", slots },
 });
@@ -121,7 +124,7 @@ pub fn ownId(call: *Call, group: *const Group) !*const Id {
 pub fn findGroup(own: *const Group, id: []const u8) ?*const table_mod.Group {
     if (!table_mod.isId(id)) return null;
     for (own.cluster.?.table.groups.items) |*group| {
-        if (std.mem.eql(u8, &group.id, id)) return group;
+        if (std.mem.eql(u8, &group.id, id) and !group.isGone()) return group;
         const members: Members = .init(own, group);
         for (members.items()) |node| if (std.mem.eql(u8, &members.idOf(node), id)) return group;
     }
@@ -297,7 +300,7 @@ fn meet(call: *Call, group: *Group) !void {
 }
 
 /// Others have the turn meanwhile.
-fn awaitAnswer(call: *Call, group: *Group, trade: *links_mod.Asking) !void {
+pub fn awaitAnswer(call: *Call, group: *Group, trade: *links_mod.Asking) !void {
     const poll_ms = 5;
     const repl = &group.server.repl;
     var wait: command_turn.Wait = .initPolling(repl.turn, group.io, links_mod.answer_ms, poll_ms);
@@ -350,8 +353,11 @@ fn writeRange(call: *Call, range: Range, members: *const Members) !void {
 fn shards(call: *Call, group: *Group) !void {
     _ = try ownId(call, group);
     const table = &group.cluster.?.table;
-    try call.reply.array(table.groups.items.len);
+    var groups_count: usize = 0;
+    for (table.groups.items) |*other| groups_count += @intFromBool(!other.isGone());
+    try call.reply.array(groups_count);
     for (table.groups.items, 0..) |*other, place| {
+        if (other.isGone()) continue;
         const members: Members = .init(group, other);
         try call.reply.map(2);
         try call.reply.text("slots");

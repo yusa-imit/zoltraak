@@ -161,7 +161,10 @@ fn chooseMessages(group: *Group, arena: Allocator, is_new: bool) !?[]const Messa
     // Something has come since, and `cluster_news` is set again
     if (!group.isClusterSettled()) return null;
     const own_place = cluster.table.find(&(cluster.own orelse return null)) orelse return null;
-    const others_count = cluster.table.groups.items.len - 1;
+    var others_count: usize = 0;
+    for (cluster.table.groups.items, 0..) |*other, place| {
+        others_count += @intFromBool(place != own_place and !other.isGone());
+    }
     if (others_count == 0) return null;
 
     const facts = try factsOf(arena, &cluster.table);
@@ -173,7 +176,7 @@ fn chooseMessages(group: *Group, arena: Allocator, is_new: bool) !?[]const Messa
     var messages: std.ArrayList(Message) = .empty;
     var count: usize = 0;
     for (cluster.table.groups.items, 0..) |*other, place| {
-        if (place == own_place) continue;
+        if (place == own_place or other.isGone()) continue;
         defer count += 1;
         if (!is_new and count != chosen) continue;
         const nodes = try nodesOf(arena, other);

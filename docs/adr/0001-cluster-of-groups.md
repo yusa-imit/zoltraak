@@ -69,6 +69,12 @@ never needed: until step 4 the old owner has all keys. `ASKING` is taken and doe
 **Groups talk as clients do**, on the port for clients and with `masteruser` and `masterauth`. What
 a group sends can be seen, and there is one place that decides who may do what.
 
+**A group leaves with `CLUSTER RESET`**, once it has no slots. It gets another ID then, and an
+import names the group that it is for. So nobody can give slots to a group that is not there any
+more, also if another one has its address. That a group is gone is a fact about its servers like
+any other, with a version. Only this one may also come from others (`CLUSTER FORGET`), when no
+server of the group answers. If it is there after all, it says so with a higher version.
+
 **A message of `PUBLISH` goes to every server**, from the one that a client gave it to. Clients of
 Redis Cluster listen on any server and publish on any. It is not in a log, and is lost for a server
 that is not there just then, as in Redis.

@@ -5,6 +5,7 @@
 //! of these records, and every server of the group learns it from there:
 //!
 //!     shard ID                          this group has that ID from now on
+//!     reset ID                          and is in no cluster any more
 //!     facts LINES                       see `table.zig`
 //!     import SOURCE TERM COUNT RANGES   another group begins to send these slots
 //!     discard                           that ends, and what has come is not needed
@@ -78,6 +79,7 @@ pub const Cluster = struct {
     /// What a record of the log is about that has no commands but something about the cluster.
     pub const Record = union(enum) {
         shard: *const Id,
+        reset: *const Id,
         facts: []const u8,
         import: Import,
         /// The import ends, and nobody needs what has come.
@@ -93,10 +95,8 @@ pub const Cluster = struct {
                 return null;
             const text = record[space + 1 ..];
             return switch (kind) {
-                .shard => shard: {
-                    if (!table_mod.isId(text)) return error.InvalidFacts;
-                    break :shard .{ .shard = text[0..@typeInfo(Id).array.len] };
-                },
+                .shard => .{ .shard = try parseId(text) },
+                .reset => .{ .reset = try parseId(text) },
                 .facts => .{ .facts = text },
                 .import => .{ .import = try .parse(text) },
                 .discard => .discard,
@@ -104,10 +104,15 @@ pub const Cluster = struct {
             };
         }
 
+        fn parseId(text: []const u8) error{InvalidFacts}!*const Id {
+            if (!table_mod.isId(text)) return error.InvalidFacts;
+            return text[0..@typeInfo(Id).array.len];
+        }
+
         pub fn write(self: *const Record, writer: *Io.Writer) Io.Writer.Error!void {
             try writer.print("{t} ", .{self.*});
             switch (self.*) {
-                .shard => |id| try writer.writeAll(id),
+                .shard, .reset => |id| try writer.writeAll(id),
                 .facts => |facts| try writer.writeAll(facts),
                 .import => |*import| try writer.print("{f}", .{import}),
                 .discard => {},
@@ -156,7 +161,7 @@ pub const Cluster = struct {
     pub fn check(self: *const Cluster, gpa: Allocator, record: *const Record) table_mod.Error!void {
         switch (record.*) {
             .facts => |facts| try self.table.check(gpa, facts),
-            .shard, .import, .discard, .whole => {},
+            .shard, .reset, .import, .discard, .whole => {},
         }
     }
 
@@ -168,6 +173,10 @@ pub const Cluster = struct {
     ) table_mod.Error!Verdict {
         switch (record.*) {
             .shard => |id| self.own = id.*,
+            .reset => |id| {
+                self.clear(gpa);
+                self.own = id.*;
+            },
             .facts => |facts| {
                 if (!try self.table.merge(gpa, facts)) return .keep;
                 const verdict = self.judge();

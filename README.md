@@ -245,6 +245,9 @@ redis-cli -h 10.0.0.1 -a secret CLUSTER GETSLOTMIGRATIONS        # how far that 
 Say each of these to the server that leads its group. The last three are the way to move slots at any
 time, also back or to a third group. `CLUSTER CANCELSLOTMIGRATIONS` ends a move.
 
+- **A group leaves** when it has given all its slots away: `CLUSTER RESET`, said to its leader. If all
+  servers of a group without slots are gone for good, `CLUSTER FORGET` with the ID of one of them tells
+  the others.
 - **While slots move** clients read and write their keys as before. For a moment in the end their commands
   wait, and then the other group has them. Two groups on one machine moved 500,000 small keys in 13 seconds,
   while eight clients wrote. None of these waited longer than 0.2 seconds.

@@ -8,7 +8,7 @@
 //! In the log, in snapshots and between the groups the facts are lines of text:
 //!
 //!     cluster ID
-//!     group ID VERSION TERM LEADER NODES
+//!     group ID VERSION TERM LEADER NODES      without any NODES the group is gone
 //!     slots ID EPOCH 0-99 200 300-16383
 //!
 //! Allocation: the text of the servers of each group.
@@ -44,13 +44,19 @@ pub fn isId(text: []const u8) bool {
 
 pub const Group = struct {
     id: Id,
-    /// Where in its log the group has last changed its servers. 0 if nobody has said it yet.
+    /// How often the servers of the group have changed. 0 if nobody has said anything of them yet.
     version: u64 = 0,
-    /// Not there while `version` is 0.
+    /// Not there while `version` is 0, or if the group is gone.
     nodes: ?Nodes = null,
     /// When `leader` came to lead. 0 if nobody has said it yet.
     term: u64 = 0,
     leader: u32 = 0,
+
+    /// Whether it has left the cluster, or all its servers are gone. If it is there after all it
+    /// says so itself, with a higher version.
+    pub fn isGone(self: *const Group) bool {
+        return self.version > 0 and self.nodes == null;
+    }
 
     /// Whom to ask first.
     pub fn leading(self: *const Group) ?*const Node {
@@ -268,6 +274,16 @@ pub const Table = struct {
         return std.mem.lessThan(u8, &groups[a].id, &groups[b].id);
     }
 
+    /// That a group is gone, of which `known` is all that was known.
+    pub fn writeGone(writer: *Io.Writer, known: *const Group) Io.Writer.Error!void {
+        return writeGroup(writer, &.{
+            .id = known.id,
+            .version = known.version + 1,
+            .term = known.term,
+            .leader = known.leader,
+        });
+    }
+
     pub fn writeGroup(writer: *Io.Writer, group: *const Group) Io.Writer.Error!void {
         var buffer: [Nodes.record_len_max]u8 = undefined;
         const nodes = if (group.nodes) |*nodes| nodes.record(&buffer) else "";
@@ -321,7 +337,8 @@ const Fact = union(enum) {
         nodes: []const u8,
 
         fn parseNodes(self: *const Servers, gpa: Allocator) Error!?Nodes {
-            if (self.version == 0) return if (self.nodes.len == 0) null else error.InvalidFacts;
+            if (self.nodes.len == 0) return null;
+            if (self.version == 0) return error.InvalidFacts;
             return Nodes.parse_record(gpa, self.nodes) catch |err| switch (err) {
                 error.OutOfMemory => error.OutOfMemory,
                 error.InvalidNodes, error.TooManyNodes => error.InvalidFacts,
