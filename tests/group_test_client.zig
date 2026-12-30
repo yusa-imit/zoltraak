@@ -60,6 +60,24 @@ pub const Client = struct {
         return self.receive(arena);
     }
 
+    /// As `ask`, with many commands under way at the same time.
+    pub fn askAll(
+        self: *Client,
+        arena: std.mem.Allocator,
+        commands: []const []const []const u8,
+    ) ![]Reply {
+        const replies = try arena.alloc(Reply, commands.len);
+        // Not so many that the replies fill all buffers before anybody reads them
+        const step = 64;
+        var start: usize = 0;
+        while (start < commands.len) : (start += step) {
+            const end = @min(start + step, commands.len);
+            for (commands[start..end]) |words| try self.send(words);
+            for (replies[start..end]) |*reply| reply.* = try self.receive(arena);
+        }
+        return replies;
+    }
+
     pub fn receive(self: *Client, arena: std.mem.Allocator) !Reply {
         if (self.start == self.buffer.items.len) {
             self.buffer.clearRetainingCapacity();

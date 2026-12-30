@@ -201,7 +201,28 @@ pub const PubSub = struct {
         return clients.count();
     }
 
+    /// Nobody can listen to a shard channel here any more, and whoever does learns that.
+    pub fn endShardChannel(self: *PubSub, name: []const u8) Allocator.Error!void {
+        const channel = try self.gpa.dupe(u8, name);
+        defer self.gpa.free(channel);
+        while (self.listeners.getPtr(.shard).getPtr(channel)) |clients| {
+            const client = clients.keys()[0];
+            const count = self.namesOf(client, .shard).len - 1;
+            defer self.unsubscribe(client, .shard, channel);
+            try self.sendCounted(client, &.{ "sunsubscribe", channel }, count);
+        }
+    }
+
     fn send(self: *PubSub, client: u64, words: []const []const u8) Allocator.Error!void {
+        return self.sendCounted(client, words, null);
+    }
+
+    fn sendCounted(
+        self: *PubSub,
+        client: u64,
+        words: []const []const u8,
+        count: ?usize,
+    ) Allocator.Error!void {
         const subscriber = self.subscribers.getPtr(client).?;
         const waiting = &subscriber.waiting;
         const len_before = waiting.items.len;
@@ -214,8 +235,9 @@ pub const PubSub = struct {
                 .bytes = waiting.*,
             };
             defer waiting.* = reply.bytes;
-            try reply.push(words.len);
+            try reply.push(words.len + @intFromBool(count != null));
             try reply.texts(words);
+            if (count) |number| try reply.integer(number);
         }
         if (len_before == 0) self.receivers.appendAssumeCapacity(client);
     }
