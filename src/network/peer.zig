@@ -27,7 +27,10 @@ pub const Peer = struct {
             return err;
         };
         future.await(io);
-        return .{ .io = io, .stream = try opening.outcome, .wait = wait };
+        const stream = try opening.outcome;
+        // The end of a long request would wait until the peer has confirmed what came before
+        stream_io.set_client_options(stream, 0);
+        return .{ .io = io, .stream = stream, .wait = wait };
     }
 
     /// A machine that is not there can take minutes to say nothing.

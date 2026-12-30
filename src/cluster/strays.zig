@@ -1,5 +1,5 @@
-//! Keys that a group still has of slots that another group has by now. No client gets to them with a
-//! command that names them, and the server that leads removes them bit by bit.
+//! Keys that a group still has of slots that another group has by now. No client gets to them with
+//! a command that names them, and the server that leads removes them bit by bit.
 //!
 //! A slot can come back, so a group takes no slots before it has removed all of these: an old value
 //! would be there again otherwise.

@@ -93,8 +93,8 @@ pub const Options = struct {
             return error.InvalidOptions;
         }
         if (is_in_cluster and config.count("databases") <= imports.database) {
-            try problem.writeAll("With cluster-enabled, databases has to be at least 2: the second " ++
-                "one is for keys that come from another group");
+            try problem.writeAll("With cluster-enabled, databases has to be at least 2: the " ++
+                "second one is for keys that come from another group");
             return error.InvalidOptions;
         }
         const nodes = Nodes.parse(arena, nodes_text) catch |err| {
