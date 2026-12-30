@@ -29,6 +29,11 @@ pub const SecondGroup = struct {
     /// One server of each group, which stands for the group when slots move to it.
     ids: [2][]const u8 = undefined,
     prng: std.Random.DefaultPrng,
+    /// The group that was the last one to say that it gives a quarter of the slots away.
+    givers: [4]?usize = @splat(null),
+    /// How often a quarter was given away, and how often it is known that it got there.
+    given_count: u32 = 0,
+    moved_count: u32 = 0,
     /// What was asked for the keys that stay: `SET key value`.
     kept: [kept_count][3][]const u8 = undefined,
 
@@ -139,7 +144,8 @@ pub const SecondGroup = struct {
             var arena_state: std.heap.ArenaAllocator = .init(self.first.gpa);
             defer arena_state.deinit();
             const arena = arena_state.allocator();
-            const start = random.uintLessThan(u32, 4) * quarter_len;
+            const quarter = random.uintLessThan(u32, 4);
+            const start = quarter * quarter_len;
             const from = random.uintLessThan(usize, 2);
             // One of them has it. What the other one says, or both if none leads now, is no matter
             for ([_]usize{ from, 1 - from }) |place| {
@@ -152,12 +158,15 @@ pub const SecondGroup = struct {
                     "NODE",
                     self.ids[1 - place],
                 };
-                try askWhatever(groups[place], arena, &words);
+                if (!try askWhatever(groups[place], arena, &words)) continue;
+                self.given_count += 1;
+                if (self.givers[quarter] == 1 - place) self.moved_count += 1;
+                self.givers[quarter] = place;
             }
             try io.sleep(.fromMilliseconds(random.uintLessThan(u32, 100)), .awake);
             if (random.uintLessThan(u32, 8) > 0) continue;
             const cancel = [_][]const u8{ "CLUSTER", "CANCELSLOTMIGRATIONS" };
-            for (groups) |group| try askWhatever(group, arena, &cancel);
+            for (groups) |group| _ = try askWhatever(group, arena, &cancel);
         }
     }
 
@@ -198,12 +207,10 @@ pub const SecondGroup = struct {
         for ([_]*Cluster{ self.first, self.cluster }) |cluster| try quietWait(cluster, arena);
         try self.checkKept(arena);
         try self.checkSame();
-        const info = (try askLeader(self.first, arena, &.{ "CLUSTER", "INFO" })).text;
-        const field = "cluster_current_epoch:";
-        const at = std.mem.indexOf(u8, info, field) orelse return error.WrongReply;
-        const rest = info[at + field.len ..];
-        const end = std.mem.indexOfAny(u8, rest, "\r\n") orelse rest.len;
-        std.debug.print("epoch of the cluster: {s}\n", .{rest[0..end]});
+        std.debug.print("{d} of {d} moves got to their end before the next one\n", .{
+            self.moved_count, self.given_count,
+        });
+        if (self.moved_count == 0 and self.given_count > 20) return error.NothingMoved;
         for (&self.cluster.nodes) |*node| try self.cluster.kill(node);
     }
 
@@ -260,14 +267,17 @@ fn askLeader(cluster: *Cluster, arena: Allocator, words: []const []const u8) !Re
     return client.ask(arena, words);
 }
 
-/// The server may be stopped while it does that.
-fn askWhatever(cluster: *Cluster, arena: Allocator, words: []const []const u8) !void {
+/// Returns whether it was OK. The server may be stopped while it does that.
+fn askWhatever(cluster: *Cluster, arena: Allocator, words: []const []const u8) !bool {
     const leader = try cluster.leader_wait(null);
     var client = Client.open(cluster.gpa, cluster.io, leader.port, 300) catch |err| {
-        return if (err == error.Canceled) err;
+        return if (err == error.Canceled) err else false;
     };
     defer client.close();
-    _ = client.ask(arena, words) catch |err| return if (err == error.Canceled) err;
+    const reply = client.ask(arena, words) catch |err| {
+        return if (err == error.Canceled) err else false;
+    };
+    return reply.isText("OK");
 }
 
 /// Wait until no slots are on their way, and the group has no keys of slots that it has lost.
