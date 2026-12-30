@@ -318,12 +318,22 @@ const Run = struct {
 
 /// Bring back the data of the log in `dir`, which belongs to `server` afterwards.
 fn start(server: *Server, io: Io, dir: Io.Dir, policy: strata.file.file.SyncPolicy) !void {
-    const directory = Directory.take(io, dir, .{
+    const options: zoltraak.aof_directory.Options = .{
         .sync_policy = policy,
         .segment_bytes_max = 1500,
-    }) catch |err| {
-        dir.close(testing.io);
-        return err;
+    };
+    var try_count: u32 = 0;
+    const directory = while (true) : (try_count += 1) {
+        break Directory.take(io, dir, options) catch |err| {
+            // The process that writes a snapshot begins with all open files of this one. So for a
+            // moment it has the locks of the other tasks too.
+            if (err == error.WouldBlock and try_count < 1000) {
+                try testing.io.sleep(.fromMilliseconds(1), .awake);
+                continue;
+            }
+            dir.close(testing.io);
+            return err;
+        };
     };
     errdefer directory.close(io);
     var problem: Io.Writer.Allocating = .init(gpa);
@@ -430,13 +440,32 @@ fn runSeed(seed: u64, syncs_lie: bool, stats: *Stats) !void {
     };
 }
 
+/// Every so many of the seeds.
+fn runSeeds(first: usize, step: usize, stats: *Stats) anyerror!void {
+    var seed = first;
+    while (seed <= seed_count) : (seed += step) {
+        errdefer std.debug.print("seed {d}\n", .{seed});
+        try runSeed(seed, false, stats);
+    }
+}
+
 test "a power cut takes nothing that was on the disk for sure" {
     testing.log_level = .err; // Each failure of the disk is worth a warning
-    var stats: Stats = .{};
-    for (1..seed_count + 1) |seed| {
-        errdefer std.debug.print("seed {d}\n", .{seed});
-        try runSeed(seed, false, &stats);
+    var parts: [4]Stats = @splat(.{});
+    var tasks: [parts.len]Io.Future(anyerror!void) = undefined;
+    for (&tasks, &parts, 0..) |*task, *part, place| {
+        errdefer for (tasks[0..place]) |*other| other.cancel(testing.io) catch {};
+        task.* = try testing.io.concurrent(runSeeds, .{ place + 1, parts.len, part });
     }
+    var result: anyerror!void = {};
+    for (&tasks) |*task| task.await(testing.io) catch |err| {
+        result = err;
+    };
+    try result;
+    var stats: Stats = .{};
+    for (parts) |part| inline for (@typeInfo(Stats).@"struct".field_names) |name| {
+        @field(stats, name) += @field(part, name);
+    };
     errdefer std.debug.print("{any}\n", .{stats});
     // The cases that the test is about have come up
     // How many depends on when the task that syncs gets its turn: on a busy machine fewer.
