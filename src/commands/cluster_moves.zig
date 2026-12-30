@@ -1,7 +1,7 @@
 //! The commands of CLUSTER with which slots move to another group (`cluster/migration.zig`): those
 //! of a user, which are the ones of Valkey 9, and what the two groups say to each other.
 //!
-//!     CLUSTER IMPORT BEGIN source term count slots facts
+//!     CLUSTER IMPORT BEGIN source term count target slots facts
 //!     CLUSTER IMPORT KEYS source term count key expiry value [...]    no value: the key is gone
 //!     CLUSTER IMPORT PART source term count key start bytes           of a long value
 //!     CLUSTER IMPORT WHOLE source term count key expiry               that was the last part
@@ -176,11 +176,15 @@ pub fn import(call: *Call, group: *Group) !void {
 }
 
 fn begin(call: *Call, group: *Group, number: Import.Number) !void {
-    if (call.words.len != 8) return call.failSyntax();
+    if (call.words.len != 9) return call.failSyntax();
     const source: *const Id = call.words[3][0..@typeInfo(Id).array.len];
-    const slots = table_mod.parseSlots(call.words[6]) catch return call.failSyntax();
+    // Another group can have got the address since. The slots would go to nobody then
+    if (!std.mem.eql(u8, call.words[6], &group.cluster.?.own.?)) {
+        return call.fail("ERR The group with that ID is not here any more", .{});
+    }
+    const slots = table_mod.parseSlots(call.words[7]) catch return call.failSyntax();
     // This can end the import before: then its slots are here
-    _ = try group_cluster.learn(call, group, call.words[7]);
+    _ = try group_cluster.learn(call, group, call.words[8]);
     const cluster = &group.cluster.?;
     const table = &cluster.table;
     const place = table.find(source) orelse return call.fail("ERR Unknown group", .{});

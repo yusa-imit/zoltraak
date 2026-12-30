@@ -369,17 +369,17 @@ const Target = struct {
     }
 
     fn expectBegin(self: *Target, term: u64, count: []const u8, reply: []const u8) !void {
-        try self.sendBegin(term, count);
+        try self.sendBegin(term, count, &self.own);
         try expect_reply(self.client, reply);
     }
 
-    fn sendBegin(self: *Target, term: u64, count: []const u8) !void {
+    fn sendBegin(self: *Target, term: u64, count: []const u8, to: []const u8) !void {
         var buffer: [512]u8 = undefined;
         var term_buffer: [20]u8 = undefined;
         const term_text = try std.fmt.bufPrint(&term_buffer, "{d}", .{term});
         const known = try facts(&buffer, term, source, 1, "0-16383");
         try self.send(&.{
-            "CLUSTER", "IMPORT", "BEGIN", source, term_text, count, "12182", known,
+            "CLUSTER", "IMPORT", "BEGIN", source, term_text, count, to, "12182", known,
         });
     }
 
@@ -428,6 +428,9 @@ test "imports: what an old leader still sends is refused, and what it has sent i
     const value = try dumpOf(target.client);
     const words = [_][]const u8{ "{foo}1", "0", value.slice() };
     try target.expectImport("KEYS", .{ "3", "1" }, &words, Target.refused);
+    // The slots would go to nobody then
+    try target.sendBegin(3, "1", Target.source);
+    try expect_reply(target.client, "-ERR The group with that ID is not here any more\r\n");
     try expectBeginSoon(&target, 3, "1");
     try target.expectImport("KEYS", .{ "3", "1" }, &words, "+OK\r\n");
     // It begins again, and the first try may still be on the way
@@ -515,7 +518,7 @@ fn dumpOf(_: Io.net.Stream) !Dump {
 /// The group first has to look whether it has keys of its own there.
 fn expectBeginSoon(target: *Target, term: u64, count: []const u8) !void {
     for (0..running_group.poll_count_max) |_| {
-        try target.sendBegin(term, count);
+        try target.sendBegin(term, count, &target.own);
         var buffer: [256]u8 = undefined;
         if (std.mem.startsWith(u8, try ask(target.client, "", &buffer), "+OK")) return;
         try io.sleep(.fromMilliseconds(1), .awake);

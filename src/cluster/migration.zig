@@ -403,8 +403,8 @@ pub const Migration = struct {
             break :start .{ nodes, link, slots, try links.factsOf(arena, &cluster.table) };
         };
         const words = [_][]const u8{
-            "CLUSTER", "IMPORT", "BEGIN", link_start.source, link_start.term, link_start.count,
-            slots,     facts,
+            "CLUSTER",    "IMPORT", "BEGIN", link_start.source, link_start.term, link_start.count,
+            &self.target, slots,    facts,
         };
         var last_error: anyerror = error.NoServerThere;
         for (nodes) |*node| {
