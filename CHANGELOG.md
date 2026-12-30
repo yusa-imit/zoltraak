@@ -97,6 +97,9 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - `RAFT NODES` says `voter` for a new server only when the group can go on with it in the place of an
   old one. It said so a moment too early: whoever stopped one of two old servers then had two servers
   that could not elect a leader until the other one came back.
+- `CONFIG SET tcp-keepalive` with more than 32767 seconds ended the server when the next client came. Now
+  it counts as 32767, which is the most that Linux takes. On macOS a client could end the server too, if
+  it closed its connection right after it had made it.
 
 ## [0.3.0] - 2026-12-27
 

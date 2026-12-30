@@ -159,7 +159,7 @@ pub fn set_client_options(stream: Stream, silence_max_s: u32) void {
     set_option(stream, tcp, posix.TCP.NODELAY, 1);
     if (silence_max_s == 0) return;
     set_option(stream, posix.SOL.SOCKET, posix.SO.KEEPALIVE, 1);
-    const silence_s: c_int = @intCast(@min(silence_max_s, std.math.maxInt(c_int)));
+    const silence_s: c_int = @intCast(@min(silence_max_s, linux_silence_max_s));
     if (@hasDecl(posix.TCP, "KEEPIDLE")) {
         set_option(stream, tcp, posix.TCP.KEEPIDLE, silence_s);
     } else if (@hasDecl(posix.TCP, "KEEPALIVE")) {
@@ -171,8 +171,14 @@ pub fn set_client_options(stream: Stream, silence_max_s: u32) void {
     }
 }
 
+/// Linux refuses more.
+const linux_silence_max_s = 32_767;
+
+/// The function of `std.posix` ends the program if the system says `INVAL`, as macOS does when the
+/// peer has closed the connection already.
 fn set_option(stream: Stream, level: i32, option: u32, value: c_int) void {
-    posix.setsockopt(stream.socket.handle, level, option, &std.mem.toBytes(value)) catch {};
+    const handle = stream.socket.handle;
+    _ = posix.system.setsockopt(handle, level, option, @ptrCast(&value), @sizeOf(c_int));
 }
 
 const Pair = struct {
@@ -298,4 +304,17 @@ test "is_closed is true once the peer has closed and everything it sent is read"
     }
     try std.testing.expect(is_closed(pair.far));
     try std.testing.expect(!is_closed(pair.near));
+}
+
+test "options that the system refuses do not end the server" {
+    const io = std.testing.io;
+    var pair = try Pair.open(io);
+    defer pair.close(io);
+    // Linux takes no more than 32,767 seconds
+    set_client_options(pair.far, 40_000);
+    set_client_options(pair.far, std.math.maxInt(u32));
+    // macOS refuses all options of a connection that has ended
+    try pair.near.shutdown(io, .both);
+    try pair.far.shutdown(io, .both);
+    set_client_options(pair.far, 300);
 }
