@@ -29,6 +29,7 @@ test {
     _ = @import("test_group.zig");
     _ = @import("test_hashes.zig");
     _ = @import("test_hyperloglogs.zig");
+    _ = @import("test_info.zig");
     _ = @import("test_integration.zig");
     _ = @import("test_json.zig");
     _ = @import("test_keys.zig");
