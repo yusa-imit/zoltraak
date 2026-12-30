@@ -308,7 +308,8 @@ pub const Migration = struct {
 
     // ---- 1. the keys, and the other group ------------------------------------------------------
 
-    /// Begin a round with all slots that are left, and give up some of them if that is too much.
+    /// Begin a round with as many of the slots that are left as may have few enough keys, and give
+    /// up some of them if these have more.
     fn findKeys(self: *Migration) !void {
         const group = self.group;
         var cursor: u64 = 0;
@@ -321,6 +322,7 @@ pub const Migration = struct {
                 self.has_lost_track = false;
                 self.may_have_given = false;
                 self.round = self.left;
+                self.keepSlots(self.guessSlots());
                 self.count += 1;
             }
             const places = &group.server.databases[0].data.map.places;
@@ -341,15 +343,28 @@ pub const Migration = struct {
         }
     };
 
+    /// How many slots have about three quarters of the keys of a round, if none has more than the
+    /// next one. To begin with too many costs time: their keys are noted, and forgotten again.
+    fn guessSlots(self: *Migration) usize {
+        const keys_count = self.group.server.databases[0].data.count();
+        const own_count = self.group.cluster.?.ownSlots().count();
+        return @max(1, round_keys_max / 4 * 3 * own_count / @max(1, keys_count));
+    }
+
+    /// Leave all but the first `count` slots for later.
+    fn keepSlots(self: *Migration, count: usize) void {
+        var slots = self.round.iterator(.{});
+        var place: usize = 0;
+        while (slots.next()) |slot| : (place += 1) {
+            if (place >= count) self.round.unset(slot);
+        }
+    }
+
     /// Leave half of the slots for later.
     fn halve(self: *Migration) void {
         const count = self.round.count();
         if (count == 1) return;
-        var slots = self.round.iterator(.{});
-        var place: usize = 0;
-        while (slots.next()) |slot| : (place += 1) {
-            if (place >= count / 2) self.round.unset(slot);
-        }
+        self.keepSlots(count / 2);
         var index = self.changed.count();
         while (index > 0) {
             index -= 1;

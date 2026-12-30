@@ -247,7 +247,7 @@ time, also back or to a third group. `CLUSTER CANCELSLOTMIGRATIONS` ends a move.
 
 - **While slots move** clients read and write their keys as before. For a moment in the end their commands
   wait, and then the other group has them. Two groups on one machine moved 500,000 small keys in 13 seconds,
-  while eight clients wrote. None of these waited longer than 0.15 seconds.
+  while eight clients wrote. None of these waited longer than 0.2 seconds.
 - **When a server goes** in the middle of a move, no reply that a client got is lost. If it led the group
   that gives the slots, the move ends and has to be asked for again: `CLUSTER SLOTS` says who has them.
 - **Several keys in one command**, a transaction or a script have to be in one slot, or it is refused
