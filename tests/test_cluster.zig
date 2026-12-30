@@ -224,7 +224,7 @@ test "cluster: what needs more than one database is refused" {
     try expectSoon(client, begin, "+OK\r\n");
     try exchange(client, "SELECT 0\r\nSELECT 1\r\n", "+OK\r\n" ++
         "-ERR SELECT is not allowed in cluster mode\r\n");
-    try exchange(client, "CLUSTER KEYSLOT\r\nCLUSTER RESET\r\n", "-ERR wrong " ++
+    try exchange(client, "CLUSTER KEYSLOT\r\nCLUSTER BUMPEPOCH\r\n", "-ERR wrong " ++
         "number of arguments for 'cluster|keyslot' command\r\n-ERR That is not possible in a " ++
         "cluster of groups. RAFT ADD and RAFT REMOVE change the servers of a group\r\n");
     try exchange(client, "MOVE a 1\r\n", "-ERR MOVE is not allowed in cluster mode\r\n");

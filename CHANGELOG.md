@@ -36,7 +36,8 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   clients of Redis Cluster. Start the servers with `--cluster-enabled yes`. `CLUSTER MIGRATESLOTS` of
   Valkey 9 moves slots from one group to another while clients read and write them. None of the commands
   that got a reply is lost, whichever server is stopped meanwhile. What a client sends with `PUBLISH`
-  gets to clients of all servers.
+  gets to clients of all servers. A group that has no slots any more leaves with `CLUSTER RESET`, and one
+  whose servers are gone for good can be taken out with `CLUSTER FORGET`.
 
 ### Changed
 

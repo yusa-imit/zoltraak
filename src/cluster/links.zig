@@ -4,10 +4,11 @@
 //! tells all of them at once when something is new, and every second it asks one of them whether
 //! both know the same, for what got lost. Both are the same command:
 //!
-//!     CLUSTER FACTS digest [facts]
+//!     CLUSTER FACTS digest [facts [MEET]]
 //!
 //! Whoever gets that learns from `facts` (see `table.zig`), and answers with all that it knows, or
-//! with nothing if `digest` is that of its own facts.
+//! with nothing if `digest` is that of its own facts. Only with MEET, which is there when somebody
+//! has said CLUSTER MEET, a group comes into a cluster by that.
 //!
 //! Nobody says what may still turn out never to have been: only facts that most servers of the
 //! group have in their logs are told.
@@ -161,7 +162,10 @@ fn chooseMessages(group: *Group, arena: Allocator, is_new: bool) !?[]const Messa
     // Something has come since, and `cluster_news` is set again
     if (!group.isClusterSettled()) return null;
     const own_place = cluster.table.find(&(cluster.own orelse return null)) orelse return null;
-    const others_count = cluster.table.groups.items.len - 1;
+    var others_count: usize = 0;
+    for (cluster.table.groups.items, 0..) |*other, place| {
+        others_count += @intFromBool(place != own_place and !other.isGone());
+    }
     if (others_count == 0) return null;
 
     const facts = try factsOf(arena, &cluster.table);
@@ -173,7 +177,7 @@ fn chooseMessages(group: *Group, arena: Allocator, is_new: bool) !?[]const Messa
     var messages: std.ArrayList(Message) = .empty;
     var count: usize = 0;
     for (cluster.table.groups.items, 0..) |*other, place| {
-        if (place == own_place) continue;
+        if (place == own_place or other.isGone()) continue;
         defer count += 1;
         if (!is_new and count != chosen) continue;
         const nodes = try nodesOf(arena, other);
