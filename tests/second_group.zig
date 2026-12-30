@@ -69,6 +69,8 @@ pub const SecondGroup = struct {
         const root = std.fs.path.dirname(first.nodes[0].dir).?;
         const own_root = try std.fmt.allocPrint(arena, "{s}/second", .{root});
         const exe = first.nodes[0].argv[0];
+        // Otherwise a server of this group could get the port that one of the first will ask for
+        for (&first.nodes) |*node| try answerWait(first, node);
         try self.cluster.prepare(arena, exe, &.{"cluster"}, own_root);
         for (&self.cluster.wires, 0..) |*from, index| for (from, 0..) |*wire, other| {
             if (index != other) try self.wires.concurrent(io, failures.Wire.carry, .{wire});
@@ -255,6 +257,18 @@ pub const SecondGroup = struct {
         }
     }
 };
+
+/// Wait until a server has all its ports.
+fn answerWait(cluster: *Cluster, node: *const Node) !void {
+    const start_ms = failures.now_ms(cluster.io);
+    while (failures.now_ms(cluster.io) - start_ms < patience_ms) {
+        if (cluster.program.leads(cluster, node)) |_| return else |err| {
+            if (err == error.Canceled) return err;
+        }
+        try cluster.io.sleep(.fromMilliseconds(5), .awake);
+    }
+    return error.NoAnswer;
+}
 
 fn openLeader(cluster: *Cluster) !Client {
     const leader = try cluster.leader_wait(null);
