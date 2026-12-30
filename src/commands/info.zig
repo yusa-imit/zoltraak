@@ -44,12 +44,47 @@ pub const ServerStats = struct {
     log: ?*const Aof = null,
 };
 
-/// INFO [section]
-///
-/// Returns detailed information about the Redis-compatible server.
-/// Supported sections: server, clients, memory, persistence, stats, replication, cpu, modules, cluster, keyspace, commandstats, errorstats, latencystats, all, default, everything
-///
-/// Iteration 30: Comprehensive INFO implementation with all major sections.
+/// The parts of INFO, in the order in which they are told.
+const Section = enum {
+    server,
+    clients,
+    memory,
+    persistence,
+    stats,
+    replication,
+    cpu,
+    modules,
+    commandstats,
+    errorstats,
+    latencystats,
+    cluster,
+    keyspace,
+};
+
+const Sections = std.EnumSet(Section);
+
+/// What a client gets that names none.
+const usual_sections: Sections = .initMany(&.{
+    .server, .clients, .memory,     .persistence, .stats,    .replication,
+    .cpu,    .modules, .errorstats, .cluster,     .keyspace,
+});
+
+/// Redis does not mind names that it does not know.
+fn sectionsOf(names: []const []const u8) Sections {
+    if (names.len == 0) return usual_sections;
+    var sections: Sections = .empty;
+    for (names) |name| {
+        const eql = std.ascii.eqlIgnoreCase;
+        if (eql(name, "all") or eql(name, "everything")) return .full;
+        if (eql(name, "default")) sections.setUnion(usual_sections);
+        for (std.enums.values(Section)) |section| {
+            if (eql(name, @tagName(section))) sections.insert(section);
+        }
+    }
+    return sections;
+}
+
+/// INFO [section ...]
 pub fn cmdInfo(
     allocator: std.mem.Allocator,
     storage: *Storage,
@@ -63,60 +98,33 @@ pub fn cmdInfo(
 ) ![]const u8 {
     var w = Writer.init(allocator);
     defer w.deinit();
-
-    // Determine which section was requested
-    const section_arg: []const u8 = if (args.len >= 2) args[1] else "default";
-    const section = try std.ascii.allocUpperString(allocator, section_arg);
-    defer allocator.free(section);
-
     var buf = std.ArrayList(u8).empty;
     defer buf.deinit(allocator);
 
-    const show_all = std.mem.eql(u8, section, "ALL");
-    const show_everything = std.mem.eql(u8, section, "EVERYTHING");
-    const show_default = std.mem.eql(u8, section, "DEFAULT");
-
-    // Build the requested sections
-    if (show_all or show_everything or show_default or std.mem.eql(u8, section, "SERVER")) {
-        try buildServerSection(&buf, allocator, config, storage, stats.start_time_seconds, num_databases);
-    }
-    if (show_all or show_everything or show_default or std.mem.eql(u8, section, "CLIENTS")) {
-        try buildClientsSection(&buf, allocator, stats.client_count, storage);
-    }
-    if (show_all or show_everything or show_default or std.mem.eql(u8, section, "MEMORY")) {
-        try buildMemorySection(&buf, allocator, storage, databases orelse storage[0..1], repl);
-    }
-    if (show_all or show_everything or show_default or std.mem.eql(u8, section, "PERSISTENCE")) {
-        try buildPersistenceSection(&buf, allocator, stats.log, storage);
-    }
-    if (show_all or show_everything or show_default or std.mem.eql(u8, section, "STATS")) {
-        try buildStatsSection(&buf, allocator, stats, repl, storage);
-    }
-    if (show_all or show_everything or show_default or std.mem.eql(u8, section, "REPLICATION")) {
-        try buildReplicationSection(&buf, allocator, repl, storage);
-    }
-    if (show_all or show_everything or show_default or std.mem.eql(u8, section, "CPU")) {
-        try buildCpuSection(&buf, allocator);
-    }
-    if (show_all or show_everything or show_default or std.mem.eql(u8, section, "MODULES")) {
-        try buildModulesSection(&buf, allocator);
-    }
-    if (show_all or show_everything or show_default or std.mem.eql(u8, section, "CLUSTER")) {
-        try buildClusterSection(&buf, allocator, repl);
-    }
-    if (show_all or show_everything or show_default or std.mem.eql(u8, section, "KEYSPACE")) {
-        try buildKeyspaceSection(&buf, allocator, storage, databases, num_databases);
-    }
-    if (show_all or show_everything or std.mem.eql(u8, section, "COMMANDSTATS")) {
-        try buildCommandstatsSection(&buf, allocator, storage);
-    }
-    if (show_all or show_everything or std.mem.eql(u8, section, "ERRORSTATS")) {
-        try buildErrorstatsSection(&buf, allocator, storage);
-    }
-    // LATENCYSTATS: included in "all", "everything", and explicit request, but NOT in "default"
-    if (show_all or show_everything or std.mem.eql(u8, section, "LATENCYSTATS")) {
-        try buildLatencystatsSection(&buf, allocator, storage);
-    }
+    var sections = sectionsOf(args[1..]);
+    var wanted = sections.iterator();
+    while (wanted.next()) |section| try switch (section) {
+        .server => buildServerSection(
+            &buf,
+            allocator,
+            config,
+            storage,
+            stats.start_time_seconds,
+            num_databases,
+        ),
+        .clients => buildClientsSection(&buf, allocator, stats.client_count, storage),
+        .memory => buildMemorySection(&buf, allocator, storage, databases orelse storage[0..1], repl),
+        .persistence => buildPersistenceSection(&buf, allocator, stats.log, storage),
+        .stats => buildStatsSection(&buf, allocator, stats, repl, storage),
+        .replication => buildReplicationSection(&buf, allocator, repl, storage),
+        .cpu => buildCpuSection(&buf, allocator),
+        .modules => buildModulesSection(&buf, allocator),
+        .commandstats => buildCommandstatsSection(&buf, allocator, storage),
+        .errorstats => buildErrorstatsSection(&buf, allocator, storage),
+        .latencystats => buildLatencystatsSection(&buf, allocator, storage),
+        .cluster => buildClusterSection(&buf, allocator, repl),
+        .keyspace => buildKeyspaceSection(&buf, allocator, storage, databases, num_databases),
+    };
 
     const info = try buf.toOwnedSlice(allocator);
     defer allocator.free(info);
