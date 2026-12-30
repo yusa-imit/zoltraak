@@ -258,6 +258,7 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("storage/topk.zig");
     _ = @import("storage/heavykeeper.zig");
     _ = @import("storage/encodings.zig");
+    _ = @import("storage/key_map.zig");
     _ = @import("storage/listpack.zig");
     _ = @import("storage/redis_packs.zig");
     _ = @import("storage/redis_registers.zig");

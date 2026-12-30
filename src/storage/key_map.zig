@@ -125,6 +125,24 @@ pub const Map = struct {
         return place.key;
     }
 
+    /// Take all keys of `other`, none of which is here. After an error both have what they had.
+    pub fn takeFrom(self: *Map, other: *Map) !void {
+        var count_taken: usize = 0;
+        errdefer {
+            var taken = other.places.iterator();
+            for (0..count_taken) |_| {
+                self.noteRemoval(self.places.fetchRemove(taken.next().?.key_ptr.*).?.value);
+            }
+        }
+        var places = other.places.iterator();
+        while (places.next()) |place| : (count_taken += 1) {
+            const room = try self.places.makeRoom(self.gpa, place.key_ptr.*);
+            self.addSlot(room, place.value_ptr.slot);
+        }
+        other.places.deinit(other.gpa);
+        other.* = .init(other.gpa);
+    }
+
     /// A key has changed.
     pub fn noteChange(self: *Map, key: []const u8) void {
         const place = self.places.getPtr(key) orelse return;
@@ -277,3 +295,45 @@ pub const KeyMap = struct {
         return self.map.count();
     }
 };
+
+test "a map takes all keys of another, or none" {
+    const Trial = struct {
+        fn fill(map: *Map, first: usize, count: usize) !void {
+            for (first..first + count) |number| {
+                const key = try std.fmt.allocPrint(map.gpa, "key:{d}", .{number});
+                errdefer map.gpa.free(key);
+                const text = try map.gpa.dupe(u8, "a value");
+                errdefer map.gpa.free(text);
+                const expires_at: ?i64 = if (number % 3 == 0) 1000 else null;
+                try map.put(key, .{ .string = .{ .data = text, .expires_at = expires_at } }, .{});
+            }
+        }
+
+        fn deinit(map: *Map) void {
+            var entries = map.iterator();
+            while (entries.next()) |entry| {
+                map.gpa.free(entry.key_ptr.*);
+                map.gpa.free(entry.value_ptr.string.data);
+            }
+            map.deinit();
+        }
+
+        fn run(gpa: Allocator) !void {
+            var map: Map = .init(gpa);
+            defer deinit(&map);
+            var other: Map = .init(gpa);
+            defer deinit(&other);
+            try fill(&map, 0, 30);
+            try fill(&other, 30, 300);
+            errdefer {
+                assert(map.count() == 30 and map.expiring_count == 10);
+                assert(other.count() == 300 and other.expiring_count == 100);
+            }
+            try map.takeFrom(&other);
+            assert(map.count() == 330 and map.expiring_count == 110);
+            assert(other.count() == 0 and other.expiring_count == 0);
+            assert(map.contains("key:29") and map.contains("key:329"));
+        }
+    };
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, Trial.run, .{});
+}

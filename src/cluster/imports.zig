@@ -20,8 +20,7 @@ pub const database = 1;
 /// group has no keys of slots that it does not have (`strays.zig`).
 pub fn take(from: *Storage, to: *Storage) error{OutOfMemory}!void {
     if (to.data.count() == 0) return std.mem.swap(Map, &from.data.map, &to.data.map);
-    var keys = from.data.iterator();
-    while (keys.next()) |entry| try from.moveKey(entry.key_ptr.*, to, entry.key_ptr.*);
+    return to.data.map.takeFrom(&from.data.map);
 }
 
 pub const Error = error{ InvalidFacts, OutOfMemory };
