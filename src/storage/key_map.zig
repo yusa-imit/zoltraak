@@ -125,6 +125,24 @@ pub const Map = struct {
         return place.key;
     }
 
+    /// Take all keys of `other`, none of which is here. After an error both have what they had.
+    pub fn takeFrom(self: *Map, other: *Map) !void {
+        var count_taken: usize = 0;
+        errdefer {
+            var taken = other.places.iterator();
+            for (0..count_taken) |_| {
+                self.noteRemoval(self.places.fetchRemove(taken.next().?.key_ptr.*).?.value);
+            }
+        }
+        var places = other.places.iterator();
+        while (places.next()) |place| : (count_taken += 1) {
+            const room = try self.places.makeRoom(self.gpa, place.key_ptr.*);
+            self.addSlot(room, place.value_ptr.slot);
+        }
+        other.places.deinit(other.gpa);
+        other.* = .init(other.gpa);
+    }
+
     /// A key has changed.
     pub fn noteChange(self: *Map, key: []const u8) void {
         const place = self.places.getPtr(key) orelse return;

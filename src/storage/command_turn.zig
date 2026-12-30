@@ -31,6 +31,8 @@ const transactions = @import("../commands/transactions.zig");
 
 const Io = std.Io;
 const DoublyLinkedList = std.DoublyLinkedList;
+const keySlot = @import("../cluster/slot.zig").keySlot;
+const SlotSet = @import("../cluster/table.zig").SlotSet;
 const Storage = @import("memory.zig").Storage;
 const TxState = transactions.TxState;
 const UnblockMode = @import("blocking.zig").UnblockMode;
@@ -425,6 +427,21 @@ pub const CommandTurn = struct {
         }
     }
 
+    /// Have commands that wait for keys in these slots begin again, as another group of the cluster
+    /// has them now.
+    pub fn endWaitsIn(self: *CommandTurn, slots: *const SlotSet) void {
+        var node = self.waits.first;
+        while (node) |current| : (node = current.next) {
+            const wait: *Wait = @fieldParentPtr("node", current);
+            for (wait.keys) |key| {
+                if (!slots.isSet(keySlot(key))) continue;
+                wait.has_moved = true;
+                wait.makeReady();
+                break;
+            }
+        }
+    }
+
     /// Have the wait of a client look now whether that is still connected.
     pub fn checkClient(self: *CommandTurn, client_id: u64) void {
         if (self.findWait(client_id)) |wait| wait.makeReady();
@@ -491,6 +508,8 @@ pub const Wait = struct {
     /// Whether the command has to run again. Changed only by whoever has the turn.
     ready: bool = false,
     ended: ?Wake = null,
+    /// See `endWaitsIn`.
+    has_moved: bool = false,
     state: std.atomic.Value(State) = .init(.running),
     event: Io.Event = .unset,
 
@@ -534,7 +553,7 @@ pub const Wait = struct {
 
     /// The command has found nothing: wait until it should try again. Others have the turn
     /// meanwhile. The place in the order of waits stays the same from one call to the next.
-    pub fn next(self: *Wait) error{ Canceled, ClientGone }!Wake {
+    pub fn next(self: *Wait) error{ Canceled, ClientGone, SlotMoved }!Wake {
         const turn = self.turn orelse return self.poll();
         if (!turn.may_wait) return .timed_out;
         if (!self.listed) {
@@ -546,6 +565,7 @@ pub const Wait = struct {
             if (self.ready) {
                 self.ready = false;
                 turn.ready_count -= 1;
+                if (self.has_moved) return error.SlotMoved;
                 return self.ended orelse .changed;
             }
             const rest_ms = self.restMs();

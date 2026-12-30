@@ -19,6 +19,7 @@ const Config = @import("../storage/config.zig").Config;
 const Group = @import("../group.zig").Group;
 const Peer = @import("../network/peer.zig").Peer;
 const Table = @import("table.zig").Table;
+const TableGroup = @import("table.zig").Group;
 const synod = @import("synod");
 
 const Allocator = std.mem.Allocator;
@@ -71,7 +72,12 @@ fn exchange(io: Io, arena: Allocator, config: *Config, question: *const Question
     const peer: Peer = try .connect(io, question.host, question.port, wait);
     defer peer.close();
     if (try peer.logIn(arena, config)) |refusal| return .{ .refusal = refusal[1..] };
-    const reply = try peer.ask(arena, question.words);
+    return ask(&peer, arena, question.words);
+}
+
+/// CLUSTER FACTS on a connection that is there.
+pub fn ask(peer: *const Peer, arena: Allocator, words: []const []const u8) !Answer {
+    const reply = try peer.ask(arena, words);
     if (reply.len == 0) return error.InvalidAnswer;
     if (reply[0] == '-') return .{ .refusal = reply[1..] };
     if (reply[0] != '$') return error.InvalidAnswer;
@@ -170,13 +176,19 @@ fn chooseMessages(group: *Group, arena: Allocator, is_new: bool) !?[]const Messa
         if (place == own_place) continue;
         defer count += 1;
         if (!is_new and count != chosen) continue;
-        const known = if (other.nodes) |*nodes| nodes.all() else continue;
-        const nodes = try arena.dupe(Node, known);
-        for (nodes) |*node| node.host = try arena.dupe(u8, node.host);
-        for (nodes) |*node| if (node.id == other.leader) std.mem.swap(Node, node, &nodes[0]);
+        const nodes = try nodesOf(arena, other);
         try messages.append(arena, .{ .nodes = nodes, .words = words });
     }
     return messages.items;
+}
+
+/// The servers of a group, the one that leads first.
+pub fn nodesOf(arena: Allocator, group: *const TableGroup) error{OutOfMemory}![]const Node {
+    const known = if (group.nodes) |*nodes| nodes.all() else return &.{};
+    const nodes = try arena.dupe(Node, known);
+    for (nodes) |*node| node.host = try arena.dupe(u8, node.host);
+    for (nodes) |*node| if (node.id == group.leader) std.mem.swap(Node, node, &nodes[0]);
+    return nodes;
 }
 
 /// Say it to the server that leads the group. If that is another one by now, one of them knows.

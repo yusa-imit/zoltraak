@@ -36,6 +36,9 @@ const aof_mod = @import("storage/aof.zig");
 const clock = @import("utils/clock.zig");
 const cluster_links = @import("cluster/links.zig");
 const cluster_table = @import("cluster/table.zig");
+const imports = @import("cluster/imports.zig");
+const Migration = @import("cluster/migration.zig").Migration;
+const strays = @import("cluster/strays.zig");
 const persistence = @import("storage/persistence.zig");
 const restore_mod = @import("restore.zig");
 const synod = @import("synod");
@@ -87,6 +90,11 @@ pub const Options = struct {
             if (!is_in_cluster) return null;
             try problem.writeAll("A cluster consists of groups, so cluster-enabled needs " ++
                 "raft-nodes, also for a group of one server");
+            return error.InvalidOptions;
+        }
+        if (is_in_cluster and config.count("databases") <= imports.database) {
+            try problem.writeAll("With cluster-enabled, databases has to be at least 2: the " ++
+                "second one is for keys that come from another group");
             return error.InvalidOptions;
         }
         const nodes = Nodes.parse(arena, nodes_text) catch |err| {
@@ -275,6 +283,18 @@ pub const Group = struct {
     cluster_position: ?synod.host.Position = null,
     /// Set when the other groups should hear something.
     cluster_news: Io.Event = .unset,
+    /// The last move of slots to another group that this server was told to do.
+    migration: ?*Migration = null,
+    /// Not set while commands for some slots wait, as these are about to move.
+    slots_released: Io.Event = .unset,
+    /// Since when this server leads and there have been no keys of slots that other groups have.
+    /// Null if there may be some.
+    strays_term: ?u64 = null,
+    /// How often this group has lost slots, and how often it had when the search for keys began.
+    strays_count: u64 = 0,
+    strays_seen: u64 = 0,
+    /// Set when there may be some.
+    strays_wanted: Io.Event = .unset,
     /// What they were when this server started for the first time.
     nodes_first: Nodes,
     /// Who led when the role of the server was set last.
@@ -335,6 +355,7 @@ pub const Group = struct {
             .append = appendRecord,
             .record_len_max = options.recordLenMax(),
             .fail = failRecord,
+            .note = noteChange,
         };
         const aof = try aof_mod.Aof.forGroup(server.allocator, io, sink);
         errdefer aof.close();
@@ -444,6 +465,7 @@ pub const Group = struct {
         self.transport.deinit(gpa);
         self.servers.deinit();
         if (self.cluster) |*cluster| cluster.deinit(gpa);
+        if (self.migration) |migration| migration.destroy();
         self.nodes_first.deinit(gpa);
         self.options.nodes.deinit(gpa);
         self.log.close(gpa);
@@ -462,7 +484,10 @@ pub const Group = struct {
         try self.tasks.concurrent(io, run, .{self});
         try self.tasks.concurrent(io, followLeadership, .{self});
         try self.tasks.concurrent(io, followMembers, .{self});
-        if (self.cluster != null) try self.tasks.concurrent(io, cluster_links.run, .{self});
+        if (self.cluster != null) {
+            try self.tasks.concurrent(io, cluster_links.run, .{self});
+            try self.tasks.concurrent(io, strays.run, .{self});
+        }
         try self.transport.start(&self.listener, self.host.receiver());
     }
 
@@ -621,6 +646,10 @@ pub const Group = struct {
             std.log.warn("No memory for the address of the leader", .{});
     }
 
+    pub fn termNow(self: *Group) u64 {
+        return @backingInt(self.host.leadership().term);
+    }
+
     /// The server that leads, if this one knows of any.
     pub fn leaderNow(self: *const Group) ?*const Node {
         return self.servers.nodes.find(@backingInt(self.leadership.leader));
@@ -776,19 +805,47 @@ pub const Group = struct {
 
     /// Put something new about the cluster into the log, and go by it.
     pub fn changeCluster(self: *Group, change: Cluster.Record) ClusterError!void {
-        const cluster = &self.cluster.?;
-        try cluster.check(self.gpa, change);
+        try self.cluster.?.check(self.gpa, &change);
         var record: Io.Writer.Allocating = .init(self.gpa);
         defer record.deinit();
         change.write(&record.writer) catch return error.OutOfMemory;
         self.noteTime(self.server.databases[0].nowMs());
         self.cluster_position = try self.host.append_now(record.written());
         self.noteRecorded();
-        self.cluster_news.set(self.io);
-        cluster.follow(self.gpa, change) catch |err| {
+        if (change == .facts) self.cluster_news.set(self.io);
+        self.followCluster(&change) catch |err| {
             self.host.append_failed();
             return err;
         };
+    }
+
+    /// Without the turn: wait while the slots of a command are about to move.
+    pub fn awaitMove(self: *Group) Io.Cancelable!void {
+        return self.slots_released.wait(self.io);
+    }
+
+    /// Go by something new about the cluster, with the keys that have to do with it.
+    fn followCluster(self: *Group, change: *const Cluster.Record) cluster_table.Error!void {
+        const cluster = &self.cluster.?;
+        const databases = self.server.databases;
+        if (change.* == .whole) return imports.join(&databases[imports.database], &change.whole);
+        const had = cluster.ownSlots();
+        switch (try cluster.follow(self.gpa, change)) {
+            .keep => {},
+            .drop => databases[imports.database].destroyAll(.later),
+            .take => try imports.take(&databases[imports.database], &databases[0]),
+        }
+        const lost = had.differenceWith(cluster.ownSlots());
+        if (lost.count() > 0) self.loseSlots(&lost);
+    }
+
+    /// Another group has them from now on. The keys go later (`strays.zig`).
+    fn loseSlots(self: *Group, lost: *const cluster_table.SlotSet) void {
+        self.strays_term = null;
+        self.strays_count += 1;
+        self.strays_wanted.set(self.io);
+        self.server.turn.endWaitsIn(lost);
+        self.server.endShardChannels(lost);
     }
 
     /// Learn from another group what it knows of the cluster. Returns whether anything is new.
@@ -827,6 +884,11 @@ pub const Group = struct {
     }
 
     // ---- where the records of the server go: `aof.Sink` ----------------------------------------
+
+    fn noteChange(context: *anyopaque, database: u16, words: []const []const u8) void {
+        const self: *Group = @ptrCast(@alignCast(context));
+        if (self.migration) |migration| migration.note(database, words);
+    }
 
     fn appendRecord(context: *anyopaque, record: []const u8) error{NotRecorded}!void {
         const self: *Group = @ptrCast(@alignCast(context));
@@ -881,12 +943,10 @@ pub const Group = struct {
                 return error.StateMachineFailed;
             };
         }
-        if (Cluster.Record.parse(record)) |change| {
-            const cluster = if (self.cluster) |*cluster| cluster else return refuseCluster();
-            return cluster.follow(self.gpa, change) catch |err| {
-                std.log.err("could not follow a change of the cluster: {t}", .{err});
-                return error.StateMachineFailed;
-            };
+        const change = Cluster.Record.parse(record) catch |err| return failToFollow(err);
+        if (change) |*found| {
+            if (self.cluster == null) return refuseCluster();
+            return self.followCluster(found) catch |err| failToFollow(err);
         }
         self.replay.runRecord(record) catch |err| {
             std.log.err("could not apply a record of the group: {t}", .{err});
@@ -895,6 +955,11 @@ pub const Group = struct {
         const time_ms = self.replay.time_ms orelse return;
         self.noteTime(time_ms);
         self.server.repl.applied_until_ms = time_ms;
+    }
+
+    fn failToFollow(err: anyerror) error{StateMachineFailed} {
+        std.log.err("could not follow a change of the cluster: {t}", .{err});
+        return error.StateMachineFailed;
     }
 
     fn refuseCluster() error{StateMachineFailed} {

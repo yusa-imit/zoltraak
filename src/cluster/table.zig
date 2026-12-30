@@ -25,6 +25,8 @@ const assert = std.debug.assert;
 
 pub const slot_count = slot_mod.slot_count;
 
+pub const SlotSet = std.StaticBitSet(slot_count);
+
 /// How many groups a cluster can have. Redis advises against more than 1000 servers.
 pub const groups_max = 512;
 
@@ -101,6 +103,15 @@ pub const Table = struct {
     pub fn has(self: *const Table, id: *const Id, slot: u16) bool {
         const group = self.ownerOf(slot) orelse return false;
         return std.mem.eql(u8, &group.id, id);
+    }
+
+    /// All slots that a group has.
+    pub fn slotsOf(self: *const Table, id: *const Id) SlotSet {
+        var set: SlotSet = .empty;
+        const place = self.find(id) orelse return set;
+        var ranges = self.rangesOf(place);
+        while (ranges.next()) |range| range.addTo(&set);
+        return set;
     }
 
     /// Learn what `facts` say that is new. Returns whether anything was. After an error the table
@@ -382,6 +393,10 @@ pub const Range = struct {
         return @as(usize, self.last) + 1;
     }
 
+    pub fn addTo(self: Range, set: *SlotSet) void {
+        set.setRangeValue(.{ .start = self.first, .end = self.end() }, true);
+    }
+
     pub fn parse(text: []const u8) error{InvalidFacts}!Range {
         const dash = std.mem.findScalar(u8, text, '-');
         const first = try parseNumber(u16, text[0 .. dash orelse text.len]);
@@ -396,8 +411,35 @@ pub const Range = struct {
     }
 };
 
+/// Ranges with a space between them. None is no set.
+pub fn parseSlots(text: []const u8) error{InvalidFacts}!SlotSet {
+    var set: SlotSet = .empty;
+    var ranges = std.mem.splitScalar(u8, text, ' ');
+    while (ranges.next()) |range| (try Range.parse(range)).addTo(&set);
+    return set;
+}
+
+/// A set as `parseSlots` reads it.
+pub const SlotRanges = struct {
+    set: *const SlotSet,
+
+    pub fn format(self: SlotRanges, writer: *Io.Writer) Io.Writer.Error!void {
+        var slot: usize = 0;
+        var is_first = true;
+        while (slot < slot_count) : (slot += 1) {
+            const first = slot;
+            while (slot < slot_count and self.set.isSet(slot)) slot += 1;
+            if (slot == first) continue;
+            if (!is_first) try writer.writeByte(' ');
+            is_first = false;
+            const range: Range = .{ .first = @intCast(first), .last = @intCast(slot - 1) };
+            try writer.print("{f}", .{range});
+        }
+    }
+};
+
 /// `parseInt` takes signs and underscores too.
-fn parseNumber(comptime T: type, text: ?[]const u8) error{InvalidFacts}!T {
+pub fn parseNumber(comptime T: type, text: ?[]const u8) error{InvalidFacts}!T {
     const digits = text orelse return error.InvalidFacts;
     for (digits) |digit| if (!std.ascii.isDigit(digit)) return error.InvalidFacts;
     return std.fmt.parseInt(T, digits, 10) catch error.InvalidFacts;

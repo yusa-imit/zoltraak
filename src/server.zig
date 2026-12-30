@@ -23,6 +23,9 @@ const CommandTurn = @import("storage/command_turn.zig").CommandTurn;
 const persistence = @import("storage/persistence.zig");
 const TurnRule = @import("commands/turn_rules.zig").TurnRule;
 const ReplyBatch = @import("network/reply_batch.zig").ReplyBatch;
+const keySlot = @import("cluster/slot.zig").keySlot;
+const Slots = @import("cluster/cluster.zig").Slots;
+const SlotSet = @import("cluster/table.zig").SlotSet;
 const Cleaner = @import("storage/expiry.zig").Cleaner;
 const Outbox = @import("network/outbox.zig").Outbox;
 const RequestReader = @import("network/request.zig").RequestReader;
@@ -761,7 +764,7 @@ pub const Server = struct {
         }
     }
 
-    const Next = enum { read_on, disconnect };
+    const Next = enum { read_on, disconnect, begin_again };
 
     /// Run every command of `connection` that has arrived as a whole.
     fn runRequests(self: *Server, connection: *Connection) !Next {
@@ -792,7 +795,11 @@ pub const Server = struct {
 
             if (connection.is_replica) {
                 try self.hearReplica(connection, words);
-            } else if (try self.runRequest(connection, words) == .disconnect) return .disconnect;
+            } else while (true) switch (try self.runRequest(connection, words)) {
+                .read_on => break,
+                .disconnect => return .disconnect,
+                .begin_again => {},
+            };
             if (connection.unsent_len + connection.batch.bytes.items.len >= replies_len_max) {
                 self.endTurn(connection);
                 self.sendReplies(connection);
@@ -1134,10 +1141,13 @@ pub const Server = struct {
             if (!connection.has_turn) try self.takeTurn();
             connection.has_turn = true;
             // Whoever wants a pause needs the turn for that
-            if (!self.isPaused(connection, texts)) break;
+            const is_paused = self.isPaused(connection, texts);
+            if (!is_paused and !try self.isMoving(connection, texts)) break;
             self.endTurn(connection);
             self.sendReplies(connection);
-            try self.client_registry.awaitPause(changesData(connection, texts));
+            if (is_paused) {
+                try self.client_registry.awaitPause(changesData(connection, texts));
+            } else try self.repl.group.?.awaitMove();
         }
         if (connection.killed or !self.running.load(.monotonic)) return .disconnect;
 
@@ -1166,6 +1176,11 @@ pub const Server = struct {
         }, if (is_batched) &is_logged else null) catch |err| switch (err) {
             error.Canceled => return error.Canceled,
             error.ClientGone => return .disconnect,
+            // It has waited for a key that another group has now
+            error.SlotMoved => {
+                self.endTurn(connection);
+                return .begin_again;
+            },
             else => blk: {
                 std.log.warn("Command execution error: {any}", .{err});
                 break :blk "-ERR Internal server error\r\n";
@@ -1259,6 +1274,35 @@ pub const Server = struct {
     fn isPaused(self: *Server, connection: *Connection, words: []const []const u8) bool {
         if (!self.client_registry.isPaused(true)) return false;
         return self.client_registry.isPaused(changesData(connection, words));
+    }
+
+    /// Whether the slot of a command is about to move to another group of the cluster. A script can
+    /// name keys that nobody knows before, so all of them wait.
+    fn isMoving(self: *Server, connection: *Connection, words: []const []const u8) !bool {
+        const group = self.repl.group orelse return false;
+        const migration = group.migration orelse return false;
+        if (!migration.holds) return false;
+        const eql = std.ascii.eqlIgnoreCase;
+        if (connection.tx.active) {
+            return eql(words[0], "EXEC") and migration.holdsBack(connection.tx.slots);
+        }
+        if (std.ascii.startsWithIgnoreCase(words[0], "eval")) return true;
+        if (std.ascii.startsWithIgnoreCase(words[0], "fcall")) return true;
+        return migration.holdsBack(try Slots.of(connection.arena.allocator(), words));
+    }
+
+    /// Whoever listens to a shard channel in these slots has to go to another group for that.
+    pub fn endShardChannels(self: *Server, slots: *const SlotSet) void {
+        const names = self.pubsub.allNames(.shard);
+        var index = names.len;
+        while (index > 0) {
+            index -= 1;
+            const name = self.pubsub.allNames(.shard)[index];
+            if (!slots.isSet(keySlot(name))) continue;
+            self.pubsub.endShardChannel(name) catch {
+                std.log.warn("no memory to say that shard channels have moved", .{});
+            };
+        }
     }
 
     fn changesData(connection: *const Connection, words: []const []const u8) bool {

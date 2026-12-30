@@ -1914,12 +1914,23 @@ fn mayRunBesideScript(words: []const []const u8) bool {
     return info.hasFlag("allow_busy");
 }
 
+/// Whether other groups can have some of the keys, and send them here.
+fn isInCluster(repl: ?*const ReplicationState) bool {
+    const group = (repl orelse return false).group orelse return false;
+    const cluster = if (group.cluster) |*cluster| cluster else return false;
+    return cluster.table.cluster != null;
+}
+
 /// The commands that a server of a group has instead of those of others.
 fn commandOfGroup(repl: ?*const ReplicationState, name: []const u8) ?call_mod.Command {
     const group = (repl orelse return null).group orelse return null;
     if (std.mem.eql(u8, name, "SENTINEL")) return group_sentinel.sentinel;
     if (group.cluster == null) return null;
     if (std.mem.eql(u8, name, "CLUSTER")) return group_cluster.cluster;
+    // The other database has keys of slots that are on their way here, and it is not about these
+    if (std.mem.eql(u8, name, "FLUSHALL")) {
+        return if (isInCluster(repl)) calls.get("FLUSHDB") else null;
+    }
     return if (std.mem.eql(u8, name, "ASKING")) group_cluster.asking else null;
 }
 
@@ -2039,7 +2050,11 @@ fn recordWrite(
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const words = try write_cmds.record(arena, storage, name, command, reply) orelse return;
+    const recorded = try write_cmds.record(arena, storage, name, command, reply) orelse return;
+    const words = if (std.mem.eql(u8, name, "FLUSHALL") and isInCluster(repl))
+        try std.mem.concat(arena, []const u8, &.{ &.{"FLUSHDB"}, recorded[1..] })
+    else
+        recorded;
 
     if (observed or cached) try announceChange(arena, storage, tx, name, words, reply, client_id);
     // Not the database that the client has selected: a transaction or script stays in the one

@@ -558,6 +558,7 @@ const subcommand_lines =
     \\cluster|addslots -3 0 0 0 admin stale no_async_loading @admin @dangerous
     \\cluster|addslotsrange -4 0 0 0 admin stale no_async_loading @admin @dangerous
     \\cluster|bumpepoch 2 0 0 0 admin stale no_async_loading @admin @dangerous
+    \\cluster|cancelslotmigrations 2 0 0 0 admin stale no_async_loading @admin @dangerous
     \\cluster|count-failure-reports 3 0 0 0 admin stale @admin @dangerous
     \\cluster|countkeysinslot 3 0 0 0 stale
     \\cluster|delslots -3 0 0 0 admin stale no_async_loading @admin @dangerous
@@ -567,11 +568,14 @@ const subcommand_lines =
     \\cluster|flushslots 2 0 0 0 admin stale no_async_loading @admin @dangerous
     \\cluster|forget 3 0 0 0 admin stale no_async_loading @admin @dangerous
     \\cluster|getkeysinslot 4 0 0 0 stale
+    \\cluster|getslotmigrations 2 0 0 0 admin stale @admin @dangerous
     \\cluster|help 2 0 0 0 loading stale
+    \\cluster|import -6 0 0 0 admin noscript denyoom @admin @dangerous
     \\cluster|info 2 0 0 0 stale
     \\cluster|keyslot 3 0 0 0 stale
     \\cluster|links 2 0 0 0 stale
     \\cluster|meet -4 0 0 0 admin stale no_async_loading @admin @dangerous
+    \\cluster|migrateslots -7 0 0 0 admin noscript no_async_loading @admin @dangerous
     \\cluster|migration -3 0 0 0 admin stale no_async_loading @admin @dangerous
     \\cluster|myid 2 0 0 0 stale
     \\cluster|myshardid 2 0 0 0 stale

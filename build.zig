@@ -802,7 +802,11 @@ pub fn build(b: *std.Build) void {
     const group_turns = b.option(u32, "turns", "How often test-group stops it") orelse 100;
     const failures_step = b.step("test-group", "Stop three servers 100 times in each way");
     var before: ?*std.Build.Step = null;
-    for ([_][]const u8{ "kill", "freeze", "cut", "power", "slow" }) |failure| {
+    const all_failures = [_][]const u8{ "kill", "freeze", "cut", "power", "slow" };
+    // A second time with two groups between which slots move, but not in a slow network
+    for (0..2 * all_failures.len - 1) |place| {
+        const failure = all_failures[place % all_failures.len];
+        const is_cluster = place >= all_failures.len;
         const run_failures = b.addRunArtifact(group_failures);
         const is_power = std.mem.eql(u8, failure, "power");
         run_failures.addArtifactArg(if (is_power) power_server else exe);
@@ -810,6 +814,9 @@ pub fn build(b: *std.Build) void {
         const is_slow = std.mem.eql(u8, failure, "slow");
         const turns = if (is_slow) @max(1, group_turns / 5) else group_turns;
         run_failures.addArgs(&.{ failure, b.fmt("{d}", .{turns}) });
+        if (is_cluster) run_failures.addArg("cluster");
+        const is_cut = std.mem.eql(u8, failure, "freeze") or std.mem.eql(u8, failure, "cut");
+        if (is_cluster and is_cut) run_failures.addArg("1gb");
         // They take all of the machine
         if (before) |step| run_failures.step.dependOn(step);
         before = &run_failures.step;
@@ -846,6 +853,7 @@ const server_test_paths = [_][]const u8{
     "tests/test_bits.zig",
     "tests/test_client.zig",
     "tests/test_cluster.zig",
+    "tests/test_cluster_moves.zig",
     "tests/test_cluster_myshardid.zig",
     "tests/test_cluster_table.zig",
     "tests/test_command_turn.zig",
