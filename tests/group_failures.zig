@@ -2,8 +2,13 @@
 //! (`synod_failures`, which says how). What a client is told has to be true from then on, whoever
 //! leads, and in the end all three have the same data.
 //!
-//!     group-failures ZOLTRAAK kill|freeze|cut|slow [TURNS]
-//!     group-failures POWER-SERVER power [TURNS]
+//!     group-failures ZOLTRAAK kill|freeze|cut|slow [TURNS [cluster [LOG-SIZE]]]
+//!     group-failures POWER-SERVER power [TURNS [cluster [LOG-SIZE]]]
+//!
+//! With `cluster` there is a second group, and slots move from one to the other and back all the
+//! time (`second_group.zig`). To freeze or to cut off a server the log has to be so large that no
+//! server needs a snapshot. That has the addresses of whoever made it, and so the way that is cut
+//! here from that server to the others, which the one that takes the snapshot would use then.
 //!
 //! The clients (`Work`) each do something that goes wrong in its own way if a change is lost, made
 //! twice, or seen before it is there for good.
@@ -19,6 +24,7 @@ const Io = std.Io;
 const Node = failures.Node;
 const Numbers = failures.Numbers;
 const Reply = client_mod.Reply;
+const SecondGroup = @import("second_group.zig").SecondGroup;
 const nodes_count = failures.nodes_count;
 const patience_ms = failures.patience_ms;
 
@@ -42,7 +48,7 @@ pub fn main(init: std.process.Init) !void {
 }
 
 fn argvOf(arena: Allocator, start: *const failures.Start) Allocator.Error![]const []const u8 {
-    return arena.dupe([]const u8, &.{
+    const words = [_][]const u8{
         start.exe,
         "--dir",
         start.data_path,
@@ -55,7 +61,11 @@ fn argvOf(arena: Allocator, start: *const failures.Start) Allocator.Error![]cons
         "--raft-timeout",
         std.fmt.comptimePrint("{d}", .{raft_timeout_ms}),
         "--raft-log-size",
-        log_size,
+        if (start.options.len > 1) start.options[1] else log_size,
+    };
+    const in_cluster = [_][]const u8{ "--cluster-enabled", "yes" };
+    return std.mem.concat(arena, []const u8, &.{
+        &words, if (start.options.len > 0) &in_cluster else &.{},
     });
 }
 
@@ -89,15 +99,19 @@ const Outcome = union(enum) {
 /// commands.
 const Worker = struct {
     cluster: *Cluster,
+    /// All servers that may take its commands, of both groups if there are two.
+    nodes: []const *const Node,
     client: ?Client = null,
     at: usize,
     arena_state: std.heap.ArenaAllocator,
 
-    fn init(cluster: *Cluster, number: usize) Worker {
+    fn init(work: *const Work, number: usize) Worker {
+        const nodes = work.nodes();
         return .{
-            .cluster = cluster,
-            .at = number % nodes_count,
-            .arena_state = .init(cluster.gpa),
+            .cluster = work.cluster,
+            .nodes = nodes,
+            .at = number % nodes.len,
+            .arena_state = .init(work.cluster.gpa),
         };
     }
 
@@ -109,7 +123,17 @@ const Worker = struct {
     fn leave(self: *Worker) void {
         if (self.client) |*client| client.close();
         self.client = null;
-        self.at = (self.at + 1) % nodes_count;
+        self.at = (self.at + 1) % self.nodes.len;
+    }
+
+    /// Go to the server that a reply names: `MOVED slot host:port`.
+    fn follow(self: *Worker, message: []const u8) !void {
+        const colon = std.mem.findScalarLast(u8, message, ':') orelse return error.WrongReply;
+        const port = try std.fmt.parseInt(u16, message[colon + 1 ..], 10);
+        self.leave();
+        for (self.nodes, 0..) |node, index| {
+            if (node.port == port) self.at = index;
+        }
     }
 
     /// The reply is valid until the next call.
@@ -121,8 +145,9 @@ const Worker = struct {
     fn runAll(self: *Worker, commands: []const []const []const u8) !Outcome {
         _ = self.arena_state.reset(.retain_capacity);
         const io = self.cluster.io;
-        const node = &self.cluster.nodes[self.at];
-        if (node.number == self.cluster.avoided.load(.monotonic)) {
+        const node = self.nodes[self.at];
+        const avoided = self.cluster.avoided.load(.monotonic);
+        if (avoided > 0 and node == &self.cluster.nodes[avoided - 1]) {
             self.leave();
             return .refused;
         }
@@ -151,9 +176,22 @@ const Worker = struct {
     ) !Outcome {
         for (commands) |words| try client.send(words);
         var last: Reply = .none;
-        for (commands) |_| last = try client.receive(self.arena_state.allocator());
+        var moved: ?[]const u8 = null;
+        for (commands) |_| {
+            last = try client.receive(self.arena_state.allocator());
+            if (last == .failure and std.mem.startsWith(u8, last.failure, "MOVED ")) {
+                moved = last.failure;
+            }
+        }
+        if (moved) |message| {
+            if (last != .failure) return error.WrongReply;
+            try self.follow(message);
+            return .refused;
+        }
         if (last == .failure) {
-            const is_known = for ([_][]const u8{ "READONLY", "MASTERDOWN", "EXECABORT" }) |start| {
+            const is_known = for ([_][]const u8{
+                "READONLY", "MASTERDOWN", "EXECABORT", "CLUSTERDOWN", "TRYAGAIN",
+            }) |start| {
                 if (std.mem.startsWith(u8, last.failure, start)) break true;
             } else false;
             if (!is_known) {
@@ -189,6 +227,7 @@ const Task = *const fn (*Work, *Worker) anyerror!void;
 const tasks = [_]Task{
     Work.count, Work.count,  Work.pop,  Work.pair, Work.pair, Work.read,
     Work.count, Work.expire, Work.push, Work.take, Work.take, Work.read,
+    Work.move,  Work.stop,
 };
 
 const Work = struct {
@@ -198,6 +237,8 @@ const Work = struct {
     added: Numbers,
     taken: Numbers,
     pushed: Numbers,
+    second: ?*SecondGroup = null,
+    nodes_buffer: [2 * nodes_count]*const Node = undefined,
 
     pub const clients_count = tasks.len;
 
@@ -217,12 +258,32 @@ const Work = struct {
         for ([_]*Numbers{
             &self.counted, &self.popped, &self.added, &self.taken, &self.pushed,
         }) |numbers| numbers.deinit();
+        if (self.second) |second| second.destroy();
     }
 
-    pub fn prepare(_: *Work) !void {}
+    pub fn prepare(self: *Work) !void {
+        for (&self.cluster.nodes, self.nodes_buffer[0..nodes_count]) |*node, *place| {
+            place.* = node;
+        }
+        if (!SecondGroup.isWanted(self.cluster)) return;
+        self.second = try .create(self.cluster);
+        self.nodes_buffer = self.second.?.nodes();
+    }
+
+    fn nodes(self: *const Work) []const *const Node {
+        return if (self.second != null) &self.nodes_buffer else self.nodes_buffer[0..nodes_count];
+    }
+
+    fn move(self: *Work, _: *Worker) !void {
+        if (self.second) |second| return second.moveSlots();
+    }
+
+    fn stop(self: *Work, _: *Worker) !void {
+        if (self.second) |second| return second.stopServers();
+    }
 
     pub fn run(self: *Work, number: usize) !void {
-        var worker: Worker = .init(self.cluster, number);
+        var worker: Worker = .init(self, number);
         defer worker.deinit();
         return tasks[number](self, &worker);
     }
@@ -230,10 +291,12 @@ const Work = struct {
     /// Write so much that the others have made a snapshot since the log was as the one has it that
     /// stays away.
     pub fn fill(self: *Work) !void {
-        var worker: Worker = .init(self.cluster, 0);
+        var worker: Worker = .init(self, 0);
         defer worker.deinit();
         const value: [100 * 1024]u8 = @splat('v');
-        for (0..away_len / value.len) |number| {
+        // About half of it goes to the second group
+        const len: usize = if (self.second != null) 2 * away_len else away_len;
+        for (0..len / value.len) |number| {
             var buffer: [32]u8 = undefined;
             const key = try std.fmt.bufPrint(&buffer, "big:{d}", .{number % 10});
             _ = try worker.insist(&.{ "SET", key, &value });
@@ -268,10 +331,10 @@ const Work = struct {
     /// has been frozen finds new questions when it goes on, and must not answer them with what it
     /// knew before.
     fn read(self: *Work, worker: *Worker) !void {
-        var lines: [nodes_count]Line = @splat(.{});
+        var lines: [2 * nodes_count]Line = @splat(.{});
         defer for (&lines) |*line| line.close(worker.cluster.gpa);
         while (worker.goesOn()) {
-            for (&lines, &worker.cluster.nodes) |*line, *node| {
+            for (lines[0..worker.nodes.len], worker.nodes) |*line, node| {
                 line.ask(self, node) catch |err| switch (err) {
                     error.Canceled, error.OutOfMemory => return err,
                     else => line.close(worker.cluster.gpa),
@@ -317,14 +380,14 @@ const Work = struct {
         var turn: u32 = 0;
         while (worker.goesOn()) : (turn += 1) {
             _ = if (turn % 2 == 0)
-                try worker.run(&.{ "EVAL", script, "2", "pairs", "list" })
+                try worker.run(&.{ "EVAL", script, "2", "{pairs}", "{pairs}:list" })
             else
                 try worker.runAll(&.{
-                    &.{"MULTI"},                &.{ "INCR", "pairs" },
-                    &.{ "RPUSH", "list", "x" }, &.{"EXEC"},
+                    &.{"MULTI"},                        &.{ "INCR", "{pairs}" },
+                    &.{ "RPUSH", "{pairs}:list", "x" }, &.{"EXEC"},
                 });
             const outcome = try worker.runAll(&.{
-                &.{"MULTI"}, &.{ "GET", "pairs" }, &.{ "LLEN", "list" }, &.{"EXEC"},
+                &.{"MULTI"}, &.{ "GET", "{pairs}" }, &.{ "LLEN", "{pairs}:list" }, &.{"EXEC"},
             });
             if (outcome != .done) continue;
             const replies = outcome.done.array;
@@ -381,7 +444,7 @@ const Work = struct {
 
     /// All that is known in the end.
     pub fn check(self: *Work) !void {
-        var worker: Worker = .init(self.cluster, 0);
+        var worker: Worker = .init(self, 0);
         defer worker.deinit();
         const count_text = (try worker.insist(&.{ "GET", "count" })).text;
         const total = try std.fmt.parseInt(i64, count_text, 10);
@@ -394,6 +457,7 @@ const Work = struct {
         try self.checkMoved(pool, &self.added, &self.popped);
         const queue = (try worker.insist(&.{ "LRANGE", "queue", "0", "-1" })).array;
         try self.checkMoved(queue, &self.pushed, &self.taken);
+        if (self.second) |second| try second.check();
     }
 
     fn checkMoved(self: *Work, left: []const Reply, in: *Numbers, out: *Numbers) !void {
@@ -448,19 +512,31 @@ fn describe(cluster: *Cluster, arena: Allocator, node: *const Node) ![]const u8 
     _ = try client.ask(arena, &.{"READONLY"});
     const keys = try client.ask(arena, &.{ "KEYS", "*" });
     if (keys != .array) return error.WrongReply;
-    var lines: std.ArrayList([]const u8) = .empty;
-    for (keys.array) |key| {
-        const kind = (try client.ask(arena, &.{ "TYPE", key.text })).text;
-        const command: []const []const u8 = if (std.mem.eql(u8, kind, "string"))
+    const count = keys.array.len;
+    const commands = try arena.alloc([]const []const u8, count);
+    for (keys.array, commands) |key, *words| {
+        words.* = try arena.dupe([]const u8, &.{ "TYPE", key.text });
+    }
+    const kinds = try client.askAll(arena, commands);
+    for (keys.array, commands) |key, *words| {
+        words.* = try arena.dupe([]const u8, &.{ "PEXPIRETIME", key.text });
+    }
+    const ttls = try client.askAll(arena, commands);
+    for (keys.array, kinds, commands) |key, kind, *words| {
+        if (kind != .text) return error.WrongReply;
+        words.* = try arena.dupe([]const u8, if (std.mem.eql(u8, kind.text, "string"))
             &.{ "GET", key.text }
-        else if (std.mem.eql(u8, kind, "list"))
+        else if (std.mem.eql(u8, kind.text, "list"))
             &.{ "LRANGE", key.text, "0", "-1" }
-        else if (std.mem.eql(u8, kind, "set"))
+        else if (std.mem.eql(u8, kind.text, "set"))
             &.{ "SMEMBERS", key.text }
         else
-            &.{ "TYPE", key.text };
-        const value = try client.ask(arena, command);
-        const ttl = try client.ask(arena, &.{ "PEXPIRETIME", key.text });
+            &.{ "TYPE", key.text });
+    }
+    const values = try client.askAll(arena, commands);
+    var lines: std.ArrayList([]const u8) = .empty;
+    for (keys.array, kinds, ttls, values) |key, kind_reply, ttl, value| {
+        const kind = kind_reply.text;
         var text: Io.Writer.Allocating = .init(arena);
         try text.writer.print("{s} {s} {d}", .{ key.text, kind, ttl.integer });
         switch (value) {

@@ -32,6 +32,11 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - `WAITAOF 1 1 100` waits until replicas have it on their disk too. It was an error to ask for that.
   Replicas bring it there at once when somebody waits for it, whatever their `appendfsync` says.
 
+- [Several groups](README.md#more-than-one-group) of three servers can divide the keys between them, for
+  clients of Redis Cluster. Start the servers with `--cluster-enabled yes`. `CLUSTER MIGRATESLOTS` of
+  Valkey 9 moves slots from one group to another while clients read and write them. None of the commands
+  that got a reply is lost, whichever server is stopped meanwhile.
+
 ### Changed
 
 - Commands for JSON answer as RedisJSON does. A path that starts with `$` finds any number of places, so
@@ -49,8 +54,8 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - `DEBUG`, `MODULE LOAD` and `MODULE UNLOAD` are errors, as in Redis 7.0, unless the server is started
   with `--enable-debug-command yes` or `--enable-module-command yes`. With `local`, only clients of the
   same machine may use them.
-- `CLUSTER MEET`, `CLUSTER ADDSLOTS` and others that would change a cluster are errors. They said `OK`
-  and did nothing.
+- `CLUSTER MEET`, `CLUSTER ADDSLOTS` and others that would change a cluster are errors on a server
+  without `cluster-enabled`. They said `OK` and did nothing.
 - `proto-max-bulk-len` can be 512 MB at most. A larger one was taken, but longer values were not. And a
   value that is longer than a smaller limit ends the connection before it arrives, as in Redis.
 - Other clients go on during `SAVE`, `BGSAVE` and while a new replica gets its data. With a million keys

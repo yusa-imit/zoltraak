@@ -18,10 +18,10 @@ tried once in December 2026.
 
 ## What Differs from Redis 7.0
 
-- **No cluster and no Sentinel.** For a client in cluster mode this server is all of a cluster, and
-  what would change one, such as `CLUSTER MEET`, is an error. Three servers that take each other's
-  place are [a group](#three-servers), which works in another way. Clients that use Sentinel
-  can use it.
+- **Clusters and Sentinel work in another way.** Three servers that take each other's place are
+  [a group](#three-servers), without a Sentinel, and clients that use one can use the group. Several
+  groups are [a cluster](#more-than-one-group) for clients of Redis Cluster, but it is not set up with
+  `redis-cli --cluster`. A server that stands alone is all of a cluster for such a client.
 - **No TLS.** Between machines, put a tunnel around it.
 - **The file with settings is TOML**, and not a `redis.conf`. See [Settings](#settings) for how to move one.
 - **After a power failure the last second of writes can be missing**, unless `appendfsync` is `always`.
@@ -224,6 +224,43 @@ zoltraak --host 10.0.0.1 --requirepass secret --raft-id 1 --raft-nodes 1=10.0.0.
 The data goes into the log of the group, and the others get all of it. What the server had before stays
 in `appendonlydir.before-group`, which nobody reads any more: delete it when the group works.
 
+### More than one group
+
+Groups can divide the keys between them, when one server has not enough memory for all or cannot do all
+the work. This is a cluster as clients of Redis Cluster know it: each key is in one of 16,384 slots, each
+slot belongs to one group, and a server that does not have it answers with `MOVED` and the address of the
+one that does.
+
+Start all servers as in [three servers](#three-servers), and with `--cluster-enabled yes`. Then begin
+with one group, which may have keys already, take in others that have none, and give them slots:
+
+```bash
+redis-cli -h 10.0.0.1 -a secret CLUSTER ADDSLOTSRANGE 0 16383    # all slots are in this group
+redis-cli -h 10.0.0.1 -a secret CLUSTER MEET 10.0.1.1 6379       # there is another group
+redis-cli -h 10.0.1.1 -a secret CLUSTER MYID                     # what the next line needs
+redis-cli -h 10.0.0.1 -a secret CLUSTER MIGRATESLOTS SLOTSRANGE 8192 16383 NODE <that>
+redis-cli -h 10.0.0.1 -a secret CLUSTER GETSLOTMIGRATIONS        # how far that is
+```
+
+Say each of these to the server that leads its group. The last three are the way to move slots at any
+time, also back or to a third group. `CLUSTER CANCELSLOTMIGRATIONS` ends a move.
+
+- **While slots move** clients read and write their keys as before. For a moment in the end their commands
+  wait, and then the other group has them. Two groups on one machine moved 500,000 small keys in 13 seconds,
+  while eight clients wrote. None of these waited longer than 0.15 seconds.
+- **When a server goes** in the middle of a move, no reply that a client got is lost. If it led the group
+  that gives the slots, the move ends and has to be asked for again: `CLUSTER SLOTS` says who has them.
+- **Several keys in one command**, a transaction or a script have to be in one slot, or it is refused
+  with `CROSSSLOT`. Keys are if they have the same word in braces: `{user:7}:name` and `{user:7}:mail`.
+- **Only database 0** is there, and `databases` has to be at least 2.
+- **Messages** of `PUBLISH` get only to clients of the same server. Those of `SPUBLISH` have a slot as
+  keys do, and get to whoever listens with `SSUBSCRIBE`.
+- **Functions** that `FUNCTION LOAD` makes are in one group. Load them in each.
+- **The network:** groups talk to each other on the port for clients, with `masteruser` and `masterauth`.
+  Set these if there is a password, the same on all servers.
+- **If all servers of a group are gone for good**, so are its keys, and commands for them fail. The others
+  go on.
+
 ### Users
 
 `ACL SETUSER` makes users and says what they may do, with the rules of Redis 7.0. They stay after a
@@ -260,7 +297,8 @@ of `user` lines go into a file of their own, see [Users](#users), and there is n
 
 The server is started with these, and they stay as they are: `port`, `bind`, `dir`, `aclfile`, `replicaof`,
 `tcp-backlog`, and for [three servers](#three-servers) `raft-nodes`, `raft-id`, `raft-timeout`,
-`raft-log-size` and `raft-name`, which has to differ between groups that can reach each other. So do
+`raft-log-size`, `raft-name`, which has to differ between groups that can reach each other, and
+`cluster-enabled`. So do
 `enable-debug-command` and `enable-module-command`: `DEBUG` and `MODULE LOAD` run only with `yes`, or
 with `local` for clients of the same machine. `CONFIG SET` changes these as well:
 
@@ -317,7 +355,8 @@ list is the one of the server.
 - **Server**: `ACL` `BGREWRITEAOF` `BGSAVE` `COMMAND` `CONFIG` `DBSIZE` `DEBUG` `FAILOVER` `FLUSHALL`
   `FLUSHDB` `INFO` `LASTSAVE` `LATENCY` `LOLWUT` `MEMORY` `MODULE` `MONITOR` `PSYNC` `REPLCONF` `REPLICAOF`
   `ROLE` `SAVE` `SHUTDOWN` `SLAVEOF` `SLOWLOG` `SWAPDB` `TIME`
-- **For a server that stands alone**: `ASKING` `CLUSTER` `READONLY` `READWRITE` `SENTINEL`
+- **For clients of a [cluster](#more-than-one-group) or of Sentinels**: `ASKING` `CLUSTER` `READONLY`
+  `READWRITE` `SENTINEL`
 
 Only here, for [three servers](#three-servers): `RAFT`.
 
@@ -362,7 +401,7 @@ letters of ASCII, but not the functions and the arithmetic of Redis 8.10:
 | `zig build test` | All tests that need nothing but Zig and LuaJIT |
 | `zig build compare` | Sends random commands to the `redis-server` of this machine and to Zoltraak, and compares every reply. With `-- --servers 3` to a group, where the others must have the same data as the one that leads |
 | `npm ci --ignore-scripts`, then `npm run features` and `npm run killed`, in `tests/queue` | Runs BullMQ on `zig-out/bin/zoltraak`, and on the `redis-server` of this machine to compare |
-| `zig build test-group` | Kills, freezes and cuts off the server that leads a group, 100 times each, while clients work, and 20 times in a slow network. Cuts the power 100 times, of all three at once every other time, on a model of a disk that loses what no sync has covered |
+| `zig build test-group` | Kills, freezes and cuts off the server that leads a group, 100 times each, while clients work, and 20 times in a slow network. Cuts the power 100 times, of all three at once every other time, on a model of a disk that loses what no sync has covered. Then does the same, but not in a slow network, with two groups between which slots move all the time |
 
 The [changelog](CHANGELOG.md) says what has changed. [`docs/PRD.md`](docs/PRD.md) is a plan, and not a list
 of what is there.
