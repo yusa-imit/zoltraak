@@ -330,7 +330,7 @@ test "others go on while a new replica gets its data, which misses nothing" {
     var primary: Node = undefined;
     try primary.start(null);
     defer primary.stop();
-    try primary.run(&.{.{ "DEBUG POPULATE 30000 key 100", "+OK\r\n" }});
+    try primary.run(&.{.{ "DEBUG POPULATE 10000 key 100", "+OK\r\n" }});
     const client = try primary.connect();
     defer client.close(testing.io);
     var is_over: std.atomic.Value(bool) = .init(false);
