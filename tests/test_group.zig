@@ -318,11 +318,15 @@ test "group: servers come and go while the others work" {
         cluster.count = 4;
         const node = &cluster.nodes_buffer[3];
         var buffer: [128]u8 = undefined;
-        try exchange(client, "RAFT ADD 3 127.0.0.1:1\r\nRAFT REMOVE 8\r\n", "+OK\r\n" ++
+        // A wrong address, and the right one again. Not of the one that leads: that would not hear
+        // of the others any more, and stop to lead
+        const moved: usize = if (&cluster.servers[2] == first) 1 else 2;
+        const back = &cluster.nodes_buffer[moved];
+        try exchange(client, try std.fmt.bufPrint(&buffer, "RAFT ADD {d} 127.0.0.1:1\r\n" ++
+            "RAFT REMOVE 8\r\n", .{moved + 1}), "+OK\r\n" ++
             "-ERR The group has no server with that number\r\n");
-        const back = &cluster.nodes_buffer[2];
-        try exchange(client, try std.fmt.bufPrint(&buffer, "RAFT ADD 3 127.0.0.1:{d}@{d}\r\n", .{
-            back.port, back.group_port,
+        try exchange(client, try std.fmt.bufPrint(&buffer, "RAFT ADD {d} 127.0.0.1:{d}@{d}\r\n", .{
+            moved + 1, back.port, back.group_port,
         }), "+OK\r\n");
         try exchange(client, try std.fmt.bufPrint(&buffer, "RAFT ADD 4 127.0.0.1:{d}@{d}\r\n", .{
             node.port, node.group_port,
