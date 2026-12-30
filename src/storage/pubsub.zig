@@ -42,6 +42,32 @@ const Subscriber = struct {
     }
 };
 
+/// Messages for other servers, each of them as two words of a command.
+pub const Outgoing = struct {
+    bytes: std.ArrayList(u8) = .empty,
+    count: usize = 0,
+
+    pub fn deinit(self: *Outgoing, gpa: Allocator) void {
+        self.bytes.deinit(gpa);
+        self.* = undefined;
+    }
+
+    fn add(self: *Outgoing, gpa: Allocator, channel: []const u8, message: []const u8) !void {
+        const len_before = self.bytes.items.len;
+        errdefer self.bytes.shrinkRetainingCapacity(len_before);
+        for ([_][]const u8{ channel, message }) |word| {
+            try self.bytes.print(gpa, "${d}\r\n{s}\r\n", .{ word.len, word });
+        }
+        self.count += 1;
+    }
+
+    pub fn clear(self: *Outgoing, gpa: Allocator) void {
+        self.count = 0;
+        self.bytes.clearRetainingCapacity();
+        if (self.bytes.capacity > waiting_capacity_kept) self.bytes.clearAndFree(gpa);
+    }
+};
+
 pub const PubSub = struct {
     gpa: Allocator,
     /// Who listens to each name. A name goes with the last of them.
@@ -50,6 +76,8 @@ pub const PubSub = struct {
     subscribers: std.AutoHashMapUnmanaged(u64, Subscriber) = .empty,
     /// Whoever has messages waiting.
     receivers: std.ArrayList(u64) = .empty,
+    /// What the other servers of a cluster have to hear.
+    outgoing: Outgoing = .{},
 
     pub fn init(gpa: Allocator) PubSub {
         return .{ .gpa = gpa };
@@ -67,6 +95,7 @@ pub const PubSub = struct {
             listeners.deinit(self.gpa);
         }
         self.receivers.deinit(self.gpa);
+        self.outgoing.deinit(self.gpa);
         self.* = undefined;
     }
 
@@ -186,6 +215,11 @@ pub const PubSub = struct {
             sent_count += clients.count();
         }
         return sent_count;
+    }
+
+    /// Send a message to whoever listens on any other server of the cluster.
+    pub fn publishAbroad(self: *PubSub, channel: []const u8, message: []const u8) !void {
+        return self.outgoing.add(self.gpa, channel, message);
     }
 
     /// Send a message to whoever listens to a shard channel. Returns how many that are.

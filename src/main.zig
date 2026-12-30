@@ -271,6 +271,7 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("commands/cluster_rules.zig");
     _ = @import("cluster/slot.zig");
     _ = @import("cluster/cluster.zig");
+    _ = @import("cluster/messages.zig");
     _ = @import("cluster/migration.zig");
     _ = @import("commands/turn_rules.zig");
     _ = @import("commands/group_sentinel.zig");
