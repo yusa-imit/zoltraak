@@ -564,7 +564,6 @@ const subcommand_lines =
     \\cluster|delslots -3 0 0 0 admin stale no_async_loading @admin @dangerous
     \\cluster|delslotsrange -4 0 0 0 admin stale no_async_loading @admin @dangerous
     \\cluster|facts -3 0 0 0 admin noscript stale @admin @dangerous
-    \\cluster|publish -4 0 0 0 admin noscript stale @admin @dangerous
     \\cluster|failover -2 0 0 0 admin stale no_async_loading @admin @dangerous
     \\cluster|flushslots 2 0 0 0 admin stale no_async_loading @admin @dangerous
     \\cluster|forget 3 0 0 0 admin stale no_async_loading @admin @dangerous
@@ -581,6 +580,7 @@ const subcommand_lines =
     \\cluster|myid 2 0 0 0 stale
     \\cluster|myshardid 2 0 0 0 stale
     \\cluster|nodes 2 0 0 0 stale
+    \\cluster|publish -4 0 0 0 admin noscript stale @admin @dangerous
     \\cluster|replicas 3 0 0 0 admin stale @admin @dangerous
     \\cluster|replicate 3 0 0 0 admin stale no_async_loading @admin @dangerous
     \\cluster|reset -2 0 0 0 admin noscript stale @admin @dangerous
