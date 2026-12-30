@@ -505,25 +505,28 @@ const Line = struct {
     }
 };
 
-/// All data of a server, the same text for the same data.
+/// All data of a server, the same text for the same data. Waits until none of it goes away.
 fn describe(cluster: *Cluster, arena: Allocator, node: *const Node) ![]const u8 {
     var client = try Client.open(cluster.gpa, cluster.io, node.port, patience_ms);
     defer client.close();
     _ = try client.ask(arena, &.{"READONLY"});
+    const start_ms = failures.now_ms(cluster.io);
+    while (failures.now_ms(cluster.io) - start_ms < patience_ms) {
+        if (try describeOnce(arena, &client)) |text| return text;
+        try cluster.io.sleep(.fromMilliseconds(5), .awake);
+    }
+    return error.KeysStillGo;
+}
+
+/// Null if a key has gone in between.
+fn describeOnce(arena: Allocator, client: *Client) !?[]const u8 {
     const keys = try client.ask(arena, &.{ "KEYS", "*" });
     if (keys != .array) return error.WrongReply;
-    const count = keys.array.len;
-    const commands = try arena.alloc([]const []const u8, count);
-    for (keys.array, commands) |key, *words| {
-        words.* = try arena.dupe([]const u8, &.{ "TYPE", key.text });
-    }
-    const kinds = try client.askAll(arena, commands);
-    for (keys.array, commands) |key, *words| {
-        words.* = try arena.dupe([]const u8, &.{ "PEXPIRETIME", key.text });
-    }
-    const ttls = try client.askAll(arena, commands);
+    const kinds = try askEach(arena, client, "TYPE", keys.array);
+    const ttls = try askEach(arena, client, "PEXPIRETIME", keys.array);
+    for (kinds, ttls) |kind, ttl| if (try isGone(kind) or try isGone(ttl)) return null;
+    const commands = try arena.alloc([]const []const u8, keys.array.len);
     for (keys.array, kinds, commands) |key, kind, *words| {
-        if (kind != .text) return error.WrongReply;
         words.* = try arena.dupe([]const u8, if (std.mem.eql(u8, kind.text, "string"))
             &.{ "GET", key.text }
         else if (std.mem.eql(u8, kind.text, "list"))
@@ -536,6 +539,7 @@ fn describe(cluster: *Cluster, arena: Allocator, node: *const Node) ![]const u8 
     const values = try client.askAll(arena, commands);
     var lines: std.ArrayList([]const u8) = .empty;
     for (keys.array, kinds, ttls, values) |key, kind_reply, ttl, value| {
+        if (try isGone(value)) return null;
         const kind = kind_reply.text;
         var text: Io.Writer.Allocating = .init(arena);
         try text.writer.print("{s} {s} {d}", .{ key.text, kind, ttl.integer });
@@ -547,13 +551,28 @@ fn describe(cluster: *Cluster, arena: Allocator, node: *const Node) ![]const u8 
                 if (kind[0] == 's') std.mem.sort([]const u8, words, {}, isBefore);
                 for (words) |word| try text.writer.print(" {s}", .{word});
             },
-            // It has expired in between
             else => return error.WrongReply,
         }
         try lines.append(arena, text.written());
     }
     std.mem.sort([]const u8, lines.items, {}, isBefore);
-    return std.mem.join(arena, "\n", lines.items);
+    return try std.mem.join(arena, "\n", lines.items);
+}
+
+/// What `name` says of each key.
+fn askEach(arena: Allocator, client: *Client, name: []const u8, keys: []const Reply) ![]Reply {
+    const commands = try arena.alloc([]const []const u8, keys.len);
+    for (keys, commands) |key, *words| words.* = try arena.dupe([]const u8, &.{ name, key.text });
+    return client.askAll(arena, commands);
+}
+
+/// Whether the key has expired, or is one of those that a server still removes after it has given
+/// their slot away.
+fn isGone(reply: Reply) !bool {
+    if (reply != .failure) return reply == .none;
+    if (std.mem.startsWith(u8, reply.failure, "MOVED ")) return true;
+    std.debug.print("a server says of a key: {s}\n", .{reply.failure});
+    return error.WrongReply;
 }
 
 fn isBefore(_: void, a: []const u8, b: []const u8) bool {
