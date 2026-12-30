@@ -62,8 +62,24 @@ pub const Peer = struct {
         var request: std.ArrayList(u8) = .empty;
         try request.print(arena, "*{d}\r\n", .{words.len});
         for (words) |word| try request.print(arena, "${d}\r\n{s}\r\n", .{ word.len, word });
-        try stream_io.write_all_timeout(self.io, self.stream, request.items, self.wait);
+        return self.askRaw(arena, request.items);
+    }
+
+    /// As `ask`, with a command that is in the words of the protocol already.
+    pub fn askRaw(self: *const Peer, arena: Allocator, request: []const u8) ![]const u8 {
+        try stream_io.write_all_timeout(self.io, self.stream, request, self.wait);
         return self.line(arena);
+    }
+
+    /// Whether the other server has closed the connection while nobody asked anything.
+    pub fn hasEnded(self: *const Peer) bool {
+        var byte: [1]u8 = undefined;
+        const at_once: Io.Timeout = .{ .duration = .{ .raw = .zero, .clock = .awake } };
+        _ = stream_io.read_some_timeout(self.io, self.stream, &byte, at_once) catch |err| {
+            return err != error.Timeout;
+        };
+        // The end, or what nobody has asked for
+        return true;
     }
 
     pub fn line(self: *const Peer, arena: Allocator) ![]const u8 {

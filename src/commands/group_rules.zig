@@ -16,7 +16,8 @@ pub const Use = enum {
     none,
     /// It reads or changes data. The reply says something about it.
     data,
-    /// It sends messages or listens to them. Only the server that leads knows of all.
+    /// It sends messages or listens to them. Without a cluster only the server that leads knows of
+    /// all.
     messages,
     /// It changes the group itself.
     group,
@@ -82,6 +83,8 @@ pub fn refusal(
     const use: Use = .of(words);
     if (use == .copies) return not_in_group_message;
     if (repl.role == .primary or use == .none) return null;
+    // In a cluster every server hears all, and shard channels have been looked at with the keys
+    if (use == .messages and repl.group.?.cluster != null) return null;
     const is_old_enough = storage.cluster.hasReadonly(client_id);
     if (use == .data and !is_write and is_old_enough) return null;
     if (use == .messages and isAboutServers(words)) return null;
