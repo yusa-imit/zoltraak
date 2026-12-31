@@ -84,7 +84,7 @@ pub const Saving = struct {
             if (len == 0) break;
             try file.writeStreamingAll(io, part[0..len]);
         }
-        try file.sync(io);
+        try persistence.bringToDisk(io, file);
     }
 
     /// Put the file in its place. If nothing has the newer data, it is `Dropped`.
