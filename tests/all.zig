@@ -1,7 +1,5 @@
 //! All tests of the server that `zig build test` runs, as one program. What each file is about
-//! stands at its top.
-//!
-//! Some old files here in `tests/` cannot be built any more, and are not in this list.
+//! stands at its top. A file that is not in this list is not built.
 
 test {
     _ = @import("test_acl.zig");
