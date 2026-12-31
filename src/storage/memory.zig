@@ -21,7 +21,6 @@ const notifications_mod = @import("notifications.zig");
 const pubsub_mod = @import("pubsub.zig");
 const lazyfree_mod = @import("lazyfree.zig");
 const defrag_mod = @import("defrag.zig");
-const tls_config_mod = @import("tls_config.zig");
 const modules_mod = @import("modules.zig");
 const ListElements = @import("list_elements.zig").ListElements;
 const ListEnd = @import("list_elements.zig").End;
@@ -33,7 +32,6 @@ const clock = @import("../utils/clock.zig");
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
 pub const Config = config_mod.Config;
-pub const TlsConfig = tls_config_mod.TlsConfig;
 pub const BlockingQueue = blocking_mod.BlockingQueue;
 const CommandTurn = @import("command_turn.zig").CommandTurn;
 const HashFields = @import("hash_fields.zig").HashFields;
