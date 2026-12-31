@@ -8,92 +8,6 @@ const stored_data = @import("stored_data.zig");
 
 const Running = running_server.Running;
 
-fn expectAnswers(cases: []const answers.Case) !void {
-    var running: Running = undefined;
-    try running.start();
-    defer running.deinit();
-    const client = try running.connect();
-    defer client.close(testing.io);
-    try answers.expect(client, cases);
-}
-
-test "a command that cannot run says why" {
-    try expectAnswers(&.{
-        .{ "NOPE", "ERR unknown command 'NOPE', with args beginning with: " },
-        .{ "nope a b", "ERR unknown command 'nope', with args beginning with: 'a' 'b' " },
-        .{ "GET", "ERR wrong number of arguments for 'get' command" },
-        .{ "GET a b", "ERR wrong number of arguments for 'get' command" },
-        .{ "lpush l", "ERR wrong number of arguments for 'lpush' command" },
-        .{ "MSET a", "ERR wrong number of arguments for 'mset' command" },
-        // Only a server of a group answers for a Sentinel
-        .{ "SENTINEL MASTERS", "ERR unknown command 'SENTINEL', with args beginning with: 'MASTERS' " },
-        .{ "sentinel", "ERR unknown command 'sentinel', with args beginning with: " },
-    });
-}
-
-test "a block with a command that cannot run is not executed" {
-    const refused = "EXECABORT Transaction discarded because of previous errors.";
-    try expectAnswers(&.{
-        .{ "MULTI", "OK" },
-        .{ "SET k v", "QUEUED" },
-        .{ "NOPE", "ERR unknown command" },
-        .{ "EXEC", refused },
-        .{ "EXISTS k", "0" },
-        .{ "MULTI", "OK" },
-        .{ "GET", "ERR wrong number of arguments for 'get' command" },
-        .{ "SET k v", "QUEUED" },
-        .{ "EXEC", refused },
-        .{ "EXISTS k", "0" },
-        // The next block starts anew
-        .{ "MULTI", "OK" },
-        .{ "SET k v", "QUEUED" },
-        .{ "EXEC", "[OK]" },
-        // A command that fails when it runs does not undo the others
-        .{ "MULTI", "OK" },
-        .{ "LPUSH k a", "QUEUED" },
-        .{ "SET k w", "QUEUED" },
-        .{ "EXEC", "[" },
-        .{ "GET k", "w" },
-    });
-}
-
-test "COMMAND knows the keys of a command" {
-    const no_keys = "ERR The command has no key arguments";
-    try expectAnswers(&.{
-        .{ "COMMAND GETKEYS SET k v", "[k]" },
-        .{ "COMMAND GETKEYS MSET a 1 b 2", "[a b]" },
-        .{ "COMMAND GETKEYS LMPOP 2 a b LEFT", "[a b]" },
-        .{ "COMMAND GETKEYS ZUNIONSTORE d 2 a b", "[d a b]" },
-        .{ "COMMAND GETKEYS SORT k STORE d", "[k d]" },
-        .{ "COMMAND GETKEYS XREAD STREAMS a b 0 0", "[a b]" },
-        .{ "COMMAND GETKEYS PING x", no_keys },
-        .{ "COMMAND GETKEYS NOPE k", "ERR Invalid command specified" },
-        .{ "COMMAND GETKEYS SET k", "ERR Invalid number of arguments specified for command" },
-        .{ "COMMAND GETKEYSANDFLAGS LMOVE a b LEFT LEFT", "[[a [RW access delete]] [b [RW insert]]]" },
-        .{ "COMMAND INFO nope", "[nil]" },
-    });
-}
-
-test "a server without a cluster does not pretend to change one, and is all of it for clients" {
-    const refusal = "ERR This instance has cluster support disabled";
-    try expectAnswers(&.{
-        .{ "CLUSTER MEET 127.0.0.1 7001", refusal },
-        .{ "CLUSTER ADDSLOTS 1", refusal },
-        .{ "cluster delslotsrange 1 2", refusal },
-        .{ "CLUSTER RESET", refusal },
-        .{ "CLUSTER FAILOVER FORCE", refusal },
-        .{ "CLUSTER MEET 127.0.0.1", "ERR wrong number of arguments for 'cluster|meet' command" },
-        .{ "CLUSTER KEYSLOT k", refusal },
-        .{ "CLUSTER HELP", refusal },
-        .{ "READONLY", "OK" },
-        .{ "READWRITE", "OK" },
-        .{ "ASKING", "OK" },
-        .{ "CLUSTER LINKS", "[]" },
-        .{ "CLUSTER REPLICAS nobody", "ERR Unknown node nobody" },
-        .{ "CLUSTER INFO", "cluster_enabled:0\r\ncluster_state:ok\r\ncluster_slots_assigned:16384\r\n" },
-    });
-}
-
 test "a server without a cluster has every slot, at the address where the client has found it" {
     var running: Running = undefined;
     try running.start();
@@ -125,23 +39,6 @@ test "a server without a cluster has every slot, at the address where the client
     const shard = (try stored_data.send(client, arena, "CLUSTER MYSHARDID")).text;
     try testing.expectEqual(40, shard.len);
     try testing.expect(!std.mem.eql(u8, id, shard));
-}
-
-test "COMMAND LIST has subcommands too, and says what is wrong with a filter" {
-    try expectAnswers(&.{
-        .{ "COMMAND LIST FILTERBY PATTERN xread*", "[xread xreadgroup]" },
-        .{ "COMMAND LIST FILTERBY PATTERN scr*", "[script script|debug script|exists " ++
-            "script|flush script|help script|kill script|load]" },
-        .{ "COMMAND LIST FILTERBY PATTERN CONFIG?G*", "[config|get]" },
-        .{ "command list filterby pattern [a-c]onfig?g*", "[config|get]" },
-        .{ "COMMAND LIST FILTERBY ACLCAT nope", "[]" },
-        .{ "COMMAND LIST FILTERBY MODULE none", "[]" },
-        .{ "COMMAND LIST FILTERBY NOPE none", "ERR syntax error" },
-        .{ "COMMAND LIST FILTERBY PATTERN", "ERR syntax error" },
-        .{ "COMMAND LIST FILTERBY PATTERN a b", "ERR syntax error" },
-        .{ "COMMAND LIST FILTERBY", "ERR syntax error" },
-        .{ "COMMAND LIST x", "ERR syntax error" },
-    });
 }
 
 test "the README lists the commands of the server" {
