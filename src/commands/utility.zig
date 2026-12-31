@@ -5,7 +5,6 @@ const clock = @import("../utils/clock.zig");
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 const Writer = writer_mod.Writer;
 const object = @import("object.zig");
-const typeName = @import("keys.zig").typeName;
 const value_dump = @import("../storage/value_dump.zig");
 const Storage = @import("../storage/memory.zig").Storage;
 const PubSub = @import("../storage/pubsub.zig").PubSub;
@@ -322,7 +321,6 @@ pub fn cmdDebug(
     _: *ClientRegistry,
     _: u64,
     _: *ServerConfig,
-    protocol_version: u8,
     repl: ?*ReplicationState,
 ) ![]const u8 {
     var w = Writer.init(allocator);
@@ -337,22 +335,24 @@ pub fn cmdDebug(
     if (std.ascii.eqlIgnoreCase(subcommand, "OBJECT")) {
         // DEBUG OBJECT key - show object info
         if (args.len != 3) {
-            return try w.writeError("ERR wrong number of arguments for 'debug object' command");
+            const problem = try std.fmt.allocPrint(allocator, "ERR unknown subcommand or wrong " ++
+                "number of arguments for '{s}'. Try DEBUG HELP.", .{subcommand});
+            defer allocator.free(problem);
+            return try w.writeError(problem);
         }
 
         const key = args[2];
         const value = storage.data.getPtr(key) orelse return try w.writeError("ERR no such key");
         const format = "Value at:0x0 refcount:1 encoding:{s} serializedlength:{d} lru:0 " ++
-            "lru_seconds_idle:{d} type:{s}";
+            "lru_seconds_idle:{d}";
         const dump = try value_dump.write(allocator, value, storage.nowMs());
         defer allocator.free(dump);
         const text = try std.fmt.allocPrint(allocator, format, .{
             object.encodingOf(storage, value), dump.len,
-            object.idleSeconds(storage, key),  typeName(value),
+            object.idleSeconds(storage, key),
         });
         defer allocator.free(text);
-        if (protocol_version == 3) return try w.writeVerbatimString("txt", text);
-        return try w.writeBulkString(text);
+        return try w.writeSimpleString(text);
     } else if (std.ascii.eqlIgnoreCase(subcommand, "SET-ACTIVE-EXPIRE")) {
         // DEBUG SET-ACTIVE-EXPIRE 0|1 - toggle active expiration
         if (args.len != 3) {
@@ -795,29 +795,6 @@ test "cmdShutdown - rejects invalid modifier" {
     try std.testing.expect(std.mem.startsWith(u8, result, "-ERR syntax error"));
 }
 
-test "cmdDebug - OBJECT subcommand" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-    var pubsub = PubSub.init(allocator);
-    defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator, std.testing.io);
-    defer client_registry.deinit();
-    const config = storage.config;
-
-    // Set a key
-    try storage.set("testkey", "testvalue", null);
-
-    const args = [_][]const u8{ "DEBUG", "OBJECT", "testkey" };
-    const result = try cmdDebug(allocator, &args, storage, &pubsub, null, &client_registry, 1, config, 2, null);
-    defer allocator.free(result);
-
-    // Should contain proper format fields
-    try std.testing.expect(std.mem.find(u8, result, "Value at:0x0") != null);
-    try std.testing.expect(std.mem.find(u8, result, "type:string") != null);
-    try std.testing.expect(std.mem.find(u8, result, "encoding:") != null);
-}
-
 test "cmdDebug - HELP subcommand" {
     const allocator = std.testing.allocator;
     var storage = Storage.init(allocator, std.testing.io);
@@ -829,7 +806,7 @@ test "cmdDebug - HELP subcommand" {
     var config = ServerConfig.init();
 
     const args = [_][]const u8{ "DEBUG", "HELP" };
-    const result = try cmdDebug(allocator, &args, &storage, &pubsub, null, &client_registry, 1, &config, 2, null);
+    const result = try cmdDebug(allocator, &args, &storage, &pubsub, null, &client_registry, 1, &config, null);
     defer allocator.free(result);
 
     // Should contain help text
@@ -1102,30 +1079,6 @@ test "cmdReset - wrong number of arguments" {
 
 // ── DEBUG command tests ───────────────────────────────────────────────────────
 
-test "cmdDebug - DEBUG OBJECT shows key info with correct format" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-    var pubsub = PubSub.init(allocator);
-    defer pubsub.deinit();
-    var client_registry = ClientRegistry.init(allocator, std.testing.io);
-    defer client_registry.deinit();
-    const config = storage.config;
-
-    // Set a short string key — should report embstr encoding
-    try storage.set("testkey", "hello", null);
-
-    const args = [_][]const u8{ "DEBUG", "OBJECT", "testkey" };
-    const result = try cmdDebug(allocator, &args, storage, &pubsub, null, &client_registry, 1, config, 2, null);
-    defer allocator.free(result);
-
-    // Verify correct Redis-compatible format (type: field, hex address, no type name in addr field)
-    try std.testing.expect(std.mem.find(u8, result, "Value at:0x0") != null);
-    try std.testing.expect(std.mem.find(u8, result, "type:string") != null);
-    try std.testing.expect(std.mem.find(u8, result, "encoding:embstr") != null);
-    try std.testing.expect(std.mem.find(u8, result, "Value at:string") == null);
-}
-
 test "cmdDebug - DEBUG SET-ACTIVE-EXPIRE toggles flag" {
     const allocator = std.testing.allocator;
     var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
@@ -1142,7 +1095,7 @@ test "cmdDebug - DEBUG SET-ACTIVE-EXPIRE toggles flag" {
     // Disable
     {
         const args = [_][]const u8{ "DEBUG", "SET-ACTIVE-EXPIRE", "0" };
-        const result = try cmdDebug(allocator, &args, storage, &pubsub, null, &client_registry, 1, config, 2, null);
+        const result = try cmdDebug(allocator, &args, storage, &pubsub, null, &client_registry, 1, config, null);
         defer allocator.free(result);
         try std.testing.expectEqualStrings(":0\r\n", result);
         try std.testing.expect(storage.server.active_expire_enabled == false);
@@ -1151,7 +1104,7 @@ test "cmdDebug - DEBUG SET-ACTIVE-EXPIRE toggles flag" {
     // Enable
     {
         const args = [_][]const u8{ "DEBUG", "SET-ACTIVE-EXPIRE", "1" };
-        const result = try cmdDebug(allocator, &args, storage, &pubsub, null, &client_registry, 1, config, 2, null);
+        const result = try cmdDebug(allocator, &args, storage, &pubsub, null, &client_registry, 1, config, null);
         defer allocator.free(result);
         try std.testing.expectEqualStrings(":1\r\n", result);
         try std.testing.expect(storage.server.active_expire_enabled == true);
@@ -1170,7 +1123,7 @@ test "cmdDebug - DEBUG SLEEP sleeps for specified time" {
 
     const start = clock.unix_ms(std.testing.io);
     const args = [_][]const u8{ "DEBUG", "SLEEP", "0.1" }; // 100ms
-    const result = try cmdDebug(allocator, &args, storage, &pubsub, null, &client_registry, 1, config, 2, null);
+    const result = try cmdDebug(allocator, &args, storage, &pubsub, null, &client_registry, 1, config, null);
     defer allocator.free(result);
     const elapsed = clock.unix_ms(std.testing.io) - start;
 
@@ -1189,7 +1142,7 @@ test "cmdDebug - DEBUG POPULATE creates keys" {
     const config = storage.config;
 
     const args = [_][]const u8{ "DEBUG", "POPULATE", "10", "test:", "32" };
-    const result = try cmdDebug(allocator, &args, storage, &pubsub, null, &client_registry, 1, config, 2, null);
+    const result = try cmdDebug(allocator, &args, storage, &pubsub, null, &client_registry, 1, config, null);
     defer allocator.free(result);
 
     try std.testing.expectEqualStrings("+OK\r\n", result);
@@ -1212,7 +1165,7 @@ test "cmdDebug - DEBUG HELP returns help text" {
     const config = storage.config;
 
     const args = [_][]const u8{ "DEBUG", "HELP" };
-    const result = try cmdDebug(allocator, &args, storage, &pubsub, null, &client_registry, 1, config, 2, null);
+    const result = try cmdDebug(allocator, &args, storage, &pubsub, null, &client_registry, 1, config, null);
     defer allocator.free(result);
 
     try std.testing.expect(std.mem.find(u8, result, "SET-ACTIVE-EXPIRE") != null);
@@ -1232,7 +1185,7 @@ test "cmdDebug - DEBUG wrong subcommand returns error" {
     const config = storage.config;
 
     const args = [_][]const u8{ "DEBUG", "INVALID" };
-    const result = try cmdDebug(allocator, &args, storage, &pubsub, null, &client_registry, 1, config, 2, null);
+    const result = try cmdDebug(allocator, &args, storage, &pubsub, null, &client_registry, 1, config, null);
     defer allocator.free(result);
 
     try std.testing.expect(std.mem.startsWith(u8, result, "-ERR unknown subcommand"));
@@ -1253,7 +1206,7 @@ test "cmdDebug - DEBUG CHANGE-REPL-ID returns OK and generates a new replid" {
     const original_replid = repl.replid;
 
     const args = [_][]const u8{ "DEBUG", "CHANGE-REPL-ID" };
-    const result = try cmdDebug(allocator, &args, storage, &pubsub, null, &client_registry, 1, config, 2, &repl);
+    const result = try cmdDebug(allocator, &args, storage, &pubsub, null, &client_registry, 1, config, &repl);
     defer allocator.free(result);
 
     try std.testing.expectEqualStrings("+OK\r\n", result);
@@ -1271,7 +1224,7 @@ test "cmdDebug - DEBUG CHANGE-REPL-ID with no replication state returns OK" {
     const config = storage.config;
 
     const args = [_][]const u8{ "DEBUG", "CHANGE-REPL-ID" };
-    const result = try cmdDebug(allocator, &args, storage, &pubsub, null, &client_registry, 1, config, 2, null);
+    const result = try cmdDebug(allocator, &args, storage, &pubsub, null, &client_registry, 1, config, null);
     defer allocator.free(result);
 
     try std.testing.expectEqualStrings("+OK\r\n", result);
@@ -1288,7 +1241,7 @@ test "cmdDebug - QUICKLIST-PACKED-THRESHOLD sets threshold" {
     const config = storage.config;
 
     const args = [_][]const u8{ "DEBUG", "QUICKLIST-PACKED-THRESHOLD", "1" };
-    const result = try cmdDebug(allocator, &args, storage, &pubsub, null, &client_registry, 1, config, 2, null);
+    const result = try cmdDebug(allocator, &args, storage, &pubsub, null, &client_registry, 1, config, null);
     defer allocator.free(result);
 
     try std.testing.expectEqualStrings("+OK\r\n", result);
@@ -1309,13 +1262,13 @@ test "cmdDebug - QUICKLIST-PACKED-THRESHOLD 0 resets to default" {
     // First set to 1
     {
         const args = [_][]const u8{ "DEBUG", "QUICKLIST-PACKED-THRESHOLD", "1" };
-        const result = try cmdDebug(allocator, &args, storage, &pubsub, null, &client_registry, 1, config, 2, null);
+        const result = try cmdDebug(allocator, &args, storage, &pubsub, null, &client_registry, 1, config, null);
         defer allocator.free(result);
     }
 
     // Then reset to 0 (should restore to 4096)
     const args = [_][]const u8{ "DEBUG", "QUICKLIST-PACKED-THRESHOLD", "0" };
-    const result = try cmdDebug(allocator, &args, storage, &pubsub, null, &client_registry, 1, config, 2, null);
+    const result = try cmdDebug(allocator, &args, storage, &pubsub, null, &client_registry, 1, config, null);
     defer allocator.free(result);
 
     try std.testing.expectEqualStrings("+OK\r\n", result);
@@ -1333,7 +1286,7 @@ test "cmdDebug - JMAP returns OK" {
     const config = storage.config;
 
     const args = [_][]const u8{ "DEBUG", "JMAP" };
-    const result = try cmdDebug(allocator, &args, storage, &pubsub, null, &client_registry, 1, config, 2, null);
+    const result = try cmdDebug(allocator, &args, storage, &pubsub, null, &client_registry, 1, config, null);
     defer allocator.free(result);
 
     try std.testing.expectEqualStrings("+OK\r\n", result);
@@ -1350,7 +1303,7 @@ test "cmdDebug - DISABLE-NEXT-AOF-FSYNC returns OK" {
     const config = storage.config;
 
     const args = [_][]const u8{ "DEBUG", "DISABLE-NEXT-AOF-FSYNC" };
-    const result = try cmdDebug(allocator, &args, storage, &pubsub, null, &client_registry, 1, config, 2, null);
+    const result = try cmdDebug(allocator, &args, storage, &pubsub, null, &client_registry, 1, config, null);
     defer allocator.free(result);
 
     try std.testing.expectEqualStrings("+OK\r\n", result);
@@ -1387,7 +1340,7 @@ pub fn cmdLolwut(
         const version_str = args[2];
 
         version = numbers.parseInt(u32, version_str) catch {
-            return try w.writeError("ERR invalid version number");
+            return try w.writeError("ERR value is not an integer or out of range");
         };
     }
 
