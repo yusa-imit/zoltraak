@@ -80,6 +80,7 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   its end, and `COMMAND INFO` has sets in RESP3 where Redis has them.
 - `SHUTDOWN` ends the connection without a reply if it works, as in Redis. Clients such as redis-py take
   any reply for a failure, also the `OK` that came until now.
+- `FAILOVER` is an error. It said `OK`, and nothing ever came of it.
 - `DEBUG POPULATE` makes the keys and values that Redis makes, and `DEBUG SET-ACTIVE-EXPIRE` answers `OK`.
 
 ### Removed

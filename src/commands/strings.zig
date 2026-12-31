@@ -1,5 +1,4 @@
 const std = @import("std");
-const assert = std.debug.assert;
 const protocol = @import("../protocol/parser.zig");
 const writer_mod = @import("../protocol/writer.zig");
 const storage_mod = @import("../storage/memory.zig");
@@ -63,10 +62,8 @@ pub const ReplicationState = repl_mod.ReplicationState;
 pub const ScriptStore = scripting_mod.ScriptStore;
 
 const RespValue = protocol.RespValue;
-const RespType = protocol.RespType;
 const Writer = writer_mod.Writer;
 const Storage = storage_mod.Storage;
-const Value = storage_mod.Value;
 pub const Aof = aof_mod.Aof;
 pub const PubSub = pubsub_mod.PubSub;
 pub const ClientRegistry = client_cmds.ClientRegistry;
@@ -90,7 +87,7 @@ const calls: std.StaticStringMap(call_mod.Command) = .initComptime(
         memory_cmds.commands ++ timing.commands ++ config_cmds.commands ++ group_raft.commands ++
         saves.commands ++ json_cmds.commands ++ lone_cluster.commands ++ migrate.commands ++
         modules.commands ++ command_cmds.commands ++ debug.commands ++ server_itself.commands ++
-        session_cmds.commands,
+        session_cmds.commands ++ repl_cmds.commands,
 );
 
 /// Get the RESP protocol version for a client (defaults to RESP2 if not found)
@@ -114,6 +111,8 @@ pub const Session = struct {
     num_databases: u16,
     /// That of the connection, or of the script.
     tx: *TxState,
+    /// Which one of the replicas the connection is that sends PSYNC.
+    replica_index: ?usize,
 
     /// Run a command in `storage`, and return its reply.
     pub fn run(
@@ -427,6 +426,7 @@ pub fn executeCommand(
                 .databases = databases,
                 .num_databases = num_databases,
                 .tx = tx,
+                .replica_index = replica_idx,
             };
             const client: call_mod.Client = .{
                 .session = &session,
@@ -441,78 +441,7 @@ pub fn executeCommand(
             break :blk outcome.reply;
         }
 
-        if (std.mem.eql(u8, cmd_upper, "REPLICAOF") or std.mem.eql(u8, cmd_upper, "SLAVEOF")) {
-            // SLAVEOF is a deprecated alias for REPLICAOF
-            if (repl) |r| {
-                const str_args = try arrayToStrings(allocator, array);
-                defer allocator.free(str_args);
-                break :blk try repl_cmds.cmdReplicaof(allocator, r, str_args);
-            }
-            var w = Writer.init(allocator);
-            defer w.deinit();
-            return w.writeError("ERR replication not initialized");
-        } else if (std.mem.eql(u8, cmd_upper, "REPLCONF")) {
-            if (repl) |r| {
-                const str_args = try arrayToStrings(allocator, array);
-                defer allocator.free(str_args);
-                break :blk try repl_cmds.cmdReplconf(allocator, r, str_args, replica_idx);
-            }
-            var w = Writer.init(allocator);
-            defer w.deinit();
-            return w.writeSimpleString("OK");
-        } else if (std.mem.eql(u8, cmd_upper, "PSYNC")) {
-            if (repl) |r| {
-                if (replica_idx) |idx| {
-                    break :blk try repl_cmds.cmdPsync(allocator, databases, r, idx, words);
-                }
-            }
-            var w = Writer.init(allocator);
-            defer w.deinit();
-            return w.writeError("ERR PSYNC not supported in this context");
-        } else if (std.mem.eql(u8, cmd_upper, "WAIT")) {
-            if (repl) |r| {
-                const str_args = try arrayToStrings(allocator, array);
-                defer allocator.free(str_args);
-                break :blk try repl_cmds.cmdWait(allocator, r, client_registry, client_id, str_args);
-            }
-            var w = Writer.init(allocator);
-            defer w.deinit();
-            return w.writeInteger(0);
-        } else if (std.mem.eql(u8, cmd_upper, "WAITAOF")) {
-            if (repl) |r| {
-                const str_args = try arrayToStrings(allocator, array);
-                defer allocator.free(str_args);
-                break :blk try repl_cmds.cmdWaitaof(
-                    allocator,
-                    r,
-                    aof,
-                    client_registry,
-                    client_id,
-                    str_args,
-                );
-            }
-            var w = Writer.init(allocator);
-            defer w.deinit();
-            return w.writeError("ERR WAITAOF cannot be used with replica instances");
-        } else if (std.mem.eql(u8, cmd_upper, "FAILOVER")) {
-            if (repl) |r| {
-                const str_args = try arrayToStrings(allocator, array);
-                defer allocator.free(str_args);
-                break :blk try repl_cmds.cmdFailover(allocator, r, str_args);
-            }
-            var w = Writer.init(allocator);
-            defer w.deinit();
-            return w.writeError("ERR replication not initialized");
-        } else if (std.mem.eql(u8, cmd_upper, "ROLE")) {
-            if (repl) |r| {
-                const str_args = try arrayToStrings(allocator, array);
-                defer allocator.free(str_args);
-                break :blk try repl_cmds.cmdRole(allocator, r, str_args);
-            }
-            var w = Writer.init(allocator);
-            defer w.deinit();
-            return w.writeError("ERR replication not initialized");
-        } else if (std.mem.eql(u8, cmd_upper, "INFO")) {
+        if (std.mem.eql(u8, cmd_upper, "INFO")) {
             const str_args = try arrayToStrings(allocator, array);
             defer allocator.free(str_args);
 
