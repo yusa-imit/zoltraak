@@ -67,7 +67,6 @@ const Storage = storage_mod.Storage;
 pub const Aof = aof_mod.Aof;
 pub const PubSub = pubsub_mod.PubSub;
 pub const ClientRegistry = client_cmds.ClientRegistry;
-const RespProtocol = client_cmds.RespProtocol;
 
 /// The reply to a write command that would be lost if the server stopped.
 pub const aof_failing_message =
@@ -87,13 +86,8 @@ const calls: std.StaticStringMap(call_mod.Command) = .initComptime(
         memory_cmds.commands ++ timing.commands ++ config_cmds.commands ++ group_raft.commands ++
         saves.commands ++ json_cmds.commands ++ lone_cluster.commands ++ migrate.commands ++
         modules.commands ++ command_cmds.commands ++ debug.commands ++ server_itself.commands ++
-        session_cmds.commands ++ repl_cmds.commands,
+        session_cmds.commands ++ repl_cmds.commands ++ info_cmds.commands,
 );
-
-/// Get the RESP protocol version for a client (defaults to RESP2 if not found)
-fn getClientProtocol(client_registry: *ClientRegistry, client_id: u64) RespProtocol {
-    return client_registry.getProtocol(client_id);
-}
 
 /// What the commands of a script need besides their words: all that the command had which started
 /// the script.
@@ -292,28 +286,10 @@ pub fn executeCommand(
         }
     };
 
-    // ── Replication: read-only guard ──────────────────────────────────────────
-    // When this instance is a replica, reject write commands.
-    // Replication protocol commands (REPLCONF, PSYNC) are always allowed.
-    if (repl) |r| {
-        if (r.role == .replica) {
-            const replication_cmds = [_][]const u8{
-                "REPLCONF", "PSYNC", "PING", "INFO", "REPLICAOF", "SLAVEOF", "WAIT", "FAILOVER", "ROLE",
-            };
-            var is_repl_cmd = false;
-            for (replication_cmds) |rc| {
-                if (std.mem.eql(u8, cmd_upper, rc)) {
-                    is_repl_cmd = true;
-                    break;
-                }
-            }
-            if (write_cmds.isWrite(cmd_upper, array) and !is_repl_cmd) {
-                var w = Writer.init(allocator);
-                defer w.deinit();
-                return w.writeError("READONLY You can't write against a read only replica.");
-            }
-        }
-    }
+    if (repl) |r| if (r.role == .replica and write_cmds.isWrite(cmd_upper, array)) {
+        const message = "READONLY You can't write against a read only replica.";
+        return std.fmt.allocPrint(allocator, "-{s}\r\n", .{message});
+    };
 
     // What a script or EXEC runs has passed this before it started
     const has_limit = storage.config.limits.bytes_max > 0;
@@ -409,82 +385,33 @@ pub fn executeCommand(
         turn.command_number = @max(1, turn.command_number +% 1);
     }
 
-    // Execute command
-    var has_changed: ?bool = null;
-    const response = blk: {
-        if (commandOfGroup(repl, cmd_upper) orelse calls.get(cmd_upper)) |command| {
-            const session: Session = .{
-                .aof = aof,
-                .ps = ps,
-                .subscriber_id = subscriber_id,
-                .repl = repl,
-                .my_port = my_port,
-                .client_registry = client_registry,
-                .client_id = client_id,
-                .script_store = script_store,
-                .shutdown_state = shutdown_state,
-                .databases = databases,
-                .num_databases = num_databases,
-                .tx = tx,
-                .replica_index = replica_idx,
-            };
-            const client: call_mod.Client = .{
-                .session = &session,
-                .id = subscriber_id,
-                .is_resp3 = client_registry.getProtocol(client_id) == .RESP3,
-                .is_in_exec = tx.is_in_exec,
-                .is_in_script = tx.is_in_script,
-                .pubsub = ps,
-            };
-            const outcome = try call_mod.run(allocator, command, databases, storage, words, client);
-            has_changed = outcome.has_changed;
-            break :blk outcome.reply;
-        }
-
-        if (std.mem.eql(u8, cmd_upper, "INFO")) {
-            const str_args = try arrayToStrings(allocator, array);
-            defer allocator.free(str_args);
-
-            // Build server config from storage/defaults
-            const server_config = info_cmds.ServerConfig{
-                .port = 6379,
-                .bind = "127.0.0.1",
-                .maxmemory = 0,
-                .maxmemory_policy = "noeviction",
-                .timeout = 0,
-                .tcp_keepalive = 300,
-                .save = "900 1 300 10 60 10000",
-                .appendonly = aof != null,
-                .appendfsync = "everysec",
-                .databases = @intCast(num_databases),
-            };
-
-            // Build server stats using real tracked values from Storage
-            const state = storage.server;
-            const server_stats = info_cmds.ServerStats{
-                .client_count = client_registry.countWithoutReplicas(),
-                .total_commands_processed = state.total_commands_processed.load(.monotonic),
-                .total_connections_received = state.total_connections_received.load(.monotonic),
-                .start_time_seconds = state.start_time_s,
-                .log = aof,
-            };
-
-            const info_proto = getClientProtocol(client_registry, client_id);
-            if (repl) |r| {
-                break :blk try info_cmds.cmdInfo(allocator, storage, r, server_config, server_stats, str_args, databases, num_databases, info_proto);
-            }
-            // Fallback without replication
-            var fallback_repl = try ReplicationState.initPrimary(allocator, storage.io);
-            defer fallback_repl.deinit();
-            break :blk try info_cmds.cmdInfo(allocator, storage, &fallback_repl, server_config, server_stats, str_args, databases, num_databases, info_proto);
-        } else {
-            var w = Writer.init(allocator);
-            defer w.deinit();
-            var buf: [256]u8 = undefined;
-            const err_msg = try std.fmt.bufPrint(&buf, "ERR unknown command '{s}'", .{cmd_name});
-            return w.writeError(err_msg);
-        }
+    const command = commandOfGroup(repl, cmd_upper) orelse calls.get(cmd_upper) orelse
+        return replyUnknownCommand(allocator, words);
+    const session: Session = .{
+        .aof = aof,
+        .ps = ps,
+        .subscriber_id = subscriber_id,
+        .repl = repl,
+        .my_port = my_port,
+        .client_registry = client_registry,
+        .client_id = client_id,
+        .script_store = script_store,
+        .shutdown_state = shutdown_state,
+        .databases = databases,
+        .num_databases = num_databases,
+        .tx = tx,
+        .replica_index = replica_idx,
     };
+    const client: call_mod.Client = .{
+        .session = &session,
+        .id = subscriber_id,
+        .is_resp3 = client_registry.getProtocol(client_id) == .RESP3,
+        .is_in_exec = tx.is_in_exec,
+        .is_in_script = tx.is_in_script,
+        .pubsub = ps,
+    };
+    const outcome = try call_mod.run(allocator, command, databases, storage, words, client);
+    const response = outcome.reply;
 
     for ([_][]const u8{ "SUBSCRIBE", "HELLO", "RESET" }) |ending| {
         // How much a client listens to may have changed, or its protocol
@@ -497,7 +424,7 @@ pub fn executeCommand(
     }
 
     if (is_write_cmd) {
-        if (has_changed orelse write_cmds.repliesWithChange(cmd_upper, response)) {
+        if (outcome.has_changed) {
             const name = cmd_upper;
             try recordWrite(allocator, name, array, response, storage, tx, aof, repl, client_id);
         }
@@ -867,32 +794,4 @@ fn cmdExec(
 
     tx.reset();
     return out.toOwnedSlice(allocator);
-}
-
-/// Helper to extract bulk strings from RespValue array
-fn extractBulkStrings(allocator: std.mem.Allocator, args: []const RespValue) ![][]const u8 {
-    var result = try allocator.alloc([]const u8, args.len);
-    for (args, 0..) |arg, i| {
-        result[i] = switch (arg) {
-            .bulk_string => |s| s,
-            else => return error.InvalidArgument,
-        };
-    }
-    return result;
-}
-
-// Helper functions
-
-/// Convert a slice of RespValue to a slice of string slices.
-/// Caller must free the returned slice with `allocator.free`.
-/// Note: the strings themselves point into the original RespValues and are not copied.
-fn arrayToStrings(allocator: std.mem.Allocator, args: []const RespValue) ![]const []const u8 {
-    var result = try allocator.alloc([]const u8, args.len);
-    for (args, 0..) |arg, i| {
-        result[i] = switch (arg) {
-            .bulk_string => |s| s,
-            else => "",
-        };
-    }
-    return result;
 }

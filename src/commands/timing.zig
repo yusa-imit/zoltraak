@@ -48,11 +48,12 @@ pub fn note(
     outcome: Outcome,
 ) void {
     const info = command_table.findCalled(words) orelse return;
+    const statistics = &storage.server.statistics;
     if (!outcome.has_run) {
-        if (outcome.is_error) storage.recordRefusedCommand(info.name);
+        if (outcome.is_error) statistics.countRefused(info.name);
         return;
     }
-    storage.recordCommandStat(info.name, outcome.elapsed_us, outcome.is_error);
+    statistics.countCommand(info.name, outcome.elapsed_us, outcome.is_error);
 
     const limits = &storage.config.time_limits;
     const now_s = clock.unix_s(storage.io);
@@ -298,7 +299,7 @@ fn latencyGraph(call: *Call) !void {
 
 /// LATENCY HISTOGRAM [command ...]
 fn latencyHistogram(call: *Call) !void {
-    const stats = &call.storage.server.command_stats;
+    const stats = &call.storage.server.statistics.commands;
     var shown: std.ArrayList([]const u8) = .empty;
     if (call.words.len == 2) {
         var names = stats.iterator();

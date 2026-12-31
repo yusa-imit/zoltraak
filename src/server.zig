@@ -48,71 +48,6 @@ pub const Config = struct {
     acl_path: ?[]const u8 = null,
 };
 
-/// Server statistics tracking
-pub const ServerStats = struct {
-    /// Total number of commands processed since server start
-    total_commands_processed: std.atomic.Value(u64),
-    /// Total number of connections received since server start
-    total_connections_received: std.atomic.Value(u64),
-    /// Server start time (Unix timestamp in seconds)
-    start_time_seconds: i64,
-    io: std.Io,
-
-    pub fn init(io: std.Io) ServerStats {
-        const stats = ServerStats{
-            .total_commands_processed = std.atomic.Value(u64).init(0),
-            .total_connections_received = std.atomic.Value(u64).init(0),
-            .start_time_seconds = clock.unix_s(io),
-            .io = io,
-        };
-        assert(stats.getCommandsProcessed() == 0);
-        assert(stats.getConnectionsReceived() == 0);
-        return stats;
-    }
-
-    pub fn recordCommand(self: *ServerStats) void {
-        const before = self.total_commands_processed.load(.acquire);
-        _ = self.total_commands_processed.fetchAdd(1, .release);
-        assert(self.getCommandsProcessed() == before + 1);
-    }
-
-    pub fn recordConnection(self: *ServerStats) void {
-        const before = self.total_connections_received.load(.acquire);
-        _ = self.total_connections_received.fetchAdd(1, .release);
-        assert(self.getConnectionsReceived() == before + 1);
-    }
-
-    pub fn getCommandsProcessed(self: *const ServerStats) u64 {
-        return self.total_commands_processed.load(.acquire);
-    }
-
-    pub fn getConnectionsReceived(self: *const ServerStats) u64 {
-        return self.total_connections_received.load(.acquire);
-    }
-
-    pub fn getUptimeSeconds(self: *const ServerStats) i64 {
-        const uptime = clock.unix_s(self.io) - self.start_time_seconds;
-        assert(uptime >= 0);
-        return uptime;
-    }
-};
-
-test "ServerStats starts at zero and getters mirror recorders" {
-    var stats = ServerStats.init(std.testing.io);
-    try std.testing.expectEqual(@as(u64, 0), stats.getCommandsProcessed());
-    try std.testing.expectEqual(@as(u64, 0), stats.getConnectionsReceived());
-    try std.testing.expect(stats.getUptimeSeconds() >= 0);
-
-    stats.recordCommand();
-    stats.recordCommand();
-    try std.testing.expectEqual(@as(u64, 2), stats.getCommandsProcessed());
-    try std.testing.expectEqual(@as(u64, 0), stats.getConnectionsReceived());
-
-    stats.recordConnection();
-    try std.testing.expectEqual(@as(u64, 1), stats.getConnectionsReceived());
-    try std.testing.expectEqual(@as(u64, 2), stats.getCommandsProcessed());
-}
-
 /// Shutdown request state
 pub const ShutdownRequest = struct {
     /// Whether to write the snapshot before.
@@ -201,7 +136,6 @@ pub const Server = struct {
     /// Shutdown state tracking
     shutdown_state: ShutdownState,
     /// Server statistics tracking (commands processed, connections, uptime)
-    stats: ServerStats,
     /// How many keys had expired when the replicas were last told what time it is.
     expired_told_count: u64 = 0,
 
@@ -247,7 +181,6 @@ pub const Server = struct {
             .turn = .{ .io = io },
             .running = std.atomic.Value(bool).init(false),
             .shutdown_state = ShutdownState.init(io),
-            .stats = ServerStats.init(io),
         };
 
         // Connect storage instances to pubsub for notifications
@@ -522,8 +455,7 @@ pub const Server = struct {
 
         try self.turn.takeOrBorrow();
         defer self.turn.pass();
-        self.stats.recordConnection();
-        self.databases[0].incrementConnectionsReceived();
+        self.state.statistics.connections_count += 1;
 
         const clients_max = self.state.config.count("maxclients");
         if (self.connections.count() >= clients_max) {
@@ -846,11 +778,11 @@ pub const Server = struct {
         const progress = &aof.progress;
         progress.last_us = clock.awake_us(self.io) - progress.since_us.?;
         progress.since_us = null;
-        errdefer progress.has_failed = true;
+        errdefer progress.failed_count += 1;
         try result;
         if (!is_synced) return error.SyncFailed;
         const is_used = try aof.finishRewrite(&begun);
-        progress.has_failed = false;
+        progress.failed_count = 0;
         if (!is_used) return;
         std.log.info("the log starts again with a snapshot of {d} bytes, made in {d} ms", .{
             begun.snapshot.len, @divFloor(progress.last_us.?, 1000),
@@ -896,9 +828,10 @@ pub const Server = struct {
         if (aof.failing or aof.stale) return null;
         const is_over = may_be_unasked and aof.isOver(self.state.config.rewrite_limits);
         if (!is_wanted and !is_over) return null;
-        errdefer progress.has_failed = true;
+        errdefer progress.failed_count += 1;
         const begun = try aof.beginRewrite(self.databases);
         progress.since_us = clock.awake_us(self.io);
+        progress.count += 1;
         return begun;
     }
 
@@ -1052,7 +985,7 @@ pub const Server = struct {
         };
         const outcome: timing.Outcome = .init(connection.tx.has_run, reply, @intCast(elapsed_us));
         timing.note(storage, source, texts, outcome);
-        self.recordStats(storage, reply);
+        self.state.statistics.countReply(reply);
         const has_to_stop = self.shutdown_state.isRequested() and self.running.load(.monotonic);
         if (has_to_stop) {
             // That the connection ends without a reply is how a client knows that it has worked
@@ -1231,18 +1164,6 @@ pub const Server = struct {
         if (target != source) outbox.flush();
     }
 
-    /// Count a command that has come, for INFO.
-    fn recordStats(self: *Server, storage: *Storage, reply: []const u8) void {
-        // The first word of an error says of which type it is
-        if (reply.len > 1 and reply[0] == '-') {
-            const text = reply[1..];
-            const end = std.mem.findAny(u8, text, " \r\n") orelse text.len;
-            if (end > 0) storage.recordErrorStat(text[0..end]);
-        }
-        self.stats.recordCommand();
-        self.databases[0].incrementCommandsProcessed();
-    }
-
     /// The connection that a command came from.
     const CommandSource = struct {
         tx: *commands.TxState,
@@ -1415,7 +1336,7 @@ pub const Server = struct {
     /// Tell replicas until when they have all commands, so that they remove keys that have expired
     /// as well. They need not know of it if none has.
     fn tellOfExpired(self: *Server) void {
-        const count = self.state.expired_keys.load(.monotonic);
+        const count = self.state.statistics.expired_count;
         if (count == self.expired_told_count or !self.repl.passesOn()) return;
         self.expired_told_count = count;
         self.repl.propagateTime(self.turn.clock.stopped_ms.?);

@@ -233,8 +233,10 @@ test "cluster: what needs more than one database is refused" {
     var buffer: [4096]u8 = undefined;
     const hello = try ask(client, "HELLO\r\n", &buffer);
     try testing.expect(std.mem.find(u8, hello, "$7\r\ncluster\r\n") != null);
-    const info = try ask(client, "INFO cluster\r\n", &buffer);
-    try testing.expect(std.mem.find(u8, info, "cluster_enabled:1") != null);
+    const info = try ask(client, "INFO server cluster\r\n", &buffer);
+    for ([_][]const u8{ "\r\nredis_mode:cluster\r\n", "\r\ncluster_enabled:1\r\n" }) |line| {
+        try testing.expect(std.mem.find(u8, info, line) != null);
+    }
 }
 
 fn meet(client: Io.net.Stream, port: u16, reply: []const u8) !void {

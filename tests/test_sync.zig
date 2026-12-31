@@ -161,14 +161,20 @@ const Logged = struct {
 
     /// Send a request that is one command, and wait until that has run. It need not have a reply.
     fn runCommand(self: *Logged, client: Io.net.Stream, request: []const u8) !void {
-        const stats = &self.running.server.stats;
-        const count_before = stats.getCommandsProcessed();
+        const count_before = self.countCommands();
         try write_all(client, request);
         for (0..poll_count_max) |_| {
-            if (stats.getCommandsProcessed() > count_before) return;
+            if (self.countCommands() > count_before) return;
             try testing.io.sleep(.fromMilliseconds(1), .awake);
         }
         return error.CommandNotRun;
+    }
+
+    fn countCommands(self: *Logged) u64 {
+        const server = self.running.server;
+        server.turn.takeUncancelable();
+        defer server.turn.pass();
+        return server.state.statistics.commands_count;
     }
 
     fn waitUntilFailing(self: *Logged) !void {

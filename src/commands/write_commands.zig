@@ -77,9 +77,6 @@ pub fn mayReplicate(words: []const []const u8) bool {
     return info.hasFlag("write") or may_replicate.has(info.name);
 }
 
-/// The commands that count what they have changed, so that zero says that they have done nothing.
-const zero_says_unchanged = nameSet("XACK XDEL XTRIM");
-
 /// The commands that pop from the first of their keys that has something, and reply with its name.
 const pops_from_one = nameSet("BLMPOP BLPOP BRPOP BZMPOP BZPOPMAX BZPOPMIN LMPOP ZMPOP");
 
@@ -111,12 +108,6 @@ pub fn isWrite(name: []const u8, command: []const RespValue) bool {
         return false;
     }
     return true;
-}
-
-/// Whether the reply to a write command says that it has changed something.
-pub fn repliesWithChange(name: []const u8, reply: []const u8) bool {
-    if (std.mem.startsWith(u8, reply, "-") or isNull(reply)) return false;
-    return !std.mem.eql(u8, reply, ":0\r\n") or !zero_says_unchanged.has(name);
 }
 
 /// The command to record for a write command that has just run on `storage` and changed something,
@@ -157,13 +148,6 @@ pub fn poppedKey(name: []const u8, reply: []const u8) ?[]const u8 {
     const length_end = std.mem.indexOf(u8, length, "\r\n") orelse return null;
     const count = std.fmt.parseInt(usize, length[0..length_end], 10) catch return null;
     return length[length_end + 2 ..][0..count];
-}
-
-fn isNull(reply: []const u8) bool {
-    for ([_][]const u8{ "$-1\r\n", "*-1\r\n", "_\r\n" }) |null_reply| {
-        if (std.mem.eql(u8, reply, null_reply)) return true;
-    }
-    return false;
 }
 
 /// The index of `option` in `command`, looking from the word `start` on.

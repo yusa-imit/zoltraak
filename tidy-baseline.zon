@@ -56,7 +56,7 @@
     },
     .{
         .file = "storage/memory.zig",
-        .long_lines = 13,
+        .long_lines = 3,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -155,7 +155,7 @@
     },
     .{
         .file = "commands/strings.zig",
-        .long_lines = 11,
+        .long_lines = 7,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
@@ -177,14 +177,14 @@
     },
     .{
         .file = "commands/info.zig",
-        .long_lines = 47,
+        .long_lines = 1,
         .debug_print = 0,
         .time_calls = 0,
         .catch_unreachable = 0,
         .else_unreachable = 0,
         .io_constructed = 0,
         .usize_wire = 0,
-        .header_missing = true,
+        .header_missing = false,
     },
 }, .functions = .{.{
     .file = "protocol/writer.zig",

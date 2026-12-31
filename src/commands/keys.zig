@@ -143,7 +143,7 @@ fn flushdb(call: *Call) !void {
     const is_lazy = try parseFlush(call);
     call.storage.destroyAll(if (is_lazy) .later else .now);
     if (!is_lazy) system_heap.giveBack();
-    call.has_changed = true;
+    call.noteInnerChange();
     try call.reply.ok();
 }
 
@@ -152,7 +152,7 @@ fn flushall(call: *Call) !void {
     const is_lazy = try parseFlush(call);
     for (call.databases) |*storage| storage.destroyAll(if (is_lazy) .later else .now);
     if (!is_lazy) system_heap.giveBack();
-    call.has_changed = true;
+    call.noteInnerChange();
     try call.reply.ok();
 }
 
@@ -196,7 +196,7 @@ fn swapdb(call: *Call) !void {
     for (&databases, 1..) |*database, index| database.* = try call.database(index);
     if (databases[0] != databases[1]) {
         databases[0].swapContents(databases[1]);
-        call.has_changed = true;
+        call.noteInnerChange();
     }
     try call.reply.ok();
 }
@@ -244,7 +244,7 @@ fn copy(call: *Call) !void {
     errdefer new_value.deinit(target.allocator);
     target.destroyKey(new_key);
     try target.put(new_key, new_value);
-    call.has_changed = true;
+    call.noteInnerChange();
     target.noteChange(new_key);
     target.notify(.generic, "copy_to", new_key);
     try call.reply.integer(1);

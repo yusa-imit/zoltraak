@@ -86,7 +86,7 @@ fn load(call: *Call) !void {
     const code = call.words[last];
     const name = store.libraries.load(engine, io, code, replaces, &problem) catch |err|
         return refuse(call, err, &problem);
-    call.has_changed = true;
+    call.noteInnerChange();
     try call.reply.text(name);
 }
 
@@ -106,7 +106,7 @@ fn delete(call: *Call) !void {
     else
         false;
     if (!was_there) return call.fail("ERR Library not found", .{});
-    call.has_changed = true;
+    call.noteInnerChange();
     try call.reply.ok();
 }
 
@@ -118,7 +118,7 @@ fn flush(call: *Call) !void {
     }
     const store = call.client.session.script_store;
     if (store.engine) |engine| store.libraries.clear(engine);
-    call.has_changed = true;
+    call.noteInnerChange();
     try call.reply.ok();
 }
 
@@ -203,7 +203,7 @@ fn restore(call: *Call) !void {
     var problem: Problem = .{ .arena = call.arena };
     store.libraries.loadAll(engine, codes, replaces, is_alone, &problem) catch |err|
         return refuse(call, err, &problem);
-    call.has_changed = true;
+    call.noteInnerChange();
     try call.reply.ok();
 }
 
