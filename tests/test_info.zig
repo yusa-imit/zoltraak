@@ -313,6 +313,147 @@ test "INFO says of every command that changes something that it has" {
     }
 }
 
+/// Asks for `# Stats` in a way of which the length is known. Returns that of the reply too.
+fn askStats(client: Io.net.Stream, arena: std.mem.Allocator) !struct { Info, u64 } {
+    const info: Info = .{ .text = (try stored_data.sendWords(client, arena, &.{ "INFO", "stats" })).text };
+    return .{ info, std.fmt.count("${d}\r\n{s}\r\n", .{ info.text.len, info.text }) };
+}
+
+const stats_request = "*2\r\n$4\r\nINFO\r\n$5\r\nstats\r\n";
+
+test "INFO counts what goes over the connections of clients" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(io);
+    const first, const first_len = try askStats(client, arena);
+    try first.expectLines(&.{
+        .{ "total_net_input_bytes", std.fmt.comptimePrint("{d}", .{stats_request.len}) },
+        .{ "total_net_output_bytes", "0" },
+        .{ "total_reads_processed", "1" },
+        .{ "total_writes_processed", "0" },
+    });
+    // Longer than what a socket takes at once
+    const value = try arena.alloc(u8, 8 << 20);
+    @memset(value, 'x');
+    _ = try stored_data.sendWords(client, arena, &.{ "SET", "key", value });
+    _ = try stored_data.sendWords(client, arena, &.{ "GET", "key" });
+    const second, _ = try askStats(client, arena);
+    const set_len = "*3\r\n$3\r\nSET\r\n$3\r\nkey\r\n$8388608\r\n\r\n".len + value.len;
+    const get_len = "*2\r\n$3\r\nGET\r\n$3\r\nkey\r\n".len;
+    try testing.expectEqual(
+        2 * stats_request.len + set_len + get_len,
+        try second.numberOf("total_net_input_bytes"),
+    );
+    const got_len = "$8388608\r\n\r\n".len + value.len;
+    try testing.expectEqual(
+        first_len + "+OK\r\n".len + got_len,
+        try second.numberOf("total_net_output_bytes"),
+    );
+    try testing.expect(try second.numberOf("total_reads_processed") >= 4);
+    try testing.expect(try second.numberOf("total_writes_processed") >= 4);
+    try second.expectLines(&.{
+        .{ "total_net_repl_input_bytes", "0" },
+        .{ "total_net_repl_output_bytes", "0" },
+    });
+
+    _ = try stored_data.send(client, arena, "CONFIG RESETSTAT");
+    const third, _ = try askStats(client, arena);
+    try third.expectLines(&.{
+        .{ "total_net_input_bytes", std.fmt.comptimePrint("{d}", .{stats_request.len}) },
+        .{ "total_net_output_bytes", "5" },
+        .{ "total_reads_processed", "1" },
+        .{ "total_writes_processed", "1" },
+        .{ "instantaneous_ops_per_sec", "0" },
+    });
+}
+
+test "INFO counts what goes between a primary and its replica" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var primary: replicas.Node = undefined;
+    try primary.start(null);
+    defer primary.stop();
+    const writer = try primary.connect();
+    defer writer.close(io);
+    const value = try arena.alloc(u8, 100_000);
+    @memset(value, 'x');
+    // This one is in the data that a replica gets first
+    _ = try stored_data.sendWords(writer, arena, &.{ "SET", "first", value });
+    var replica: replicas.Node = undefined;
+    try replica.start(primary.port);
+    defer replica.stop();
+    const reader = try replica.connect();
+    defer reader.close(io);
+    const linked, _ = try askStats(reader, arena);
+    const linked_len = try linked.numberOf("total_net_repl_input_bytes");
+    try testing.expect(linked_len >= value.len);
+
+    const before, _ = try askStats(writer, arena);
+    try testing.expect(try before.numberOf("total_net_repl_output_bytes") >= value.len);
+    _ = try stored_data.sendWords(writer, arena, &.{ "SET", "last", value });
+    _ = try stored_data.sendWords(writer, arena, &.{ "WAIT", "1", "0" });
+    const after, _ = try askStats(writer, arena);
+    const name = "total_net_repl_output_bytes";
+    try testing.expect(try after.numberOf(name) - try before.numberOf(name) >= value.len);
+    try testing.expect(try after.numberOf("total_net_output_bytes") < value.len);
+    const follower, _ = try askStats(reader, arena);
+    const followed_len = try follower.numberOf("total_net_repl_input_bytes");
+    try testing.expect(followed_len - linked_len >= value.len);
+    try testing.expect(try follower.numberOf("total_net_input_bytes") < value.len);
+}
+
+test "INFO says how much there is to do now" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(io);
+    const value: [2000]u8 = @splat('x');
+    for (0..500) |_| {
+        for (0..100) |_| _ = try stored_data.sendWords(client, arena, &.{ "ECHO", &value });
+        const info, _ = try askStats(client, arena);
+        const commands_count = try info.numberOf("instantaneous_ops_per_sec");
+        const received = try std.fmt.parseFloat(f64, try info.valueOf("instantaneous_input_kbps"));
+        const sent = try std.fmt.parseFloat(f64, try info.valueOf("instantaneous_output_kbps"));
+        if (commands_count > 100 and received > 100 and sent > 100) break;
+        _ = arena_state.reset(.retain_capacity);
+    } else return error.NothingToDo;
+}
+
+test "INFO counts the clients that the server has refused" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(io);
+    _ = try stored_data.send(client, arena, "CONFIG SET maxclients 1");
+    for (0..2) |_| {
+        const other = try running.connect();
+        defer other.close(io);
+        var buffer: [128]u8 = undefined;
+        var reader = other.reader(io, &buffer);
+        const refusal = try reader.interface.takeDelimiterInclusive('\n');
+        try testing.expectEqualStrings("-ERR max number of clients reached\r\n", refusal);
+    }
+    const info, _ = try askStats(client, arena);
+    try info.expectLines(&.{
+        .{ "rejected_connections", "2" },
+        .{ "total_connections_received", "3" },
+    });
+}
+
 test "INFO of a replica says how far it is" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();

@@ -17,6 +17,7 @@ const Saving = @import("saving.zig").Saving;
 const ScriptStore = @import("../scripting/scripts.zig").ScriptStore;
 const Statistics = @import("statistics.zig").Statistics;
 const Tracking = @import("tracking.zig").Tracking;
+const Traffic = @import("../network/traffic.zig").Traffic;
 const Users = @import("acl.zig").Users;
 
 const Allocator = std.mem.Allocator;
@@ -64,6 +65,7 @@ pub const ServerState = struct {
     /// Changes since then.
     dirty_count: Atomic(u64) = .init(0),
     statistics: Statistics,
+    traffic: Traffic = .{},
 
     /// `port` and `bind` are where the server listens.
     pub fn create(parent: Allocator, io: std.Io, port: u16, bind: []const u8) !*ServerState {

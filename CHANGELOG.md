@@ -52,6 +52,9 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - Redis Sentinel can look after a primary and its replicas, and let one of them lead when the primary is
   gone. `INFO` had not all that it needs to know. See [Replicas](README.md#replicas).
 
+- `INFO stats` says how many commands a second there are now, how many bytes come and go, with clients and
+  between a primary and its replicas, and how many clients were refused. All of these were 0.
+
 ### Changed
 
 - Commands for JSON answer as RedisJSON does. A path that starts with `$` finds any number of places, so

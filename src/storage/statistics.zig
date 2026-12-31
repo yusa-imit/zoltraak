@@ -7,12 +7,15 @@
 
 const std = @import("std");
 const latency = @import("latency.zig");
+const Rates = @import("rates.zig").Rates;
 
 const Allocator = std.mem.Allocator;
 
 pub const Statistics = struct {
     gpa: Allocator,
     connections_count: u64 = 0,
+    /// Clients for which there was no room, or that need a password.
+    refused_count: u64 = 0,
     commands_count: u64 = 0,
     /// How often a command has looked for a key that was there, or was not.
     hits_count: u64 = 0,
@@ -29,6 +32,7 @@ pub const Statistics = struct {
     errors: std.StringHashMapUnmanaged(u64) = .empty,
     /// By their names.
     commands: std.StringHashMapUnmanaged(CommandUse) = .empty,
+    rates: Rates = .{},
 
     /// How often a command was used, and how long that took.
     pub const CommandUse = struct {
@@ -50,6 +54,7 @@ pub const Statistics = struct {
     /// CONFIG RESETSTAT.
     pub fn reset(self: *Statistics) void {
         self.connections_count = 0;
+        self.refused_count = 0;
         self.commands_count = 0;
         self.hits_count = 0;
         self.misses_count = 0;
@@ -57,6 +62,7 @@ pub const Statistics = struct {
         self.expired_before_count = self.expired_count;
         forget(self.gpa, &self.errors);
         forget(self.gpa, &self.commands);
+        self.rates.reset();
     }
 
     fn forget(gpa: Allocator, counts: anytype) void {
