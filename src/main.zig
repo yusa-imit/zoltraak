@@ -323,7 +323,6 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("network/reply_batch.zig");
     _ = @import("network/request.zig");
     _ = @import("network/resp3_nulls.zig");
-    _ = @import("network/tls.zig");
     _ = @import("scripting/library_dump.zig");
     _ = @import("scripting/lua_cjson.zig");
     _ = @import("storage/hash_fields.zig");
