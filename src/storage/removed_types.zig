@@ -8,6 +8,11 @@ const std = @import("std");
 pub fn nameOf(type_byte: u8) ?[]const u8 {
     return switch (type_byte) {
         0xF7 => "vector set",
+        0xF8 => "t-digest",
+        0xF9 => "top-k",
+        0xFA => "count-min sketch",
+        0xFB => "cuckoo filter",
+        0xFC => "Bloom filter",
         0xFD => "time series",
         else => null,
     };
@@ -15,7 +20,9 @@ pub fn nameOf(type_byte: u8) ?[]const u8 {
 
 /// Whether the log of an older version can have a command of that name, for one of the types.
 pub fn hasCommand(name: []const u8) bool {
-    if (std.ascii.startsWithIgnoreCase(name, "TS.")) return true;
+    for ([_][]const u8{ "TS.", "BF.", "CF.", "CMS.", "TOPK.", "TDIGEST." }) |prefix| {
+        if (std.ascii.startsWithIgnoreCase(name, prefix)) return true;
+    }
     for ([_][]const u8{ "VADD", "VREM", "VSETATTR" }) |removed| {
         if (std.ascii.eqlIgnoreCase(name, removed)) return true;
     }

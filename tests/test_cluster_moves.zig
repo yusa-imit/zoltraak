@@ -106,8 +106,8 @@ test "moves: keys of every kind go with their slot" {
     try exchange(from, "SET {foo}s 1 EX 1000\r\nRPUSH {foo}l a b c\r\nHSET {foo}h a 1 b 2\r\n" ++
         "HEXPIRE {foo}h 1000 FIELDS 1 a\r\nSADD {foo}i 1 2 3\r\nZADD {foo}z 1.5 a\r\n" ++
         "XADD {foo}x 1-1 a b\r\nXGROUP CREATE {foo}x g 0\r\nPFADD {foo}p a b\r\n" ++
-        "JSON.SET {foo}j $ [1,2]\r\nBF.ADD {foo}b a\r\nSET bar stays\r\n", "+OK\r\n:3\r\n:2\r\n" ++
-        "*1\r\n:1\r\n:3\r\n:1\r\n$3\r\n1-1\r\n+OK\r\n:1\r\n+OK\r\n:1\r\n+OK\r\n");
+        "JSON.SET {foo}j $ [1,2]\r\nSET bar stays\r\n", "+OK\r\n:3\r\n:2\r\n" ++
+        "*1\r\n:1\r\n:3\r\n:1\r\n$3\r\n1-1\r\n+OK\r\n:1\r\n+OK\r\n+OK\r\n");
     const set_long = "*3\r\n$3\r\nSET\r\n$9\r\n{foo}long\r\n$700000\r\n" ++ long ++ "\r\n";
     try exchange(from, set_long, "+OK\r\n");
     try exchange(from, "PEXPIREAT {foo}long 9999999999999\r\n", ":1\r\n");
@@ -120,8 +120,8 @@ test "moves: keys of every kind go with their slot" {
     try exchange(to, "LRANGE {foo}l 0 -1\r\nHTTL {foo}h FIELDS 2 a b\r\n", "*3\r\n$1\r\na\r\n" ++
         "$1\r\nb\r\n$1\r\nc\r\n*2\r\n:1000\r\n:-1\r\n");
     try exchange(to, "SCARD {foo}i\r\nZSCORE {foo}z a\r\nXLEN {foo}x\r\nPFCOUNT {foo}p\r\n" ++
-        "JSON.GET {foo}j\r\nBF.EXISTS {foo}b a\r\n", ":3\r\n$3\r\n1.5\r\n:1\r\n:2\r\n" ++
-        "$5\r\n[1,2]\r\n:1\r\n");
+        "JSON.GET {foo}j\r\n", ":3\r\n$3\r\n1.5\r\n:1\r\n:2\r\n" ++
+        "$5\r\n[1,2]\r\n");
     try exchange(to, "XREADGROUP GROUP g c COUNT 1 STREAMS {foo}x >\r\n", "*1\r\n*2\r\n");
     try running_server.run_unread(to, "PING");
     try exchange(to, "PEXPIRETIME {foo}long\r\nGET {foo}long\r\n", ":9999999999999\r\n" ++

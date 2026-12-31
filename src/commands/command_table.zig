@@ -370,65 +370,6 @@ const lines =
     \\xcfgset -3 1 1 1 write @write @stream
     \\xdelex -4 1 1 1 write fast @write @stream
     \\
-    \\# Bloom Filter
-    \\bf.reserve -4 1 1 1 write denyoom @write @bloom
-    \\bf.add 3 1 1 1 write denyoom fast @write @bloom
-    \\bf.madd -3 1 1 1 write denyoom fast @write @bloom
-    \\bf.exists 3 1 1 1 readonly fast @read @bloom
-    \\bf.mexists -3 1 1 1 readonly fast @read @bloom
-    \\bf.insert -3 1 1 1 write denyoom @write @bloom
-    \\bf.info -2 1 1 1 readonly @read @bloom
-    \\bf.card 2 1 1 1 readonly fast @read @bloom
-    \\bf.scandump 3 1 1 1 readonly @read @bloom
-    \\bf.loadchunk 4 1 1 1 write denyoom @write @bloom
-    \\
-    \\# Cuckoo Filter
-    \\cf.reserve -3 1 1 1 write denyoom @write @cuckoo
-    \\cf.add 3 1 1 1 write denyoom fast @write @cuckoo
-    \\cf.addnx 3 1 1 1 write denyoom fast @write @cuckoo
-    \\cf.exists 3 1 1 1 readonly fast @read @cuckoo
-    \\cf.mexists -3 1 1 1 readonly fast @read @cuckoo
-    \\cf.del 3 1 1 1 write fast @write @cuckoo
-    \\cf.count 3 1 1 1 readonly fast @read @cuckoo
-    \\cf.insert -4 1 1 1 write denyoom @write @cuckoo
-    \\cf.insertnx -4 1 1 1 write denyoom @write @cuckoo
-    \\cf.info 2 1 1 1 readonly @read @cuckoo
-    \\cf.scandump 3 1 1 1 readonly @read @cuckoo
-    \\cf.loadchunk 4 1 1 1 write denyoom @write @cuckoo
-    \\
-    \\# Count-Min Sketch
-    \\cms.initbydim 4 1 1 1 write denyoom @write @cms
-    \\cms.initbyprob 4 1 1 1 write denyoom @write @cms
-    \\cms.incrby -4 1 1 1 write denyoom fast @write @cms
-    \\cms.query -3 1 1 1 readonly fast @read @cms
-    \\cms.merge -3 1 -1 1 write denyoom @write @cms
-    \\cms.info 2 1 1 1 readonly @read @cms
-    \\
-    \\# TopK
-    \\topk.reserve -3 1 1 1 write denyoom @write @topk
-    \\topk.add -3 1 1 1 write denyoom fast @write @topk
-    \\topk.incrby -4 1 1 1 write denyoom fast @write @topk
-    \\topk.query -3 1 1 1 readonly fast @read @topk
-    \\topk.count -3 1 1 1 readonly fast @read @topk
-    \\topk.list -2 1 1 1 readonly @read @topk
-    \\topk.info 2 1 1 1 readonly @read @topk
-    \\
-    \\# T-Digest
-    \\tdigest.create -2 1 1 1 write denyoom @write @tdigest
-    \\tdigest.add -3 1 1 1 write denyoom fast @write @tdigest
-    \\tdigest.reset 2 1 1 1 write @write @tdigest
-    \\tdigest.merge -4 1 1 1 write denyoom movablekeys @write @tdigest
-    \\tdigest.quantile -3 1 1 1 readonly @read @tdigest
-    \\tdigest.cdf -3 1 1 1 readonly @read @tdigest
-    \\tdigest.min 2 1 1 1 readonly @read @tdigest
-    \\tdigest.max 2 1 1 1 readonly @read @tdigest
-    \\tdigest.rank -3 1 1 1 readonly @read @tdigest
-    \\tdigest.revrank -3 1 1 1 readonly @read @tdigest
-    \\tdigest.byrank -3 1 1 1 readonly @read @tdigest
-    \\tdigest.byrevrank -3 1 1 1 readonly @read @tdigest
-    \\tdigest.info 2 1 1 1 readonly @read @tdigest
-    \\tdigest.trimmed_mean 4 1 1 1 readonly @read @tdigest
-    \\
     \\# JSON
     \\json.set -4 1 1 1 write denyoom @write @json
     \\json.get -2 1 1 1 readonly @read @json

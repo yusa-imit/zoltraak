@@ -79,10 +79,11 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - `SENTINEL` on a server that is not one of a [group](README.md#three-servers). It kept a list of masters
   and never looked after one. Such a server does not know the command now, as a Redis that is no Sentinel.
 - Modules. `MODULE LOAD` took files of a form of its own, and none that were made for Redis.
-- Search, time series and vector sets: all `FT.*` and `TS.*` commands, and those that begin with a `V`.
+- Search, time series, vector sets, Bloom and cuckoo filters, and sketches: all commands `FT.*`, `TS.*`,
+  `BF.*`, `CF.*`, `CMS.*`, `TOPK.*` and `TDIGEST.*`, and those that begin with a `V`. HyperLogLogs stay.
   No other server has checked their answers, and an index for search was gone after each restart. **If you
-  have time series or vector sets**, this version does not start with that data and changes nothing. Start
-  0.3.0 with it, delete those keys, run `BGREWRITEAOF`, and start this version again.
+  have such keys**, this version does not start with that data and changes nothing. Start 0.3.0 with it,
+  delete those keys, run `BGREWRITEAOF`, and start this version again.
 
 ### Fixed
 
@@ -100,7 +101,6 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - On a server that is no part of a cluster, `CLUSTER SLOTS`, `NODES` and `SHARDS` give the address where
   the client has found it. They gave the one it was started with, which can be `0.0.0.0`.
 - A script with the flag `no-cluster` is refused in a cluster.
-- `TDIGEST.MERGE` with a number of keys near 4294967296 ended the server.
 - **Numbers in JSON stay what they are.** Integers above 2^53 were rounded without a word: version 0.3.0
   makes `1234567890123456800` of `1234567890123456789`. What a snapshot of it has stays that way, and what
   only its log has comes back as it was sent. `1.0` stays a float too, and an object keeps the order of its

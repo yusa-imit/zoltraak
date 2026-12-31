@@ -147,10 +147,6 @@ const rules = [_]Rule{
         .{ .flags = "OW update" },
         .{ .first = 2, .end = .counted },
     }, .names = "ZDIFFSTORE ZINTERSTORE ZUNIONSTORE" },
-    .{ .keys = &.{
-        .{ .flags = "RW access update" },
-        .{ .first = 2, .end = .counted },
-    }, .names = "TDIGEST.MERGE" },
     .{ .keys = &.{.{ .flags = "OW update", .end = .counted, .step = 2 }}, .names = "MSETEX" },
     .{ .keys = &.{
         .{},
@@ -398,5 +394,4 @@ test "find minds options and subcommands" {
     try expectKeys("BITFIELD k GET u8 0", "1");
     try expectKeys("BITFIELD k GET u8 0 INCRBY u8 0 1", "1*");
     try expectKeys("JSON.MSET a $ 1 b $ 2", "1* 4*");
-    try expectKeys("TDIGEST.MERGE d 1 a COMPRESSION 100", "1* 3");
 }

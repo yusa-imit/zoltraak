@@ -1,7 +1,4 @@
-// Iteration 364: Add module commands to ALL_COMMANDS and COMMAND_DOCS
-//
-// BF.*, CF.*, CMS.*, TOPK.*, TDIGEST.* and JSON.* commands are now
-// registered in ALL_COMMANDS so COMMAND INFO returns valid metadata instead of nil.
+// COMMAND INFO knows the commands for JSON.
 
 const std = @import("std");
 const testing = std.testing;
@@ -68,88 +65,6 @@ fn setup(allocator: std.mem.Allocator) !struct {
     return .{ .storage = storage, .registry = registry, .ps = ps, .client_id = client_id };
 }
 
-test "iter364 - COMMAND INFO for BF commands returns valid info" {
-    const allocator = testing.allocator;
-    var s = try setup(allocator);
-    defer s.storage.deinit();
-    defer s.registry.deinit();
-    defer s.ps.deinit();
-
-    const bf_commands = [_][]const u8{ "BF.RESERVE", "BF.ADD", "BF.MADD", "BF.EXISTS", "BF.MEXISTS", "BF.INSERT", "BF.INFO", "BF.CARD", "BF.SCANDUMP", "BF.LOADCHUNK" };
-    for (bf_commands) |cmd| {
-        const result = try execCmd(allocator, s.storage, &s.registry, s.client_id, &s.ps, &.{ "COMMAND", "INFO", cmd });
-        defer allocator.free(result);
-        // Should NOT be a nil response ($-1)
-        try testing.expect(!std.mem.eql(u8, result, "*1\r\n$-1\r\n"));
-        // Should be an array response
-        try testing.expect(result[0] == '*');
-    }
-}
-
-test "iter364 - COMMAND INFO for CF commands returns valid info" {
-    const allocator = testing.allocator;
-    var s = try setup(allocator);
-    defer s.storage.deinit();
-    defer s.registry.deinit();
-    defer s.ps.deinit();
-
-    const cf_commands = [_][]const u8{ "CF.RESERVE", "CF.ADD", "CF.ADDNX", "CF.EXISTS", "CF.MEXISTS", "CF.DEL", "CF.COUNT", "CF.INSERT", "CF.INSERTNX", "CF.INFO", "CF.SCANDUMP", "CF.LOADCHUNK" };
-    for (cf_commands) |cmd| {
-        const result = try execCmd(allocator, s.storage, &s.registry, s.client_id, &s.ps, &.{ "COMMAND", "INFO", cmd });
-        defer allocator.free(result);
-        try testing.expect(!std.mem.eql(u8, result, "*1\r\n$-1\r\n"));
-        try testing.expect(result[0] == '*');
-    }
-}
-
-test "iter364 - COMMAND INFO for CMS commands returns valid info" {
-    const allocator = testing.allocator;
-    var s = try setup(allocator);
-    defer s.storage.deinit();
-    defer s.registry.deinit();
-    defer s.ps.deinit();
-
-    const cms_commands = [_][]const u8{ "CMS.INITBYDIM", "CMS.INITBYPROB", "CMS.INCRBY", "CMS.QUERY", "CMS.MERGE", "CMS.INFO" };
-    for (cms_commands) |cmd| {
-        const result = try execCmd(allocator, s.storage, &s.registry, s.client_id, &s.ps, &.{ "COMMAND", "INFO", cmd });
-        defer allocator.free(result);
-        try testing.expect(!std.mem.eql(u8, result, "*1\r\n$-1\r\n"));
-        try testing.expect(result[0] == '*');
-    }
-}
-
-test "iter364 - COMMAND INFO for TOPK commands returns valid info" {
-    const allocator = testing.allocator;
-    var s = try setup(allocator);
-    defer s.storage.deinit();
-    defer s.registry.deinit();
-    defer s.ps.deinit();
-
-    const topk_commands = [_][]const u8{ "TOPK.RESERVE", "TOPK.ADD", "TOPK.INCRBY", "TOPK.QUERY", "TOPK.COUNT", "TOPK.LIST", "TOPK.INFO" };
-    for (topk_commands) |cmd| {
-        const result = try execCmd(allocator, s.storage, &s.registry, s.client_id, &s.ps, &.{ "COMMAND", "INFO", cmd });
-        defer allocator.free(result);
-        try testing.expect(!std.mem.eql(u8, result, "*1\r\n$-1\r\n"));
-        try testing.expect(result[0] == '*');
-    }
-}
-
-test "iter364 - COMMAND INFO for TDIGEST commands returns valid info" {
-    const allocator = testing.allocator;
-    var s = try setup(allocator);
-    defer s.storage.deinit();
-    defer s.registry.deinit();
-    defer s.ps.deinit();
-
-    const td_commands = [_][]const u8{ "TDIGEST.CREATE", "TDIGEST.ADD", "TDIGEST.RESET", "TDIGEST.MERGE", "TDIGEST.QUANTILE", "TDIGEST.CDF", "TDIGEST.MIN", "TDIGEST.MAX", "TDIGEST.RANK", "TDIGEST.REVRANK", "TDIGEST.BYRANK", "TDIGEST.BYREVRANK", "TDIGEST.INFO", "TDIGEST.TRIMMED_MEAN" };
-    for (td_commands) |cmd| {
-        const result = try execCmd(allocator, s.storage, &s.registry, s.client_id, &s.ps, &.{ "COMMAND", "INFO", cmd });
-        defer allocator.free(result);
-        try testing.expect(!std.mem.eql(u8, result, "*1\r\n$-1\r\n"));
-        try testing.expect(result[0] == '*');
-    }
-}
-
 test "iter364 - COMMAND INFO for JSON commands returns valid info" {
     const allocator = testing.allocator;
     var s = try setup(allocator);
@@ -164,19 +79,6 @@ test "iter364 - COMMAND INFO for JSON commands returns valid info" {
         try testing.expect(!std.mem.eql(u8, result, "*1\r\n$-1\r\n"));
         try testing.expect(result[0] == '*');
     }
-}
-
-test "iter364 - BF.ADD arity is 3 (exact)" {
-    const allocator = testing.allocator;
-    var s = try setup(allocator);
-    defer s.storage.deinit();
-    defer s.registry.deinit();
-    defer s.ps.deinit();
-
-    const result = try execCmd(allocator, s.storage, &s.registry, s.client_id, &s.ps, &.{ "COMMAND", "INFO", "BF.ADD" });
-    defer allocator.free(result);
-    // Arity 3 appears in the response
-    try testing.expect(std.mem.indexOf(u8, result, ":3\r\n") != null);
 }
 
 test "iter364 - JSON.SET arity is -4 (minimum 4)" {

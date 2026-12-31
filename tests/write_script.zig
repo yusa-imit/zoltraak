@@ -178,34 +178,6 @@ pub const script =
     \\JSON.MSET j:3 $ {"a":"b"} j:1 $ {"list":[1,2],"o":{"x":1}}
     \\JSON.CLEAR j:1 $.o
     \\JSON.DEL j:1 $.list
-    \\# Probabilistic types
-    \\BF.RESERVE b:1 0.01 100
-    \\BF.ADD b:1 a
-    \\BF.ADD b:2 a
-    \\BF.MADD b:3 a b
-    \\BF.MADD b:3 c
-    \\BF.INSERT b:4 ITEMS a b
-    \\CF.RESERVE c:1 100
-    \\CF.ADD c:1 a
-    \\CF.ADD c:2 a
-    \\CF.ADDNX c:3 a
-    \\CF.INSERT c:4 ITEMS a b
-    \\CF.INSERTNX c:5 ITEMS a
-    \\CMS.INITBYDIM cms:1 100 5
-    \\CMS.INITBYPROB cms:2 0.01 0.01
-    \\CMS.INCRBY cms:1 a 5 b 3
-    \\CMS.INITBYDIM cms:3 100 5
-    \\CMS.MERGE cms:3 cms:1
-    \\TOPK.RESERVE k:1 3
-    \\TOPK.ADD k:1 a b c d
-    \\TOPK.INCRBY k:1 e 10
-    \\TOPK.INCRBY k:2 e 10
-    \\TDIGEST.CREATE d:1
-    \\TDIGEST.ADD d:1 1 2 3
-    \\TDIGEST.CREATE d:2
-    \\TDIGEST.MERGE d:2 1 d:1 OVERRIDE
-    \\TDIGEST.MERGE d:3 1 d:1
-    \\TDIGEST.RESET d:1
     \\# Functions and scripts
     \\FUNCTION LOAD #!lua^name=lib1|redis.register_function('fn1',function(keys,args)return(1)end)
     \\FUNCTION LOAD REPLACE #!lua^name=lib1|redis.register_function('fn2',function(keys,args)return(2)end)

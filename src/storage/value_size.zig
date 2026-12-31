@@ -36,29 +36,6 @@ fn sizeOfData(value: *const Value) u64 {
         .stream => |*stream| sizeOfStream(&stream.data),
         .hyperloglog => sizeOf(@sizeOf(memory.HyperLogLog.Registers)),
         .json => |*json| insideJson(json.root),
-        .bloom => |*bloom| sum: {
-            var total: u64 = 0;
-            for (bloom.filters.items) |*filter| total += sizeOf(filter.bits.len);
-            break :sum total;
-        },
-        .cuckoo => |*cuckoo| sum: {
-            var total: u64 = 0;
-            for (cuckoo.filters.items) |*filter| {
-                if (filter.buckets.len == 0) continue;
-                const bucket = &filter.buckets[0];
-                const each = sizeOf(bucket.fingerprints.len);
-                total += sizeOf(filter.buckets.len * @sizeOf(@TypeOf(bucket.*)));
-                total += filter.buckets.len * each;
-            }
-            break :sum total;
-        },
-        .count_min_sketch => |*sketch| sketch.depth * sizeOf(@as(usize, sketch.width) * 8),
-        .top_k => |*top| sum: {
-            // The most frequent items are there one by one, up to `k` of them
-            const cells = top.depth * sizeOf(@as(usize, top.width) * 16);
-            break :sum cells + top.heap.items.len * 64;
-        },
-        .t_digest => |*digest| sizeOf(digest.centroids.capacity * 16),
     };
 }
 

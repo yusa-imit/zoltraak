@@ -278,7 +278,7 @@ test "a server does not start with values of a type that was removed, and leaves
     try server.dir.dir.deleteTree(testing.io, log_dir_path);
     const file = @embedFile("files/zoltraak-0.3.0.rdb");
     try server.write(rdb_path, &.{file});
-    try server.expectNoStart("2 keys have a type that was removed after version 0.3.0.");
+    try server.expectNoStart("7 keys have a type that was removed after version 0.3.0.");
     try server.expectNoStart("Start version 0.3.0 with this data, delete what has a type that");
     try server.expectNoFile(log_path);
     try server.expectFile(rdb_path, file);
@@ -643,11 +643,6 @@ test "a file has values of every type" {
         "SELECT 9",
         "JSON.SET json $ {\"a\":[1,2.5,null]}",
         "PEXPIREAT json 33177117420000",
-        "BF.ADD bloom a",
-        "CF.ADD cuckoo a",
-        "CMS.INITBYDIM counts 20 3",
-        "TOPK.RESERVE top 3",
-        "TDIGEST.CREATE digest",
         "SELECT 15",
         "SET short v PX 30",
         "FUNCTION LOAD #!lua^name=a|redis.register_function('f',function()end)",

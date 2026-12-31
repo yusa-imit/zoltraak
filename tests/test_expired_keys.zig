@@ -23,7 +23,6 @@ const setups = [_]Setup{
     .{ .expiring = "XADD K 1-1 f v;XGROUP CREATE K grp 0;PEXPIRE K 1" },
     .{ .expiring = "PFADD K a b c;PEXPIRE K 1" },
     .{ .expiring = "JSON.SET K $ {\"a\":1};PEXPIRE K 1" },
-    .{ .expiring = "BF.ADD K a;PEXPIRE K 1" },
     .{ .expiring = "HSET K f 1 g 2;HPEXPIRE K 1 FIELDS 2 f g" },
     .{ .expiring = "HSET K f 1 g 2;HPEXPIRE K 1 FIELDS 1 f", .missing = "HSET K g 2" },
 };
@@ -165,8 +164,6 @@ const commands =
     \\JSON.SET K $ 1
     \\JSON.GET K
     \\JSON.DEL K
-    \\BF.ADD K x
-    \\BF.EXISTS K a
     \\DEL K
     \\UNLINK K
     \\EXISTS K
