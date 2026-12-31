@@ -209,9 +209,7 @@ pub const script =
     \\AUTH default other
     \\ACL DELUSER alice
     \\SLOWLOG RESET
-    \\HOTKEYS START METRICS 1 CPU
     \\SET s:1 hot
-    \\HOTKEYS STOP
     \\# Cluster
     \\READONLY
     \\CLUSTER NODES

@@ -384,7 +384,7 @@ From newer versions of Redis:
 
 - **Fields that expire**: `HEXPIRE` `HEXPIREAT` `HEXPIRETIME` `HGETDEL` `HGETEX` `HPERSIST` `HPEXPIRE`
   `HPEXPIREAT` `HPEXPIRETIME` `HPTTL` `HSETEX` `HTTL`
-- **Others**: `DELEX` `DIGEST` `HOTKEYS` `MSETEX` `WAITAOF` `XACKDEL` `XCFGSET` `XDELEX`
+- **Others**: `DELEX` `DIGEST` `MSETEX` `WAITAOF` `XACKDEL` `XCFGSET` `XDELEX`
 
 From RedisJSON, a module of Redis. They pass the tests that the client redis-py has for it. Filters in
 their paths have regular expressions, whose classes and whose search without regard to case know only the

@@ -41,8 +41,6 @@ pub const ServerState = struct {
     scripts: ScriptStore,
     slowlog: memory.SlowLog,
     latency_monitor: latency.Monitor = .{},
-    /// Null until HOTKEYS START.
-    hotkey_tracker: ?*memory.HotkeyTracker = null,
     lazyfree_task: memory.LazyFreeTask,
     /// DEBUG QUICKLIST-PACKED-THRESHOLD: a list with a longer element is no listpack.
     packed_node_len_max: i64 = 4096,
@@ -125,7 +123,6 @@ pub const ServerState = struct {
         self.tracking.deinit();
         self.scripts.deinit();
         self.slowlog.deinit();
-        if (self.hotkey_tracker) |tracker| tracker.deinit();
         freeCounters(gpa, &self.command_stats);
         freeCounters(gpa, &self.error_stats);
         self.config.deinit();

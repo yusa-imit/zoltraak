@@ -53,7 +53,6 @@ const group_rules = @import("group_rules.zig");
 const group_sentinel = @import("group_sentinel.zig");
 const memory_limit = @import("memory_limit.zig");
 const write_cmds = @import("write_commands.zig");
-const hotkeys_cmds = @import("hotkeys.zig");
 const modules = @import("modules.zig");
 const monitor = @import("monitor.zig");
 const tracking = @import("../storage/tracking.zig");
@@ -601,8 +600,6 @@ pub fn executeCommand(
                     return w.writeError(err_msg);
                 }
             }
-        } else if (std.mem.eql(u8, cmd_upper, "HOTKEYS")) {
-            break :blk try hotkeys_cmds.cmdHotkeys(allocator, storage, array[1..]);
         }
         // Utility commands
         else if (std.mem.eql(u8, cmd_upper, "ECHO")) {

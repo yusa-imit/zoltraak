@@ -362,7 +362,6 @@ const lines =
     \\# Generic key
     \\delex -2 1 1 1 write fast @write @string
     \\digest 2 1 1 1 readonly fast @read @string
-    \\hotkeys -2 0 0 0 admin loading stale @admin @dangerous
     \\msetex -4 0 0 0 write denyoom movablekeys @write @string
     \\
     \\# Stream
