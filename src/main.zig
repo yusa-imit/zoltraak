@@ -240,7 +240,6 @@ pub fn main(init: std.process.Init) !void {
 // their tests never ran, so name them here. Wire further files in one at a time: most other
 // files carry stale tests that do not compile yet.
 test "main - storage modules are reachable from the test root" {
-    _ = @import("storage/heavykeeper.zig");
     _ = @import("storage/redis_packs.zig");
     _ = @import("storage/redis_registers.zig");
     _ = @import("storage/counted_memory.zig");

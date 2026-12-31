@@ -121,17 +121,6 @@
         .header_missing = true,
     },
     .{
-        .file = "storage/heavykeeper.zig",
-        .long_lines = 2,
-        .debug_print = 0,
-        .time_calls = 0,
-        .catch_unreachable = 0,
-        .else_unreachable = 0,
-        .io_constructed = 0,
-        .usize_wire = 0,
-        .header_missing = true,
-    },
-    .{
         .file = "storage/persistence.zig",
         .long_lines = 0,
         .debug_print = 0,
@@ -220,17 +209,6 @@
         .header_missing = true,
     },
     .{
-        .file = "commands/hotkeys.zig",
-        .long_lines = 8,
-        .debug_print = 0,
-        .time_calls = 0,
-        .catch_unreachable = 0,
-        .else_unreachable = 0,
-        .io_constructed = 0,
-        .usize_wire = 0,
-        .header_missing = true,
-    },
-    .{
         .file = "commands/modules.zig",
         .long_lines = 2,
         .debug_print = 0,
@@ -294,15 +272,5 @@
         .file = "storage/config.zig",
         .name = "init",
         .lines = 333,
-    },
-    .{
-        .file = "commands/hotkeys.zig",
-        .name = "cmdHotkeysStart",
-        .lines = 192,
-    },
-    .{
-        .file = "commands/hotkeys.zig",
-        .name = "cmdHotkeysGet",
-        .lines = 97,
     },
 } }

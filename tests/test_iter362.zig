@@ -6,7 +6,7 @@
 //
 // Commands added:
 //   Cluster: asking, migrate, readonly, readwrite
-//   Generic (Redis 8.x): delex, digest, hotkeys, msetex
+//   Generic (Redis 8.x): delex, digest, msetex
 //   Stream (Redis 8.x): xackdel, xcfgset, xdelex
 //
 
@@ -99,7 +99,7 @@ test "iter362 - COMMAND INFO for Redis 8.x generic commands returns valid info" 
     defer s.registry.deinit();
     defer s.ps.deinit();
 
-    const generic_cmds = [_][]const u8{ "delex", "digest", "hotkeys", "msetex" };
+    const generic_cmds = [_][]const u8{ "delex", "digest", "msetex" };
     for (generic_cmds) |cmd| {
         const result = try execCmd(allocator, s.storage, &s.registry, s.client_id, &s.ps, &.{ "COMMAND", "INFO", cmd });
         defer allocator.free(result);

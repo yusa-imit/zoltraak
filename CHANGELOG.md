@@ -79,6 +79,7 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - `SENTINEL` on a server that is not one of a [group](README.md#three-servers). It kept a list of masters
   and never looked after one. Such a server does not know the command now, as a Redis that is no Sentinel.
 - Modules. `MODULE LOAD` took files of a form of its own, and none that were made for Redis.
+- `HOTKEYS`. It said that it was counting, and never counted a key.
 - Search, time series, vector sets, Bloom and cuckoo filters, and sketches: all commands `FT.*`, `TS.*`,
   `BF.*`, `CF.*`, `CMS.*`, `TOPK.*` and `TDIGEST.*`, and those that begin with a `V`. HyperLogLogs stay.
   No other server has checked their answers, and an index for search was gone after each restart. **If you

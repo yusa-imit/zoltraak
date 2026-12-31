@@ -141,13 +141,6 @@ pub const Writer = struct {
         return result;
     }
 
-    /// Write a null bulk string ($-1\r\n)
-    pub fn writeNull(self: *Writer) ![]const u8 {
-        const result = try self.writeBulkString(null);
-        assert(result.len == 5);
-        return result;
-    }
-
     /// Write a simple OK response (+OK\r\n)
     pub fn writeOK(self: *Writer) ![]const u8 {
         const result = try self.writeSimpleString("OK");
@@ -439,17 +432,6 @@ test "RESP writer - null bulk string" {
     defer writer.deinit();
 
     const result = try writer.writeBulkString(null);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("$-1\r\n", result);
-}
-
-test "RESP writer - writeNull" {
-    const allocator = std.testing.allocator;
-    var writer = Writer.init(allocator);
-    defer writer.deinit();
-
-    const result = try writer.writeNull();
     defer allocator.free(result);
 
     try std.testing.expectEqualStrings("$-1\r\n", result);

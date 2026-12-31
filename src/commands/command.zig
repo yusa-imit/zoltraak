@@ -436,7 +436,6 @@ pub const COMMAND_DOCS = [_]CommandDoc{
     // Generic key commands (Redis 8.x)
     .{ .name = "delex", .summary = "Conditionally delete a key based on value or digest comparison", .since = "8.4.0", .group = "generic", .complexity = "O(1) for IFEQ/IFNE, O(N) for IFDEQ/IFDNE" },
     .{ .name = "digest", .summary = "Get the hash digest for the value stored in a key", .since = "8.4.0", .group = "generic", .complexity = "O(N) where N is the size of the value" },
-    .{ .name = "hotkeys", .summary = "Track and retrieve the hottest keys accessed by the server", .since = "8.0.0", .group = "server", .complexity = "O(N) for GET where N is the number of hot keys tracked" },
     .{ .name = "msetex", .summary = "Set multiple keys with a shared expiration time", .since = "8.0.0", .group = "string", .complexity = "O(N) where N is the number of keys to set" },
     // Stream commands (Redis 8.x)
     .{ .name = "xackdel", .summary = "Acknowledge and delete entries from a stream consumer group", .since = "8.2.0", .group = "stream", .complexity = "O(M) where M is the number of IDs being acknowledged and deleted" },
