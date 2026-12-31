@@ -112,9 +112,11 @@ const Redis = struct {
         }
     }
 
-    /// The next command of the replica.
+    /// The next command of the replica. While it loads data it sends an empty line every second, which
+    /// a Redis skips.
     fn next(self: *Redis) ![]const []const u8 {
         const arena = self.words.allocator();
+        while (try self.reader.interface.peekByte() == '\n') self.reader.interface.toss(1);
         const words = try arena.alloc([]const u8, try self.number('*'));
         for (words) |*word| {
             const len = try self.number('$');
