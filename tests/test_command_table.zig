@@ -168,7 +168,7 @@ test "the README lists the commands of the server" {
     defer names.deinit(testing.allocator);
     defer for (names.keys()) |name| testing.allocator.free(name);
     try readCommands(&names);
-    try testing.expect(names.count() > 300);
+    try testing.expect(names.count() > 200);
 
     const readme = @embedFile("readme");
     const start = std.mem.find(u8, readme, "\n## Commands\n").? + 1;

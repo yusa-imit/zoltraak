@@ -86,11 +86,7 @@ const cases = [_]answers.Case{
     .{ "XSETID missing 1-1", "ERR" },
     .{ "EXISTS missing", "0" },
     .{ "XGROUP CREATE x g", "ERR wrong number of arguments" },
-    // A key whose value could not be made
     .{ "PFADD z a", "WRONGTYPE" },
-    .{ "BF.LOADCHUNK b 0 abc", "ERR" },
-    .{ "CF.LOADCHUNK c 0 abc", "ERR" },
-    .{ "KEYS [bc]", "[]" },
     .{ "CLIENT PAUSE 9223372036854775807", "ERR timeout is out of range" },
     .{ "EVAL return^1e300 0", "-9223372036854775808" },
 };
@@ -102,39 +98,6 @@ test "input at the limits is answered as Redis does" {
     const client = try running.connect();
     defer client.close(testing.io);
     try answers.expect(client, &cases);
-}
-
-test "commands of modules go on where they ended the server or never answered" {
-    var running: Running = undefined;
-    try running.start();
-    defer running.deinit();
-    const client = try running.connect();
-    defer client.close(testing.io);
-    try answers.expect(client, &.{
-        // A count that is larger than an integer
-        .{ "TOPK.RESERVE tk 2 8 2 0.9", "OK" },
-        .{ "TOPK.INCRBY tk a 9223372036854775807 a 9223372036854775807 a 9", "[nil nil nil]" },
-        .{ "TOPK.ADD tk a", "[nil]" },
-        .{ "TOPK.COUNT tk a", "[9223372036854775807]" },
-        .{ "TOPK.LIST tk WITHCOUNT", "[a 9223372036854775807]" },
-        // The destination is one of the sources
-        .{ "TDIGEST.CREATE td", "OK" },
-        .{ "TDIGEST.ADD td 1 2 3", "OK" },
-        .{ "TDIGEST.MERGE td 1 td OVERRIDE", "OK" },
-        .{ "TDIGEST.MAX td", "3" },
-        // Filters of many gigabytes
-        .{ "BF.RESERVE bf 0.01 18446744073709551615", "ERR" },
-        .{ "BF.RESERVE bf 0.01 4000000000", "ERR" },
-        .{ "BF.INSERT bf CAPACITY 18446744073709551615 ITEMS a", "ERR" },
-        .{ "CF.RESERVE cf 1000000000", "ERR" },
-        .{ "CMS.INITBYDIM cm 4294967295 100", "ERR" },
-        .{ "TOPK.RESERVE tk2 2 4294967295 100 0.9", "ERR" },
-        .{ "TDIGEST.MERGE td2 4294967295 td", "ERR numkeys does not match" },
-        .{ "TOPK.RESERVE tk2 4294967295 8 2 0.9", "OK" },
-        .{ "MEMORY USAGE tk2", "577" },
-        .{ "TDIGEST.ADD td 1e300 1e300 1e300 1e300", "OK" },
-        .{ "TDIGEST.QUANTILE td 0.9", "[1000000" },
-    });
 }
 
 test "a document of JSON has a limited depth" {
@@ -173,31 +136,6 @@ test "a document of JSON has a limited depth" {
     });
 }
 
-test "a cuckoo filter has all that was added, also when buckets are full" {
-    var running: Running = undefined;
-    try running.start();
-    defer running.deinit();
-    const client = try running.connect();
-    defer client.close(testing.io);
-    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena_state.deinit();
-    try answers.expect(client, &.{.{ "CF.RESERVE cf 64", "OK" }});
-
-    var buf: [32]u8 = undefined;
-    var is_added: [300]bool = undefined;
-    for (&is_added, 0..) |*added, i| {
-        const line = try std.fmt.bufPrint(&buf, "CF.ADD cf item{d}", .{i});
-        added.* = try stored_data.send(client, arena_state.allocator(), line) == .integer;
-    }
-    // Some found no room, and those that were there before did not go for them
-    try testing.expect(std.mem.findScalar(bool, &is_added, false) != null);
-    for (is_added, 0..) |added, i| if (added) {
-        const line = try std.fmt.bufPrint(&buf, "CF.EXISTS cf item{d}", .{i});
-        const reply = try stored_data.send(client, arena_state.allocator(), line);
-        try testing.expectEqual(1, reply.integer);
-    };
-}
-
 /// These stop the server, wait, change the connection, or write files where the test runs.
 const left_out =
     \\ACL AUTH BGREWRITEAOF BGSAVE BLMOVE BLMPOP BLPOP BRPOP BRPOPLPUSH BZMPOP BZPOPMAX BZPOPMIN
@@ -207,15 +145,13 @@ const left_out =
 ;
 
 const setup = [_][]const u8{
-    "FLUSHALL",             "SET s hello",          "SET n 9223372036854775807",
-    "RPUSH l a b c 1 2",    "SADD S a b c",         "SADD I 1 2 3",
-    "HSET h f 1 g 2 a x",   "ZADD z 1 a 2 b 3 c",   "XADD x 1-1 f v",
-    "XADD x 2-1 f v",       "XGROUP CREATE x g 0",  "PFADD p a b",
-    "JSON.SET j $ [1,2,3]", "BF.ADD bf a",          "CF.ADD cf a",
-    "GEOADD geo 13 38 a",   "CMS.INITBYDIM cm 9 3", "TOPK.RESERVE tk 3",
-    "TDIGEST.CREATE td",    "TDIGEST.ADD td 1 2 3",
+    "FLUSHALL",             "SET s hello",         "SET n 9223372036854775807",
+    "RPUSH l a b c 1 2",    "SADD S a b c",        "SADD I 1 2 3",
+    "HSET h f 1 g 2 a x",   "ZADD z 1 a 2 b 3 c",  "XADD x 1-1 f v",
+    "XADD x 2-1 f v",       "XGROUP CREATE x g 0", "PFADD p a b",
+    "JSON.SET j $ [1,2,3]", "GEOADD geo 13 38 a",
 };
-const key_names = "s n l S I h z x p j bf cf geo cm tk td missing";
+const key_names = "s n l S I h z x p j geo missing";
 const numbers = "0 1 -1 2 -2 3 100 4294967295 1099511627776 9223372036854775807 " ++
     "-9223372036854775808 9223372036854775806 18446744073709551615 99999999999999999999 1.5 -1.5 1e400 " ++
     "1e308 nan inf -inf 0-0 1-1 5-* 0x10";

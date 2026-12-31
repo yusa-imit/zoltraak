@@ -88,11 +88,6 @@ pub fn typeName(value: *const Value) []const u8 {
         .sorted_set => "zset",
         .stream => "stream",
         .json => "ReJSON-RL",
-        .bloom => "BloomFilter",
-        .cuckoo => "CuckooFilter",
-        .count_min_sketch => "CMSSketch",
-        .top_k => "TopK",
-        .t_digest => "TDigest",
     };
 }
 

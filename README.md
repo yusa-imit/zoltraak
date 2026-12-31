@@ -386,24 +386,14 @@ From newer versions of Redis:
   `HPEXPIREAT` `HPEXPIRETIME` `HPTTL` `HSETEX` `HTTL`
 - **Others**: `DELEX` `DIGEST` `HOTKEYS` `MSETEX` `WAITAOF` `XACKDEL` `XCFGSET` `XDELEX`
 
-From the modules of Redis. No other server has checked their answers. The commands for JSON pass the
-tests that the client redis-py has for RedisJSON. Filters in their paths have regular expressions, whose
-classes and whose search without regard to case know only the letters of ASCII, but not the functions and
-the arithmetic of Redis 8.10:
+From RedisJSON, a module of Redis. They pass the tests that the client redis-py has for it. Filters in
+their paths have regular expressions, whose classes and whose search without regard to case know only the
+letters of ASCII, but not the functions and the arithmetic of Redis 8.10:
 
 - **JSON**: `JSON.ARRAPPEND` `JSON.ARRINDEX` `JSON.ARRINSERT` `JSON.ARRLEN` `JSON.ARRPOP` `JSON.ARRTRIM`
   `JSON.CLEAR` `JSON.DEBUG` `JSON.DEL` `JSON.FORGET` `JSON.GET` `JSON.MERGE` `JSON.MGET` `JSON.MSET`
   `JSON.NUMINCRBY` `JSON.NUMMULTBY` `JSON.OBJKEYS` `JSON.OBJLEN` `JSON.RESP` `JSON.SET` `JSON.STRAPPEND`
   `JSON.STRLEN` `JSON.TOGGLE` `JSON.TYPE`
-- **Bloom filters**: `BF.ADD` `BF.CARD` `BF.EXISTS` `BF.INFO` `BF.INSERT` `BF.LOADCHUNK` `BF.MADD`
-  `BF.MEXISTS` `BF.RESERVE` `BF.SCANDUMP`
-- **Cuckoo filters**: `CF.ADD` `CF.ADDNX` `CF.COUNT` `CF.DEL` `CF.EXISTS` `CF.INFO` `CF.INSERT` `CF.INSERTNX`
-  `CF.LOADCHUNK` `CF.MEXISTS` `CF.RESERVE` `CF.SCANDUMP`
-- **Sketches**: `CMS.INCRBY` `CMS.INFO` `CMS.INITBYDIM` `CMS.INITBYPROB` `CMS.MERGE` `CMS.QUERY` `TOPK.ADD`
-  `TOPK.COUNT` `TOPK.INCRBY` `TOPK.INFO` `TOPK.LIST` `TOPK.QUERY` `TOPK.RESERVE` `TDIGEST.ADD`
-  `TDIGEST.BYRANK` `TDIGEST.BYREVRANK` `TDIGEST.CDF` `TDIGEST.CREATE` `TDIGEST.INFO` `TDIGEST.MAX`
-  `TDIGEST.MERGE` `TDIGEST.MIN` `TDIGEST.QUANTILE` `TDIGEST.RANK` `TDIGEST.RESET` `TDIGEST.REVRANK`
-  `TDIGEST.TRIMMED_MEAN`
 
 ## Tests
 

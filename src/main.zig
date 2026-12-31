@@ -55,8 +55,6 @@ pub const write_commands = @import("commands/write_commands.zig");
 pub const json_value = @import("storage/json_value.zig");
 pub const json_commands = @import("commands/json.zig");
 pub const version = @import("version.zig");
-pub const bloom_commands = @import("commands/bloom.zig");
-pub const cuckoo_storage = @import("storage/cuckoo.zig");
 
 // Re-export common types
 pub const ClientRegistry = client.ClientRegistry;
@@ -250,7 +248,6 @@ pub fn main(init: std.process.Init) !void {
 // their tests never ran, so name them here. Wire further files in one at a time: most other
 // files carry stale tests that do not compile yet.
 test "main - storage modules are reachable from the test root" {
-    _ = @import("storage/topk.zig");
     _ = @import("storage/heavykeeper.zig");
     _ = @import("storage/encodings.zig");
     _ = @import("storage/listpack.zig");
@@ -287,15 +284,11 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("commands/command_keys.zig");
     _ = @import("storage/latency.zig");
     _ = @import("commands/timing.zig");
-    _ = @import("storage/cms.zig");
     _ = @import("scripting/scripts.zig");
     _ = @import("storage/json_value.zig");
     _ = @import("storage/defrag.zig");
     _ = @import("storage/json_path.zig");
     _ = @import("utils/regex.zig");
-    _ = @import("storage/bloom.zig");
-    _ = @import("storage/cuckoo.zig");
-    _ = @import("storage/tdigest.zig");
     _ = @import("storage/eviction.zig");
     _ = @import("storage/backlog.zig");
     _ = @import("storage/replication.zig");
