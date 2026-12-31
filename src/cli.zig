@@ -12,6 +12,7 @@ const plain_words = @import("network/plain_words.zig");
 const Reply = @import("client/reply.zig").Reply;
 const Format = @import("client/reply.zig").Format;
 const Target = @import("client/connection.zig").Target;
+const typing = @import("client/typing.zig");
 
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -263,8 +264,41 @@ const Session = struct {
         if (reply == .array) self.target.database = transaction.database orelse return;
     }
 
+    /// Runs what somebody types, until that is enough.
+    fn runTyped(self: *Session, environ_map: *const std.process.Environ.Map) !void {
+        var arena_state: std.heap.ArenaAllocator = .init(self.gpa);
+        defer arena_state.deinit();
+        const history = if (environ_map.get("HOME")) |home|
+            try std.fmt.allocPrint(arena_state.allocator(), "{s}/.zoltraak_history", .{home})
+        else
+            null;
+        var repl: sailor.repl.Repl = try .init(self.gpa, environ_map, self.io, .{
+            .history_file = history,
+            .is_secret = typing.hasPassword,
+            .completer = typing.complete,
+        });
+        defer repl.deinit();
+        var prompt: Io.Writer.Allocating = .init(self.gpa);
+        defer prompt.deinit();
+        while (true) {
+            prompt.clearRetainingCapacity();
+            try self.writePrompt(&prompt.writer);
+            repl.config.prompt = prompt.written();
+            const typed = try repl.readLine(self.out) orelse {
+                try self.out.writeByte('\n');
+                break;
+            };
+            defer self.gpa.free(typed);
+            try self.out.flush();
+            const line = try self.gpa.dupe(u8, typed);
+            defer self.gpa.free(line);
+            _ = try self.runLine(line) orelse break;
+        }
+        try self.out.flush();
+    }
+
     /// Runs the lines of stdin. Returns whether all of them have been, without an error.
-    fn runLines(self: *Session, is_terminal: bool) !bool {
+    fn runLines(self: *Session) !bool {
         var buffer: [4096]u8 = undefined;
         var stdin = Io.File.stdin().readerStreaming(self.io, &buffer);
         const reader = &stdin.interface;
@@ -272,20 +306,15 @@ const Session = struct {
         defer line.deinit();
         var is_good = true;
         while (true) {
-            if (is_terminal) try self.prompt();
             line.clearRetainingCapacity();
             _ = try reader.streamDelimiterEnding(&line.writer, '\n');
             const outcome = try self.runLine(line.written()) orelse break;
             if (outcome != .done) is_good = false;
-            if (outcome == .no_connection and !is_terminal) break;
+            if (outcome == .no_connection) break;
             // Behind the last line there is no end of a line.
-            if (reader.bufferedLen() == 0) {
-                if (is_terminal) try self.out.writeByte('\n');
-                break;
-            }
+            if (reader.bufferedLen() == 0) break;
             reader.toss(1);
         }
-        try self.out.flush();
         return is_good;
     }
 
@@ -303,17 +332,12 @@ const Session = struct {
         return if (isOneOf(words[0], &.{ "quit", "exit" })) null else try self.run(words);
     }
 
-    fn prompt(self: *Session) !void {
-        if (self.connection == null) {
-            try self.out.writeAll("not connected> ");
-        } else {
-            try self.out.print("{s}:{d}", .{ self.target.host, self.target.port });
-            const database = self.target.database;
-            if (database > 0) try self.out.print("[{d}]", .{database});
-            if (self.transaction != null) try self.out.writeAll("(TX)");
-            try self.out.writeAll("> ");
-        }
-        try self.out.flush();
+    fn writePrompt(self: *const Session, writer: *Io.Writer) !void {
+        if (self.connection == null) return writer.writeAll("not connected> ");
+        try writer.print("{s}:{d}", .{ self.target.host, self.target.port });
+        if (self.target.database > 0) try writer.print("[{d}]", .{self.target.database});
+        if (self.transaction != null) try writer.writeAll("(TX)");
+        try writer.writeAll("> ");
     }
 };
 
@@ -348,7 +372,8 @@ pub fn main(init: std.process.Init) !u8 {
         },
     }
 
-    const default: Format = if (try Io.File.stdout().isTty(io)) .terminal else .raw;
+    const is_shown = try Io.File.stdout().isTty(io);
+    const default: Format = if (is_shown) .terminal else .raw;
     var session: Session = .{
         .gpa = init.gpa,
         .io = io,
@@ -360,20 +385,22 @@ pub fn main(init: std.process.Init) !u8 {
     if (options.command.len > 0) {
         return @intFromBool(try session.run(options.command) != .done);
     }
-    const is_terminal = try Io.File.stdin().isTty(io);
+    const is_typed = is_shown and try Io.File.stdin().isTty(io);
     const is_connected = try session.connect(init.arena.allocator());
-    if (!is_connected and (options.is_browser or !is_terminal)) return 1;
+    if (!is_connected and (options.is_browser or !is_typed)) return 1;
     if (options.is_browser) {
         try browser.run(init.gpa, io, &session.connection.?, options.target);
         return 0;
     }
-    const is_good = try session.runLines(is_terminal);
-    return @intFromBool(!is_good and !is_terminal);
+    if (!is_typed) return @intFromBool(!try session.runLines());
+    try session.runTyped(init.environ_map);
+    return 0;
 }
 
 test {
     _ = plain_words;
     _ = Reply;
+    _ = typing;
 }
 
 test "options end where the command begins" {

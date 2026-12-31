@@ -96,6 +96,83 @@ const Program = struct {
     }
 };
 
+/// The program in a terminal of 80 by 24 cells.
+const Terminal = struct {
+    child: std.process.Child,
+    file: std.Io.File,
+    /// All that it has shown.
+    shown: std.ArrayList(u8) = .empty,
+
+    extern "c" fn posix_openpt(flags: c_int) c_int;
+    extern "c" fn grantpt(file: c_int) c_int;
+    extern "c" fn unlockpt(file: c_int) c_int;
+    extern "c" fn ptsname(file: c_int) ?[*:0]const u8;
+
+    fn start(server: *Process, options: []const Text) !Terminal {
+        const io = testing.io;
+        var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+
+        const flags: std.c.O = .{ .ACCMODE = .RDWR, .NOCTTY = true };
+        const handle = posix_openpt(@bitCast(flags));
+        if (handle < 0 or grantpt(handle) != 0 or unlockpt(handle) != 0) return error.NoTerminal;
+        const file: std.Io.File = .{ .handle = handle, .flags = .{ .nonblocking = false } };
+        errdefer file.close(io);
+        const size: std.posix.winsize = .{ .row = 24, .col = 80, .xpixel = 0, .ypixel = 0 };
+        _ = std.c.ioctl(handle, @bitCast(@as(c_uint, std.c.T.IOCSWINSZ)), &size);
+        const name = std.mem.span(ptsname(handle) orelse return error.NoTerminal);
+        const inside = try std.Io.Dir.openFileAbsolute(io, name, .{ .mode = .read_write });
+        defer inside.close(io);
+
+        var words: std.ArrayList(Text) = .empty;
+        const path = @import("build_options").cli_path;
+        try words.append(arena, try std.Io.Dir.cwd().realPathFileAlloc(io, path, arena));
+        try words.append(arena, try std.fmt.allocPrint(arena, "--port={d}", .{server.port}));
+        try words.appendSlice(arena, options);
+        var environ_map: std.process.Environ.Map = .init(arena);
+        try environ_map.put("HOME", try server.dir.dir.realPathFileAlloc(io, ".", arena));
+        const child = try std.process.spawn(io, .{
+            .argv = words.items,
+            .environ_map = &environ_map,
+            .stdin = .{ .file = inside },
+            .stdout = .{ .file = inside },
+            .stderr = .{ .file = inside },
+        });
+        return .{ .child = child, .file = file };
+    }
+
+    fn deinit(terminal: *Terminal) void {
+        terminal.child.kill(testing.io);
+        terminal.file.close(testing.io);
+        terminal.shown.deinit(testing.allocator);
+    }
+
+    /// Types `keys`, and waits until `text` comes after that.
+    fn expect(terminal: *Terminal, keys: Text, text: Text) !void {
+        terminal.shown.clearRetainingCapacity();
+        try terminal.file.writeStreamingAll(testing.io, keys);
+        errdefer std.debug.print("{s}\n", .{terminal.shown.items});
+        while (std.mem.find(u8, terminal.shown.items, text) == null) {
+            var polled = [_]std.posix.pollfd{.{
+                .fd = terminal.file.handle,
+                .events = std.posix.POLL.IN,
+                .revents = 0,
+            }};
+            if (try std.posix.poll(&polled, 10_000) == 0) return error.NotShown;
+            var part: [1024]u8 = undefined;
+            const read = try terminal.file.readStreaming(testing.io, &.{&part});
+            try terminal.shown.appendSlice(testing.allocator, part[0..read]);
+        }
+    }
+
+    fn expectEnd(terminal: *Terminal, keys: Text) !void {
+        try terminal.file.writeStreamingAll(testing.io, keys);
+        const term = try terminal.child.wait(testing.io);
+        try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, term);
+    }
+};
+
 fn expectRun(server: *Process, run: Run) !void {
     var program: Program = try .start(server, run);
     try program.end();
@@ -182,6 +259,25 @@ test "zoltraak-cli does not run a part of a transaction alone" {
         .input = "GET k\nMULTI\nSELECT 3\nDISCARD\nGET k\nMULTI\nSELECT 3\nEXEC\nGET k\n",
         .output = "1\nOK\nQUEUED\nOK\n1\nOK\nQUEUED\nOK\n\n",
     });
+}
+
+test "zoltraak-cli edits lines and keeps them, but not the passwords" {
+    var server: Process = undefined;
+    try server.init();
+    defer server.deinit();
+
+    var terminal: Terminal = try .start(&server, &.{});
+    defer terminal.deinit();
+    try terminal.expect("", "> ");
+    try terminal.expect("SET k 1\r", "OK\r\n");
+    // The one before, with another value.
+    try terminal.expect("\x1b[A\x7f22\r", "OK\r\n");
+    try terminal.expect("AUTH default pw\r", "OK\r\n");
+    try terminal.expect("STRL\t k\r", "(integer) 2\r\n");
+    try terminal.expectEnd("\x04");
+    const history = try server.read(".zoltraak_history");
+    defer testing.allocator.free(history);
+    try testing.expectEqualStrings("SET k 1\nSET k 22\nSTRLEN k\n", history);
 }
 
 test "zoltraak-cli logs in" {

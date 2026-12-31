@@ -5,8 +5,9 @@
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .sailor = .{
-            .url = "https://github.com/yusa-imit/sailor/archive/refs/tags/v4.0.0.tar.gz",
-            .hash = "sailor-4.0.0-53_z3GIUVwAna274L31SiGJnj8YNOWcVw3liLHimKpSr",
+            // Of main after v4.0.0, for its line editor
+            .url = "https://github.com/yusa-imit/sailor/archive/541f390c500c102ff6f87cddd2eeb74c2e1da44d.tar.gz",
+            .hash = "sailor-4.0.0-53_z3EQVHwCwwtkTSe0BJLbdEWt_iOWyXNsz0SQ4BHhX",
         },
         .sigil = .{
             // The commit of its release v0.7.0
