@@ -34,7 +34,6 @@ pub const pubsub = @import("storage/pubsub.zig");
 pub const pubsub_commands = @import("commands/pubsub.zig");
 pub const replication = @import("storage/replication.zig");
 pub const replication_commands = @import("commands/replication.zig");
-pub const sentinel = @import("storage/sentinel.zig");
 pub const client = @import("commands/client.zig");
 pub const modules = @import("storage/modules.zig");
 pub const keys_commands = @import("commands/keys.zig");
@@ -302,7 +301,6 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("storage/bloom.zig");
     _ = @import("storage/cuckoo.zig");
     _ = @import("storage/tdigest.zig");
-    _ = @import("storage/sentinel.zig");
     _ = @import("storage/eviction.zig");
     _ = @import("storage/backlog.zig");
     _ = @import("storage/replication.zig");

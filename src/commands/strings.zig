@@ -42,7 +42,6 @@ const access = @import("access.zig");
 const acl_cmds = @import("acl.zig");
 const auth_cmds = @import("auth.zig");
 const cluster_cmds = @import("cluster.zig");
-const sentinel_cmds = @import("sentinel.zig");
 const function_cmds = @import("functions.zig");
 const json_cmds = @import("json.zig");
 const search_cmds = @import("search.zig");
@@ -257,7 +256,8 @@ pub fn executeCommand(
         tx.has_refused = true;
     };
 
-    if (try refuseForm(allocator, storage, words)) |reply| {
+    const is_in_group = if (repl) |r| r.group != null else false;
+    if (try refuseForm(allocator, storage, words, is_in_group)) |reply| {
         if (tx.active) tx.has_refused = true;
         if (!std.mem.eql(u8, cmd_upper, "EXEC")) return reply;
         defer allocator.free(reply);
@@ -838,107 +838,6 @@ pub fn executeCommand(
                 defer w.deinit();
                 var buf: [256]u8 = undefined;
                 const err_msg = try std.fmt.bufPrint(&buf, "ERR unknown CLUSTER subcommand '{s}'", .{subcmd});
-                break :blk try w.writeError(err_msg);
-            }
-        }
-        // SENTINEL commands
-        else if (std.mem.eql(u8, cmd_upper, "SENTINEL")) {
-            if (array.len < 2) {
-                var w = Writer.init(allocator);
-                defer w.deinit();
-                break :blk try w.writeError("ERR wrong number of arguments for 'sentinel' command");
-            }
-            const subcmd = switch (array[1]) {
-                .bulk_string => |s| s,
-                else => {
-                    var w = Writer.init(allocator);
-                    defer w.deinit();
-                    break :blk try w.writeError("ERR invalid subcommand format");
-                },
-            };
-            const subcmd_upper = try std.ascii.allocUpperString(allocator, subcmd);
-            defer allocator.free(subcmd_upper);
-
-            // Convert RespValue array to string args (same as CLUSTER)
-            var args = try allocator.alloc([]const u8, array.len);
-            defer allocator.free(args);
-            for (array, 0..) |val, i| {
-                args[i] = switch (val) {
-                    .bulk_string => |s| s,
-                    else => "",
-                };
-            }
-
-            if (std.mem.eql(u8, subcmd_upper, "PING")) {
-                break :blk try sentinel_cmds.cmdSentinelPing(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "MASTERS")) {
-                break :blk try sentinel_cmds.cmdSentinelMasters(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "MASTER")) {
-                break :blk try sentinel_cmds.cmdSentinelMaster(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "REPLICAS")) {
-                break :blk try sentinel_cmds.cmdSentinelReplicas(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "GET-MASTER-ADDR-BY-NAME")) {
-                break :blk try sentinel_cmds.cmdSentinelGetMasterAddrByName(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "MONITOR")) {
-                break :blk try sentinel_cmds.cmdSentinelMonitor(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "REMOVE")) {
-                break :blk try sentinel_cmds.cmdSentinelRemove(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "SENTINELS")) {
-                break :blk try sentinel_cmds.cmdSentinelSentinels(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "IS-MASTER-DOWN-BY-ADDR")) {
-                break :blk try sentinel_cmds.cmdSentinelIsMasterDownByAddr(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "RESET")) {
-                break :blk try sentinel_cmds.cmdSentinelReset(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "FAILOVER")) {
-                break :blk try sentinel_cmds.cmdSentinelFailover(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "CKQUORUM")) {
-                break :blk try sentinel_cmds.cmdSentinelCkquorum(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "FLUSHCONFIG")) {
-                break :blk try sentinel_cmds.cmdSentinelFlushconfig(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "SET")) {
-                break :blk try sentinel_cmds.cmdSentinelSet(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "MYID")) {
-                break :blk try sentinel_cmds.cmdSentinelMyid(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "SIMULATE-FAILURE")) {
-                break :blk try sentinel_cmds.cmdSentinelSimulateFailure(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "PENDING-SCRIPTS")) {
-                break :blk try sentinel_cmds.cmdSentinelPendingScripts(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "INFO-CACHE")) {
-                break :blk try sentinel_cmds.cmdSentinelInfoCache(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "CONFIG")) {
-                // SENTINEL CONFIG GET/SET subcommands
-                if (array.len < 3) {
-                    var w = Writer.init(allocator);
-                    defer w.deinit();
-                    break :blk try w.writeError("ERR wrong number of arguments for 'sentinel|config' command");
-                }
-                const config_subcmd = switch (array[2]) {
-                    .bulk_string => |s| s,
-                    else => {
-                        var w = Writer.init(allocator);
-                        defer w.deinit();
-                        break :blk try w.writeError("ERR invalid SENTINEL CONFIG subcommand");
-                    },
-                };
-                var config_subcmd_upper_buf: [64]u8 = undefined;
-                const config_subcmd_upper = std.ascii.upperString(&config_subcmd_upper_buf, config_subcmd);
-
-                if (std.mem.eql(u8, config_subcmd_upper, "GET")) {
-                    break :blk try sentinel_cmds.cmdSentinelConfigGet(allocator, args, storage, null, 0);
-                } else if (std.mem.eql(u8, config_subcmd_upper, "SET")) {
-                    break :blk try sentinel_cmds.cmdSentinelConfigSet(allocator, args, storage, null, 0);
-                } else {
-                    var w = Writer.init(allocator);
-                    defer w.deinit();
-                    var buf: [256]u8 = undefined;
-                    const err_msg = try std.fmt.bufPrint(&buf, "ERR unknown SENTINEL CONFIG subcommand '{s}'", .{config_subcmd});
-                    break :blk try w.writeError(err_msg);
-                }
-            } else {
-                var w = Writer.init(allocator);
-                defer w.deinit();
-                var buf: [256]u8 = undefined;
-                const err_msg = try std.fmt.bufPrint(&buf, "ERR unknown SENTINEL subcommand '{s}'", .{subcmd});
                 break :blk try w.writeError(err_msg);
             }
         }
@@ -1957,7 +1856,11 @@ fn refuseForm(
     gpa: std.mem.Allocator,
     storage: *Storage,
     words: []const []const u8,
+    is_in_group: bool,
 ) !?[]const u8 {
+    // A Redis that is no Sentinel does not know this one, and a server alone is not even like one
+    const is_sentinel = std.ascii.eqlIgnoreCase(words[0], "SENTINEL");
+    if (is_sentinel and !is_in_group) return try replyUnknownCommand(gpa, words);
     const parent = command_table.find(words[0]) orelse {
         const name = try std.ascii.allocUpperString(gpa, words[0]);
         defer gpa.free(name);

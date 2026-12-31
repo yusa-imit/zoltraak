@@ -25,6 +25,9 @@ test "a command that cannot run says why" {
         .{ "GET a b", "ERR wrong number of arguments for 'get' command" },
         .{ "lpush l", "ERR wrong number of arguments for 'lpush' command" },
         .{ "MSET a", "ERR wrong number of arguments for 'mset' command" },
+        // Only a server of a group answers for a Sentinel
+        .{ "SENTINEL MASTERS", "ERR unknown command 'SENTINEL', with args beginning with: 'MASTERS' " },
+        .{ "sentinel", "ERR unknown command 'sentinel', with args beginning with: " },
     });
 }
 

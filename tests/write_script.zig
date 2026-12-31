@@ -277,9 +277,6 @@ pub const script =
     \\AUTH default other
     \\ACL DELUSER alice
     \\SLOWLOG RESET
-    \\SENTINEL MONITOR main 127.0.0.1 7777 1
-    \\SENTINEL SET main quorum 2
-    \\SENTINEL REMOVE main
     \\HOTKEYS START METRICS 1 CPU
     \\SET s:1 hot
     \\HOTKEYS STOP

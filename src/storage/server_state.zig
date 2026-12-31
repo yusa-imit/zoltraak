@@ -40,8 +40,6 @@ pub const ServerState = struct {
     cluster: memory.ClusterState,
     /// Where the state of the cluster is saved.
     cluster_config_path: []const u8 = "nodes.conf",
-    sentinel: memory.SentinelState,
-    sentinel_config_path: []const u8 = "sentinel.conf",
     /// The file that the settings come from, which CONFIG REWRITE changes. Null if there is none.
     settings_path: ?[]const u8 = null,
     /// The scripts of EVAL and the libraries of FUNCTION LOAD.
@@ -114,7 +112,6 @@ pub const ServerState = struct {
             .acl_log = .{ .gpa = gpa },
             .tracking = .init(gpa),
             .cluster = undefined, // It is too large for the stack
-            .sentinel = .init(gpa, io),
             .scripts = .init(gpa),
             .modules = try .init(gpa, io),
             .slowlog = .init(gpa),
@@ -144,7 +141,6 @@ pub const ServerState = struct {
         self.acl_log.deinit();
         self.tracking.deinit();
         self.cluster.deinit();
-        self.sentinel.deinit();
         self.scripts.deinit();
         self.modules.deinit();
         self.slowlog.deinit();

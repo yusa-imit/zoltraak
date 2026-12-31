@@ -99,7 +99,6 @@ const Session = struct {
         try self.storage.config.setAtStart("enable-debug-command", "yes");
         self.client_id = try self.registry.registerClient("127.0.0.1:9999", 10, "127.0.0.1:6379");
         self.storage.pubsub_state = &self.pubsub;
-        self.storage.sentinel.enabled = true;
     }
 
     fn deinit(self: *Session) void {
