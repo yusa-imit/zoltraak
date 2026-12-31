@@ -1067,7 +1067,7 @@ pub const Group = struct {
         for (databases) |*storage| storage.destroyAll(.now);
         defer {
             server.state.tracking.everythingChanged();
-            server.turn.everythingChanged();
+            for (server.databases) |*database| database.noteOtherKeys();
         }
         if (self.cluster) |*cluster| cluster.clear(self.gpa);
         if (reader == null) std.log.info("the data starts from nothing and the log", .{});

@@ -2,6 +2,8 @@
 
 const std = @import("std");
 const testing = std.testing;
+const Running = @import("running_server.zig").Running;
+const Session = @import("session.zig").Session;
 const zoltraak = @import("zoltraak");
 
 const aof_file = zoltraak.aof_file;
@@ -40,53 +42,91 @@ test "bytes that are no record are damage, wherever they stand" {
     }
 }
 
+/// Takes the place of a group, and keeps the commands that go into its log.
+const Recorder = struct {
+    text: std.ArrayList(u8) = .empty,
+
+    fn sink(self: *Recorder) zoltraak.aof.Sink {
+        const record_len_max = 1 << 20;
+        return .{
+            .context = self,
+            .append = append,
+            .note = note,
+            .record_len_max = record_len_max,
+            .fail = fail,
+        };
+    }
+
+    fn append(_: *anyopaque, _: []const u8) error{NotRecorded}!void {}
+
+    fn fail(_: *anyopaque) void {}
+
+    fn note(context: *anyopaque, _: u16, words: []const []const u8) void {
+        const self: *Recorder = @ptrCast(@alignCast(context));
+        for (words, 0..) |word, index| {
+            // A dump is no text
+            const is_dump = index == 3 and std.mem.eql(u8, words[0], "RESTORE");
+            const shown = if (is_dump) "dump" else word;
+            const separator = if (index > 0) " " else "";
+            self.text.print(testing.allocator, "{s}{s}", .{ separator, shown }) catch
+                @panic("no memory");
+        }
+        self.text.append(testing.allocator, '\n') catch @panic("no memory");
+    }
+};
+
 test "the record of a command has what changed data and nothing else" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const storage = try zoltraak.storage.Storage.init(testing.allocator, testing.io, 6379, "::1");
-    defer storage.deinit();
-    try storage.set("here", "v", null);
+    var other: Running = undefined;
+    try other.start();
+    defer other.deinit();
+    var session: Session = undefined;
+    try session.init(testing.allocator);
+    defer session.deinit();
+    var recorder: Recorder = .{};
+    defer recorder.text.deinit(testing.allocator);
+    const aof = try zoltraak.aof.Aof.forGroup(testing.allocator, testing.io, recorder.sink());
+    defer aof.close();
+    session.aof = aof;
 
-    const Case = struct { command: []const u8, reply: []const u8, recorded: ?[]const u8 };
-    const cases = [_]Case{
-        .{ .command = "SET k v", .reply = "+OK\r\n", .recorded = "SET k v" },
-        .{ .command = "SPOP k", .reply = "$1\r\na\r\n", .recorded = "SREM k a" },
-        .{ .command = "SPOP k 2", .reply = "*2\r\n$1\r\na\r\n$1\r\nb\r\n", .recorded = "SREM k a b" },
-        .{ .command = "SPOP k 2", .reply = "~2\r\n$1\r\na\r\n$1\r\nb\r\n", .recorded = "SREM k a b" },
-        .{ .command = "SPOP k 2", .reply = "*0\r\n", .recorded = null },
-        .{ .command = "SORT k STORE gone", .reply = ":0\r\n", .recorded = "DEL gone" },
+    const cases = [_][2][]const u8{
+        .{ "SET k v", "SET k v\n" },
+        .{ "SET k w NX", "" },
+        .{ "DEL k none", "DEL k none\n" },
+        .{ "SADD s a", "SADD s a\n" },
+        .{ "SPOP s 0", "" },
+        .{ "SPOP s", "SREM s a\n" },
+        .{ "SPOP s", "" },
+        .{ "SADD s a", "SADD s a\n" },
+        .{ "SPOP s 5", "SREM s a\n" },
+        .{ "RPUSH l 2 1", "RPUSH l 2 1\n" },
+        .{ "SORT l", "" },
         // A key named like an option is none
-        .{
-            .command = "SORT k BY store GET limit STORE by",
-            .reply = ":0\r\n",
-            .recorded = "DEL by",
-        },
-        .{
-            .command = "XREADGROUP GROUP block c COUNT 1 BLOCK 0 STREAMS block >",
-            .reply = "*1\r\n",
-            .recorded = "XREADGROUP GROUP block c COUNT 1 STREAMS block >",
-        },
+        .{ "SORT l BY store GET limit STORE by", "RESTORE by 0 dump REPLACE\n" },
+        .{ "SORT none STORE by", "DEL by\n" },
+        .{ "SORT none STORE by", "" },
+        .{ "BLPOP none l 0", "BLPOP none l 0\n" },
+        .{ "FLUSHALL ASYNC", "FLUSHALL ASYNC\n" },
         // Keys that MIGRATE has moved are gone, even if it failed for another one
-        .{ .command = "MIGRATE h 1 k 0 9", .reply = "+OK\r\n", .recorded = "DEL k" },
-        .{ .command = "MIGRATE h 1 here 0 9 COPY", .reply = "+OK\r\n", .recorded = null },
-        .{
-            .command = "MIGRATE h 1 \"\" 0 9 KEYS k here l",
-            .reply = "-ERR\r\n",
-            .recorded = "DEL k l",
-        },
+        .{ "MSET a 1 b 2 c 3", "MSET a 1 b 2 c 3\n" },
+        .{ "MIGRATE 127.0.0.1 PORT b 0 1000 COPY", "" },
+        .{ "MIGRATE 127.0.0.1 PORT '' 0 1000 KEYS a b none c", "DEL a c\n" },
     };
+    const port = try std.fmt.allocPrint(arena, "{d}", .{other.port});
     for (cases) |case| {
-        var list = std.ArrayList([]const u8).empty;
-        var it = std.mem.splitScalar(u8, case.command, ' ');
-        while (it.next()) |word| try list.append(arena, word);
-        const words = list.items;
-        const info = command_table.findCalled(words).?;
-        try testing.expect(zoltraak.write_commands.isWrite(info, words));
-        const recorded =
-            try zoltraak.write_commands.record(arena, storage, words[0], words, case.reply);
-        const text = if (recorded) |some| try std.mem.join(arena, " ", some) else null;
-        try testing.expectEqualDeep(case.recorded, text);
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        var words = std.ArrayList([]const u8).empty;
+        var it = std.mem.splitScalar(u8, case[0], ' ');
+        while (it.next()) |word| {
+            const is_empty = std.mem.eql(u8, word, "''");
+            const is_port = std.mem.eql(u8, word, "PORT");
+            try words.append(arena, if (is_empty) "" else if (is_port) port else word);
+        }
+        recorder.text.clearRetainingCapacity();
+        _ = try session.execute(arena, words.items);
+        try testing.expectEqualStrings(case[1], recorder.text.items);
     }
 }
 

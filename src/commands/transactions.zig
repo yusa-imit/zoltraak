@@ -141,21 +141,15 @@ pub const TxState = struct {
         return false;
     }
 
-    /// A command has changed the keys among `words`, in `storage` or, if that is null, in any
-    /// database.
-    pub fn keysChanged(self: *TxState, storage: ?*const Storage, words: []const []const u8) void {
-        if (self.dirty) return;
-        for (self.watched_keys.items) |watched| {
-            if (storage) |changed| if (watched.storage != changed) continue;
-            for (words) |word| {
-                if (std.mem.eql(u8, watched.key, word)) self.dirty = true;
-            }
-        }
+    /// A key has another value, or is gone.
+    pub fn keyChanged(self: *TxState, storage: *const Storage, key: []const u8) void {
+        if (!self.dirty) self.dirty = self.isWatched(storage, key);
     }
 
-    /// The databases have been emptied or exchanged.
-    pub fn everythingChanged(self: *TxState) void {
+    /// The database has got the keys of another one, or none.
+    pub fn everythingChanged(self: *TxState, storage: *const Storage) void {
         for (self.watched_keys.items) |watched| {
+            if (watched.storage != storage) continue;
             if (watched.existed or watched.storage.data.contains(watched.key)) self.dirty = true;
         }
     }

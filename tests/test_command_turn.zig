@@ -141,7 +141,7 @@ test "a client may keep the turn, but not for long and not from those who wait f
     try testing.expect(!turn.keep(1600));
     turn.stopLending();
     data = 1;
-    turn.keysChanged(storage, &.{ "RPUSH", "key" });
+    turn.keyChanged(storage, "key");
     try testing.expect(!turn.keep(1600));
     turn.pass();
     try testing.expectEqual(Wake.changed, try taking.await(testing.io));
@@ -187,10 +187,10 @@ test "waits are served in the order in which they came, before anyone else" {
     }
 
     turn.takeUncancelable();
-    turn.keysChanged(storage, &.{ "SET", "other" });
+    turn.keyChanged(storage, "other");
     try testing.expectEqual(@as(u32, 0), turn.ready_count);
     data = 5;
-    turn.keysChanged(storage, &.{ "RPUSH", "key" });
+    turn.keyChanged(storage, "key");
     turn.pass();
     // All five are done before this gets the turn
     turn.takeUncancelable();
@@ -198,7 +198,7 @@ test "waits are served in the order in which they came, before anyone else" {
     try testing.expectEqual(@as(u32, 0), data);
     // The others have kept their places
     data = 3;
-    turn.everythingChanged();
+    turn.everythingChanged(storage);
     turn.pass();
     for (&takers) |*future| {
         try testing.expectEqual(Wake.changed, try future.await(testing.io));
@@ -235,7 +235,7 @@ test "a wait ends by its timeout, by UNBLOCK and by cancelation" {
         turn.takeUncancelable();
         const wait: *Wait = @fieldParentPtr("node", turn.waits.first.?);
         wait.ended = wake;
-        turn.everythingChanged();
+        turn.everythingChanged(storage);
         turn.pass();
         try testing.expectEqual(wake, try waiting.await(testing.io));
     }
@@ -288,18 +288,14 @@ test "TxState keeps apart the keys of two databases" {
     try testing.expect(!tx.isWatched(storage, "key2"));
     try testing.expect(!tx.isWatched(other, "key1"));
 
-    tx.keysChanged(storage, &.{ "SET", "key2", "value" });
-    tx.keysChanged(other, &.{ "SET", "key1", "value" });
+    tx.keyChanged(storage, "key2");
+    tx.keyChanged(other, "key1");
+    tx.everythingChanged(other);
     try testing.expect(!tx.mustAbort());
-    tx.keysChanged(storage, &.{ "SET", "key1", "value" });
+    tx.keyChanged(storage, "key1");
     try testing.expect(tx.mustAbort());
     tx.reset();
     try testing.expect(!tx.mustAbort());
-
-    // MOVE has two databases
-    try tx.watch(other, "key1");
-    tx.keysChanged(null, &.{ "MOVE", "key1", "1" });
-    try testing.expect(tx.mustAbort());
 }
 
 test "TxState notices that a watched key is gone" {
@@ -310,7 +306,7 @@ test "TxState notices that a watched key is gone" {
     defer tx.deinit();
 
     try tx.watch(storage, "missing");
-    tx.everythingChanged();
+    tx.everythingChanged(storage);
     try testing.expect(!tx.mustAbort());
 
     try storage.set("key", "value", storage.nowMs() + 20);

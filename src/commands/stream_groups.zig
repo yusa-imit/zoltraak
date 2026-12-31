@@ -84,7 +84,7 @@ fn help(call: *Call) !void {
 
 /// A group has changed, and nothing else in the stream.
 fn noteGroupChange(call: *Call, key: []const u8, event: []const u8) void {
-    call.noteInnerChange();
+    call.noteInnerChange(key);
     call.storage.notify(.stream, event, key);
 }
 
@@ -299,7 +299,7 @@ fn showHistory(
     try call.reply.array(ids.items.len);
     for (ids.items) |id| {
         if (request.stream.entries.get(id)) |fields| {
-            call.noteInnerChange();
+            call.noteInnerChange(request.key);
             const pending = request.group.pending.get(id).?;
             pending.delivered_at_ms = call.storage.nowMs();
             pending.delivery_count +|= 1;
@@ -339,7 +339,7 @@ fn handOut(
         });
     }
     group.advance(request.stream, last_id, count);
-    call.noteInnerChange();
+    call.noteInnerChange(request.key);
     consumer.active_at_ms = now_ms;
     return true;
 }
@@ -352,7 +352,7 @@ fn xack(call: *Call) !void {
     for (try streams.parseIds(call, 3, call.words.len)) |id| {
         if (group.acknowledge(call.storage.allocator, id)) acknowledged_count += 1;
     }
-    if (acknowledged_count > 0) call.noteInnerChange();
+    if (acknowledged_count > 0) call.noteInnerChange(call.key());
     try call.reply.integer(acknowledged_count);
 }
 
@@ -367,7 +367,7 @@ fn xackdel(call: *Call) !void {
         var result: streams.Deletion = .missing;
         // Only who has the entry can be done with it
         if (group != null and group.?.acknowledge(call.storage.allocator, id)) {
-            call.noteInnerChange();
+            call.noteInnerChange(call.key());
             result = streams.deleteEntry(call, stream.?, id, options.references);
         }
         if (result == .deleted) is_deleted = true;
@@ -529,13 +529,13 @@ fn xclaim(call: *Call) !void {
     const consumer = try arrivingConsumer(call, call.key(), group, call.words[3]);
     if (group.last_id.isBefore(options.last_id)) {
         group.last_id = options.last_id;
-        call.noteInnerChange();
+        call.noteInnerChange(call.key());
     }
     var claimed: std.ArrayList(StreamId) = .empty;
     for (options.ids) |id| {
         if (stream.entries.get(id) == null) {
             // Nobody can do anything with it any more
-            if (group.acknowledge(gpa, id)) call.noteInnerChange();
+            if (group.acknowledge(gpa, id)) call.noteInnerChange(call.key());
             continue;
         }
         const pending = group.pending.get(id);
@@ -554,7 +554,7 @@ fn xclaim(call: *Call) !void {
     }
     if (claimed.items.len > 0) {
         consumer.active_at_ms = now_ms;
-        call.noteInnerChange();
+        call.noteInnerChange(call.key());
     }
     try writeClaimed(call, stream, claimed.items, options.has_ids_only);
 }
@@ -621,7 +621,7 @@ fn xautoclaim(call: *Call) !void {
         try claimed.append(call.arena, pending.id);
     }
     if (claimed.items.len > 0) consumer.active_at_ms = call.storage.nowMs();
-    if (claimed.items.len + missing.items.len > 0) call.noteInnerChange();
+    if (claimed.items.len + missing.items.len > 0) call.noteInnerChange(call.key());
 
     // Where the next call goes on: at an entry that this one has not looked at
     var rest = group.pending.range(next orelse .max, .max, .ascending);

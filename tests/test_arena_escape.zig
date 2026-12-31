@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const Session = @import("session.zig").Session;
 const write_script = @import("write_script.zig");
 const zoltraak = @import("zoltraak");
 
@@ -76,46 +77,6 @@ test "a rejected JSON.MSET frees only the documents it has parsed" {
     try testing.expectEqualStrings("-ERR new objects must be created at the root\r\n", reply);
     try testing.expectEqual(@as(usize, 0), session.storage.data.count());
 }
-
-/// The server state that outlives a command.
-const Session = struct {
-    storage: *Storage,
-    pubsub: zoltraak.pubsub.PubSub,
-    tx: zoltraak.transactions_commands.TxState,
-    registry: zoltraak.ClientRegistry,
-    client_id: u64,
-
-    fn init(self: *Session, allocator: Allocator) !void {
-        self.* = .{
-            .storage = try Storage.init(allocator, testing.io, 6379, "127.0.0.1"),
-            .pubsub = .init(allocator),
-            .tx = .init(allocator),
-            .registry = .init(allocator, testing.io),
-            .client_id = 0,
-        };
-        try self.storage.config.setAtStart("enable-debug-command", "yes");
-        self.client_id = try self.registry.registerClient("127.0.0.1:9999", 10, "127.0.0.1:6379");
-        self.storage.pubsub_state = &self.pubsub;
-    }
-
-    fn deinit(self: *Session) void {
-        self.registry.deinit();
-        self.tx.deinit();
-        self.pubsub.deinit();
-        self.storage.deinit();
-    }
-
-    fn execute(self: *Session, arena: Allocator, words: []const []const u8) ![]const u8 {
-        const session: zoltraak.dispatch.Session = .{
-            .databases = @as([*]Storage, @ptrCast(self.storage))[0..1],
-            .client_registry = &self.registry,
-            .pubsub = &self.pubsub,
-            .client_id = self.client_id,
-            .tx = &self.tx,
-        };
-        return session.run(arena, self.storage, words);
-    }
-};
 
 /// Follows every pointer from a value, by type, and counts those that lead into the memory of
 /// the connection. Untyped pointers are compared but not followed.

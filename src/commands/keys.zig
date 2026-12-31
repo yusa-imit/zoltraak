@@ -140,19 +140,26 @@ fn dbsize(call: *Call) !void {
 
 /// FLUSHDB [ASYNC | SYNC]
 fn flushdb(call: *Call) !void {
-    const is_lazy = try parseFlush(call);
-    call.storage.destroyAll(if (is_lazy) .later else .now);
-    if (!is_lazy) system_heap.giveBack();
-    call.noteInnerChange();
-    try call.reply.ok();
+    try empty(call, @as(*[1]Storage, call.storage));
 }
 
 /// FLUSHALL [ASYNC | SYNC]
 fn flushall(call: *Call) !void {
+    // The other database of a cluster has keys of slots that are on their way here, and stays
+    if (!call.client.session.isInCluster()) return empty(call, call.databases);
+    call.passOn(try std.mem.concat(call.arena, []const u8, &.{ &.{"FLUSHDB"}, call.words[1..] }));
+    try flushdb(call);
+}
+
+fn empty(call: *Call, databases: []Storage) !void {
     const is_lazy = try parseFlush(call);
-    for (call.databases) |*storage| storage.destroyAll(if (is_lazy) .later else .now);
+    for (databases) |*database| {
+        database.destroyAll(if (is_lazy) .later else .now);
+        database.noteOtherKeys();
+    }
     if (!is_lazy) system_heap.giveBack();
-    call.noteInnerChange();
+    call.storage.server.tracking.everythingChanged();
+    call.noteOtherChange();
     try call.reply.ok();
 }
 
@@ -196,7 +203,9 @@ fn swapdb(call: *Call) !void {
     for (&databases, 1..) |*database, index| database.* = try call.database(index);
     if (databases[0] != databases[1]) {
         databases[0].swapContents(databases[1]);
-        call.noteInnerChange();
+        // Redis tells nobody who keeps copies
+        for (databases) |database| database.noteOtherKeys();
+        call.noteOtherChange();
     }
     try call.reply.ok();
 }
@@ -210,8 +219,7 @@ fn move(call: *Call) !void {
     if (is_possible) {
         try call.storage.moveKey(key, target, key);
         call.noteChange(.generic, "move_from", key);
-        target.noteChange(key);
-        target.notify(.generic, "move_to", key);
+        call.noteChangeIn(target, .generic, "move_to", key);
     }
     try call.reply.yes(is_possible);
 }
@@ -244,9 +252,7 @@ fn copy(call: *Call) !void {
     errdefer new_value.deinit(target.allocator);
     target.destroyKey(new_key);
     try target.put(new_key, new_value);
-    call.noteInnerChange();
-    target.noteChange(new_key);
-    target.notify(.generic, "copy_to", new_key);
+    call.noteChangeIn(target, .generic, "copy_to", new_key);
     try call.reply.integer(1);
 }
 

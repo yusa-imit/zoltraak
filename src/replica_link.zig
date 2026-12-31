@@ -381,7 +381,7 @@ const Primary = struct {
         errdefer for (databases) |*storage| storage.destroyAll(.now);
         defer {
             server.state.tracking.everythingChanged();
-            server.turn.everythingChanged();
+            for (server.databases) |*database| database.noteOtherKeys();
             if (server.aof) |aof| {
                 aof.invalidate();
                 // It logs a failure, and the next call tries again
