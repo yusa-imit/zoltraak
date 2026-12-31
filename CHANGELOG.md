@@ -74,6 +74,11 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   that has come to a server goes to its disk at once, the leader sends while its own disk is busy, and
   commands that come together run together.
 
+### Removed
+
+- `SENTINEL` on a server that is not one of a [group](README.md#three-servers). It kept a list of masters
+  and never looked after one. Such a server does not know the command now, as a Redis that is no Sentinel.
+
 ### Fixed
 
 - A HyperLogLog is a string for all commands that take one, as in Redis: `GET` and `SET` copy it.
