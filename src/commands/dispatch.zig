@@ -121,6 +121,13 @@ pub const Session = struct {
         return group.cluster != null;
     }
 
+    /// Whether other groups can have some of the keys, and send them here.
+    pub fn isInCluster(self: *const Session) bool {
+        const group = (self.repl orelse return false).group orelse return false;
+        const cluster = if (group.cluster) |*cluster| cluster else return false;
+        return cluster.table.cluster != null;
+    }
+
     /// Run a command in `storage`, and return its reply.
     pub fn run(
         self: *const Session,
@@ -191,15 +198,26 @@ pub const Session = struct {
         }
         const name = try std.ascii.allocUpperString(arena, words[0]);
         const command = commandOfGroup(self.repl, name) orelse calls.get(name).?;
-        const client: call_mod.Client = .{
-            .session = self,
-            .id = self.client_id,
-            .is_resp3 = registry.getProtocol(self.client_id) == .RESP3,
-            .is_in_exec = tx.is_in_exec,
-            .is_in_script = tx.is_in_script,
-            .pubsub = self.pubsub,
+        var scratch: std.heap.ArenaAllocator = .init(arena);
+        defer scratch.deinit();
+        const is_resp3 = registry.getProtocol(self.client_id) == .RESP3;
+        var call: call_mod.Call = .{
+            .arena = scratch.allocator(),
+            .client = .{
+                .session = self,
+                .id = self.client_id,
+                .is_resp3 = is_resp3,
+                .is_in_exec = tx.is_in_exec,
+                .is_in_script = tx.is_in_script,
+                .pubsub = self.pubsub,
+            },
+            .storage = storage,
+            .databases = self.databases,
+            .words = words,
+            .reply = .{ .gpa = arena, .is_resp3 = is_resp3 },
         };
-        const outcome = try call_mod.run(arena, command, self.databases, storage, words, client);
+        defer call.reply.deinit();
+        try call_mod.run(&call, command);
 
         for ([_][]const u8{ "SUBSCRIBE", "HELLO", "RESET" }) |ending| {
             // How much a client listens to may have changed, or its protocol
@@ -209,8 +227,11 @@ pub const Session = struct {
             try write_commands.passOn(storage, null, self.repl, words);
         }
         if (is_write) {
-            if (outcome.has_changed) {
-                try self.recordWrite(arena, storage, name, words, outcome.reply);
+            // Not the database that the client has selected: a transaction or script stays in the
+            // one where it started
+            if (call.has_changed) {
+                const passed_on = call.passed_on orelse words;
+                try write_commands.passOn(storage, self.aof, self.repl, passed_on);
             }
             // WAIT goes by the offset after the last write of its client
             if (self.repl) |repl| if (repl.role == .primary) {
@@ -219,7 +240,7 @@ pub const Session = struct {
         } else if (storage.server.tracking.remembers(self.client_id)) {
             try self.recordRead(arena, storage, words);
         }
-        return outcome.reply;
+        return call.reply.take();
     }
 
     // ---- what refuses a command ----------------------------------------------------------------
@@ -332,70 +353,6 @@ pub const Session = struct {
         }
     }
 
-    /// Pass a write command that has just run on to the append-only file and to the replicas, and
-    /// tell whoever waits for or watches the keys that it has changed.
-    fn recordWrite(
-        self: *const Session,
-        arena: Allocator,
-        storage: *Storage,
-        name: []const u8,
-        words: Words,
-        reply: []const u8,
-    ) !void {
-        const replicas = if (self.repl) |repl| repl.passesOn() else false;
-        const is_watched = self.tx.watched_keys.items.len > 0;
-        const is_observed = if (storage.turn) |turn| turn.hasObservers() else is_watched;
-        const is_cached = storage.server.tracking.clients.count() > 0;
-        if (self.aof == null and !replicas and !is_observed and !is_cached) return;
-
-        const recorded =
-            try write_commands.record(arena, storage, name, words, reply) orelse return;
-        const passed_on = if (std.mem.eql(u8, name, "FLUSHALL") and isInCluster(self.repl))
-            try std.mem.concat(arena, []const u8, &.{ &.{"FLUSHDB"}, recorded[1..] })
-        else
-            recorded;
-        if (is_observed or is_cached) {
-            try self.announceChange(arena, storage, name, passed_on, reply);
-        }
-        // Not the database that the client has selected: a transaction or script stays in the one
-        // where it started
-        try write_commands.passOn(storage, self.aof, self.repl, passed_on);
-    }
-
-    fn announceChange(
-        self: *const Session,
-        arena: Allocator,
-        storage: *Storage,
-        name: []const u8,
-        words: Words,
-        reply: []const u8,
-    ) !void {
-        const tx = self.tx;
-        for ([_][]const u8{ "FLUSHALL", "FLUSHDB", "SWAPDB" }) |without_keys| {
-            if (!std.mem.eql(u8, name, without_keys)) continue;
-            // Redis says nothing of SWAPDB either
-            if (without_keys[0] == 'F') storage.server.tracking.everythingChanged();
-            return if (storage.turn) |turn| turn.everythingChanged() else tx.everythingChanged();
-        }
-        var changed: std.ArrayList([]const u8) = .empty;
-        if (write_commands.poppedKey(name, reply)) |key| {
-            try changed.append(arena, key);
-        } else for (try command_keys.find(arena, words)) |key| {
-            if (key.isChanged()) try changed.append(arena, words[key.index]);
-        }
-        // These may change a key in another database
-        const is_elsewhere = std.mem.eql(u8, name, "COPY") or std.mem.eql(u8, name, "MOVE");
-        const database = if (is_elsewhere) null else storage;
-        if (storage.turn) |turn| {
-            turn.keysChanged(database, changed.items);
-        } else {
-            tx.keysChanged(database, changed.items);
-        }
-        // A client cannot know what its script changes. Redis tells it only with BCAST
-        const source = if (tx.is_in_script) tracking.nobody else self.client_id;
-        for (changed.items) |key| storage.server.tracking.keyChanged(key, source);
-    }
-
     /// Note for CLIENT LIST to how much a client listens, and for messages which protocol it
     /// speaks.
     fn noteListener(self: *const Session) void {
@@ -461,23 +418,12 @@ fn mayRunBesideScript(words: Words) bool {
     return info.hasFlag("allow_busy");
 }
 
-/// Whether other groups can have some of the keys, and send them here.
-fn isInCluster(repl: ?*const ReplicationState) bool {
-    const group = (repl orelse return false).group orelse return false;
-    const cluster = if (group.cluster) |*cluster| cluster else return false;
-    return cluster.table.cluster != null;
-}
-
 /// The commands that a server of a group has instead of those of others.
 fn commandOfGroup(repl: ?*const ReplicationState, name: []const u8) ?call_mod.Command {
     const group = (repl orelse return null).group orelse return null;
     if (std.mem.eql(u8, name, "SENTINEL")) return group_sentinel.sentinel;
     if (group.cluster == null) return null;
     if (std.mem.eql(u8, name, "CLUSTER")) return group_cluster.cluster;
-    // The other database has keys of slots that are on their way here, and it is not about these
-    if (std.mem.eql(u8, name, "FLUSHALL")) {
-        return if (isInCluster(repl)) calls.get("FLUSHDB") else null;
-    }
     return if (std.mem.eql(u8, name, "ASKING")) group_cluster.asking else null;
 }
 

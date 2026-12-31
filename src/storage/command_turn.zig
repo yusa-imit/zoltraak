@@ -347,38 +347,37 @@ pub const CommandTurn = struct {
         return false;
     }
 
-    /// A command has changed the keys among `words`, in `database` or, if that is null, in any.
-    /// It is enough to know that all the keys are there: a wait that does not find what it needs
-    /// goes on waiting, and a transaction that fails without need is tried again.
-    pub fn keysChanged(
-        self: *CommandTurn,
-        database: ?*const Storage,
-        words: []const []const u8,
-    ) void {
-        var node = self.waits.first;
-        while (node) |current| : (node = current.next) {
-            const wait: *Wait = @fieldParentPtr("node", current);
-            if (database) |changed| if (wait.database != changed) continue;
-            if (wait.waitsForAny(words)) wait.makeReady();
-        }
-        node = self.watching.first;
+    /// A key of `database` has another value, or is gone. A wait that does not find what it needs
+    /// goes on waiting.
+    pub fn keyChanged(self: *CommandTurn, database: *const Storage, key: []const u8) void {
+        self.wakeWaits(database, key);
+        var node = self.watching.first;
         while (node) |current| : (node = current.next) {
             const transaction: *TxState = @fieldParentPtr("node", current);
-            transaction.keysChanged(database, words);
+            transaction.keyChanged(database, key);
         }
     }
 
-    /// Any key of any database may be another one now, or gone.
-    pub fn everythingChanged(self: *CommandTurn) void {
+    /// Let the commands that wait for a key look at it again.
+    pub fn wakeWaits(self: *CommandTurn, database: *const Storage, key: []const u8) void {
         var node = self.waits.first;
         while (node) |current| : (node = current.next) {
             const wait: *Wait = @fieldParentPtr("node", current);
-            wait.makeReady();
+            if (wait.database == database and wait.waitsFor(key)) wait.makeReady();
+        }
+    }
+
+    /// Any key of `database` may be another one now, or gone.
+    pub fn everythingChanged(self: *CommandTurn, database: *const Storage) void {
+        var node = self.waits.first;
+        while (node) |current| : (node = current.next) {
+            const wait: *Wait = @fieldParentPtr("node", current);
+            if (wait.database == database) wait.makeReady();
         }
         node = self.watching.first;
         while (node) |current| : (node = current.next) {
             const transaction: *TxState = @fieldParentPtr("node", current);
-            transaction.everythingChanged();
+            transaction.everythingChanged(database);
         }
     }
 
@@ -601,10 +600,8 @@ pub const Wait = struct {
         return deadline_ms -| clock.awake_ms(self.io);
     }
 
-    fn waitsForAny(self: *const Wait, words: []const []const u8) bool {
-        for (self.keys) |key| {
-            for (words) |word| if (std.mem.eql(u8, key, word)) return true;
-        }
+    fn waitsFor(self: *const Wait, changed: []const u8) bool {
+        for (self.keys) |key| if (std.mem.eql(u8, key, changed)) return true;
         return false;
     }
 

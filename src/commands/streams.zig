@@ -225,7 +225,7 @@ fn xadd(call: *Call) !void {
         if (known) |id| {
             // Nothing but this count has changed, so nobody has to hear of it
             stream.producers.duplicates_count +|= 1;
-            call.noteInnerChange();
+            call.noteInnerChange(call.key());
             return writeId(&call.reply, id);
         }
     }
@@ -552,7 +552,7 @@ fn xdelex(call: *Call) !void {
         try call.reply.integer(@backingInt(result));
     }
     // Groups may have forgotten entries that were gone already
-    if (stream != null and options.references == .delref) call.noteInnerChange();
+    if (stream != null and options.references == .delref) call.noteInnerChange(call.key());
     if (is_deleted) call.noteChange(.stream, "xdel", call.key());
 }
 
@@ -602,7 +602,8 @@ fn xsetid(call: *Call) !void {
     stream.last_id = id;
     if (added_count) |count| stream.added_count = count;
     if (deleted_id_max.number() > 0) stream.deleted_id_max = deleted_id_max;
-    call.noteChange(.stream, "xsetid", call.key());
+    call.noteInnerChange(call.key());
+    call.storage.notify(.stream, "xsetid", call.key());
     try call.reply.ok();
 }
 
@@ -635,6 +636,6 @@ fn xcfgset(call: *Call) !void {
         duration_s orelse known.duration_s,
         count_max orelse known.count_max,
     );
-    call.noteInnerChange();
+    call.noteInnerChange(call.key());
     try call.reply.ok();
 }

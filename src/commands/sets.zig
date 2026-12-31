@@ -128,7 +128,7 @@ fn spop(call: *Call) !void {
         const set = try call.storage.find(call.key(), .set) orelse return call.reply.nothing();
         const places = try call.randomPlaces(set.data.count(), 1);
         const members = try set.data.copyAt(call.arena, places);
-        take(call, set, members);
+        try take(call, set, members);
         return call.reply.text(members[0]);
     }
     const count = try call.count(2, "value is out of range, must be positive");
@@ -138,12 +138,15 @@ fn spop(call: *Call) !void {
         try set.data.copyAll(call.arena)
     else
         try set.data.copyAt(call.arena, try call.randomPlaces(set.data.count(), count));
-    take(call, set, members);
+    try take(call, set, members);
     try call.reply.set(members.len);
     try call.reply.texts(members);
 }
 
-fn take(call: *Call, set: *Value.SetValue, members: []const []const u8) void {
+/// Another server would choose others, and is told which ones they were.
+fn take(call: *Call, set: *Value.SetValue, members: []const []const u8) !void {
+    const removal = &.{ "SREM", call.key() };
+    call.passOn(try std.mem.concat(call.arena, []const u8, &.{ removal, members }));
     for (members) |member| {
         const is_removed = set.data.remove(call.storage.allocator, member);
         assert(is_removed);

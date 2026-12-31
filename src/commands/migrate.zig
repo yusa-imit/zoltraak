@@ -84,6 +84,9 @@ fn handOver(
     keys: []const []const u8,
 ) !void {
     var refusal: ?[]const u8 = null;
+    // What another server has got has nothing to do with this one any more
+    var removal: std.ArrayList([]const u8) = try .initCapacity(call.arena, 1 + keys.len);
+    removal.appendAssumeCapacity("DEL");
     for (keys) |key| {
         // The same key can be there twice
         const value = call.storage.data.getPtr(key) orelse continue;
@@ -100,7 +103,11 @@ fn handOver(
         const reply = try ask(call, peer, words[0..count]);
         if (std.mem.startsWith(u8, reply, "-")) {
             refusal = refusal orelse reply;
-        } else if (!options.is_copy) call.removeKey(key);
+        } else if (!options.is_copy) {
+            removal.appendAssumeCapacity(key);
+            call.passOn(removal.items);
+            call.removeKey(key);
+        }
     }
     if (refusal) |reply| return failAsPeer(call, reply);
 }

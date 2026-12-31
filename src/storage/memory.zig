@@ -339,7 +339,7 @@ pub const Storage = struct {
         const key = entry.key_ptr.*;
         self.notify(.expired, "expired", key);
         self.server.tracking.keyChanged(key, tracking.nobody);
-        if (self.turn) |turn| turn.keysChanged(self, &.{key});
+        if (self.turn) |turn| turn.keyChanged(self, key);
         self.server.statistics.expired_count += 1;
         const is_lazy = self.config.frees_later.expired;
         if (is_lazy) self.destroyKeyLater(key) else self.destroyKey(key);
@@ -349,7 +349,7 @@ pub const Storage = struct {
     pub fn evictKey(self: *Storage, key: []const u8) void {
         self.notify(.evicted, "evicted", key);
         self.server.tracking.keyChanged(key, tracking.nobody);
-        if (self.turn) |turn| turn.keysChanged(self, &.{key});
+        if (self.turn) |turn| turn.keyChanged(self, key);
         self.server.statistics.evicted_count += 1;
         const is_lazy = self.config.frees_later.evicted;
         if (is_lazy) self.destroyKeyLater(key) else self.destroyKey(key);
@@ -675,10 +675,29 @@ pub const Storage = struct {
         return try parts.toOwnedSlice(allocator);
     }
 
-    /// Count a change of a key.
+    /// A key has another value, or is gone. Count that, and tell whoever waits for the key,
+    /// watches it or has a copy of its value.
     pub fn noteChange(self: *Storage, key: []const u8) void {
         self.data.map.noteChange(key);
         self.incrementDirty(1);
+        const turn = self.turn orelse return;
+        turn.keyChanged(self, key);
+        // A client cannot know what its script changes. Redis tells it only with BCAST
+        const is_known = self.server.scripts.running == null and turn.client != null;
+        const source = if (is_known) turn.client.?.id else tracking.nobody;
+        self.server.tracking.keyChanged(key, source);
+    }
+
+    /// Something of a key has changed that is not its value, like a group of a stream. A command
+    /// that waits for the key may need that.
+    pub fn noteInnerChange(self: *Storage, key: []const u8) void {
+        self.incrementDirty(1);
+        if (self.turn) |turn| turn.wakeWaits(self, key);
+    }
+
+    /// The database has got the keys of another one, or none.
+    pub fn noteOtherKeys(self: *Storage) void {
+        if (self.turn) |turn| turn.everythingChanged(self);
     }
 
     /// What the options of EXPIRE and HEXPIRE say about what expires at `current`, or never.

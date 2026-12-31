@@ -128,6 +128,9 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - `EXEC` runs nothing if `WATCH`, `MULTI`, `DISCARD` or `RESET` was refused in the transaction, for example
   because of a wrong number of arguments. An `EXEC` that is refused itself ends the transaction.
 - `BLMOVE` and `BRPOPLPUSH` answer `*-1` in RESP2 when their time is over, as Redis does, and not `$-1`.
+- `WATCH` and `CLIENT TRACKING` take a key for another one only if it is, as Redis does. `DEL a b` counted
+  for `b` too if only `a` was there, `XACK` for its stream, and `SWAPDB 1 2` for all databases, so `EXEC`
+  did nothing without need.
 - `INFO server clients` gives both parts, as in Redis 7.0. It gave only the first one. And without a name
   `INFO` has the numbers of errors too.
 - `MIGRATE` takes the name of a host too, and not only its address. It gives up after its timeout if nobody
