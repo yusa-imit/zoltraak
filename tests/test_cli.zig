@@ -148,12 +148,25 @@ const Terminal = struct {
         terminal.shown.deinit(testing.allocator);
     }
 
+    /// Types a line, and waits until there is room for the next one behind the reply. Before that the
+    /// keys would go to the terminal, which does not know them all.
+    fn run(terminal: *Terminal, keys: Text, reply: Text) !void {
+        try terminal.expect(keys, reply);
+        try terminal.await(reply, "> ");
+    }
+
     /// Types `keys`, and waits until `text` comes after that.
     fn expect(terminal: *Terminal, keys: Text, text: Text) !void {
         terminal.shown.clearRetainingCapacity();
         try terminal.file.writeStreamingAll(testing.io, keys);
+        try terminal.await("", text);
+    }
+
+    /// Waits until `text` stands behind `before`, which is there.
+    fn await(terminal: *Terminal, before: Text, text: Text) !void {
         errdefer std.debug.print("{s}\n", .{terminal.shown.items});
-        while (std.mem.find(u8, terminal.shown.items, text) == null) {
+        const place = std.mem.find(u8, terminal.shown.items, before).? + before.len;
+        while (std.mem.find(u8, terminal.shown.items[place..], text) == null) {
             var polled = [_]std.posix.pollfd{.{
                 .fd = terminal.file.handle,
                 .events = std.posix.POLL.IN,
@@ -269,11 +282,11 @@ test "zoltraak-cli edits lines and keeps them, but not the passwords" {
     var terminal: Terminal = try .start(&server, &.{});
     defer terminal.deinit();
     try terminal.expect("", "> ");
-    try terminal.expect("SET k 1\r", "OK\r\n");
+    try terminal.run("SET k 1\r", "OK\r\n");
     // The one before, with another value.
-    try terminal.expect("\x1b[A\x7f22\r", "OK\r\n");
-    try terminal.expect("AUTH default pw\r", "OK\r\n");
-    try terminal.expect("STRL\t k\r", "(integer) 2\r\n");
+    try terminal.run("\x1b[A\x7f22\r", "OK\r\n");
+    try terminal.run("AUTH default pw\r", "OK\r\n");
+    try terminal.run("STRL\t k\r", "(integer) 2\r\n");
     try terminal.expectEnd("\x04");
     const history = try server.read(".zoltraak_history");
     defer testing.allocator.free(history);
