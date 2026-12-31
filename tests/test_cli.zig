@@ -205,8 +205,8 @@ test "zoltraak-cli says that nobody is there" {
     var server: Process = undefined;
     try server.init();
     defer server.deinit();
-    const other = .{ "--host", "127.0.0.2" };
-    const problem = "no connection to 127.0.0.2:";
+    const other = .{ "--port", "1" };
+    const problem = "no connection to 127.0.0.1:1:";
     try expectRun(&server, .{ .words = &(other ++ .{"PING"}), .code = 1, .problem = problem });
     try expectRun(&server, .{ .words = &other, .input = "PING\n", .code = 1, .problem = problem });
 }
