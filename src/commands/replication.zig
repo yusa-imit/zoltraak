@@ -6,11 +6,13 @@
 const std = @import("std");
 const call_mod = @import("call.zig");
 const command_turn = @import("../storage/command_turn.zig");
+const clock = @import("../utils/clock.zig");
 const group_replies = @import("group_replies.zig");
 const repl_mod = @import("../storage/replication.zig");
 
 const Call = call_mod.Call;
 const Reply = @import("../protocol/reply.zig").Reply;
+const Failover = repl_mod.Failover;
 const ReplicationState = repl_mod.ReplicationState;
 
 pub const commands = [_]struct { []const u8, call_mod.Command }{
@@ -37,8 +39,11 @@ fn stateOf(call: *Call) Call.Error!*ReplicationState {
 /// so the reply does not say whether there is one.
 fn replicaof(call: *Call) !void {
     const repl = try stateOf(call);
+    if (repl.failover != null) {
+        return call.fail("ERR REPLICAOF not allowed while failing over.", .{});
+    }
     if (call.is(1, "NO") and call.is(2, "ONE")) {
-        leavePrimary(repl);
+        repl.becomePrimary(backlogSize(call));
         return call.reply.ok();
     }
     const host = call.words[1];
@@ -49,28 +54,13 @@ fn replicaof(call: *Call) !void {
         if (is_known) return call.reply.word("OK Already connected to specified master");
     }
     const host_kept = try repl.allocator.dupe(u8, host);
-    if (repl.role == .primary) if (repl.turn) |turn| turn.becomeReplica();
-    // What the replicas of this server get from it would end here without a word
-    repl.dropReplicas();
-    repl.dropBacklog();
     repl.stopFollowing();
-    if (repl.primary_host) |old| repl.allocator.free(old);
-    repl.primary_host = host_kept;
-    repl.primary_port = port;
-    repl.role = .replica;
+    repl.becomeReplica(host_kept, port);
     try call.reply.ok();
 }
 
-fn leavePrimary(repl: *ReplicationState) void {
-    repl.stopFollowing();
-    if (repl.primary_host) |host| repl.allocator.free(host);
-    repl.primary_host = null;
-    repl.primary_port = 0;
-    if (repl.role == .primary) return;
-    repl.role = .primary;
-    // What clients write from now on is not what the old primary has under its ID
-    repl.regenerateReplid();
-    repl.repl_offset = @max(0, repl.repl_offset);
+fn backlogSize(call: *const Call) usize {
+    return call.storage.config.count("repl-backlog-size");
 }
 
 /// REPLCONF option value [option value ...]
@@ -108,16 +98,19 @@ fn replconf(call: *Call) !void {
     try call.reply.ok();
 }
 
-/// PSYNC replid offset
+/// PSYNC replid offset [FAILOVER]
 ///
 /// A replica that has all but the last bytes of the stream gets those, and any other one all data.
 /// `offset` is the first byte that it has not got, or -1. The server reads all data once the
 /// command is done, so that others can go on: see `FirstData`.
+///
+/// With FAILOVER, the primary of this server wants to be its replica.
 fn psync(call: *Call) !void {
     const next_offset = try call.integer(2);
     const repl = try stateOf(call);
     const index = call.client.session.replica_index orelse
         return call.fail("ERR PSYNC not supported in this context", .{});
+    if (call.is(3, "FAILOVER")) try takeOver(call, repl, index);
     // What its primary writes would never get there
     if (repl.role != .primary) {
         return call.fail("NOMASTERLINK Can't SYNC, a replica passes nothing on", .{});
@@ -129,13 +122,26 @@ fn psync(call: *Call) !void {
         };
         if (try repl.goOn(call.arena, index, position)) |missed| return call.reply.raw(missed);
     }
-    const backlog_size = call.storage.config.count("repl-backlog-size");
-    repl.beginSync(index, call.databases, backlog_size) catch |err| {
+    repl.beginSync(index, call.databases, backlogSize(call)) catch |err| {
         std.log.warn("Replication: no snapshot for a replica: {t}", .{err});
         return error.ReplicationError;
     };
     // It gets no reply but the data
     call.beSilent();
+}
+
+fn takeOver(call: *Call, repl: *ReplicationState, index: usize) !void {
+    if (repl.role == .primary) {
+        return call.fail("ERR PSYNC FAILOVER can't be sent to a master.", .{});
+    }
+    if (!repl.replicas.items[index].is_zoltraak) {
+        return call.fail("ERR PSYNC FAILOVER is only possible between two Zoltraaks.", .{});
+    }
+    if (!std.ascii.eqlIgnoreCase(call.words[1], &repl.replid)) {
+        return call.fail("ERR PSYNC FAILOVER replid must match my replid.", .{});
+    }
+    repl.becomePrimary(backlogSize(call));
+    std.log.info("Failover: this server leads now", .{});
 }
 
 /// ROLE
@@ -281,8 +287,77 @@ fn writeCounts(reply: *Reply, is_local: bool, replicas_count: u32) !void {
     try reply.integer(replicas_count);
 }
 
-/// FAILOVER. There is only a group for that, which finds its next primary by itself.
+/// FAILOVER [TO host port [FORCE]] [ABORT] [TIMEOUT milliseconds]
+///
+/// Changes places with a replica: see `failover.zig`, which does the rest.
 fn failover(call: *Call) !void {
-    return call.fail("ERR FAILOVER is not possible. Wait for the replica with WAIT, and use " ++
-        "REPLICAOF.", .{});
+    const repl = try stateOf(call);
+    const wanted = try parseFailover(call);
+    if (call.is(1, "ABORT")) {
+        if (repl.failover == null) return call.fail("ERR No failover in progress.", .{});
+        if (repl.role == .primary) repl.stopFollowing();
+        repl.endFailover();
+        call.client.session.client_registry.noteFailover(false);
+        return call.reply.ok();
+    }
+    if (repl.failover != null) return call.fail("ERR FAILOVER already in progress.", .{});
+    if (repl.role == .replica) {
+        return call.fail("ERR FAILOVER is not valid when server is a replica.", .{});
+    }
+    if (repl.replicas.items.len == 0) {
+        return call.fail("ERR FAILOVER requires connected replicas.", .{});
+    }
+    if (wanted.is_forced and (wanted.host == null or wanted.timeout_ms == null)) {
+        return call.fail("ERR FAILOVER with force option requires both a timeout and target " ++
+            "HOST and IP.", .{});
+    }
+    const target: ?Failover.Address = if (wanted.host) |host| target: {
+        const port = std.math.cast(u16, wanted.port) orelse 0;
+        const replica = for (repl.replicas.items) |*replica| {
+            if (replica.isAt(host, port)) break replica;
+        } else return call.fail("ERR FAILOVER target HOST and PORT is not a replica.", .{});
+        if (replica.state != .online) {
+            return call.fail("ERR FAILOVER target replica is not online.", .{});
+        }
+        break :target .{ .host = try repl.allocator.dupe(u8, host), .port = port };
+    } else null;
+    const now_ms = clock.awake_ms(repl.io);
+    repl.failover = .{
+        .target = target,
+        .end_ms = if (wanted.timeout_ms) |timeout_ms| now_ms +| timeout_ms else null,
+        .is_forced = wanted.is_forced,
+    };
+    call.client.session.client_registry.noteFailover(true);
+    repl.askReplicas(.in_memory);
+    try call.reply.ok();
+}
+
+const WantedFailover = struct {
+    host: ?[]const u8 = null,
+    port: i64 = 0,
+    timeout_ms: ?i64 = null,
+    is_forced: bool = false,
+};
+
+fn parseFailover(call: *Call) Call.Error!WantedFailover {
+    var wanted: WantedFailover = .{};
+    var index: usize = 1;
+    while (index < call.words.len) : (index += 1) {
+        const values_count = call.words.len - index - 1;
+        if (call.is(index, "TIMEOUT") and values_count >= 1 and wanted.timeout_ms == null) {
+            const timeout_ms = try call.integer(index + 1);
+            if (timeout_ms <= 0) {
+                return call.fail("ERR FAILOVER timeout must be greater than 0", .{});
+            }
+            wanted.timeout_ms = timeout_ms;
+            index += 1;
+        } else if (call.is(index, "TO") and values_count >= 2 and wanted.host == null) {
+            wanted.host = call.words[index + 1];
+            wanted.port = try call.integer(index + 2);
+            index += 2;
+        } else if (call.is(index, "FORCE") and !wanted.is_forced) {
+            wanted.is_forced = true;
+        } else if (index != 1 or !call.is(index, "ABORT")) return call.failSyntax();
+    }
+    return wanted;
 }

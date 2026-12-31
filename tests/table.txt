@@ -553,6 +553,23 @@ EXEC  *[:0 *[$master :... *[]] +OK]
 PSYNC  -ERR wrong number of arguments for 'psync' command
 PSYNC a  -ERR wrong number of arguments for 'psync' command
 PSYNC a b  -ERR value is not an integer or out of range
+FAILOVER  -ERR FAILOVER requires connected replicas.
+FAILOVER now  -ERR syntax error
+FAILOVER ABORT  -ERR No failover in progress.
+FAILOVER ABORT now  -ERR syntax error
+FAILOVER TIMEOUT 0  -ERR FAILOVER timeout must be greater than 0
+FAILOVER TIMEOUT -1  -ERR FAILOVER timeout must be greater than 0
+FAILOVER TIMEOUT text  -ERR value is not an integer or out of range
+FAILOVER TIMEOUT  -ERR syntax error
+FAILOVER TIMEOUT 100  -ERR FAILOVER requires connected replicas.
+FAILOVER TIMEOUT 100 TIMEOUT 100  -ERR syntax error
+FAILOVER TO localhost  -ERR syntax error
+FAILOVER TO localhost text  -ERR value is not an integer or out of range
+FAILOVER TO localhost 1  -ERR FAILOVER requires connected replicas.
+FAILOVER FORCE  -ERR FAILOVER requires connected replicas.
+FAILOVER TO localhost 1 FORCE  -ERR FAILOVER requires connected replicas.
+FAILOVER TO localhost 1 FORCE TIMEOUT 100  -ERR FAILOVER requires connected replicas.
+FAILOVER FORCE FORCE  -ERR syntax error
 
 # How keys are stored
 SET s value  +OK

@@ -152,6 +152,8 @@ pub const ClientRegistry = struct {
     /// By the clock that does not stop or jump.
     pause_end_ms: i64 = 0,
     pause_changed: Io.Condition = .init,
+    /// Whether a failover holds back what writes.
+    is_failing_over: bool = false,
 
     pub fn init(allocator: Allocator, io: Io) ClientRegistry {
         return .{
@@ -598,7 +600,16 @@ pub const ClientRegistry = struct {
         return self.pauseLeft(is_write) != null;
     }
 
+    /// Hold back what writes until the failover is over, whatever CLIENT UNPAUSE says.
+    pub fn noteFailover(self: *ClientRegistry, is_failing_over: bool) void {
+        self.lock();
+        defer self.unlock();
+        self.is_failing_over = is_failing_over;
+        self.pause_changed.broadcast(self.io);
+    }
+
     fn pauseLeft(self: *const ClientRegistry, is_write: bool) ?i64 {
+        if (self.is_failing_over and is_write) return std.math.maxInt(i32);
         if (self.pause == .none or self.pause == .writes and !is_write) return null;
         const left_ms = self.pause_end_ms -| clock.awake_ms(self.io);
         return if (left_ms > 0) left_ms else null;

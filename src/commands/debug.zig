@@ -69,7 +69,10 @@ fn help(call: *Call) !void {
 
 /// DEBUG CHANGE-REPL-ID
 fn changeReplicationId(call: *Call) !void {
-    if (call.client.session.repl) |replication| replication.regenerateReplid();
+    if (call.client.session.repl) |replication| {
+        replication.regenerateReplid();
+        replication.previous = null;
+    }
     try call.reply.ok();
 }
 

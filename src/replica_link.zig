@@ -21,6 +21,7 @@ const Aof = @import("storage/aof.zig").Aof;
 const Lsn = @import("storage/aof.zig").Lsn;
 const clock = @import("utils/clock.zig");
 const commands = @import("commands/strings.zig");
+const failover = @import("failover.zig");
 const fixed_expiry = @import("fixed_expiry.zig");
 const Peer = @import("network/peer.zig").Peer;
 const protocol = @import("protocol/parser.zig");
@@ -66,13 +67,15 @@ pub fn start(server: *Server) void {
 
 fn run(server: *Server, host: []const u8, port: u16) void {
     defer server.allocator.free(host);
+    keepFollowing(server, host, port);
+}
+
+fn keepFollowing(server: *Server, host: []const u8, port: u16) void {
     var err_logged: ?anyerror = null;
-    var progress: Progress = .init(server.allocator);
-    defer progress.deinit();
     while (true) {
         const start_ms = clock.awake_ms(server.io);
         var is_refusal = false;
-        follow(server, host, port, &progress) catch |err| {
+        follow(server, host, port) catch |err| {
             if (err == error.Canceled) return;
             is_refusal = isRefusal(err);
             // Not every second while the primary is not there
@@ -94,6 +97,85 @@ fn run(server: *Server, host: []const u8, port: u16) void {
     }
 }
 
+/// Begin to change places with the replica at `host`, which has everything. The one that asks for
+/// this looks at `Failover.stage` for how it goes. Whoever calls this has the turn.
+pub fn handOver(server: *Server, host: []const u8, port: u16) !void {
+    const host_kept = try server.allocator.dupe(u8, host);
+    errdefer server.allocator.free(host_kept);
+    server.repl.follower = try server.io.concurrent(runHandOver, .{ server, host_kept, port });
+}
+
+fn runHandOver(server: *Server, host: []const u8, port: u16) void {
+    defer server.allocator.free(host);
+    // Whether the other one may lead without this server having heard of it
+    var is_asked = false;
+    while (true) {
+        changePlaces(server, host, port, &is_asked) catch |err| {
+            if (err == error.Canceled) return;
+            // Only this task changes it
+            if (server.repl.role == .replica) return keepFollowing(server, host, port);
+            const what = if (is_asked) "has not answered, trying again" else "does not take over";
+            std.log.warn("Failover: {s}:{d} {s}: {t}", .{ host, port, what, err });
+        };
+        if (!is_asked) break;
+        server.io.sleep(pause, .awake) catch return;
+    }
+    server.turn.take() catch return;
+    defer server.turn.pass();
+    server.repl.failover.?.stage = .failed;
+}
+
+/// Ask the replica at `host` to lead, and follow it from then on.
+fn changePlaces(server: *Server, host: []const u8, port: u16, is_asked: *bool) !noreturn {
+    const wait = seconds(server.state.config.count("repl-timeout"));
+    const peer: Peer = try .connect(server.io, host, port, wait);
+    defer peer.close();
+    var arena_state: std.heap.ArenaAllocator = .init(server.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var other: Primary = .{ .server = server, .peer = peer };
+    try other.shakeHands(arena);
+
+    const repl = &server.repl;
+    // Nobody writes, so this is where the other one is as well
+    const offset = offset: {
+        try server.turn.take();
+        defer server.turn.pass();
+        break :offset repl.repl_offset;
+    };
+    const next_offset = try std.fmt.allocPrint(arena, "{d}", .{offset + 1});
+    const was_asked = is_asked.*;
+    is_asked.* = true;
+    const ask = [_][]const u8{ "PSYNC", &repl.replid, next_offset, "FAILOVER" };
+    var answer = try other.line(arena, try peer.ask(arena, &ask));
+    // It says that it leads already, if it has not been heard the last time
+    if (answer[0] == '-' and was_asked) {
+        answer = try other.line(arena, try peer.ask(arena, ask[0..3]));
+    }
+    if (answer[0] == '-') {
+        std.log.warn("Failover: the replica answers: {s}", .{answer});
+        is_asked.* = false;
+        return error.Refused;
+    }
+    const host_kept = try server.allocator.dupe(u8, host);
+    {
+        errdefer server.allocator.free(host_kept);
+        try server.turn.take();
+        defer server.turn.pass();
+        repl.becomeReplica(host_kept, port);
+        // A command that had begun before may have changed something
+        repl.is_exact = repl.repl_offset == offset;
+        repl.applied_until_ms = null;
+        server.progress.restart();
+        repl.is_in_transaction = false;
+        failover.end(server);
+        std.log.info("Failover: {s}:{d} leads now, this server is its replica", .{ host, port });
+    }
+    try other.startFrom(arena, answer);
+    _ = arena_state.reset(.free_all);
+    try other.applyCommands(&arena_state);
+}
+
 /// Whether the next try would most likely end the same way.
 fn isRefusal(err: anyerror) bool {
     return switch (err) {
@@ -108,10 +190,9 @@ fn isRefusal(err: anyerror) bool {
     };
 }
 
-/// What one link leaves to the next, so that it can go on in the stream of the primary.
-const Progress = struct {
-    /// Whether the data is that of the primary up to `repl_offset`, and no command more or less.
-    is_exact: bool = false,
+/// Where this server is in the stream of its primary, besides the offset. One link leaves it to the
+/// next, which may be one to another primary that has the same stream.
+pub const Progress = struct {
     /// The database that the last command was for.
     database: u16 = 0,
     /// When the commands that follow ran on the primary.
@@ -119,18 +200,18 @@ const Progress = struct {
     /// A transaction may have begun.
     tx: commands.TxState,
 
-    fn init(gpa: Allocator) Progress {
+    pub fn init(gpa: Allocator) Progress {
         return .{ .tx = .init(gpa) };
     }
 
-    fn deinit(self: *Progress) void {
+    pub fn deinit(self: *Progress) void {
         self.tx.deinit();
     }
 
     /// All data is there anew.
     fn restart(self: *Progress) void {
         self.tx.reset();
-        self.* = .{ .is_exact = true, .tx = self.tx };
+        self.* = .{ .tx = self.tx };
     }
 };
 
@@ -143,7 +224,7 @@ fn setState(server: *Server, state: State) Io.Cancelable!void {
 }
 
 /// One link from its beginning to its end, which is always an error.
-fn follow(server: *Server, host: []const u8, port: u16, progress: *Progress) !noreturn {
+fn follow(server: *Server, host: []const u8, port: u16) !noreturn {
     const io = server.io;
     try setState(server, .connecting);
     const wait = seconds(server.state.config.count("repl-timeout"));
@@ -155,7 +236,6 @@ fn follow(server: *Server, host: []const u8, port: u16, progress: *Progress) !no
     var primary: Primary = .{
         .server = server,
         .peer = peer,
-        .progress = progress,
     };
     try primary.shakeHands(arena_state.allocator());
     try setState(server, .syncing);
@@ -174,7 +254,6 @@ const Primary = struct {
     server: *Server,
     /// It sends a PING now and then if there is nothing else.
     peer: Peer,
-    progress: *Progress,
 
     /// Say who we are.
     fn shakeHands(self: *Primary, arena: Allocator) !void {
@@ -190,7 +269,8 @@ const Primary = struct {
         const port = try std.fmt.allocPrint(arena, "{d}", .{self.server.config.port});
         // An old Redis does not know all of this, and goes on without it
         _ = try self.peer.ask(arena, &.{ "REPLCONF", "listening-port", port });
-        _ = try self.peer.ask(arena, &.{ "REPLCONF", "capa", "eof", "capa", "psync2" });
+        const capabilities = .{ "capa", "eof", "capa", "psync2", "capa", "zoltraak" };
+        _ = try self.peer.ask(arena, &(.{"REPLCONF"} ++ capabilities));
     }
 
     /// The next line that says something. A Redis sends empty ones while it is busy, so that nobody
@@ -205,14 +285,19 @@ const Primary = struct {
     fn catchUp(self: *Primary, arena: Allocator) !void {
         const server = self.server;
         // Only this task changes the ID and the offset
-        const answer = if (self.progress.is_exact) answer: {
+        const answer = if (server.repl.is_exact) answer: {
             const offset = try std.fmt.allocPrint(arena, "{d}", .{server.repl.repl_offset + 1});
             break :answer try self.peer.ask(arena, &.{ "PSYNC", &server.repl.replid, offset });
         } else try self.peer.ask(arena, &.{ "PSYNC", "?", "-1" });
-        const reply = try self.line(arena, answer);
+        try self.startFrom(arena, try self.line(arena, answer));
+    }
+
+    /// Do what the reply to PSYNC says: go on, or take all data.
+    fn startFrom(self: *Primary, arena: Allocator, reply: []const u8) !void {
+        const server = self.server;
         const goes_on = "+CONTINUE";
         if (!std.mem.startsWith(u8, reply, goes_on)) return self.takeData(arena, reply);
-        if (!self.progress.is_exact) return error.HandshakeFailed;
+        if (!server.repl.is_exact) return error.HandshakeFailed;
         std.log.info("Replication: the primary goes on where the link was cut", .{});
         try server.turn.take();
         defer server.turn.pass();
@@ -225,7 +310,7 @@ const Primary = struct {
 
     /// Put the data that follows `reply` in the place of ours.
     fn takeData(self: *Primary, arena: Allocator, reply: []const u8) !void {
-        self.progress.is_exact = false;
+        self.server.repl.is_exact = false;
         const start_point = StartPoint.parse(reply) orelse {
             std.log.warn("Replication: the primary answers PSYNC with: {s}", .{reply});
             return error.HandshakeFailed;
@@ -246,7 +331,9 @@ const Primary = struct {
         var pulse = try self.server.io.concurrent(beat, .{self.peer});
         defer pulse.cancel(self.server.io);
         try self.replaceData(snapshot, start_point);
-        self.progress.restart();
+        self.server.progress.restart();
+        self.server.repl.is_in_transaction = false;
+        self.server.repl.is_exact = true;
         std.log.info("Replication: got {d} bytes of data from the primary", .{snapshot.len});
     }
 
@@ -323,7 +410,7 @@ const Primary = struct {
         const handle = self.peer.stream.socket.handle;
         const client_id = try registry.registerPrimaryLink(addr, handle, "");
         defer registry.unregisterClient(client_id);
-        const progress = self.progress;
+        const progress = &self.server.progress;
         registry.setSelectedDb(client_id, progress.database);
         defer progress.database = registry.getSelectedDb(client_id);
 
@@ -335,7 +422,7 @@ const Primary = struct {
         while (true) {
             if (try self.read(&requests, &link)) {
                 const unread_len = requests.unreadLen();
-                progress.is_exact = false;
+                server.repl.is_exact = false;
                 try self.applyArrived(arena_state, &requests, client_id, &link);
                 try server.turn.take();
                 defer server.turn.pass();
@@ -343,7 +430,8 @@ const Primary = struct {
                 server.repl.repl_offset += @intCast(len);
                 server.repl.heard_ms = link.heard_ms;
                 if (progress.time_ms) |time| server.repl.applied_until_ms = time;
-                progress.is_exact = true;
+                server.repl.is_in_transaction = progress.tx.active;
+                server.repl.is_exact = true;
             }
             const now_ms = clock.awake_ms(io);
             if (!link.is_asked and now_ms - link.told_ms < ack_interval_ms) continue;
@@ -394,7 +482,7 @@ const Primary = struct {
         client_id: u64,
         link: *Link,
     ) !void {
-        const progress = self.progress;
+        const progress = &self.server.progress;
         const server = self.server;
         // Others get the turn after some commands and not after each one
         var has_turn = false;
@@ -436,7 +524,7 @@ const Primary = struct {
         client_id: u64,
     ) !void {
         const server = self.server;
-        const progress = self.progress;
+        const progress = &self.server.progress;
         const time: Server.RunTime = if (progress.time_ms) |ms| .{ .ms = ms } else .unknown;
         const words = if (time != .unknown) sent else words: {
             server.turn.clock.stop(server.io);

@@ -11,6 +11,7 @@ const command_table = @import("commands/command_table.zig");
 const memory_limit = @import("commands/memory_limit.zig");
 const timing = @import("commands/timing.zig");
 const write_commands = @import("commands/write_commands.zig");
+const failover = @import("failover.zig");
 const replica_link = @import("replica_link.zig");
 const resp3_nulls = @import("network/resp3_nulls.zig");
 const listener_mod = @import("network/listener.zig");
@@ -186,6 +187,8 @@ pub const Server = struct {
     pubsub: PubSub,
     /// Replication state (always initialised; role depends on config)
     repl: ReplicationState,
+    /// Only for a replica.
+    progress: replica_link.Progress,
     /// Client registry for tracking active connections
     client_registry: ClientRegistry,
     /// Everyone who runs a command, or uses what the clients share, takes the turn first.
@@ -239,6 +242,7 @@ pub const Server = struct {
             .aof = null,
             .pubsub = PubSub.init(allocator),
             .repl = repl,
+            .progress = .init(allocator),
             .client_registry = ClientRegistry.init(allocator, io),
             .turn = .{ .io = io },
             .running = std.atomic.Value(bool).init(false),
@@ -273,6 +277,7 @@ pub const Server = struct {
         self.allocator.free(self.databases);
         self.pubsub.deinit();
         self.repl.deinit();
+        self.progress.deinit();
         self.client_registry.deinit();
         const state = self.state;
         self.allocator.destroy(self);
@@ -420,6 +425,8 @@ pub const Server = struct {
         is_replica: bool = false,
         /// Where a replica listens for clients. It says so before PSYNC.
         replica_port: u16 = 0,
+        /// Whether it has said that it is a Zoltraak, with REPLCONF as well.
+        is_zoltraak: bool = false,
         /// CLIENT KILL has ended it, so nothing that the client has sent runs any more.
         killed: bool = false,
         /// Transaction state (MULTI/EXEC/DISCARD/WATCH)
@@ -939,13 +946,23 @@ pub const Server = struct {
         try self.turn.take();
         defer self.turn.pass();
         self.repl.noteAcknowledged(connection.outbox, offset, synced_offset);
+        failover.tend(self);
     }
 
-    /// Before PSYNC a replica says where it listens: REPLCONF listening-port <port>.
-    fn notePort(connection: *Connection, words: []const []const u8) void {
-        if (words.len < 3 or !std.ascii.eqlIgnoreCase(words[0], "REPLCONF")) return;
-        if (!std.ascii.eqlIgnoreCase(words[1], "listening-port")) return;
-        connection.replica_port = std.fmt.parseInt(u16, words[2], 10) catch 0;
+    /// Before PSYNC a replica says where it listens and what it is: REPLCONF listening-port <port>
+    /// and REPLCONF capa zoltraak.
+    fn noteReplica(connection: *Connection, words: []const []const u8) void {
+        const eql = std.ascii.eqlIgnoreCase;
+        if (!eql(words[0], "REPLCONF")) return;
+        var index: usize = 1;
+        while (index + 1 < words.len) : (index += 2) {
+            const value = words[index + 1];
+            if (eql(words[index], "listening-port")) {
+                connection.replica_port = std.fmt.parseInt(u16, value, 10) catch 0;
+            } else if (eql(words[index], "capa") and eql(value, "zoltraak")) {
+                connection.is_zoltraak = true;
+            }
+        }
     }
 
     /// Run one command of a client and put its reply after those that wait to be sent.
@@ -992,10 +1009,11 @@ pub const Server = struct {
         var replica_index: ?usize = null;
         if (is_psync) {
             const limit = self.state.config.output_limits.slave;
-            try self.repl.addReplica(outbox, connection.replica_port, limit);
+            const port = connection.replica_port;
+            try self.repl.addReplica(outbox, port, connection.is_zoltraak, limit);
             replica_index = self.repl.replicas.items.len - 1;
         }
-        notePort(connection, texts);
+        noteReplica(connection, texts);
 
         const database = self.client_registry.getSelectedDb(connection.id);
         const storage = &self.databases[database];
@@ -1332,6 +1350,7 @@ pub const Server = struct {
         const config = self.state.config;
         const alone_max_ms = config.count("repl-backlog-ttl") *| 1000;
         self.repl.tendBacklog(config.count("repl-backlog-size"), now_ms, alone_max_ms);
+        failover.tend(self);
         if (self.repl.replicas.items.len == 0) return;
         const timeout_s = self.state.config.count("repl-timeout");
         self.repl.dropSilentReplicas(now_ms, timeout_s *| 1000);
