@@ -31,23 +31,16 @@ pub const aof_directory = @import("storage/aof_directory.zig");
 pub const aof_file = @import("storage/aof_file.zig");
 pub const data_copy = @import("storage/data_copy.zig");
 pub const pubsub = @import("storage/pubsub.zig");
-pub const pubsub_commands = @import("commands/pubsub.zig");
 pub const replication = @import("storage/replication.zig");
 pub const replication_commands = @import("commands/replication.zig");
 pub const client = @import("commands/client.zig");
-pub const keys_commands = @import("commands/keys.zig");
 pub const lists_commands = @import("commands/lists.zig");
-pub const sets_commands = @import("commands/sets.zig");
-pub const blocking = @import("storage/blocking.zig");
 pub const cluster_table = @import("cluster/table.zig");
 pub const command_turn = @import("storage/command_turn.zig");
 pub const expiry = @import("storage/expiry.zig");
 pub const key_map = @import("storage/key_map.zig");
 pub const producers = @import("storage/producers.zig");
 pub const stream_id = @import("storage/stream_id.zig");
-pub const acl_commands = @import("commands/acl.zig");
-pub const acl_storage = @import("storage/acl.zig");
-pub const auth_commands = @import("commands/auth.zig");
 pub const scripting_storage = @import("scripting/scripts.zig");
 pub const transactions_commands = @import("commands/transactions.zig");
 pub const utility_commands = @import("commands/utility.zig");
@@ -58,7 +51,6 @@ pub const version = @import("version.zig");
 
 // Re-export common types
 pub const ClientRegistry = client.ClientRegistry;
-pub const BlockingQueue = blocking.BlockingQueue;
 
 const Options = options_mod.Options;
 const Server = server_mod.Server;
@@ -249,8 +241,6 @@ pub fn main(init: std.process.Init) !void {
 // files carry stale tests that do not compile yet.
 test "main - storage modules are reachable from the test root" {
     _ = @import("storage/heavykeeper.zig");
-    _ = @import("storage/encodings.zig");
-    _ = @import("storage/listpack.zig");
     _ = @import("storage/redis_packs.zig");
     _ = @import("storage/redis_registers.zig");
     _ = @import("storage/counted_memory.zig");
@@ -286,7 +276,6 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("commands/timing.zig");
     _ = @import("scripting/scripts.zig");
     _ = @import("storage/json_value.zig");
-    _ = @import("storage/defrag.zig");
     _ = @import("storage/json_path.zig");
     _ = @import("utils/regex.zig");
     _ = @import("storage/eviction.zig");

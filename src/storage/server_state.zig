@@ -44,7 +44,6 @@ pub const ServerState = struct {
     /// Null until HOTKEYS START.
     hotkey_tracker: ?*memory.HotkeyTracker = null,
     lazyfree_task: memory.LazyFreeTask,
-    defrag_task: memory.DefragTask,
     /// DEBUG QUICKLIST-PACKED-THRESHOLD: a list with a longer element is no listpack.
     packed_node_len_max: i64 = 4096,
     /// DEBUG SET-ACTIVE-EXPIRE.
@@ -95,8 +94,6 @@ pub const ServerState = struct {
         errdefer users.deinit();
         var lazyfree_task = try memory.LazyFreeTask.init(gpa, io);
         errdefer lazyfree_task.deinit();
-        var defrag_task = try memory.DefragTask.init(gpa, io);
-        errdefer defrag_task.deinit();
         self.* = .{
             .memory = counted,
             .gpa = gpa,
@@ -108,7 +105,6 @@ pub const ServerState = struct {
             .scripts = .init(gpa),
             .slowlog = .init(gpa),
             .lazyfree_task = lazyfree_task,
-            .defrag_task = defrag_task,
             .random_source = .init(seed(io)),
             .run_id = randomId(io),
             .start_time_s = clock.unix_s(io),
@@ -124,7 +120,6 @@ pub const ServerState = struct {
         assert(self.error_stats_mutex.tryLock());
         // First the threads, which use what the others own
         self.lazyfree_task.deinit();
-        self.defrag_task.deinit();
         self.users.deinit();
         self.acl_log.deinit();
         self.tracking.deinit();

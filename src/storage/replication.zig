@@ -16,11 +16,6 @@ const Storage = memory_mod.Storage;
 /// Length of a Redis replication ID (40 hex characters)
 pub const REPLID_LEN: usize = 40;
 
-/// Bytes used for initial "empty" RDB sent to replicas (Zoltraak custom magic)
-const RDB_MAGIC = "ZOLTRAAK";
-const RDB_VERSION: u8 = 1;
-const RDB_TYPE_EOF: u8 = 0xFF;
-
 // ── Types ────────────────────────────────────────────────────────────────────
 
 /// Server role in a replication topology.

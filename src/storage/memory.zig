@@ -2,7 +2,6 @@ const std = @import("std");
 const numbers = @import("../utils/numbers.zig");
 const assert = std.debug.assert;
 const config_mod = @import("config.zig");
-const blocking_mod = @import("blocking.zig");
 const slowlog_mod = @import("slowlog.zig");
 const latency_mod = @import("latency.zig");
 const heavykeeper_mod = @import("heavykeeper.zig");
@@ -10,7 +9,6 @@ const json_value = @import("json_value.zig");
 const notifications_mod = @import("notifications.zig");
 const pubsub_mod = @import("pubsub.zig");
 const lazyfree_mod = @import("lazyfree.zig");
-const defrag_mod = @import("defrag.zig");
 const ListElements = @import("list_elements.zig").ListElements;
 const ListEnd = @import("list_elements.zig").End;
 const SetMembers = @import("set_members.zig").SetMembers;
@@ -21,7 +19,6 @@ const clock = @import("../utils/clock.zig");
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
 pub const Config = config_mod.Config;
-pub const BlockingQueue = blocking_mod.BlockingQueue;
 const CommandTurn = @import("command_turn.zig").CommandTurn;
 const HashFields = @import("hash_fields.zig").HashFields;
 pub const HyperLogLog = @import("hyper_log_log.zig").HyperLogLog;
@@ -30,11 +27,8 @@ const value_dump = @import("value_dump.zig");
 const KeyMap = @import("key_map.zig").KeyMap;
 const Map = @import("key_map.zig").Map;
 const ServerState = @import("server_state.zig").ServerState;
-pub const BlockedClient = blocking_mod.BlockedClient;
-pub const BlockedXreadgroupClient = blocking_mod.BlockedXreadgroupClient;
 pub const SlowLog = slowlog_mod.SlowLog;
 pub const LazyFreeTask = lazyfree_mod.LazyFreeTask;
-pub const DefragTask = defrag_mod.DefragTask;
 
 /// Per-command call statistics tracked for INFO commandstats
 pub const CommandStatEntry = struct {
@@ -49,12 +43,6 @@ pub const CommandStatEntry = struct {
 
 pub const CommandStatSnapshot = struct { name: []const u8, entry: CommandStatEntry };
 pub const ErrorStatSnapshot = struct { error_type: []const u8, count: u64 };
-
-/// Range unit for BITPOS command (Redis 7.0.0+)
-pub const RangeUnit = enum {
-    byte, // Default: start/end are byte indices
-    bit, // Redis 7.0+: start/end are bit indices
-};
 
 /// Type of value stored in the key-value store
 pub const ValueType = enum {
@@ -360,7 +348,6 @@ pub const Storage = struct {
     server: *ServerState,
     config: *Config,
     mutex: std.Io.Mutex,
-    blocking_queue: BlockingQueue, // Clients blocked on XREAD/XREADGROUP BLOCK
     pubsub_state: ?*pubsub_mod.PubSub, // Optional pubsub state for firing notifications (set by server after init)
     /// How the commands of a server take turns. Null outside a server.
     turn: ?*CommandTurn = null,
@@ -389,7 +376,6 @@ pub const Storage = struct {
             .server = server,
             .config = server.config,
             .mutex = .init,
-            .blocking_queue = BlockingQueue.init(allocator),
             .pubsub_state = null,
         };
         assert(storage.data.count() == 0);
@@ -445,16 +431,6 @@ pub const Storage = struct {
         return clock.unix_s(self.io) - self.server.start_time_s;
     }
 
-    /// Increment keyspace_hits counter (successful key lookup)
-    pub fn incrementKeyspaceHits(self: *Storage) void {
-        _ = self.server.keyspace_hits.fetchAdd(1, .monotonic);
-    }
-
-    /// Increment keyspace_misses counter (failed key lookup)
-    pub fn incrementKeyspaceMisses(self: *Storage) void {
-        _ = self.server.keyspace_misses.fetchAdd(1, .monotonic);
-    }
-
     /// Get current keyspace_hits count
     pub fn getKeyspaceHits(self: *Storage) u64 {
         return self.server.keyspace_hits.load(.monotonic);
@@ -469,11 +445,6 @@ pub const Storage = struct {
     pub fn resetKeyspaceStats(self: *Storage) void {
         self.server.keyspace_hits.store(0, .monotonic);
         self.server.keyspace_misses.store(0, .monotonic);
-    }
-
-    /// Increment expired_keys counter (called on lazy and active expiration)
-    pub fn incrementExpiredKeys(self: *Storage) void {
-        _ = self.server.expired_keys.fetchAdd(1, .monotonic);
     }
 
     /// Get total expired keys count since server start
@@ -577,7 +548,6 @@ pub const Storage = struct {
     /// Counterpart of `initInPlace`. Frees neither `self` nor what the databases share.
     pub fn deinitInPlace(self: *Storage) void {
         freeKeys(self.allocator, &self.data.map);
-        self.blocking_queue.deinit();
         self.* = undefined;
     }
 

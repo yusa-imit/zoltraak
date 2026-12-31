@@ -7,10 +7,7 @@ const std = @import("std");
 // Opaque Lua state type
 pub const lua_State = opaque {};
 
-// Basic Lua constants
-pub const LUA_MULTRET: c_int = -1;
 pub const LUA_REGISTRYINDEX: c_int = -10000;
-pub const LUA_ENVIRONINDEX: c_int = -10001;
 pub const LUA_GLOBALSINDEX: c_int = -10002;
 
 // Lua types
@@ -21,17 +18,9 @@ pub const LUA_TLIGHTUSERDATA: c_int = 2;
 pub const LUA_TNUMBER: c_int = 3;
 pub const LUA_TSTRING: c_int = 4;
 pub const LUA_TTABLE: c_int = 5;
-pub const LUA_TFUNCTION: c_int = 6;
-pub const LUA_TUSERDATA: c_int = 7;
-pub const LUA_TTHREAD: c_int = 8;
 
 // Lua status codes
 pub const LUA_OK: c_int = 0;
-pub const LUA_YIELD: c_int = 1;
-pub const LUA_ERRRUN: c_int = 2;
-pub const LUA_ERRSYNTAX: c_int = 3;
-pub const LUA_ERRMEM: c_int = 4;
-pub const LUA_ERRERR: c_int = 5;
 
 /// Where the values are that a function in C was made with.
 pub fn lua_upvalueindex(index: c_int) c_int {
@@ -94,11 +83,6 @@ pub extern "c" fn lua_objlen(L: *lua_State, idx: c_int) usize;
 // Table manipulation
 pub extern "c" fn lua_createtable(L: *lua_State, narr: c_int, nrec: c_int) void;
 
-// lua_newtable is a macro: #define lua_newtable(L) lua_createtable(L, 0, 0)
-pub inline fn lua_newtable(L: *lua_State) void {
-    lua_createtable(L, 0, 0);
-}
-
 // Auxiliary library functions
 pub extern "c" fn luaL_openlibs(L: *lua_State) void;
 pub extern "c" fn luaL_loadstring(L: *lua_State, s: [*:0]const u8) c_int;
@@ -146,26 +130,11 @@ pub extern "c" fn lua_error(L: *lua_State) c_int;
 pub const lua_Hook = *const fn (L: *lua_State, ar: *lua_Debug) callconv(.c) void;
 pub const lua_Debug = opaque {};
 
-// Hook event masks
-pub const LUA_MASKCALL: c_int = 1 << 0;
-pub const LUA_MASKRET: c_int = 1 << 1;
-pub const LUA_MASKLINE: c_int = 1 << 2;
-pub const LUA_MASKCOUNT: c_int = 1 << 3;
-
 pub extern "c" fn lua_sethook(L: *lua_State, func: ?lua_Hook, mask: c_int, count: c_int) c_int;
 
 // Helpers
 pub inline fn lua_pop(L: *lua_State, n: c_int) void {
     lua_settop(L, -n - 1);
-}
-
-pub inline fn lua_register(L: *lua_State, name: [*:0]const u8, f: *const fn (*lua_State) callconv(.c) c_int) void {
-    lua_pushcclosure(L, f, 0);
-    lua_setfield(L, LUA_GLOBALSINDEX, name);
-}
-
-pub inline fn lua_isfunction(L: *lua_State, idx: c_int) bool {
-    return lua_type(L, idx) == LUA_TFUNCTION;
 }
 
 pub inline fn lua_istable(L: *lua_State, idx: c_int) bool {
@@ -174,16 +143,4 @@ pub inline fn lua_istable(L: *lua_State, idx: c_int) bool {
 
 pub inline fn lua_isnil(L: *lua_State, idx: c_int) bool {
     return lua_type(L, idx) == LUA_TNIL;
-}
-
-pub inline fn lua_isboolean(L: *lua_State, idx: c_int) bool {
-    return lua_type(L, idx) == LUA_TBOOLEAN;
-}
-
-pub inline fn lua_tostring(L: *lua_State, idx: c_int) ?[*:0]const u8 {
-    return lua_tolstring(L, idx, null);
-}
-
-pub inline fn lua_pushcfunction(L: *lua_State, f: *const fn (*lua_State) callconv(.c) c_int) void {
-    lua_pushcclosure(L, f, 0);
 }

@@ -28,8 +28,6 @@ const Node = synod.group.Node;
 
 /// So much may wait for one server.
 const waiting_len_max = 32 * 1024 * 1024;
-/// More than that is given back once it is sent.
-const waiting_len_kept = 64 * 1024;
 
 /// How long a server may take to be there, and to take what is sent.
 const patience: Io.Timeout = .{ .duration = .{ .raw = .fromSeconds(2), .clock = .awake } };

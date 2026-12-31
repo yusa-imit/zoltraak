@@ -35,7 +35,6 @@ const keySlot = @import("../cluster/slot.zig").keySlot;
 const SlotSet = @import("../cluster/table.zig").SlotSet;
 const Storage = @import("memory.zig").Storage;
 const TxState = transactions.TxState;
-const UnblockMode = @import("blocking.zig").UnblockMode;
 
 /// How often a command that waits looks whether its client is still connected.
 const client_check_ms: u32 = 1000;
@@ -410,10 +409,11 @@ pub const CommandTurn = struct {
         return count;
     }
 
-    /// End the wait of a client (CLIENT UNBLOCK). Returns whether it was waiting.
-    pub fn unblock(self: *CommandTurn, client_id: u64, mode: UnblockMode) bool {
+    /// End the wait of a client (CLIENT UNBLOCK), with an error or as if its time was over. Returns
+    /// whether it was waiting.
+    pub fn unblock(self: *CommandTurn, client_id: u64, has_error: bool) bool {
         const wait = self.findWait(client_id) orelse return false;
-        wait.end(if (mode == .error_mode) .unblocked else .timed_out);
+        wait.end(if (has_error) .unblocked else .timed_out);
         return true;
     }
 
