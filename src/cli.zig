@@ -93,8 +93,8 @@ const Options = struct {
             if (parser.getBool(name, false)) options.format = @field(Format, name);
         }
         if (parser.getBool("no-raw", false)) options.format = .terminal;
-        options.target.is_resp3 = options.format == .json;
         options.is_browser = parser.getBool("tui", false);
+        options.target.is_resp3 = options.format == .json and !options.is_browser;
         if (parser.getBool("version", false)) options.shows = .version;
         if (parser.getBool("help", false)) options.shows = .help;
         return options;
@@ -388,10 +388,17 @@ pub fn main(init: std.process.Init) !u8 {
         return @intFromBool(try session.run(options.command) != .done);
     }
     const is_typed = is_shown and try Io.File.stdin().isTty(io);
+    if (options.is_browser and !is_typed) {
+        std.log.err("--tui needs a terminal", .{});
+        return 1;
+    }
     const is_connected = try session.connect(init.arena.allocator());
     if (!is_connected and (options.is_browser or !is_typed)) return 1;
     if (options.is_browser) {
-        try browser.run(init.gpa, io, &session.connection.?, options.target);
+        browser.run(init.gpa, io, &session.connection.?) catch |err| {
+            std.log.err("the connection has ended: {t}", .{err});
+            return 1;
+        };
         return 0;
     }
     if (!is_typed) return @intFromBool(!try session.runLines());

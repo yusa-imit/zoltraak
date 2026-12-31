@@ -76,7 +76,7 @@ $ zoltraak-cli < commands.txt
 
 It writes what the server says to a pipe or a file, and to a terminal what it is as well, such as
 `(integer) 1`. Other forms are `--csv` and `--json`. It ends with 1 if a command was an error. `--tui` shows
-the keys, and `--help` has the rest.
+the keys and what they have, `/` finds some of them, and `--help` has the rest.
 
 Without a command it reads them, one in each line. In a terminal the arrow keys go through older ones, from
 `~/.zoltraak_history` too, and Tab completes a name. Lines with a password are not kept.

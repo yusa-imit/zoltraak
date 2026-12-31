@@ -100,8 +100,11 @@ const Program = struct {
 const Terminal = struct {
     child: std.process.Child,
     file: std.Io.File,
-    /// All that it has shown.
+    /// What it has shown.
     shown: std.ArrayList(u8) = .empty,
+    cells: [24][80]u8 = @splat(@splat(' ')),
+    row: usize = 0,
+    column: usize = 0,
 
     extern "c" fn posix_openpt(flags: c_int) c_int;
     extern "c" fn grantpt(file: c_int) c_int;
@@ -166,17 +169,62 @@ const Terminal = struct {
     fn await(terminal: *Terminal, before: Text, text: Text) !void {
         errdefer std.debug.print("{s}\n", .{terminal.shown.items});
         const place = std.mem.find(u8, terminal.shown.items, before).? + before.len;
-        while (std.mem.find(u8, terminal.shown.items[place..], text) == null) {
-            var polled = [_]std.posix.pollfd{.{
-                .fd = terminal.file.handle,
-                .events = std.posix.POLL.IN,
-                .revents = 0,
-            }};
-            if (try std.posix.poll(&polled, 10_000) == 0) return error.NotShown;
-            var part: [1024]u8 = undefined;
-            const read = try terminal.file.readStreaming(testing.io, &.{&part});
-            try terminal.shown.appendSlice(testing.allocator, part[0..read]);
+        while (std.mem.find(u8, terminal.shown.items[place..], text) == null) try terminal.receive();
+    }
+
+    fn receive(terminal: *Terminal) !void {
+        var polled = [_]std.posix.pollfd{.{
+            .fd = terminal.file.handle,
+            .events = std.posix.POLL.IN,
+            .revents = 0,
+        }};
+        if (try std.posix.poll(&polled, 10_000) == 0) return error.NotShown;
+        var part: [1024]u8 = undefined;
+        const read = try terminal.file.readStreaming(testing.io, &.{&part});
+        try terminal.shown.appendSlice(testing.allocator, part[0..read]);
+    }
+
+    /// Types `keys`, and waits until the screen of a program that fills it has all of `texts`.
+    fn expectScreen(terminal: *Terminal, keys: Text, texts: []const Text) !void {
+        try terminal.file.writeStreamingAll(testing.io, keys);
+        errdefer for (&terminal.cells) |*row| std.debug.print("{s}\n", .{row});
+        while (true) {
+            const cells: []const u8 = @ptrCast(&terminal.cells);
+            for (texts) |text| {
+                if (std.mem.find(u8, cells, text) == null) break;
+            } else return;
+            try terminal.receive();
+            terminal.draw();
         }
+    }
+
+    /// Puts what has come into `cells`. A character has one of them, but only ASCII stays readable.
+    fn draw(terminal: *Terminal) void {
+        const shown = terminal.shown.items;
+        var pos: usize = 0;
+        while (pos < shown.len) {
+            const byte = shown[pos];
+            if (byte != '\x1b') {
+                pos += 1;
+                if (byte & 0xc0 == 0x80) continue;
+                const cell = if (byte < 0x80) byte else '+';
+                if (terminal.column < 80) terminal.cells[terminal.row][terminal.column] = cell;
+                terminal.column += 1;
+                continue;
+            }
+            const end = std.mem.findAnyPos(u8, shown, pos, "ABCDEFGHJKhlm") orelse break;
+            if (shown[end] == 'J') terminal.cells = @splat(@splat(' '));
+            if (shown[end] == 'H') {
+                var place = std.mem.splitScalar(u8, shown[pos + 2 .. end], ';');
+                terminal.row = std.fmt.parseInt(usize, place.first(), 10) catch 1;
+                terminal.column = std.fmt.parseInt(usize, place.rest(), 10) catch 1;
+                terminal.row -= 1;
+                terminal.column -= 1;
+            }
+            pos = end + 1;
+        }
+        std.mem.copyForwards(u8, shown, shown[pos..]);
+        terminal.shown.shrinkRetainingCapacity(shown.len - pos);
     }
 
     fn expectEnd(terminal: *Terminal, keys: Text) !void {
@@ -291,6 +339,48 @@ test "zoltraak-cli edits lines and keeps them, but not the passwords" {
     const history = try server.read(".zoltraak_history");
     defer testing.allocator.free(history);
     try testing.expectEqualStrings("SET k 1\nSET k 22\nSTRLEN k\n", history);
+}
+
+test "zoltraak-cli --tui shows the keys and what is in them" {
+    var server: Process = undefined;
+    try server.init();
+    defer server.deinit();
+    try expectRun(&server, .{
+        .input =
+        \\RPUSH a-list one two
+        \\JSON.SET document $ '{"a":[1,2]}'
+        \\SET greeting "hello there"
+        \\XADD log 1-1 level info
+        \\HSET person name ann
+        \\ZADD scores 1.5 bob
+        \\SADD tags red
+        \\SET "two words" value EX 100
+        ,
+        .output = "2\nOK\nOK\n1-1\n1\n1\n1\nOK\n",
+    });
+
+    var terminal: Terminal = try .start(&server, &.{"--tui"});
+    defer terminal.deinit();
+    try terminal.expectScreen("", &.{ "8 keys", "a-list", "two words", "list, 2 elements" });
+    const steps = [_]struct { Text, []const Text }{
+        .{ "j", &.{ "JSON object", "{\"a\":[1,2]}" } },
+        .{ "j", &.{ "string, 11 bytes", "hello there" } },
+        .{ "j", &.{ "stream, 1 entry", "1-1  level info" } },
+        .{ "j", &.{ "hash, 1 field", "name  ann" } },
+        .{ "j", &.{ "zset, 1 member", "1.5  bob" } },
+        .{ "j", &.{ "set, 1 member", "red" } },
+        .{ "j", &.{ "string, 5 bytes, expires in ", "value" } },
+        // There is no key below, and the first one is at the other end.
+        .{ "j\x1b[H", &.{"list, 2 elements"} },
+        .{ "/or", &.{"/or"} },
+        .{ "\x1b", &.{"8 keys"} },
+        .{ "/r?\x7fee\r", &.{ "1 key with ree", "hello there" } },
+        .{ "/*o*o*\r", &.{ "1 key with *o*o*", "two words" } },
+    };
+    for (steps) |step| try terminal.expectScreen(step[0], step[1]);
+    try server.run("FLUSHALL");
+    try terminal.expectScreen("r", &.{"0 keys with"});
+    try terminal.expectEnd("q");
 }
 
 test "zoltraak-cli logs in" {

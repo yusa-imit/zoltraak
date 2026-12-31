@@ -87,7 +87,8 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 
 ### Removed
 
-- `zoltraak-cli --tui --advanced`. Its charts showed made-up numbers. `--tui` still shows the keys.
+- `zoltraak-cli --tui --advanced`. Its charts showed made-up numbers. `--tui` still shows the keys, and is new,
+  see below.
 - `SENTINEL` on a server that is not one of a [group](README.md#three-servers). It kept a list of masters
   and never looked after one. Such a server does not know the command now, as a Redis that is no Sentinel.
 - Modules. `MODULE LOAD` took files of a form of its own, and none that were made for Redis.
@@ -103,6 +104,9 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - **`zoltraak-cli` sends the whole command.** Version 0.3.0 and older ones cut a line after 1,024 bytes,
   stored a value without its end, said `OK`, and ran the rest as the next command. Use `redis-cli` with
   them if values can be that long. It also ended at a reply of more than 4,096 bytes.
+- `zoltraak-cli --tui` takes keys without Enter behind each, and works in a terminal of any size. It ended at
+  once in one of 80 columns. It shows what a key has, whatever its name, type and length, looks for keys with
+  `/`, and reads the first 10,000 keys in parts, while other clients go on. It asked for all of them at once.
 - `zoltraak-cli` takes a command as its arguments, and it ends with 1 if that is an error. It ignored them.
   Quotes, names of servers and not only addresses, RESP3, passwords (`--user`, `-a`, `REDISCLI_AUTH`) and
   `-n` for the database work too. It connects again when the server was away.
