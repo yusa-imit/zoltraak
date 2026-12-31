@@ -163,6 +163,9 @@ pub fn build(b: *std.Build) void {
             .optimize = .safe,
         }),
     });
+    compare_tool.root_module.addAnonymousImport("table", .{
+        .root_source_file = b.path("tests/table.zig"),
+    });
     const compare_run = b.addRunArtifact(compare_tool);
     compare_run.addArtifactArg(exe);
     compare_run.addPassthruArgs();

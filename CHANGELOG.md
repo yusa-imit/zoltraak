@@ -79,6 +79,8 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - `zoltraak-cli` writes to a pipe or a file only what the server says, as `redis-cli` does, and what it is
   as well with `--no-raw`. `--raw` was the text of the protocol, and is this form now. `--json` and `--csv`
   write one line for each reply, and none for each element. They have no short forms any more.
+- `DEBUG OBJECT` answers with a status in both protocols and without `type:`, `INFO` has no empty line at
+  its end, and `COMMAND INFO` has sets in RESP3 where Redis has them.
 
 ### Removed
 

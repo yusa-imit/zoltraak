@@ -3,9 +3,35 @@
 const std = @import("std");
 const testing = std.testing;
 const running_server = @import("running_server.zig");
+const table = @import("table.zig");
 
 const Running = running_server.Running;
 const exchange = running_server.exchange;
+
+test "the server gives the answers in the table, in both protocols" {
+    for ([_]table.Protocol{ .resp2, .resp3 }) |protocol| {
+        var running: Running = undefined;
+        try running.start();
+        defer running.deinit();
+        try running.allowDebug();
+        const address: std.Io.net.IpAddress = .{ .ip4 = .loopback(running.port) };
+        const options: table.Options = .{ .protocol = protocol };
+        try testing.expectEqual(0, try table.play(testing.allocator, testing.io, address, options));
+    }
+}
+
+test "only the dots in an answer of the table stand for something else" {
+    try testing.expect(table.matches(":1", ":1"));
+    try testing.expect(!table.matches(":1", ":10"));
+    try testing.expect(!table.matches(":10", ":1"));
+    try testing.expect(table.matches("$a...", "$abc"));
+    try testing.expect(table.matches("...c", "$abc"));
+    try testing.expect(table.matches("$a...c...e", "$abcde"));
+    try testing.expect(table.matches("$a...a", "$aba"));
+    try testing.expect(!table.matches("$a...a", "$a"));
+    try testing.expect(!table.matches("$a...c...e", "$abcd"));
+    try testing.expect(!table.matches("$a...e...c", "$abcde"));
+}
 
 test "a command that hands out what it removes keeps no copy of it" {
     // The server uses the testing allocator, which finds what is left

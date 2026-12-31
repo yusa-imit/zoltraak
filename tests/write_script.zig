@@ -131,6 +131,7 @@ pub const script =
     \\GEOSEARCHSTORE g:2 g:1 FROMLONLAT 15 37 BYRADIUS 200 km ASC
     \\GEORADIUS g:1 15 37 200 km STORE g:3
     \\GEORADIUSBYMEMBER g:1 Palermo 200 km STORE g:4
+    \\ZADD z:8 -2.25 a 0.1 b 1e300 c inf d -inf e
     \\ZADD z:7 0 a 0 b 0 c 1 d 2 e
     \\ZREMRANGEBYRANK z:7 0 0
     \\ZREMRANGEBYLEX z:7 [b [b
