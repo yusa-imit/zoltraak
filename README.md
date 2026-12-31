@@ -416,8 +416,8 @@ letters of ASCII, but not the functions and the arithmetic of Redis 8.10:
 | `npm ci --ignore-scripts`, then `npm run features` and `npm run killed`, in `tests/queue` | Runs BullMQ on `zig-out/bin/zoltraak`, and on the `redis-server` of this machine to compare |
 | `zig build test-group` | Kills, freezes and cuts off the server that leads a group, 100 times each, while clients work, and 20 times in a slow network. Cuts the power 100 times, of all three at once every other time, on a model of a disk that loses what no sync has covered. Then does the same, but not in a slow network, with two groups between which slots move all the time |
 
-The [changelog](CHANGELOG.md) says what has changed. [`docs/PRD.md`](docs/PRD.md) is a plan, and not a list
-of what is there.
+The [changelog](CHANGELOG.md) says what has changed, and [`docs/design.md`](docs/design.md) how the server is
+built.
 
 ## License
 
