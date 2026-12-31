@@ -42,6 +42,9 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   gets to clients of all servers. A group that has no slots any more leaves with `CLUSTER RESET`, and one
   whose servers are gone for good can be taken out with `CLUSTER FORGET`.
 
+- `zoltraak-cli` has a history, in `~/.zoltraak_history` without the lines that have a password, the usual
+  keys to edit a line, and Tab for the names of commands.
+
 ### Changed
 
 - Commands for JSON answer as RedisJSON does. A path that starts with `$` finds any number of places, so
