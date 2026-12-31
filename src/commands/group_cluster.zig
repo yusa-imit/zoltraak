@@ -12,6 +12,7 @@ const command_turn = @import("../storage/command_turn.zig");
 const leaving = @import("cluster_leave.zig");
 const moves = @import("cluster_moves.zig");
 const links_mod = @import("../cluster/links.zig");
+const replies = @import("cluster_replies.zig");
 const Cluster = @import("../cluster/cluster.zig").Cluster;
 const Group = @import("../group.zig").Group;
 
@@ -102,6 +103,15 @@ const Members = struct {
 
     fn idOf(self: *const Members, node: *const Node) Id {
         return nodeId(&self.group.id, node.id);
+    }
+
+    fn server(self: *const Members, node: *const Node, place: usize) replies.Server {
+        return .{
+            .id = self.idOf(node),
+            .host = node.host,
+            .port = node.port,
+            .is_primary = place == 0,
+        };
     }
 };
 
@@ -346,12 +356,8 @@ fn writeRange(call: *Call, range: Range, members: *const Members) !void {
     try call.reply.array(2 + members.len);
     try call.reply.integer(range.first);
     try call.reply.integer(range.last);
-    for (members.items()) |node| {
-        try call.reply.array(4);
-        try call.reply.text(node.host);
-        try call.reply.integer(node.port);
-        try call.reply.text(&members.idOf(node));
-        try call.reply.array(0);
+    for (members.items(), 0..) |node, place| {
+        try replies.writeInSlots(call, members.server(node, place));
     }
 }
 
@@ -379,14 +385,7 @@ fn shards(call: *Call, group: *Group) !void {
         try call.reply.text("nodes");
         try call.reply.array(members.len);
         for (members.items(), 0..) |node, number| {
-            try call.reply.map(7);
-            try call.reply.texts(&.{ "id", &members.idOf(node), "port" });
-            try call.reply.integer(node.port);
-            try call.reply.texts(&.{ "ip", node.host, "endpoint", node.host });
-            try call.reply.texts(&.{ "role", if (number == 0) "master" else "replica" });
-            try call.reply.text("replication-offset");
-            try call.reply.integer(0);
-            try call.reply.texts(&.{ "health", "online" });
+            try replies.writeInShards(call, members.server(node, number));
         }
     }
 }
@@ -491,12 +490,13 @@ fn info(call: *Call, group: *Group) !void {
         size += @intFromBool(ranges.next() != null);
     };
     const is_up = assigned == slot_count and group.leaderNow() != null;
-    const text = try std.fmt.allocPrint(call.arena, "cluster_enabled:1\r\ncluster_state:{s}\r\n" ++
-        "cluster_slots_assigned:{d}\r\ncluster_slots_ok:{d}\r\ncluster_slots_pfail:0\r\n" ++
-        "cluster_slots_fail:0\r\ncluster_known_nodes:{d}\r\ncluster_size:{d}\r\n" ++
-        "cluster_current_epoch:{d}\r\ncluster_my_epoch:{d}\r\n", .{
-        if (is_up) "ok" else "fail", assigned, assigned,           known,
-        size,                        epoch,    group.state().term,
+    try replies.writeFacts(call, .{
+        .is_enabled = true,
+        .is_up = is_up,
+        .slots_assigned = assigned,
+        .servers_count = known,
+        .groups_count = size,
+        .epoch = epoch,
+        .own_epoch = group.state().term,
     });
-    try call.reply.verbatim(text);
 }

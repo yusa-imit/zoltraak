@@ -41,7 +41,6 @@ const scripting_mod = @import("../scripting/scripts.zig");
 const access = @import("access.zig");
 const acl_cmds = @import("acl.zig");
 const auth_cmds = @import("auth.zig");
-const cluster_cmds = @import("cluster.zig");
 const function_cmds = @import("functions.zig");
 const json_cmds = @import("json.zig");
 const search_cmds = @import("search.zig");
@@ -57,6 +56,8 @@ const utility_cmds = @import("utility.zig");
 const memory_cmds = @import("memory.zig");
 const cluster_rules = @import("cluster_rules.zig");
 const group_cluster = @import("group_cluster.zig");
+const lone_cluster = @import("lone_cluster.zig");
+const migrate = @import("migrate.zig");
 const group_raft = @import("group_raft.zig");
 const group_rules = @import("group_rules.zig");
 const group_sentinel = @import("group_sentinel.zig");
@@ -67,7 +68,6 @@ const modules_cmds = @import("modules.zig");
 const monitor = @import("monitor.zig");
 const tracking = @import("../storage/tracking.zig");
 const command_registry = @import("command_registry.zig");
-const cluster_mod = @import("../storage/cluster.zig");
 const notifications_mod = @import("../storage/notifications.zig");
 
 const wrongtype_message = "WRONGTYPE Operation against a key holding the wrong kind of value";
@@ -102,7 +102,7 @@ const calls: std.StaticStringMap(call_mod.Command) = .initComptime(
         pubsub_cmds.commands ++ scripting_cmds.commands ++ function_cmds.commands ++
         auth_cmds.commands ++ acl_cmds.commands ++ client_cmds.commands ++ monitor.commands ++
         memory_cmds.commands ++ timing.commands ++ config_cmds.commands ++ group_raft.commands ++
-        saves.commands ++ json_cmds.commands,
+        saves.commands ++ json_cmds.commands ++ lone_cluster.commands ++ migrate.commands,
 );
 
 /// Get the RESP protocol version for a client (defaults to RESP2 if not found)
@@ -184,6 +184,12 @@ pub const Session = struct {
             .client_id = self.client_id,
             .context = .script,
         }, words);
+    }
+
+    /// Whether the server is one of a group that can be a part of a cluster.
+    pub fn isForCluster(self: *const Session) bool {
+        const group = (self.repl orelse return false).group orelse return false;
+        return group.cluster != null;
     }
 };
 
@@ -287,87 +293,23 @@ pub fn executeCommand(
     }
     defer if (is_exec) monitor.show(allocator, storage, client_registry, from, words);
 
-    // ── Cluster: Slot redirect check ──────────────────────────────────────────
-    // Check if the command should be redirected to another node (ASK or MOVED)
-    // Skip redirect check for non-key commands and cluster management commands
-    const skip_redirect_cmds = [_][]const u8{
-        "PING",    "INFO",      "AUTH",       "HELLO",   "CLUSTER", "SENTINEL", "ASKING",
-        "MIGRATE", "READONLY",  "READWRITE",  "MULTI",   "EXEC",    "DISCARD",  "WATCH",
-        "UNWATCH", "SUBSCRIBE", "PSUBSCRIBE", "PUBLISH", "PUBSUB",  "CLIENT",   "CONFIG",
-        "COMMAND", "ACL",       "SCRIPT",     "MODULE",
-    };
-    var should_check_redirect = true;
-    for (skip_redirect_cmds) |skip_cmd| {
-        if (std.mem.eql(u8, cmd_upper, skip_cmd)) {
-            should_check_redirect = false;
-            break;
-        }
-    }
-
-    if (should_check_redirect and storage.cluster.enabled) {
-        // Extract the first key from command arguments
-        // Most commands have the key as the second argument (array[1])
-        var key_arg: ?[]const u8 = null;
-        if (array.len >= 2) {
-            key_arg = switch (array[1]) {
-                .bulk_string => |s| s,
-                else => null,
-            };
-        }
-
-        if (key_arg) |key| {
-            const slot = cluster_mod.keySlot(key);
-            const client_has_asking = storage.cluster.hasAsking(client_id);
-
-            // Check for ASK redirect (slot is MIGRATING)
-            if (storage.cluster.shouldAskRedirect(slot, client_has_asking)) |dest_node| {
-                var w = Writer.init(allocator);
-                defer w.deinit();
-                var buf: [256]u8 = undefined;
-                const redirect_msg = try std.fmt.bufPrint(
-                    &buf,
-                    "ASK {d} {s}:{d}",
-                    .{ slot, dest_node.addr, dest_node.port },
-                );
-                return w.writeError(redirect_msg);
-            }
-
-            // Check for MOVED redirect (slot not owned by current node)
-            if (storage.cluster.shouldMovedRedirect(slot, client_has_asking)) |dest_node| {
-                var w = Writer.init(allocator);
-                defer w.deinit();
-                var buf: [256]u8 = undefined;
-                const redirect_msg = try std.fmt.bufPrint(
-                    &buf,
-                    "MOVED {d} {s}:{d}",
-                    .{ slot, dest_node.addr, dest_node.port },
-                );
-                return w.writeError(redirect_msg);
-            }
-
-            // Clear ASKING flag after command execution check
-            // (it's a one-time flag that must be reset after each command)
-            defer storage.cluster.clearAsking(client_id);
-        }
-    }
-
     // ── A server in a group ───────────────────────────────────────────────────
     if (repl) |r| if (r.group != null) {
         const is_write = write_cmds.isWrite(cmd_upper, array);
+        const reads_old_data = client_registry.readsOldData(client_id);
         if (try cluster_rules.refusal(
             allocator,
             r.group.?,
-            storage,
             tx,
             words,
             is_write,
-            client_id,
+            reads_old_data,
         )) |message| {
             // EXEC says this as it is too, and the transaction is over
             if (tx.active and is_exec) tx.reset();
             return std.fmt.allocPrint(allocator, "-{s}\r\n", .{message});
         }
-        const reason = try group_rules.refusal(allocator, r, storage, words, is_write, client_id);
+        const reason = try group_rules.refusal(allocator, r, words, is_write, reads_old_data);
         if (reason) |message| return refuseCommand(allocator, tx, cmd_upper, message);
         // What EXEC runs has passed this when it was queued. A script may go on for ever
         const may_grow = !tx.is_in_exec or tx.is_in_script;
@@ -530,54 +472,8 @@ pub fn executeCommand(
             break :blk outcome.reply;
         }
 
-        // Server commands
-        if (std.mem.eql(u8, cmd_upper, "ASKING")) {
-            // Convert RespValue array to string args
-            var args = try allocator.alloc([]const u8, array.len);
-            defer allocator.free(args);
-            for (array, 0..) |val, i| {
-                args[i] = switch (val) {
-                    .bulk_string => |s| s,
-                    else => "",
-                };
-            }
-            break :blk try cluster_cmds.cmdAsking(allocator, args, storage, null, client_id);
-        } else if (std.mem.eql(u8, cmd_upper, "MIGRATE")) {
-            // Convert RespValue array to string args
-            var args = try allocator.alloc([]const u8, array.len);
-            defer allocator.free(args);
-            for (array, 0..) |val, i| {
-                args[i] = switch (val) {
-                    .bulk_string => |s| s,
-                    else => "",
-                };
-            }
-            break :blk try cluster_cmds.cmdMigrate(allocator, args, storage, null, client_id);
-        } else if (std.mem.eql(u8, cmd_upper, "READONLY")) {
-            // Convert RespValue array to string args
-            var args = try allocator.alloc([]const u8, array.len);
-            defer allocator.free(args);
-            for (array, 0..) |val, i| {
-                args[i] = switch (val) {
-                    .bulk_string => |s| s,
-                    else => "",
-                };
-            }
-            break :blk try cluster_cmds.cmdReadonly(allocator, args, storage, null, client_id);
-        } else if (std.mem.eql(u8, cmd_upper, "READWRITE")) {
-            // Convert RespValue array to string args
-            var args = try allocator.alloc([]const u8, array.len);
-            defer allocator.free(args);
-            for (array, 0..) |val, i| {
-                args[i] = switch (val) {
-                    .bulk_string => |s| s,
-                    else => "",
-                };
-            }
-            break :blk try cluster_cmds.cmdReadwrite(allocator, args, storage, null, client_id);
-        }
         // Server / persistence commands
-        else if (std.mem.eql(u8, cmd_upper, "BGREWRITEAOF")) {
+        if (std.mem.eql(u8, cmd_upper, "BGREWRITEAOF")) {
             break :blk try cmdBgrewriteaof(allocator, aof);
         }
         // Replication commands
@@ -741,105 +637,6 @@ pub fn executeCommand(
             }
         } else if (std.mem.eql(u8, cmd_upper, "HOTKEYS")) {
             break :blk try hotkeys_cmds.cmdHotkeys(allocator, storage, array[1..]);
-        }
-        // CLUSTER commands
-        else if (std.mem.eql(u8, cmd_upper, "CLUSTER")) {
-            if (array.len < 2) {
-                var w = Writer.init(allocator);
-                defer w.deinit();
-                break :blk try w.writeError("ERR wrong number of arguments for 'cluster' command");
-            }
-            const subcmd = switch (array[1]) {
-                .bulk_string => |s| s,
-                else => {
-                    var w = Writer.init(allocator);
-                    defer w.deinit();
-                    break :blk try w.writeError("ERR invalid subcommand format");
-                },
-            };
-            if (!storage.cluster.enabled and changesCluster(words)) {
-                break :blk try allocator.dupe(u8, no_cluster_reply);
-            }
-            const subcmd_upper = try std.ascii.allocUpperString(allocator, subcmd);
-            defer allocator.free(subcmd_upper);
-
-            // Convert RespValue array to string args
-            var args = try allocator.alloc([]const u8, array.len);
-            defer allocator.free(args);
-            for (array, 0..) |val, i| {
-                args[i] = switch (val) {
-                    .bulk_string => |s| s,
-                    else => "",
-                };
-            }
-
-            if (std.mem.eql(u8, subcmd_upper, "SLOTS")) {
-                break :blk try cluster_cmds.cmdClusterSlots(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "SHARDS")) {
-                break :blk try cluster_cmds.cmdClusterShards(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "NODES")) {
-                break :blk try cluster_cmds.cmdClusterNodes(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "INFO")) {
-                const protocol_version = getClientProtocol(client_registry, client_id);
-                break :blk try cluster_cmds.cmdClusterInfo(allocator, args, storage, null, 0, protocol_version);
-            } else if (std.mem.eql(u8, subcmd_upper, "MYID")) {
-                break :blk try cluster_cmds.cmdClusterMyId(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "MYSHARDID")) {
-                break :blk try cluster_cmds.cmdClusterMyShardId(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "ADDSLOTS")) {
-                break :blk try cluster_cmds.cmdClusterAddSlots(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "ADDSLOTSRANGE")) {
-                break :blk try cluster_cmds.cmdClusterAddSlotsRange(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "DELSLOTS")) {
-                break :blk try cluster_cmds.cmdClusterDelSlots(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "DELSLOTSRANGE")) {
-                break :blk try cluster_cmds.cmdClusterDelSlotsRange(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "FLUSHSLOTS")) {
-                break :blk try cluster_cmds.cmdClusterFlushSlots(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "MEET")) {
-                break :blk try cluster_cmds.cmdClusterMeet(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "FORGET")) {
-                break :blk try cluster_cmds.cmdClusterForget(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "SETSLOT")) {
-                break :blk try cluster_cmds.cmdClusterSetslot(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "FAILOVER")) {
-                break :blk try cluster_cmds.cmdClusterFailover(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "REPLICAS") or std.mem.eql(u8, subcmd_upper, "SLAVES")) {
-                // CLUSTER SLAVES is a deprecated alias for CLUSTER REPLICAS
-                break :blk try cluster_cmds.cmdClusterReplicas(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "REPLICATE")) {
-                break :blk try cluster_cmds.cmdClusterReplicate(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "SAVECONFIG")) {
-                break :blk try cluster_cmds.cmdClusterSaveConfig(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "BUMPEPOCH")) {
-                break :blk try cluster_cmds.cmdClusterBumpEpoch(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "SET-CONFIG-EPOCH")) {
-                break :blk try cluster_cmds.cmdClusterSetConfigEpoch(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "SLOT-STATS")) {
-                break :blk try cluster_cmds.cmdClusterSlotStats(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "COUNTKEYSINSLOT")) {
-                break :blk try cluster_cmds.cmdClusterCountkeysInSlot(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "GETKEYSINSLOT")) {
-                break :blk try cluster_cmds.cmdClusterGetKeysInSlot(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "KEYSLOT")) {
-                break :blk try cluster_cmds.cmdClusterKeyslot(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "LINKS")) {
-                break :blk try cluster_cmds.cmdClusterLinks(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "COUNT-FAILURE-REPORTS")) {
-                break :blk try cluster_cmds.cmdClusterCountFailureReports(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "RESET")) {
-                break :blk try cluster_cmds.cmdClusterReset(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "MIGRATION")) {
-                break :blk try cluster_cmds.cmdClusterMigration(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "HELP")) {
-                break :blk try cluster_cmds.cmdClusterHelp(allocator, args, storage, null, 0);
-            } else {
-                var w = Writer.init(allocator);
-                defer w.deinit();
-                var buf: [256]u8 = undefined;
-                const err_msg = try std.fmt.bufPrint(&buf, "ERR unknown CLUSTER subcommand '{s}'", .{subcmd});
-                break :blk try w.writeError(err_msg);
-            }
         }
         // MODULE commands
         else if (std.mem.eql(u8, cmd_upper, "MODULE")) {
@@ -1838,17 +1635,6 @@ fn commandOfGroup(repl: ?*const ReplicationState, name: []const u8) ?call_mod.Co
         return if (isInCluster(repl)) calls.get("FLUSHDB") else null;
     }
     return if (std.mem.eql(u8, name, "ASKING")) group_cluster.asking else null;
-}
-
-const no_cluster_reply = "-ERR This instance has cluster support disabled\r\n";
-
-/// Whether a subcommand of CLUSTER, which there is, does more than to tell of the cluster.
-fn changesCluster(words: []const []const u8) bool {
-    const command = command_table.findCalled(words).?;
-    for ([_][]const u8{ "cluster|count-failure-reports", "cluster|replicas" }) |name| {
-        if (std.mem.eql(u8, command.name, name)) return false;
-    }
-    return command.hasFlag("admin");
 }
 
 /// What to answer if the words are no command, or null.

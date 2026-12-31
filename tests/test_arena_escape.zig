@@ -35,9 +35,7 @@ test "no command keeps an address inside the memory of its connection" {
         var arena = std.heap.ArenaAllocator.init(temporary.allocator());
         defer arena.deinit();
 
-        // Cluster mode would reject the keys of other commands that hash to different slots
-        session.storage.cluster.enabled = std.mem.startsWith(u8, line, "CLUSTER ");
-        const request = try write_script.encode(read_buffer, line, session.other_node_id());
+        const request = try write_script.encode(read_buffer, line);
         const reply = try session.execute(arena.allocator(), request);
         if (std.mem.startsWith(u8, reply, "-") != error_expected) {
             std.debug.print("unexpected reply to `{s}`: {s}", .{ line, reply });
@@ -107,14 +105,6 @@ const Session = struct {
         self.tx.deinit();
         self.pubsub.deinit();
         self.storage.deinit();
-    }
-
-    fn other_node_id(self: *Session) []const u8 {
-        var nodes = self.storage.cluster.nodes.valueIterator();
-        while (nodes.next()) |node| {
-            if (node.* != self.storage.cluster.myself) return &node.*.id;
-        }
-        return "";
     }
 
     fn execute(self: *Session, arena: Allocator, request: []const u8) ![]const u8 {

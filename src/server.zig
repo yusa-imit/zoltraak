@@ -8,7 +8,6 @@ const aof_mod = @import("storage/aof.zig");
 const pubsub_mod = @import("storage/pubsub.zig");
 const repl_mod = @import("storage/replication.zig");
 const client_mod = @import("commands/client.zig");
-const cluster_mod = @import("storage/cluster.zig");
 const command_table = @import("commands/command_table.zig");
 const memory_limit = @import("commands/memory_limit.zig");
 const timing = @import("commands/timing.zig");
@@ -37,7 +36,6 @@ const GroupUse = @import("commands/group_rules.zig").Use;
 const PubSub = pubsub_mod.PubSub;
 const ReplicationState = repl_mod.ReplicationState;
 const ClientRegistry = client_mod.ClientRegistry;
-const ClusterState = cluster_mod.ClusterState;
 
 /// Server configuration
 pub const Config = struct {
@@ -176,139 +174,6 @@ test "ShutdownState starts idle and records a requested shutdown" {
     try std.testing.expect(req.force);
 }
 
-/// Background task for cluster gossip protocol
-/// Periodically sends PING messages to random nodes and updates health status
-pub const GossipTask = struct {
-    allocator: std.mem.Allocator,
-    io: std.Io,
-    /// Pointer to the primary database's cluster state
-    cluster: *ClusterState,
-    /// Thread handle for the background task
-    thread: ?std.Thread,
-    /// Flag to signal shutdown
-    running: std.atomic.Value(bool),
-    /// Interval between gossip cycles (milliseconds)
-    interval_ms: u64,
-
-    /// Initialize a new gossip task
-    pub fn init(
-        allocator: std.mem.Allocator,
-        io: std.Io,
-        cluster: *ClusterState,
-        interval_ms: u64,
-    ) GossipTask {
-        assert(interval_ms > 0);
-        const task = GossipTask{
-            .allocator = allocator,
-            .io = io,
-            .cluster = cluster,
-            .thread = null,
-            .running = std.atomic.Value(bool).init(false),
-            .interval_ms = interval_ms,
-        };
-        assert(!task.running.load(.acquire));
-        assert(task.thread == null);
-        return task;
-    }
-
-    /// Start the background gossip task
-    /// Uses acquire/release ordering to ensure proper synchronization:
-    /// - .acquire on load: ensures we see any prior stores before proceeding
-    /// - .release on store: ensures running=true is visible to gossipLoop before thread starts
-    pub fn start(self: *GossipTask) !void {
-        if (self.running.load(.acquire)) {
-            return error.AlreadyRunning;
-        }
-        assert(self.thread == null);
-
-        // Release: ensure running=true is visible to spawned thread
-        self.running.store(true, .release);
-        self.thread = try std.Thread.spawn(.{}, gossipLoop, .{self});
-        assert(self.thread != null);
-        assert(self.running.load(.acquire));
-    }
-
-    /// Stop the background gossip task
-    /// Uses acquire/release ordering for graceful shutdown:
-    /// - .acquire on load: check if already stopped
-    /// - .release on store: ensure running=false is visible to gossipLoop
-    pub fn stop(self: *GossipTask) void {
-        if (!self.running.load(.acquire)) {
-            return;
-        }
-
-        // Release: ensure running=false is visible to gossipLoop thread
-        self.running.store(false, .release);
-
-        if (self.thread) |thread| {
-            thread.join();
-            self.thread = null;
-        }
-        assert(self.thread == null);
-        assert(!self.running.load(.acquire));
-    }
-
-    /// Main loop for the gossip task.
-    /// Runs until the running flag is cleared by stop().
-    /// Performs a gossip cycle every interval_ms milliseconds.
-    /// Errors during gossip cycles are logged but do not terminate the loop.
-    fn gossipLoop(self: *GossipTask) void {
-        while (self.running.load(.acquire)) {
-            self.performGossipCycle() catch |err| {
-                // Log error but continue running
-                std.log.err("Cluster gossip cycle failed: {}", .{err});
-            };
-
-            // Sleep for the specified interval
-            const interval: std.Io.Duration = .fromMilliseconds(@intCast(self.interval_ms));
-            self.io.sleep(interval, .awake) catch |err| switch (err) {
-                error.Canceled => return,
-            };
-        }
-    }
-
-    /// Perform one gossip cycle: select random node, send PING, update health
-    fn performGossipCycle(self: *GossipTask) !void {
-        // Skip if cluster has no other nodes
-        if (self.cluster.nodes.count() <= 1) {
-            return;
-        }
-
-        // Select random nodes for gossip
-        const gossip_nodes = try self.cluster.selectRandomNodesForGossip(self.allocator, 1);
-        defer self.allocator.free(gossip_nodes);
-
-        if (gossip_nodes.len == 0) {
-            return;
-        }
-
-        // Send PING to the first selected node
-        self.cluster.sendPingToNode(gossip_nodes[0].node_id);
-
-        // Update health status for all nodes
-        self.cluster.updateNodeHealth();
-
-        // Promote pfail nodes to fail if majority agrees
-        self.cluster.promoteFailures();
-
-        // Check if we should start election (we're a replica of a failed master)
-        if (self.cluster.shouldStartElection()) {
-            // Start election process
-            const won = self.cluster.startElection(self.allocator) catch |err| {
-                std.log.err("Failed to start election: {}", .{err});
-                return;
-            };
-
-            if (won) {
-                // We won the election, promote to master
-                self.cluster.promoteToMaster(self.allocator) catch |err| {
-                    std.log.err("Failed to promote to master: {}", .{err});
-                };
-            }
-        }
-    }
-};
-
 /// TCP server for handling Redis-compatible connections
 pub const Server = struct {
     allocator: std.mem.Allocator,
@@ -333,8 +198,6 @@ pub const Server = struct {
     running: std.atomic.Value(bool),
     /// Shutdown state tracking
     shutdown_state: ShutdownState,
-    /// Background gossip task for cluster protocol
-    gossip_task: ?GossipTask,
     /// Server statistics tracking (commands processed, connections, uptime)
     stats: ServerStats,
     /// How many keys had expired when the replicas were last told what time it is.
@@ -381,7 +244,6 @@ pub const Server = struct {
             .turn = .{ .io = io },
             .running = std.atomic.Value(bool).init(false),
             .shutdown_state = ShutdownState.init(io),
-            .gossip_task = null,
             .stats = ServerStats.init(io),
         };
 
@@ -392,12 +254,6 @@ pub const Server = struct {
         }
         server.client_registry.turn = &server.turn;
         server.repl.turn = &server.turn;
-
-        // Initialize gossip task if cluster mode is enabled
-        // For now, cluster mode is disabled by default, but we set up the task
-        // The task will be started in start() if cluster is enabled
-        const GOSSIP_INTERVAL_MS = 100;
-        server.gossip_task = GossipTask.init(allocator, io, &state.cluster, GOSSIP_INTERVAL_MS);
 
         assert(server.num_databases == num_databases);
         assert(server.databases.len == server.num_databases);
@@ -410,11 +266,6 @@ pub const Server = struct {
         assert(self.databases.len == self.num_databases);
         assert(self.connections.count() == 0);
         self.connections.deinit(self.allocator);
-
-        // Stop gossip task if running
-        if (self.gossip_task) |*task| {
-            task.stop();
-        }
 
         if (self.aof) |a| a.close();
         for (self.databases) |*db| {
@@ -442,15 +293,6 @@ pub const Server = struct {
         replica_link.start(self);
         defer self.repl.stopFollowing();
 
-        // Start gossip task if cluster mode is enabled
-        if (self.gossip_task) |*task| {
-            if (self.state.cluster.enabled) {
-                task.start() catch |err| {
-                    std.log.warn("Warning: Failed to start gossip task: {any}", .{err});
-                };
-            }
-        }
-
         std.log.info("Zoltraak server starting...", .{});
         std.log.info("Listening on {s}:{d}", .{ self.config.host, self.config.port });
         if (!stream_io.is_this_machine(listener.socket.address) and
@@ -464,11 +306,6 @@ pub const Server = struct {
             .replica => "replica",
         };
         std.log.info("Role: {s}", .{role_str});
-
-        // Show cluster status if enabled
-        if (self.state.cluster.enabled) {
-            std.log.info("Cluster: enabled (gossip task running)", .{});
-        }
 
         std.log.info("Ready to accept connections.", .{});
 
@@ -744,7 +581,6 @@ pub const Server = struct {
         self.pubsub.remove(connection.id);
         self.client_registry.unregisterClient(connection.id);
         self.state.tracking.disable(connection.id);
-        self.state.cluster.clearReadonly(connection.id);
     }
 
     /// Run the commands of a client as they arrive.
@@ -1199,7 +1035,7 @@ pub const Server = struct {
         };
         const outcome: timing.Outcome = .init(connection.tx.has_run, reply, @intCast(elapsed_us));
         timing.note(storage, source, texts, outcome);
-        self.recordStats(storage, words, reply, elapsed_us);
+        self.recordStats(storage, reply);
         const has_to_stop = self.shutdown_state.isRequested() and self.running.load(.monotonic);
         if (has_to_stop) self.performShutdown() catch {
             reply = "-ERR Errors trying to SHUTDOWN. Check logs.\r\n";
@@ -1374,19 +1210,8 @@ pub const Server = struct {
         if (target != source) outbox.flush();
     }
 
-    /// Count a command that has come, for INFO and CLUSTER SLOT-STATS.
-    fn recordStats(
-        self: *Server,
-        storage: *Storage,
-        words: []const protocol.RespValue,
-        reply: []const u8,
-        elapsed_us: u64,
-    ) void {
-        const name = words[0].bulk_string;
-        // Only tracked in cluster mode: skipped on the (default) single-node hot path
-        if (storage.cluster.enabled and name.len > 0) {
-            recordSlotStats(storage, name, words, elapsed_us, reply.len);
-        }
+    /// Count a command that has come, for INFO.
+    fn recordStats(self: *Server, storage: *Storage, reply: []const u8) void {
         // The first word of an error says of which type it is
         if (reply.len > 1 and reply[0] == '-') {
             const text = reply[1..];
@@ -1466,29 +1291,6 @@ pub const Server = struct {
             if (has_changed) return aof_failing_reply;
         };
         return result;
-    }
-
-    /// Attribute a command's CPU time and byte counts to its key's hash slot for
-    /// CLUSTER SLOT-STATS. Commands without a key are not counted.
-    fn recordSlotStats(
-        storage: *Storage,
-        cmd_name: []const u8,
-        array: []const protocol.RespValue,
-        elapsed_us: u64,
-        bytes_out: u64,
-    ) void {
-        const info = command_table.find(cmd_name) orelse return;
-        const key_index: usize = @intCast(@max(info.first_key, 0));
-        if (key_index == 0 or key_index >= array.len) return;
-        const key = switch (array[key_index]) {
-            .bulk_string => |s| s,
-            else => return,
-        };
-        var bytes_in: u64 = 0;
-        for (array) |elem| {
-            if (elem == .bulk_string) bytes_in += elem.bulk_string.len;
-        }
-        storage.cluster.recordSlotActivity(key, elapsed_us, bytes_in, bytes_out);
     }
 
     /// How often to look for keys that have expired.

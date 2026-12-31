@@ -4,6 +4,7 @@ const std = @import("std");
 const testing = std.testing;
 const answers = @import("answers.zig");
 const running_server = @import("running_server.zig");
+const stored_data = @import("stored_data.zig");
 
 const Running = running_server.Running;
 const exchange = running_server.exchange;
@@ -83,9 +84,48 @@ test "a server without a cluster does not pretend to change one, and is all of i
         .{ "CLUSTER RESET", refusal },
         .{ "CLUSTER FAILOVER FORCE", refusal },
         .{ "CLUSTER MEET 127.0.0.1", "ERR wrong number of arguments for 'cluster|meet' command" },
-        .{ "CLUSTER SLOTS", "[" },
+        .{ "CLUSTER KEYSLOT k", refusal },
+        .{ "CLUSTER HELP", refusal },
         .{ "READONLY", "OK" },
+        .{ "READWRITE", "OK" },
+        .{ "ASKING", "OK" },
+        .{ "CLUSTER LINKS", "[]" },
+        .{ "CLUSTER REPLICAS nobody", "ERR Unknown node nobody" },
+        .{ "CLUSTER INFO", "cluster_enabled:0\r\ncluster_state:ok\r\ncluster_slots_assigned:16384\r\n" },
     });
+}
+
+test "a server without a cluster has every slot, at the address where the client has found it" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const port = running.port;
+    const id = (try stored_data.send(client, arena, "CLUSTER MYID")).bulk_string;
+    try testing.expectEqual(40, id.len);
+    const expected = [_][2][]const u8{
+        .{ "CLUSTER SLOTS", try std.fmt.allocPrint(arena, "[[0 16383 [127.0.0.1 {d} {s} []]]]", .{
+            port, id,
+        }) },
+        .{ "CLUSTER NODES", try std.fmt.allocPrint(arena, "{s} 127.0.0.1:{d}@{d} myself,master - " ++
+            "0 0 1 connected 0-16383\n", .{ id, port, std.math.add(u16, port, 10_000) catch 0 }) },
+        .{ "CLUSTER SHARDS", try std.fmt.allocPrint(arena, "[[slots [0 16383] nodes [[id {s} port " ++
+            "{d} ip 127.0.0.1 endpoint 127.0.0.1 role master replication-offset 0 health " ++
+            "online]]]]", .{ id, port }) },
+        .{ try std.mem.concat(arena, u8, &.{ "CLUSTER REPLICAS ", id }), "[]" },
+    };
+    for (expected) |case| {
+        var text: std.Io.Writer.Allocating = .init(arena);
+        try answers.write(&text.writer, try stored_data.send(client, arena, case[0]));
+        try testing.expectEqualStrings(case[1], text.written());
+    }
+    const shard = (try stored_data.send(client, arena, "CLUSTER MYSHARDID")).bulk_string;
+    try testing.expectEqual(40, shard.len);
+    try testing.expect(!std.mem.eql(u8, id, shard));
 }
 
 test "COMMAND LIST has subcommands too, and says what is wrong with a filter" {

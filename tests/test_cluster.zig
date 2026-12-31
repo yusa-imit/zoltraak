@@ -204,6 +204,8 @@ test "cluster: transactions and scripts stay in one slot" {
     const apart = try ask(client, "EVAL \"return redis.call('GET', 'bar')\" 1 foo\r\n", &buffer);
     try testing.expect(std.mem.find(u8, apart, "ERR Script attempted to access keys that do not " ++
         "hash to the same slot") != null);
+    try exchange(client, "*3\r\n$4\r\nEVAL\r\n$37\r\n#!lua flags=no-cluster\nreturn 'alone'\r\n" ++
+        "$1\r\n0\r\n", "-ERR Can not run script on cluster, 'no-cluster' flag is set.\r\n");
 
     // A transaction for keys that have moved in the meantime
     try exchange(client, "MULTI\r\nSET foo 6\r\n", "+OK\r\n+QUEUED\r\n");

@@ -167,10 +167,10 @@ test "a replica follows a stream that arrives in pieces of any size" {
         const reply_expected = i / 7 * value.len + value.len;
         var reply_buf: [32]u8 = undefined;
         try exchange(client, request, try std.fmt.bufPrint(&reply_buf, ":{d}\r\n", .{reply_expected}));
-        const change = try write_script.encode(&request_buf, "CONFIG SET maxclients 100", "");
+        const change = try write_script.encode(&request_buf, "CONFIG SET maxclients 100");
         try exchange(reader, change, "+OK\r\n");
         const unknown = "-ERR unknown command 'SETNAME', with args beginning with: \r\n";
-        try exchange(reader, try write_script.encode(&request_buf, "SETNAME", ""), unknown);
+        try exchange(reader, try write_script.encode(&request_buf, "SETNAME"), unknown);
     }
     reader.close(testing.io);
     client.close(testing.io);
@@ -191,7 +191,7 @@ test "a client that blocks on a replica gets what the primary sends" {
     const client = try replica.connect();
     defer client.close(testing.io);
     var request_buf: [128]u8 = undefined;
-    const request = try write_script.encode(&request_buf, "XREAD BLOCK 0 STREAMS x 0-0", "");
+    const request = try write_script.encode(&request_buf, "XREAD BLOCK 0 STREAMS x 0-0");
     try streams.write_all(client, request);
     try testing.io.sleep(.fromMilliseconds(50), .awake);
     try primary.run(&.{.{ "XADD x 1-1 field value", "$3\r\n1-1\r\n" }});
@@ -752,7 +752,7 @@ const ScriptedLink = struct {
         };
         for (steps) |step| {
             var request_buf: [256]u8 = undefined;
-            try expect_reply(self.stream, try write_script.encode(&request_buf, step[0], ""));
+            try expect_reply(self.stream, try write_script.encode(&request_buf, step[0]));
             try streams.write_all(self.stream, step[1]);
         }
         return self;
@@ -923,7 +923,7 @@ const Node = struct {
         defer client.close(testing.io);
         for (commands) |command| {
             var request_buf: [256]u8 = undefined;
-            const request = try write_script.encode(&request_buf, command[0], "");
+            const request = try write_script.encode(&request_buf, command[0]);
             exchange(client, request, command[1]) catch |err| {
                 std.debug.print("command: {s}\n", .{command[0]});
                 return err;
@@ -940,7 +940,7 @@ const Node = struct {
             var reply_len: usize = 0;
             for (commands) |command| {
                 var request_buf: [256]u8 = undefined;
-                const request = try write_script.encode(&request_buf, command, "");
+                const request = try write_script.encode(&request_buf, command);
                 try streams.write_all(client, request);
                 reply_len = try streams.read_some(client, &reply_buf);
             }

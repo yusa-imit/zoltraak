@@ -37,6 +37,7 @@ test {
     _ = @import("test_lists_and_sets.zig");
     _ = @import("test_many_keys.zig");
     _ = @import("test_maxmemory.zig");
+    _ = @import("test_migrate.zig");
     _ = @import("test_persistence.zig");
     _ = @import("test_power.zig");
     _ = @import("test_pubsub.zig");

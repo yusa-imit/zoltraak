@@ -106,7 +106,7 @@ const Redis = struct {
     fn pass(self: *Redis, commands: []const []const u8) !void {
         for (commands) |command| {
             var request_buf: [512]u8 = undefined;
-            const request = try write_script.encode(&request_buf, command, "");
+            const request = try write_script.encode(&request_buf, command);
             try self.send(request);
             self.offset += request.len;
         }
@@ -189,7 +189,7 @@ const Redis = struct {
         const client = try self.replica.connect();
         defer client.close(io);
         var request_buf: [512]u8 = undefined;
-        try streams.write_all(client, try write_script.encode(&request_buf, command, ""));
+        try streams.write_all(client, try write_script.encode(&request_buf, command));
         const reply_buf = try gpa.alloc(u8, expected.len);
         defer gpa.free(reply_buf);
         var len: usize = 0;

@@ -89,6 +89,12 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - `BLMOVE` and `BRPOPLPUSH` answer `*-1` in RESP2 when their time is over, as Redis does, and not `$-1`.
 - `INFO server clients` gives both parts, as in Redis 7.0. It gave only the first one. And without a name
   `INFO` has the numbers of errors too.
+- `MIGRATE` takes the name of a host too, and not only its address. It gives up after its timeout if nobody
+  is there, which could take minutes. And a key that the other server has taken is removed here, also if
+  the connection ends before the next one has arrived.
+- On a server that is no part of a cluster, `CLUSTER SLOTS`, `NODES` and `SHARDS` give the address where
+  the client has found it. They gave the one it was started with, which can be `0.0.0.0`.
+- A script with the flag `no-cluster` is refused in a cluster.
 - `TDIGEST.MERGE` with a number of keys near 4294967296 ended the server.
 - **Numbers in JSON stay what they are.** Integers above 2^53 were rounded without a word: version 0.3.0
   makes `1234567890123456800` of `1234567890123456789`. What a snapshot of it has stays that way, and what

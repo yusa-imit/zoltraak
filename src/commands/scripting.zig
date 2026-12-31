@@ -84,7 +84,7 @@ fn evaluate(call: *Call, is_by_digest: bool, is_read_only: bool) !void {
 /// A script that says what it does is refused before it starts, if it could not go on.
 pub fn checkServer(call: *Call, flags: Flags, is_read_only: bool) !void {
     const session = call.client.session;
-    if (flags.contains(.@"no-cluster") and call.storage.cluster.enabled) {
+    if (flags.contains(.@"no-cluster") and session.isForCluster()) {
         return call.fail("ERR Can not run script on cluster, 'no-cluster' flag is set.", .{});
     }
     if (flags.contains(.@"no-writes")) return;

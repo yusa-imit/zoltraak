@@ -8,7 +8,6 @@ const std = @import("std");
 const group_rules = @import("group_rules.zig");
 const Group = @import("../group.zig").Group;
 const Slots = @import("../cluster/cluster.zig").Slots;
-const Storage = @import("../storage/memory.zig").Storage;
 const TxState = @import("transactions.zig").TxState;
 
 const Allocator = std.mem.Allocator;
@@ -17,11 +16,10 @@ const Allocator = std.mem.Allocator;
 pub fn refusal(
     gpa: Allocator,
     group: *const Group,
-    storage: *const Storage,
     tx: *TxState,
     words: []const []const u8,
     is_write: bool,
-    client_id: u64,
+    reads_old_data: bool,
 ) !?[]const u8 {
     const cluster = if (group.cluster) |*cluster| cluster else return null;
     // What EXEC runs has passed this
@@ -44,7 +42,7 @@ pub fn refusal(
     const route = cluster.route(slots, .{
         .is_primary = group.server.repl.role == .primary,
         .leader = group.leaderNow(),
-        .may_be_old = is_read and storage.cluster.hasReadonly(client_id),
+        .may_be_old = is_read and reads_old_data,
     });
     const goes_on = tx.is_in_script or tx.active and !is_exec;
     if (route == .here and goes_on) tx.slots = tx.slots.join(slots);

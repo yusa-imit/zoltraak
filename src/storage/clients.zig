@@ -66,6 +66,8 @@ pub const Client = struct {
     silence: Silence = .none,
     is_kept_from_eviction: bool = false,
     leaves_no_touch: bool = false,
+    /// READONLY: data from a server that does not lead is good enough.
+    reads_old_data: bool = false,
     is_monitoring: bool = false,
     /// Replication offset after the last write of the client, for WAIT.
     repl_offset: i64 = 0,
@@ -300,6 +302,14 @@ pub const ClientRegistry = struct {
         return self.field(client_id, "leaves_no_touch");
     }
 
+    pub fn setReadsOldData(self: *ClientRegistry, client_id: u64, is_on: bool) void {
+        self.setField(client_id, "reads_old_data", is_on);
+    }
+
+    pub fn readsOldData(self: *ClientRegistry, client_id: u64) bool {
+        return self.field(client_id, "reads_old_data");
+    }
+
     pub fn isPrimaryLink(self: *ClientRegistry, client_id: u64) bool {
         return self.field(client_id, "is_primary");
     }
@@ -388,6 +398,14 @@ pub const ClientRegistry = struct {
         defer self.unlock();
         const client = self.clients.getPtr(client_id) orelse return "unknown";
         return arena.dupe(u8, client.addr);
+    }
+
+    /// Where the client has found this server.
+    pub fn ownAddressOf(self: *ClientRegistry, arena: Allocator, client_id: u64) ![]const u8 {
+        self.lock();
+        defer self.unlock();
+        const client = self.clients.getPtr(client_id) orelse return "";
+        return arena.dupe(u8, client.laddr);
     }
 
     // Users

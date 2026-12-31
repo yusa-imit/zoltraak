@@ -10,7 +10,6 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const clock = @import("../utils/clock.zig");
-const cluster_mod = @import("cluster.zig");
 const latency = @import("latency.zig");
 const memory = @import("memory.zig");
 const AclLog = @import("acl_log.zig").Log;
@@ -37,9 +36,6 @@ pub const ServerState = struct {
     acl_log: AclLog,
     /// Who is told when a key changes.
     tracking: Tracking,
-    cluster: memory.ClusterState,
-    /// Where the state of the cluster is saved.
-    cluster_config_path: []const u8 = "nodes.conf",
     /// The file that the settings come from, which CONFIG REWRITE changes. Null if there is none.
     settings_path: ?[]const u8 = null,
     /// The scripts of EVAL and the libraries of FUNCTION LOAD.
@@ -111,7 +107,6 @@ pub const ServerState = struct {
             .users = users,
             .acl_log = .{ .gpa = gpa },
             .tracking = .init(gpa),
-            .cluster = undefined, // It is too large for the stack
             .scripts = .init(gpa),
             .modules = try .init(gpa, io),
             .slowlog = .init(gpa),
@@ -122,9 +117,6 @@ pub const ServerState = struct {
             .start_time_s = clock.unix_s(io),
         };
         self.modules.server = self;
-        self.cluster = .init(gpa, io);
-        errdefer self.cluster.deinit();
-        try addOwnNode(&self.cluster, port, bind);
         // From here on, the threads have the addresses of the tasks
         try self.lazyfree_task.start();
         return self;
@@ -140,7 +132,6 @@ pub const ServerState = struct {
         self.users.deinit();
         self.acl_log.deinit();
         self.tracking.deinit();
-        self.cluster.deinit();
         self.scripts.deinit();
         self.modules.deinit();
         self.slowlog.deinit();
@@ -160,24 +151,6 @@ pub const ServerState = struct {
     }
 
     /// A cluster that is not enabled has this server alone, with all the slots.
-    fn addOwnNode(cluster: *memory.ClusterState, port: u16, bind: []const u8) !void {
-        const gpa = cluster.allocator;
-        const id = randomId(cluster.io);
-        const node = try gpa.create(cluster_mod.ClusterNode);
-        {
-            errdefer gpa.destroy(node);
-            node.* = try .init(gpa, cluster.io, id, bind, port);
-            errdefer node.deinit(gpa);
-            const key = try gpa.dupe(u8, &id);
-            errdefer gpa.free(key);
-            try cluster.nodes.put(key, node);
-        }
-        cluster.myself = node;
-        cluster.state = .ok;
-        cluster.current_epoch = 1;
-        try cluster.assignSlots(node, 0, cluster_mod.CLUSTER_SLOTS - 1);
-    }
-
     pub fn random(self: *ServerState) std.Random {
         return self.random_source.random();
     }
