@@ -146,11 +146,16 @@ test "zoltraak-cli runs every line that it reads, however long it is" {
     });
     // When the server has ended the connection, the next command goes over a new one.
     try server.run("ACL SETUSER ann on >pw ~* +@all");
-    try expectRun(&server, .{
+    var program: Program = try .start(&server, .{
         .words = &.{ "--user", "ann", "-a", "pw" },
-        .input = "SELECT 2\nSET k in2\nCLIENT KILL USER ann SKIPME no\nGET k\n",
-        .output = "OK\nOK\n1\nin2\n",
+        .input = "SELECT 2\nSET k in2\n",
+        .output = "OK\nOK\nin2\n",
     });
+    try program.waitFor("OK\nOK\n");
+    // Whoever gets the reply to this knows that the connection has ended.
+    try server.run("CLIENT KILL USER ann");
+    try program.write("GET k\n");
+    try program.end();
     try expectRun(&server, .{ .words = &.{ "-n", "2", "GET", "k" }, .output = "in2\n" });
 }
 
