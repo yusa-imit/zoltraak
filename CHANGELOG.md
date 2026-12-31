@@ -84,6 +84,7 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - `BLMOVE` and `BRPOPLPUSH` answer `*-1` in RESP2 when their time is over, as Redis does, and not `$-1`.
 - `INFO server clients` gives both parts, as in Redis 7.0. It gave only the first one. And without a name
   `INFO` has the numbers of errors too.
+- `TDIGEST.MERGE` with a number of keys near 4294967296 ended the server.
 - **Numbers in JSON stay what they are.** Integers above 2^53 were rounded without a word: version 0.3.0
   makes `1234567890123456800` of `1234567890123456789`. What a snapshot of it has stays that way, and what
   only its log has comes back as it was sent. `1.0` stays a float too, and an object keeps the order of its
