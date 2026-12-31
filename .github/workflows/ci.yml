@@ -67,6 +67,9 @@ jobs:
       - name: Send some to Redis only, which Zoltraak follows
         run: zig build compare -- --follow --commands 20000 --seed 1
 
+      - name: Let three Sentinels replace a primary that is gone
+        run: zig build compare -- --sentinels
+
   job-queue:
     name: Job Queue
     # Its redis-server is 7.0.15, which BullMQ sees the same things on

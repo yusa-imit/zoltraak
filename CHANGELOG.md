@@ -49,6 +49,9 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   wait. It said `OK`, and nothing ever came of it. A replica that is told to follow the new primary with
   `REPLICAOF` need not get all data again. See [Replicas](README.md#replicas).
 
+- Redis Sentinel can look after a primary and its replicas, and let one of them lead when the primary is
+  gone. `INFO` had not all that it needs to know. See [Replicas](README.md#replicas).
+
 ### Changed
 
 - Commands for JSON answer as RedisJSON does. A path that starts with `$` finds any number of places, so

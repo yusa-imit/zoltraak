@@ -184,9 +184,13 @@ Zoltraak that clients can read, or [of a Redis](#from-redis-and-back). It cannot
 replica of Zoltraak.
 
 A replica that loses its primary keeps its data, links again by itself and gets what it has missed. If
-that is more than `repl-backlog-size` (1 MB), it takes all data anew. Nobody takes the place of a
-primary that is gone: send `REPLICAOF NO ONE` to the replica that shall do so, and `REPLICAOF` with its
+that is more than `repl-backlog-size` (1 MB), it takes all data anew. By itself none takes the place of
+a primary that is gone: send `REPLICAOF NO ONE` to the replica that shall do so, and `REPLICAOF` with its
 address to the others. Those that had as much go on from there, and need not take all data anew.
+
+Redis Sentinel can do that. Tell three Sentinels of Redis 7.0 of the primary with `sentinel monitor`, as
+for a Redis. What the primary had not sent to a replica when it went is lost, as with Redis. In
+[a group](#three-servers) nothing is.
 
 To let a replica lead while both run, send `FAILOVER` to the primary. It holds writes back until the
 replica has everything, which takes a moment, and is its replica from then on. Clients that have waited to
@@ -423,7 +427,7 @@ letters of ASCII, but not the functions and the arithmetic of Redis 8.10:
 | Command | What it does |
 |---|---|
 | `zig build test` | All tests that need nothing but Zig and LuaJIT |
-| `zig build compare` | Sends random commands to the `redis-server` of this machine and to Zoltraak, and compares every reply. With `-- --servers 3` to a group, where the others must have the same data as the one that leads. With `-- --follow` only to Redis, which Zoltraak follows |
+| `zig build compare` | Sends random commands to the `redis-server` of this machine and to Zoltraak, and compares every reply. With `-- --servers 3` to a group, where the others must have the same data as the one that leads. With `-- --follow` only to Redis, which Zoltraak follows. With `-- --sentinels` it stops a primary, and three Sentinels of Redis have to put a replica in its place |
 | `npm ci --ignore-scripts`, then `npm run features` and `npm run killed`, in `tests/queue` | Runs BullMQ on `zig-out/bin/zoltraak`, and on the `redis-server` of this machine to compare |
 | `zig build test-group` | Kills, freezes and cuts off the server that leads a group, 100 times each, while clients work, and 20 times in a slow network. Cuts the power 100 times, of all three at once every other time, on a model of a disk that loses what no sync has covered. Then does the same, but not in a slow network, with two groups between which slots move all the time |
 

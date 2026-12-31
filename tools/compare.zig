@@ -3,12 +3,13 @@
 //! RESTORE, and has to have the same as before. Now and then new servers begin with the files that
 //! both have saved, each with that of the other one. Finds commands that end zoltraak as well.
 //!
-//! `zig build compare -- [--commands COUNT] [--seed SEED] [--servers 1|3 | --follow | --table]` needs
+//! `zig build compare -- [--commands COUNT] [--seed SEED] [--servers 1|3 | --follow]` needs
 //! `redis-server` 7.0 in the path. The same seed makes the same commands, so that a run on another
 //! machine finds the same. With three servers of zoltraak, which are a group then, the two that do
 //! not lead must have the same data in the end as the one that got the commands. With `--follow`
 //! only redis-server gets the commands, and zoltraak is its replica. With `--table` redis-server gets
 //! the commands of `tests/table.txt`, and has to give the answers that the tests expect of zoltraak.
+//! With `--sentinels` there are no such commands: see `compare/sentinels.zig`.
 
 const std = @import("std");
 const commands = @import("compare/commands.zig");
@@ -18,6 +19,9 @@ const Connection = @import("compare/connection.zig").Connection;
 const Generator = commands.Generator;
 const Reply = @import("compare/connection.zig").Reply;
 const Round = commands.Round;
+const Server = @import("compare/server.zig").Server;
+const freePort = @import("compare/server.zig").freePort;
+const sentinels = @import("compare/sentinels.zig");
 const table = @import("table");
 
 const assert = std.debug.assert;
@@ -95,100 +99,36 @@ const Options = struct {
     /// Whether zoltraak is a replica of redis-server.
     follows: bool = false,
     is_table: bool = false,
+    has_sentinels: bool = false,
 
     fn parse(args: []const [:0]const u8) !Options {
         if (args.len < 2) return error.NoServer;
         var options: Options = .{ .zoltraak_path = args[1] };
         var index: usize = 2;
-        if (args.len > index and std.mem.eql(u8, args[index], "--follow")) {
-            options.follows = true;
+        while (index < args.len) : (index += 1) {
+            const name = args[index];
+            if (std.mem.eql(u8, name, "--follow")) {
+                options.follows = true;
+                continue;
+            } else if (std.mem.eql(u8, name, "--table")) {
+                options.is_table = true;
+                continue;
+            } else if (std.mem.eql(u8, name, "--sentinels")) {
+                options.has_sentinels = true;
+                continue;
+            }
             index += 1;
-        }
-        if (args.len == index + 1 and std.mem.eql(u8, args[index], "--table")) {
-            options.is_table = true;
-            index += 1;
-        }
-        while (index + 1 < args.len) : (index += 2) {
-            const number = try std.fmt.parseInt(u64, args[index + 1], 10);
-            if (std.mem.eql(u8, args[index], "--commands")) {
+            if (index == args.len) return error.OptionWithoutNumber;
+            const number = try std.fmt.parseInt(u64, args[index], 10);
+            if (std.mem.eql(u8, name, "--commands")) {
                 options.commands_count = number;
-            } else if (std.mem.eql(u8, args[index], "--seed")) {
+            } else if (std.mem.eql(u8, name, "--seed")) {
                 options.seed = number;
-            } else if (std.mem.eql(u8, args[index], "--servers") and (number == 1 or number == 3)) {
+            } else if (std.mem.eql(u8, name, "--servers") and (number == 1 or number == 3)) {
                 options.servers_count = number;
             } else return error.UnknownOption;
         }
-        return if (index == args.len) options else error.OptionWithoutNumber;
-    }
-};
-
-const Server = struct {
-    port: u16,
-    child: std.process.Child,
-    dir_path: []const u8,
-    connection: Connection,
-
-    const dump_name = "dump.rdb";
-
-    /// `self` must stay where it is.
-    fn start(self: *Server, io: Io, arena: Allocator, port: u16, argv: []const []const u8) !void {
-        return self.startWith(io, arena, port, argv, null);
-    }
-
-    /// Start a server that begins with a file, if there is one.
-    fn startWith(
-        self: *Server,
-        io: Io,
-        arena: Allocator,
-        port: u16,
-        argv: []const []const u8,
-        dump: ?[]const u8,
-    ) !void {
-        const cwd = Io.Dir.cwd();
-        self.port = port;
-        self.dir_path = try std.fmt.allocPrint(arena, ".zig-cache/tmp/compare-{d}", .{port});
-        try cwd.createDirPath(io, self.dir_path);
-        var dir = try cwd.openDir(io, self.dir_path, .{});
-        defer dir.close(io);
-        if (dump) |data| try dir.writeFile(io, .{ .sub_path = dump_name, .data = data });
-        const log = try dir.createFile(io, "log", .{});
-        defer log.close(io);
-        const port_text = try std.fmt.allocPrint(arena, "{d}", .{port});
-        self.child = try std.process.spawn(io, .{
-            .argv = try std.mem.concat(arena, []const u8, &.{ argv, &.{ "--port", port_text } }),
-            .cwd = .{ .dir = dir },
-            .stdin = .ignore,
-            .stdout = .{ .file = log },
-            .stderr = .{ .file = log },
-        });
-        errdefer self.child.kill(io);
-        for (0..1000) |_| {
-            if (self.connection.open(io, port)) |_| return else |_| {}
-            try io.sleep(.fromMilliseconds(10), .awake);
-        }
-        return error.ServerNotListening;
-    }
-
-    /// Let it save its file, and return that.
-    fn save(self: *Server, io: Io, arena: Allocator) ![]const u8 {
-        // It may still have a transaction, or be in another database
-        _ = try self.connection.ask(arena, &.{"RESET"});
-        const reply = try self.connection.ask(arena, &.{"SAVE"});
-        if (reply != .status) return error.NotSaved;
-        const path = try std.fs.path.join(arena, &.{ self.dir_path, dump_name });
-        return Io.Dir.cwd().readFileAlloc(io, path, arena, .unlimited);
-    }
-
-    fn writeLog(self: *Server, io: Io, arena: Allocator, writer: *Io.Writer) !void {
-        const path = try std.fs.path.join(arena, &.{ self.dir_path, "log" });
-        const log = try Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 24));
-        try writer.print("Its log ends so:\n{s}\n", .{log[log.len -| 4096..]});
-    }
-
-    fn stop(self: *Server, io: Io) void {
-        self.connection.close();
-        self.child.kill(io);
-        Io.Dir.cwd().deleteTree(io, self.dir_path) catch {};
+        return options;
     }
 };
 
@@ -217,22 +157,6 @@ fn startGroup(io: Io, arena: Allocator, path: []const u8, servers: *[3]Server) !
         try io.sleep(.fromMilliseconds(10), .awake);
     }
     return error.NoLeader;
-}
-
-/// It is none of those that the system gives to clients, which could have it a moment later.
-fn freePort(io: Io) !u16 {
-    while (true) {
-        var number: u16 = undefined;
-        io.random(std.mem.asBytes(&number));
-        const port = 20_000 + number % 12_000;
-        const address: Io.net.IpAddress = .{ .ip4 = .loopback(port) };
-        var listener = address.listen(io, .{}) catch |err| {
-            if (err == error.AddressInUse) continue;
-            return err;
-        };
-        listener.deinit(io);
-        return port;
-    }
 }
 
 /// The reply to a command, or one of those that EXEC brings.
@@ -518,7 +442,10 @@ const Comparison = struct {
             const dump = try server.save(self.io, arena);
             var new: Server = undefined;
             const port = try freePort(self.io);
-            try new.startWith(self.io, arena, port, self.argvs[1 - place], dump);
+            try new.startWith(self.io, arena, port, self.argvs[1 - place], .{
+                .sub_path = Server.dump_name,
+                .data = dump,
+            });
             defer new.stop(self.io);
             // In the order that they are told in
             const pair: [2]*Server = if (place == 0) .{ server, &new } else .{ &new, server };
@@ -690,6 +617,10 @@ pub fn main(init: std.process.Init) !void {
     var out = Io.File.stdout().writer(io, &out_buffer);
     const writer = &out.interface;
 
+    if (options.has_sentinels) {
+        const path = try Io.Dir.cwd().realPathFileAlloc(io, options.zoltraak_path, arena);
+        return sentinels.check(io, arena, path, writer);
+    }
     const unknown_count = if (options.is_table)
         try checkTable(io, init.gpa, arena, writer)
     else
