@@ -1,0 +1,212 @@
+//! zoltraak-cli, as a program that talks to a real server.
+
+const std = @import("std");
+const testing = std.testing;
+const Process = @import("server_process.zig").Process;
+
+const Text = []const u8;
+
+/// What the program is given, and what has to come of it.
+const Run = struct {
+    words: []const Text = &.{},
+    /// What stands in stdin.
+    input: Text = "",
+    /// In REDISCLI_AUTH.
+    password: ?Text = null,
+    code: u8 = 0,
+    output: Text = "",
+    /// A part of what it says on stderr. Nothing if this is empty.
+    problem: Text = "",
+};
+
+const Program = struct {
+    arena_state: std.heap.ArenaAllocator,
+    dir: std.Io.Dir,
+    run: Run,
+    child: std.process.Child,
+
+    fn start(server: *Process, run: Run) !Program {
+        const io = testing.io;
+        const dir = server.dir.dir;
+        var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+        errdefer arena_state.deinit();
+        const arena = arena_state.allocator();
+        var words: std.ArrayList(Text) = .empty;
+        const path = @import("build_options").cli_path;
+        try words.append(arena, try std.Io.Dir.cwd().realPathFileAlloc(io, path, arena));
+        try words.append(arena, try std.fmt.allocPrint(arena, "--port={d}", .{server.port}));
+        try words.appendSlice(arena, run.words);
+        var environ_map: std.process.Environ.Map = .init(arena);
+        if (run.password) |password| try environ_map.put("REDISCLI_AUTH", password);
+        const output = try dir.createFile(io, "out", .{});
+        defer output.close(io);
+        const problem = try dir.createFile(io, "problem", .{});
+        defer problem.close(io);
+        var program: Program = .{
+            .arena_state = arena_state,
+            .dir = dir,
+            .run = run,
+            .child = try std.process.spawn(io, .{
+                .argv = words.items,
+                .environ_map = &environ_map,
+                .stdin = .pipe,
+                .stdout = .{ .file = output },
+                .stderr = .{ .file = problem },
+            }),
+        };
+        errdefer program.child.kill(io);
+        // It may have ended without a look at its lines.
+        program.write(run.input) catch |err| switch (err) {
+            error.BrokenPipe => {},
+            else => return err,
+        };
+        return program;
+    }
+
+    fn write(program: *Program, text: Text) !void {
+        try program.child.stdin.?.writeStreamingAll(testing.io, text);
+    }
+
+    /// Wait until it has shown `text`.
+    fn waitFor(program: *Program, text: Text) !void {
+        const arena = program.arena_state.allocator();
+        for (0..1000) |_| {
+            const shown = try program.dir.readFileAlloc(testing.io, "out", arena, .unlimited);
+            if (std.mem.eql(u8, shown, text)) return;
+            try testing.io.sleep(.fromMilliseconds(10), .awake);
+        }
+        return error.NotShown;
+    }
+
+    fn end(program: *Program) !void {
+        defer program.arena_state.deinit();
+        const arena = program.arena_state.allocator();
+        const io = testing.io;
+        const run = program.run;
+        program.child.stdin.?.close(io);
+        program.child.stdin = null;
+        const term = try program.child.wait(io);
+        const shown = try program.dir.readFileAlloc(io, "out", arena, .unlimited);
+        const said = try program.dir.readFileAlloc(io, "problem", arena, .unlimited);
+        errdefer std.debug.print("{s}", .{said});
+        try testing.expectEqualStrings(run.output, shown);
+        try testing.expectEqual(std.process.Child.Term{ .exited = run.code }, term);
+        try testing.expectEqual(run.problem.len == 0, said.len == 0);
+        try testing.expect(std.mem.find(u8, said, run.problem) != null);
+    }
+};
+
+fn expectRun(server: *Process, run: Run) !void {
+    var program: Program = try .start(server, run);
+    try program.end();
+}
+
+test "zoltraak-cli sends a command and shows the reply" {
+    var server: Process = undefined;
+    try server.init();
+    defer server.deinit();
+
+    try expectRun(&server, .{ .words = &.{ "RPUSH", "l", "a b", "2" }, .output = "2\n" });
+    // Behind the command, nothing is an option.
+    const range = [_]Text{ "LRANGE", "l", "0", "-1" };
+    try expectRun(&server, .{ .words = &range, .output = "a b\n2\n" });
+    const cases = [_]struct { Text, Text }{
+        .{ "--no-raw", "1) \"a b\"\n2) \"2\"\n" },
+        .{ "--csv", "a b,2\n" },
+        .{ "--json", "[\"a b\",\"2\"]\n" },
+    };
+    for (cases) |case| {
+        try expectRun(&server, .{ .words = &(.{case[0]} ++ range), .output = case[1] });
+    }
+    try expectRun(&server, .{ .words = &.{ "HSET", "h", "f", "1" }, .output = "1\n" });
+    const all = [_]Text{ "--json", "HGETALL", "h" };
+    try expectRun(&server, .{ .words = &all, .output = "{\"f\":\"1\"}\n" });
+    const wrong = "ERR wrong number of arguments for 'get' command\n";
+    try expectRun(&server, .{ .words = &.{"GET"}, .code = 1, .output = wrong });
+    try expectRun(&server, .{ .words = &.{"--nope"}, .code = 1, .problem = "no such option" });
+}
+
+test "zoltraak-cli runs every line that it reads, however long it is" {
+    var server: Process = undefined;
+    try server.init();
+    defer server.deinit();
+
+    try expectRun(&server, .{
+        .input = "SET k \"two words\"\n\nGET k\r\nGET \"k\nLPUSH k 1\nGET k",
+        .code = 1,
+        .output = "OK\ntwo words\n" ++
+            "WRONGTYPE Operation against a key holding the wrong kind of value\ntwo words\n",
+        .problem = "a quote has no end",
+    });
+    // Once, the rest of a long line was the next command, and that of a reply the next reply.
+    const value: [300_000]u8 = @splat('v');
+    try expectRun(&server, .{
+        .input = "SET long " ++ value ++ "\nGET long\nSTRLEN long\nquit\nSTRLEN long\n",
+        .output = "OK\n" ++ value ++ "\n300000\n",
+    });
+    // When the server has ended the connection, the next command goes over a new one.
+    try server.run("ACL SETUSER ann on >pw ~* +@all");
+    try expectRun(&server, .{
+        .words = &.{ "--user", "ann", "-a", "pw" },
+        .input = "SELECT 2\nSET k in2\nCLIENT KILL USER ann SKIPME no\nGET k\n",
+        .output = "OK\nOK\n1\nin2\n",
+    });
+    try expectRun(&server, .{ .words = &.{ "-n", "2", "GET", "k" }, .output = "in2\n" });
+}
+
+test "zoltraak-cli does not run a part of a transaction alone" {
+    var server: Process = undefined;
+    try server.init();
+    defer server.deinit();
+    try server.run("ACL SETUSER ann on >pw ~* +@all");
+    try server.run("SET k 1");
+
+    var program: Program = try .start(&server, .{
+        .words = &.{ "--user", "ann", "-a", "pw" },
+        .input = "MULTI\nINCR k\n",
+        .code = 1,
+        .output = "OK\nQUEUED\n",
+        .problem = "the connection has ended",
+    });
+    try program.waitFor(program.run.output);
+    try server.run("CLIENT KILL USER ann");
+    try program.write("DEL k\nEXEC\n");
+    try program.end();
+    // A database that is chosen in one counts when it has run.
+    try expectRun(&server, .{
+        .input = "GET k\nMULTI\nSELECT 3\nDISCARD\nGET k\nMULTI\nSELECT 3\nEXEC\nGET k\n",
+        .output = "1\nOK\nQUEUED\nOK\n1\nOK\nQUEUED\nOK\n\n",
+    });
+}
+
+test "zoltraak-cli logs in" {
+    var server: Process = undefined;
+    try server.init();
+    defer server.deinit();
+    try server.run("ACL SETUSER ann on >pw ~* +@all");
+    try server.run("CONFIG SET requirepass secret");
+
+    const get = [_]Text{ "GET", "k" };
+    const who = [_]Text{ "ACL", "WHOAMI" };
+    const refused = "NOAUTH Authentication required.\n";
+    try expectRun(&server, .{ .words = &get, .code = 1, .output = refused });
+    try expectRun(&server, .{ .words = &who, .password = "secret", .output = "default\n" });
+    try expectRun(&server, .{ .words = &(.{ "-a", "secret" } ++ who), .output = "default\n" });
+    const as_ann = .{ "--user", "ann", "-a", "pw" };
+    try expectRun(&server, .{ .words = &(as_ann ++ who), .output = "ann\n" });
+    try expectRun(&server, .{
+        .words = &(.{ "-a", "wrong" } ++ get),
+        .code = 1,
+        .problem = "WRONGPASS",
+    });
+}
+
+test "zoltraak-cli says that nobody is there" {
+    var server: Process = undefined;
+    try server.init();
+    defer server.deinit();
+    const other = .{ "--host", "127.0.0.2" };
+    const problem = "no connection to 127.0.0.2:";
+    try expectRun(&server, .{ .words = &(other ++ .{"PING"}), .code = 1, .problem = problem });
+    try expectRun(&server, .{ .words = &other, .input = "PING\n", .code = 1, .problem = problem });
+}
