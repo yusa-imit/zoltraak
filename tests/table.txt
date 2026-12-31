@@ -22,6 +22,23 @@ CLIENT GETNAME  $me
 CLIENT NO-EVICT ON  +OK
 CLIENT NO-EVICT  -ERR wrong number of arguments for 'client|no-evict' command
 CLIENT NO-EVICT ON EXTRA  -ERR wrong number of arguments for 'client|no-evict' command
+ECHO  -ERR wrong number of arguments for 'echo' command
+ECHO a b  -ERR wrong number of arguments for 'echo' command
+QUIT now  +OK
+
+# A connection that begins again
+SELECT 1  +OK
+CLIENT SETNAME me  +OK
+WATCH a  +OK
+MULTI  +OK
+SET a 1  +QUEUED
+RESET  +RESET
+EXEC  -ERR EXEC without MULTI
+GET a  $nil
+CLIENT GETNAME  $nil
+SUBSCRIBE news  *[$subscribe $news :1]
+RESET  +RESET
+PING  +PONG
 
 # Databases
 SELECT 1  +OK
@@ -42,6 +59,9 @@ SELECT none  -ERR value is not an integer or out of range
 SELECT  -ERR wrong number of arguments for 'select' command
 RESET  +RESET
 RESET now  -ERR wrong number of arguments for 'reset' command
+SELECT 99999999999  -ERR value is out of range, value must between -2147483648 and 2147483647
+SWAPDB 99999999999 0  -ERR invalid first DB index
+SWAPDB 0 none  -ERR invalid second DB index
 
 # Strings
 SET s value  +OK
@@ -491,6 +511,18 @@ REPLCONF capa eof capa psync2  +OK
 REPLCONF listening-port 6380  +OK
 MEMORY USAGE none  $nil  _
 OBJECT ENCODING none  $nil  _
+TIME  *[$1... $...]
+TIME now  -ERR wrong number of arguments for 'time' command
+LASTSAVE  :1...
+LASTSAVE now  -ERR wrong number of arguments for 'lastsave' command
+BGREWRITEAOF now  -ERR wrong number of arguments for 'bgrewriteaof' command
+LOLWUT  $...Redis...  =txt:...Redis...
+LOLWUT VERSION  $...Redis...  =txt:...Redis...
+LOLWUT now  $...Redis...  =txt:...Redis...
+SHUTDOWN ABORT  -ERR No shutdown in progress.
+SHUTDOWN ABORT NOW  -ERR syntax error
+SHUTDOWN NOSAVE SAVE  -ERR syntax error
+SHUTDOWN later  -ERR syntax error
 
 # How keys are stored
 SET s value  +OK
@@ -508,16 +540,63 @@ DEBUG OBJECT n  +Value at:0x... refcount:1 encoding:intset serializedlength:... 
 DEBUG OBJECT none  -ERR no such key
 DEBUG OBJECT  -ERR unknown subcommand or wrong number of arguments for 'OBJECT'. Try DEBUG HELP.
 
+# For tests of a server
+DEBUG POPULATE text  -ERR value is out of range, must be positive
+DEBUG POPULATE -1  -ERR value is out of range, must be positive
+DEBUG POPULATE 2  +OK
+DEBUG POPULATE 3 key 20  +OK
+EXISTS key:0 key:1 key:2 key:3  :3
+GET key:0  $value:0
+STRLEN key:2  :20
+DEBUG POPULATE 1 other 3  +OK
+GET other:0  $val
+DEBUG POPULATE 1 other 3 4  -ERR unknown subcommand or wrong number of arguments for 'POPULATE'. Try DEBUG HELP.
+DEBUG SET-ACTIVE-EXPIRE 0  +OK
+DEBUG SET-ACTIVE-EXPIRE 1  +OK
+DEBUG SET-ACTIVE-EXPIRE  -ERR unknown subcommand or wrong number of arguments for 'SET-ACTIVE-EXPIRE'. Try DEBUG HELP.
+DEBUG SLEEP 0.01  +OK
+DEBUG SLEEP  -ERR unknown subcommand or wrong number of arguments for 'SLEEP'. Try DEBUG HELP.
+DEBUG QUICKLIST-PACKED-THRESHOLD 100  +OK
+DEBUG QUICKLIST-PACKED-THRESHOLD 0  +OK
+DEBUG QUICKLIST-PACKED-THRESHOLD text  -ERR argument must be a memory value bigger than 1 and smaller than 4gb
+DEBUG CHANGE-REPL-ID  +OK
+DEBUG CHANGE-REPL-ID now  -ERR unknown subcommand or wrong number of arguments for 'CHANGE-REPL-ID'. Try DEBUG HELP.
+DEBUG RELOAD  +OK
+GET key:0  $value:0
+DEBUG OBJECT a b  -ERR unknown subcommand or wrong number of arguments for 'OBJECT'. Try DEBUG HELP.
+DEBUG NONE  -ERR unknown subcommand or wrong number of arguments for 'NONE'. Try DEBUG HELP.
+DEBUG  -ERR wrong number of arguments for 'debug' command
+DEBUG HELP  *[+DEBUG <subcommand> [<arg> [value] [opt] ...]. Subcommands are: ...]
+
 # Commands about commands
 COMMAND COUNT  :2...
 COMMAND INFO get none  *[*[$get :2 *[+readonly +fast] :1 :1 :1 *[+@read +@string +@fast] *[...] *[...] *[]] $nil]  *[*[$get :2 ~[+readonly +fast] :1 :1 :1 ~[+@read +@string +@fast] ~[...] ~[...] ~[]] _]
-COMMAND DOCS get none  *[$get *[$summary $Get the value of a key $since $1.0.0 $group $string $complexity $O(1) $arguments *[...]]]  %[$get %[$summary $Get the value of a key $since $1.0.0 $group $string $complexity $O(1) $arguments *[...]]]
+COMMAND DOCS get none  *[$get *[$summary $Get the value of a key $since $1.0.0 $group $string $complexity $O(1)...]]  %[$get %[$summary $Get the value of a key $since $1.0.0 $group $string $complexity $O(1)...]]
 COMMAND DOCS none  *[]  %[]
 COMMAND LIST FILTERBY PATTERN msetn*  *[$msetnx]
 COMMAND GETKEYS MSET a 1 b 2  *[$a $b]
 COMMAND GETKEYS GET  -ERR wrong number of arguments for 'command|getkeys' command
 COMMAND GETKEYS PING  -ERR wrong number of arguments for 'command|getkeys' command
 COMMAND NONE  -ERR unknown subcommand 'NONE'. Try COMMAND HELP.
+COMMAND INFO config|get  *[$nil]  *[_]
+COMMAND INFO config  *[*[$config :-2 *[] :0 :0 :0 *[+@slow] *[] *[] *[*[$config|...]]]]  *[*[$config :-2 ~[] :0 :0 :0 ~[+@slow] ~[] ~[] *[*[$config|...]]]]
+COMMAND DOCS getset  *[$getset *[$summary $Set the string value of a key and return its old value $since $1.0.0 $group $string $complexity $O(1) $doc_flags *[+deprecated] $deprecated_since $6.2.0 $replaced_by $`SET` with the `!GET` argument...]]  %[$getset %[$summary $Set the string value of a key and return its old value $since $1.0.0 $group $string $complexity $O(1) $doc_flags ~[+deprecated] $deprecated_since $6.2.0 $replaced_by $`SET` with the `!GET` argument...]]
+COMMAND DOCS config|get  *[]  %[]
+COMMAND LIST FILTERBY ACLCAT none  *[]
+COMMAND LIST FILTERBY MODULE none  *[]
+COMMAND LIST FILTERBY NONE a  -ERR syntax error
+COMMAND LIST none  -ERR syntax error
+COMMAND COUNT now  -ERR wrong number of arguments for 'command|count' command
+COMMAND GETKEYS EVAL x 2 a b c  *[$a $b]
+COMMAND GETKEYS EVAL x 0  *[]
+COMMAND GETKEYS SET a  -ERR Invalid number of arguments specified for command
+COMMAND GETKEYS NONE a  -ERR Invalid command specified
+COMMAND GETKEYS SELECT 1  -ERR The command has no key arguments
+COMMAND GETKEYSANDFLAGS SET a 1  *[*[$a *[+OW +update]]]  *[*[$a ~[+OW +update]]]
+COMMAND GETKEYSANDFLAGS LMOVE a b LEFT LEFT  *[*[$a *[+RW +access +delete]] *[$b *[+RW +insert]]]  *[*[$a ~[+RW +access +delete]] *[$b ~[+RW +insert]]]
+COMMAND GETKEYSANDFLAGS GET  -ERR wrong number of arguments for 'command|getkeysandflags' command
+COMMAND HELP  *[+COMMAND <subcommand> [<arg> [value] [opt] ...]. Subcommands are: ...]
+COMMAND HELP me  -ERR wrong number of arguments for 'command|help' command
 
 # Later than Redis 7.0: a place with its score
 ZADD z 1.5 a 20 b  :2

@@ -609,7 +609,7 @@ test "SHUTDOWN ends a server with clients in every state" {
     try exchange(stuck, "SETRANGE k 99999 v\r\n", ":100000\r\n");
     for (0..500) |_| try write_all(stuck, "GET k\r\n");
 
-    try exchange(client, "SHUTDOWN NOSAVE\r\n", "+OK\r\n");
+    try write_all(client, "SHUTDOWN NOSAVE\r\n");
     try expect_disconnected(client);
     try expect_disconnected(blocked);
     try expect_disconnected(idle);

@@ -114,9 +114,10 @@ test "ServerStats starts at zero and getters mirror recorders" {
 
 /// Shutdown request state
 pub const ShutdownRequest = struct {
-    save: bool, // true = save RDB before shutdown, false = don't save
-    now: bool, // true = immediate shutdown, false = wait for clients
-    force: bool, // true = skip save errors, false = abort on save errors
+    /// Whether to write the snapshot before.
+    save: bool,
+    /// Whether to end also if that fails.
+    force: bool,
 };
 
 /// Shutdown state for the server
@@ -165,11 +166,10 @@ test "ShutdownState starts idle and records a requested shutdown" {
     try std.testing.expect(!state.isRequested());
     try std.testing.expectEqual(@as(?ShutdownRequest, null), state.getRequest());
 
-    state.requestShutdown(.{ .save = true, .now = false, .force = true });
+    state.requestShutdown(.{ .save = true, .force = true });
     try std.testing.expect(state.isRequested());
     const req = state.getRequest() orelse return error.TestExpectedRequest;
     try std.testing.expect(req.save);
-    try std.testing.expect(!req.now);
     try std.testing.expect(req.force);
 }
 
@@ -356,7 +356,7 @@ pub const Server = struct {
         assert(self.shutdown_state.isRequested());
         const req = self.shutdown_state.getRequest() orelse return;
 
-        std.log.info("Shutdown requested (save={}, now={}, force={})", .{ req.save, req.now, req.force });
+        std.log.info("Shutdown requested (save={}, force={})", .{ req.save, req.force });
 
         // Save RDB if requested. A signal must not cancel it halfway.
         if (req.save) {
@@ -1036,9 +1036,13 @@ pub const Server = struct {
         timing.note(storage, source, texts, outcome);
         self.recordStats(storage, reply);
         const has_to_stop = self.shutdown_state.isRequested() and self.running.load(.monotonic);
-        if (has_to_stop) self.performShutdown() catch {
-            reply = "-ERR Errors trying to SHUTDOWN. Check logs.\r\n";
-        };
+        if (has_to_stop) {
+            // That the connection ends without a reply is how a client knows that it has worked
+            reply = "";
+            self.performShutdown() catch {
+                reply = "-ERR Errors trying to SHUTDOWN. Check logs.\r\n";
+            };
+        }
         // HELLO has changed it before its own reply
         if (self.client_registry.getProtocol(connection.id) == .RESP3) {
             reply = try resp3_nulls.convert(arena, reply);

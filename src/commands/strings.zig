@@ -1,5 +1,4 @@
 const std = @import("std");
-const numbers = @import("../utils/numbers.zig");
 const assert = std.debug.assert;
 const protocol = @import("../protocol/parser.zig");
 const writer_mod = @import("../protocol/writer.zig");
@@ -42,7 +41,9 @@ const acl_cmds = @import("acl.zig");
 const auth_cmds = @import("auth.zig");
 const function_cmds = @import("functions.zig");
 const json_cmds = @import("json.zig");
-const utility_cmds = @import("utility.zig");
+const debug = @import("debug.zig");
+const server_itself = @import("server_itself.zig");
+const session_cmds = @import("session.zig");
 const memory_cmds = @import("memory.zig");
 const cluster_rules = @import("cluster_rules.zig");
 const group_cluster = @import("group_cluster.zig");
@@ -56,7 +57,6 @@ const write_cmds = @import("write_commands.zig");
 const modules = @import("modules.zig");
 const monitor = @import("monitor.zig");
 const tracking = @import("../storage/tracking.zig");
-const notifications_mod = @import("../storage/notifications.zig");
 
 pub const TxState = tx_mod.TxState;
 pub const ReplicationState = repl_mod.ReplicationState;
@@ -89,7 +89,8 @@ const calls: std.StaticStringMap(call_mod.Command) = .initComptime(
         auth_cmds.commands ++ acl_cmds.commands ++ client_cmds.commands ++ monitor.commands ++
         memory_cmds.commands ++ timing.commands ++ config_cmds.commands ++ group_raft.commands ++
         saves.commands ++ json_cmds.commands ++ lone_cluster.commands ++ migrate.commands ++
-        modules.commands,
+        modules.commands ++ command_cmds.commands ++ debug.commands ++ server_itself.commands ++
+        session_cmds.commands,
 );
 
 /// Get the RESP protocol version for a client (defaults to RESP2 if not found)
@@ -111,6 +112,8 @@ pub const Session = struct {
     shutdown_state: ?*@import("../server.zig").ShutdownState,
     databases: []Storage,
     num_databases: u16,
+    /// That of the connection, or of the script.
+    tx: *TxState,
 
     /// Run a command in `storage`, and return its reply.
     pub fn run(
@@ -423,6 +426,7 @@ pub fn executeCommand(
                 .shutdown_state = shutdown_state,
                 .databases = databases,
                 .num_databases = num_databases,
+                .tx = tx,
             };
             const client: call_mod.Client = .{
                 .session = &session,
@@ -437,12 +441,7 @@ pub fn executeCommand(
             break :blk outcome.reply;
         }
 
-        // Server / persistence commands
-        if (std.mem.eql(u8, cmd_upper, "BGREWRITEAOF")) {
-            break :blk try cmdBgrewriteaof(allocator, aof);
-        }
-        // Replication commands
-        else if (std.mem.eql(u8, cmd_upper, "REPLICAOF") or std.mem.eql(u8, cmd_upper, "SLAVEOF")) {
+        if (std.mem.eql(u8, cmd_upper, "REPLICAOF") or std.mem.eql(u8, cmd_upper, "SLAVEOF")) {
             // SLAVEOF is a deprecated alias for REPLICAOF
             if (repl) |r| {
                 const str_args = try arrayToStrings(allocator, array);
@@ -549,168 +548,6 @@ pub fn executeCommand(
             var fallback_repl = try ReplicationState.initPrimary(allocator, storage.io);
             defer fallback_repl.deinit();
             break :blk try info_cmds.cmdInfo(allocator, storage, &fallback_repl, server_config, server_stats, str_args, databases, num_databases, info_proto);
-        }
-        // Command introspection
-        else if (std.mem.eql(u8, cmd_upper, "COMMAND")) {
-            if (array.len == 1) {
-                // COMMAND - return all commands
-                const cmd_proto = getClientProtocol(client_registry, client_id);
-                break :blk try command_cmds.cmdCommand(allocator, cmd_proto);
-            } else {
-                const subcmd = switch (array[1]) {
-                    .bulk_string => |s| s,
-                    else => {
-                        var w = Writer.init(allocator);
-                        defer w.deinit();
-                        return w.writeError("ERR invalid subcommand format");
-                    },
-                };
-                const subcmd_upper = try std.ascii.allocUpperString(allocator, subcmd);
-                defer allocator.free(subcmd_upper);
-
-                if (std.mem.eql(u8, subcmd_upper, "COUNT")) {
-                    break :blk try command_cmds.cmdCommandCount(allocator);
-                } else if (std.mem.eql(u8, subcmd_upper, "INFO")) {
-                    const cmd_args = try extractBulkStrings(allocator, array[2..]);
-                    defer allocator.free(cmd_args);
-                    const info_proto = getClientProtocol(client_registry, client_id);
-                    break :blk try command_cmds.cmdCommandInfo(allocator, cmd_args, info_proto);
-                } else if (std.mem.eql(u8, subcmd_upper, "GETKEYS")) {
-                    const cmd_args = try extractBulkStrings(allocator, array[2..]);
-                    defer allocator.free(cmd_args);
-                    break :blk try command_cmds.cmdCommandGetKeys(allocator, cmd_args);
-                } else if (std.mem.eql(u8, subcmd_upper, "GETKEYSANDFLAGS")) {
-                    const cmd_args = try extractBulkStrings(allocator, array[2..]);
-                    defer allocator.free(cmd_args);
-                    break :blk try command_cmds.cmdCommandGetKeysAndFlags(allocator, cmd_args);
-                } else if (std.mem.eql(u8, subcmd_upper, "LIST")) {
-                    break :blk try command_cmds.cmdCommandList(allocator, words[2..]);
-                } else if (std.mem.eql(u8, subcmd_upper, "HELP")) {
-                    break :blk try command_cmds.cmdCommandHelp(allocator);
-                } else if (std.mem.eql(u8, subcmd_upper, "DOCS")) {
-                    const cmd_args = try extractBulkStrings(allocator, array[2..]);
-                    defer allocator.free(cmd_args);
-                    const protocol_version = getClientProtocol(client_registry, client_id);
-                    break :blk try command_cmds.cmdCommandDocs(allocator, cmd_args, protocol_version);
-                } else {
-                    var w = Writer.init(allocator);
-                    defer w.deinit();
-                    var buf: [256]u8 = undefined;
-                    const err_msg = try std.fmt.bufPrint(&buf, "ERR unknown COMMAND subcommand '{s}'", .{subcmd});
-                    return w.writeError(err_msg);
-                }
-            }
-        }
-        // Utility commands
-        else if (std.mem.eql(u8, cmd_upper, "ECHO")) {
-            var args = try allocator.alloc([]const u8, array.len);
-            defer allocator.free(args);
-            for (array, 0..) |val, i| {
-                args[i] = switch (val) {
-                    .bulk_string => |s| s,
-                    else => "",
-                };
-            }
-            const client_protocol = client_registry.getProtocol(client_id);
-            break :blk try utility_cmds.cmdEcho(allocator, args, storage, ps, null, client_registry, client_id, storage.config, @backingInt(client_protocol));
-        } else if (std.mem.eql(u8, cmd_upper, "QUIT")) {
-            var args = try allocator.alloc([]const u8, array.len);
-            defer allocator.free(args);
-            for (array, 0..) |val, i| {
-                args[i] = switch (val) {
-                    .bulk_string => |s| s,
-                    else => "",
-                };
-            }
-            const client_protocol = client_registry.getProtocol(client_id);
-            break :blk try utility_cmds.cmdQuit(allocator, args, storage, ps, null, client_registry, client_id, storage.config, @backingInt(client_protocol));
-        } else if (std.mem.eql(u8, cmd_upper, "RESET")) {
-            var args = try allocator.alloc([]const u8, array.len);
-            defer allocator.free(args);
-            for (array, 0..) |val, i| {
-                args[i] = switch (val) {
-                    .bulk_string => |s| s,
-                    else => "",
-                };
-            }
-            const client_protocol = client_registry.getProtocol(client_id);
-            break :blk try utility_cmds.cmdReset(allocator, args, storage, ps, tx, client_registry, client_id, storage.config, @backingInt(client_protocol));
-        } else if (std.mem.eql(u8, cmd_upper, "TIME")) {
-            var args = try allocator.alloc([]const u8, array.len);
-            defer allocator.free(args);
-            for (array, 0..) |val, i| {
-                args[i] = switch (val) {
-                    .bulk_string => |s| s,
-                    else => "",
-                };
-            }
-            const client_protocol = client_registry.getProtocol(client_id);
-            break :blk try utility_cmds.cmdTime(allocator, args, storage, ps, null, client_registry, client_id, storage.config, @backingInt(client_protocol));
-        } else if (std.mem.eql(u8, cmd_upper, "LASTSAVE")) {
-            var args = try allocator.alloc([]const u8, array.len);
-            defer allocator.free(args);
-            for (array, 0..) |val, i| {
-                args[i] = switch (val) {
-                    .bulk_string => |s| s,
-                    else => "",
-                };
-            }
-            const client_protocol = client_registry.getProtocol(client_id);
-            break :blk try utility_cmds.cmdLastsave(allocator, args, storage, ps, null, client_registry, client_id, storage.config, @backingInt(client_protocol));
-        } else if (std.mem.eql(u8, cmd_upper, "SHUTDOWN")) {
-            var args = try allocator.alloc([]const u8, array.len);
-            defer allocator.free(args);
-            for (array, 0..) |val, i| {
-                args[i] = switch (val) {
-                    .bulk_string => |s| s,
-                    else => "",
-                };
-            }
-            const client_protocol = client_registry.getProtocol(client_id);
-            break :blk try utility_cmds.cmdShutdown(allocator, args, storage, ps, null, client_registry, client_id, storage.config, @backingInt(client_protocol), shutdown_state);
-        } else if (std.mem.eql(u8, cmd_upper, "DEBUG")) {
-            var args = try allocator.alloc([]const u8, array.len);
-            defer allocator.free(args);
-            for (array, 0..) |val, i| {
-                args[i] = switch (val) {
-                    .bulk_string => |s| s,
-                    else => "",
-                };
-            }
-            break :blk try utility_cmds.cmdDebug(allocator, args, storage, ps, null, client_registry, client_id, storage.config, repl);
-        } else if (std.mem.eql(u8, cmd_upper, "LOLWUT")) {
-            var args = try allocator.alloc([]const u8, array.len);
-            defer allocator.free(args);
-            for (array, 0..) |val, i| {
-                args[i] = switch (val) {
-                    .bulk_string => |s| s,
-                    else => "",
-                };
-            }
-            const client_protocol = client_registry.getProtocol(client_id);
-            break :blk try utility_cmds.cmdLolwut(allocator, args, storage, ps, null, client_registry, client_id, storage.config, @backingInt(client_protocol));
-        } else if (std.mem.eql(u8, cmd_upper, "SELECT")) {
-            var args = try allocator.alloc([]const u8, array.len);
-            defer allocator.free(args);
-            for (array, 0..) |val, i| {
-                args[i] = switch (val) {
-                    .bulk_string => |s| s,
-                    else => "",
-                };
-            }
-            const client_protocol = client_registry.getProtocol(client_id);
-            break :blk try utility_cmds.cmdSelect(allocator, args, storage, ps, null, client_registry, client_id, storage.config, @backingInt(client_protocol));
-        } else if (std.mem.eql(u8, cmd_upper, "SWAPDB")) {
-            var args = try allocator.alloc([]const u8, array.len);
-            defer allocator.free(args);
-            for (array, 0..) |val, i| {
-                args[i] = switch (val) {
-                    .bulk_string => |s| s,
-                    else => "",
-                };
-            }
-            const client_protocol = client_registry.getProtocol(client_id);
-            break :blk try utility_cmds.cmdSwapdb(allocator, args, storage, ps, null, client_registry, client_id, storage.config, @backingInt(client_protocol), databases, num_databases);
         } else {
             var w = Writer.init(allocator);
             defer w.deinit();
@@ -1113,20 +950,6 @@ fn extractBulkStrings(allocator: std.mem.Allocator, args: []const RespValue) ![]
         };
     }
     return result;
-}
-
-/// BGREWRITEAOF — let a snapshot of every database take the place of the append-only log. The
-/// server does so once this command has ended.
-fn cmdBgrewriteaof(allocator: std.mem.Allocator, aof: ?*Aof) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-    const log = aof orelse return w.writeError("ERR There is no append only file");
-    if (log.progress.since_us != null) {
-        return w.writeError("ERR Background append only file rewriting already in progress");
-    }
-    log.progress.is_wanted = true;
-    log.wanted.set(log.io);
-    return w.writeSimpleString("Background append only file rewriting started");
 }
 
 // Helper functions

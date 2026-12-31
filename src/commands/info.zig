@@ -1680,7 +1680,7 @@ test "Storage run_id is unique across instances" {
     }
 }
 
-test "INFO persistence section shows rdb_last_save_time:0 initially" {
+test "INFO persistence section begins with the start of the server" {
     const allocator = std.testing.allocator;
 
     var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
@@ -1712,7 +1712,11 @@ test "INFO persistence section shows rdb_last_save_time:0 initially" {
     const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
     defer allocator.free(result);
 
-    try std.testing.expect(std.mem.find(u8, result, "rdb_last_save_time:0\r\n") != null);
+    var buffer: [64]u8 = undefined;
+    const line = try std.fmt.bufPrint(&buffer, "rdb_last_save_time:{d}\r\n", .{
+        storage.server.start_time_s,
+    });
+    try std.testing.expect(std.mem.find(u8, result, line) != null);
     try std.testing.expect(std.mem.find(u8, result, "rdb_changes_since_last_save:0\r\n") != null);
 }
 

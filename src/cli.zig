@@ -187,6 +187,8 @@ const Session = struct {
             error.OutOfMemory, error.WriteFailed => |other| return other,
             else => {
                 self.drop();
+                // There is no other sign that this has worked
+                if (isOneOf(words[0], &.{"SHUTDOWN"})) return .done;
                 const what = switch (err) {
                     error.EndOfStream => "the server has closed it",
                     else => @errorName(err),

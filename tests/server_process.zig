@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const running_server = @import("running_server.zig");
 const stored_data = @import("stored_data.zig");
 
 const Io = std.Io;
@@ -163,8 +164,8 @@ pub const Process = struct {
         switch (how) {
             .kill => try std.posix.kill(self.child.id.?, .KILL),
             .term => try std.posix.kill(self.child.id.?, .TERM),
-            .shutdown_nosave => try self.run("SHUTDOWN NOSAVE"),
-            .shutdown_save => try self.run("SHUTDOWN SAVE"),
+            .shutdown_nosave => try running_server.write_all(self.client, "SHUTDOWN NOSAVE\r\n"),
+            .shutdown_save => try running_server.write_all(self.client, "SHUTDOWN SAVE\r\n"),
         }
         _ = try self.child.wait(testing.io);
         self.client.close(testing.io);

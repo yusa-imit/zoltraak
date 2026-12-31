@@ -55,7 +55,7 @@ pub const ServerState = struct {
     /// The file that SAVE or BGSAVE writes now.
     saving: Saving = .{},
     /// Unix time of the last such file. Zero if there was none.
-    last_save_time_s: i64 = 0,
+    last_save_time_s: i64,
     /// The children that have written copies of the data: `data_copy.zig`.
     forks_count: u64 = 0,
     /// How long all others waited for the last one to be there.
@@ -106,6 +106,7 @@ pub const ServerState = struct {
             .random_source = .init(seed(io)),
             .run_id = randomId(io),
             .start_time_s = clock.unix_s(io),
+            .last_save_time_s = clock.unix_s(io),
         };
         // From here on, the threads have the addresses of the tasks
         try self.lazyfree_task.start();

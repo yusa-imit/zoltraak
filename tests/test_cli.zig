@@ -206,6 +206,18 @@ test "zoltraak-cli logs in" {
     });
 }
 
+test "zoltraak-cli ends a server without a complaint" {
+    for ([_]Run{
+        .{ .words = &.{ "shutdown", "nosave" } },
+        .{ .input = "PING\nSHUTDOWN NOSAVE\n", .output = "PONG\n" },
+    }) |run| {
+        var server: Process = undefined;
+        try server.init();
+        defer server.deinit();
+        try expectRun(&server, run);
+    }
+}
+
 test "zoltraak-cli says that nobody is there" {
     var server: Process = undefined;
     try server.init();

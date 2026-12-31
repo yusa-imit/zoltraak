@@ -43,7 +43,6 @@ pub const producers = @import("storage/producers.zig");
 pub const stream_id = @import("storage/stream_id.zig");
 pub const scripting_storage = @import("scripting/scripts.zig");
 pub const transactions_commands = @import("commands/transactions.zig");
-pub const utility_commands = @import("commands/utility.zig");
 pub const write_commands = @import("commands/write_commands.zig");
 pub const json_value = @import("storage/json_value.zig");
 pub const json_commands = @import("commands/json.zig");

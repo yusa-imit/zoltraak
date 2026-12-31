@@ -28,6 +28,7 @@ pub const commands = [_]struct { []const u8, Command }{
     .{ "RENAME", rename },
     .{ "RENAMENX", renamenx },
     .{ "MOVE", move },
+    .{ "SWAPDB", swapdb },
     .{ "COPY", copy },
     .{ "DUMP", dump },
     .{ "RESTORE", restore },
@@ -182,6 +183,22 @@ fn give(call: *Call, new_key: []const u8) !void {
     try call.storage.moveKey(call.key(), call.storage, new_key);
     call.noteChange(.generic, "rename_from", call.key());
     call.noteChange(.generic, "rename_to", new_key);
+}
+
+/// SWAPDB index1 index2
+fn swapdb(call: *Call) !void {
+    var databases: [2]*Storage = undefined;
+    for ([_][]const u8{ "first", "second" }, call.words[1..3]) |name, word| {
+        if (std.fmt.parseInt(i32, word, 10)) |_| {} else |_| {
+            return call.fail("ERR invalid {s} DB index", .{name});
+        }
+    }
+    for (&databases, 1..) |*database, index| database.* = try call.database(index);
+    if (databases[0] != databases[1]) {
+        databases[0].swapContents(databases[1]);
+        call.has_changed = true;
+    }
+    try call.reply.ok();
 }
 
 /// MOVE key db
