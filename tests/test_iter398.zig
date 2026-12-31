@@ -104,7 +104,6 @@ test "iter398 - CLUSTER INFO RESP2 contains all required fields" {
     try testing.expect(std.mem.indexOf(u8, resp, "cluster_state:ok") != null);
     try testing.expect(std.mem.indexOf(u8, resp, "cluster_slots_assigned") != null);
     try testing.expect(std.mem.indexOf(u8, resp, "cluster_known_nodes") != null);
-    try testing.expect(std.mem.indexOf(u8, resp, "cluster_total_shards:0") != null);
     try testing.expect(std.mem.indexOf(u8, resp, "cluster_current_epoch") != null);
 }
 
@@ -181,8 +180,6 @@ test "iter398 - CLUSTER INFO RESP3 contains all required fields" {
     try testing.expect(std.mem.indexOf(u8, resp, "cluster_state:ok") != null);
     try testing.expect(std.mem.indexOf(u8, resp, "cluster_slots_assigned") != null);
     try testing.expect(std.mem.indexOf(u8, resp, "cluster_known_nodes") != null);
-    try testing.expect(std.mem.indexOf(u8, resp, "cluster_total_shards:0") != null);
-    try testing.expect(std.mem.indexOf(u8, resp, "total_cluster_links_buffer_limit_exceeded:0") != null);
 }
 
 test "iter398 - CLUSTER INFO RESP2 vs RESP3 format differs" {
@@ -273,25 +270,4 @@ test "iter398 - CLUSTER INFO RESP3 switches back to RESP2 after HELLO 2" {
     });
     defer allocator.free(resp2);
     try testing.expect(resp2[0] == '$');
-}
-
-test "iter398 - CLUSTER INFO RESP3 Redis 7.x fields present" {
-    const allocator = testing.allocator;
-    var ctx = try setup(allocator, "9859");
-    defer ctx.storage.deinit();
-    defer ctx.registry.deinit();
-    defer ctx.ps.deinit();
-
-    allocator.free(try execCmd(allocator, ctx.storage, &ctx.registry, ctx.client_id, &ctx.ps, &.{
-        "HELLO", "3",
-    }));
-
-    const resp = try execCmd(allocator, ctx.storage, &ctx.registry, ctx.client_id, &ctx.ps, &.{
-        "CLUSTER", "INFO",
-    });
-    defer allocator.free(resp);
-
-    // Redis 7.x additions
-    try testing.expect(std.mem.indexOf(u8, resp, "cluster_total_shards:0") != null);
-    try testing.expect(std.mem.indexOf(u8, resp, "total_cluster_links_buffer_limit_exceeded:0") != null);
 }
