@@ -13,6 +13,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const clock = @import("../utils/clock.zig");
 const stream_io = @import("stream_io.zig");
+const Flow = @import("traffic.zig").Flow;
 const Limit = @import("output_limits.zig").Limit;
 
 const Allocator = std.mem.Allocator;
@@ -37,6 +38,8 @@ pub const Outbox = struct {
     over_since_ms: ?i64 = null,
     /// Nothing goes to the peer until `release`: it may not know yet what is in `waiting`.
     held: bool = false,
+    /// Where what goes to the peer is counted.
+    flow: ?*Flow = null,
     /// Whether the sending task runs. Until it ends, nobody else may send.
     sending: bool = false,
     /// The peer is gone or was cut off. Nothing more is sent.
@@ -102,6 +105,13 @@ pub const Outbox = struct {
         self.waiting.replaceRange(self.gpa, start, len, bytes) catch self.breakOff();
     }
 
+    /// Count what goes to the peer from now on.
+    pub fn countIn(self: *Outbox, flow: *Flow) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.flow = flow;
+    }
+
     /// Keep back what follows, and what has not been sent, until `release`.
     pub fn hold(self: *Outbox) void {
         self.mutex.lockUncancelable(self.io);
@@ -150,7 +160,9 @@ pub const Outbox = struct {
         if (self.broken or self.sending or self.held or self.waiting.items.len == 0) return;
 
         const rest = self.waiting.items[self.sent..];
-        self.sent += stream_io.write_ready(self.stream, rest) catch return self.breakOff();
+        const len = stream_io.write_ready(self.stream, rest) catch return self.breakOff();
+        self.sent += len;
+        if (self.flow) |flow| flow.add(len);
         if (self.sent == self.waiting.items.len) return self.clear();
 
         self.sending = true;
@@ -261,6 +273,8 @@ pub const Outbox = struct {
             return null;
         }
         self.taken = self.waiting.items.len - start;
+        // The peer may ask how much it was as soon as it has all
+        if (self.flow) |flow| flow.add(self.taken);
         self.sent = 0;
         std.mem.swap(std.ArrayList(u8), batch, &self.waiting);
         return start;

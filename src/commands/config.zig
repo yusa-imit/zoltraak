@@ -142,6 +142,7 @@ fn rewrite(call: *Call) !void {
 fn resetStat(call: *Call) !void {
     const state = call.storage.server;
     state.statistics.reset();
+    state.traffic.reset();
     state.forks_count = 0;
     state.last_fork_us = 0;
     state.lazyfree_task.freed_count.store(0, .monotonic);

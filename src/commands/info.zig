@@ -16,6 +16,7 @@ const version = @import("../version.zig");
 const Call = call_mod.Call;
 const Map = @import("../storage/key_map.zig").Map;
 const MemoryNumbers = @import("memory.zig").Numbers;
+const Rates = @import("../storage/rates.zig").Rates;
 const ReplicationState = @import("../storage/replication.zig").ReplicationState;
 const Storage = @import("../storage/memory.zig").Storage;
 const Syncs = @import("../storage/replication.zig").Syncs;
@@ -343,19 +344,20 @@ fn writeStats(call: *Call, w: *Writer) !void {
     const denied = &state.acl_log.denied_counts;
     const repl = call.client.session.repl;
     const syncs: Syncs = if (repl) |r| r.syncs else .{};
+    const traffic = &state.traffic;
     try writeLines(w, .{
         .total_connections_received = statistics.connections_count,
         .total_commands_processed = statistics.commands_count,
-        .instantaneous_ops_per_sec = 0,
-        .total_net_input_bytes = 0,
-        .total_net_output_bytes = 0,
-        .total_net_repl_input_bytes = 0,
-        .total_net_repl_output_bytes = 0,
-        .instantaneous_input_kbps = "0.00",
-        .instantaneous_output_kbps = "0.00",
-        .instantaneous_input_repl_kbps = "0.00",
-        .instantaneous_output_repl_kbps = "0.00",
-        .rejected_connections = 0,
+        .instantaneous_ops_per_sec = @as(u64, @round(statistics.rates.of(.commands))),
+        .total_net_input_bytes = traffic.from_clients.bytes(),
+        .total_net_output_bytes = traffic.to_clients.bytes(),
+        .total_net_repl_input_bytes = traffic.from_primary.bytes(),
+        .total_net_repl_output_bytes = traffic.to_replicas.bytes(),
+        .instantaneous_input_kbps = try kbps(call, .from_clients),
+        .instantaneous_output_kbps = try kbps(call, .to_clients),
+        .instantaneous_input_repl_kbps = try kbps(call, .from_primary),
+        .instantaneous_output_repl_kbps = try kbps(call, .to_replicas),
+        .rejected_connections = statistics.refused_count,
         .sync_full = syncs.full,
         .sync_partial_ok = syncs.partial,
         .sync_partial_err = syncs.refused,
@@ -389,8 +391,8 @@ fn writeStats(call: *Call, w: *Writer) !void {
         .unexpected_error_replies = if (repl) |r| r.failed_count else 0,
         .total_error_replies = statistics.countErrors(),
         .dump_payload_sanitizations = 0,
-        .total_reads_processed = 0,
-        .total_writes_processed = 0,
+        .total_reads_processed = traffic.from_clients.calls() + traffic.from_primary.calls(),
+        .total_writes_processed = traffic.to_clients.calls() + traffic.to_replicas.calls(),
         .io_threaded_reads_processed = 0,
         .io_threaded_writes_processed = 0,
         .reply_buffer_shrinks = 0,
@@ -400,6 +402,11 @@ fn writeStats(call: *Call, w: *Writer) !void {
         .acl_access_denied_key = denied.get(.key),
         .acl_access_denied_channel = denied.get(.channel),
     });
+}
+
+/// Kilobytes in a second.
+fn kbps(call: *Call, comptime flow: Rates.Counter) Allocator.Error![]const u8 {
+    return ratioText(call.arena, call.storage.server.statistics.rates.of(flow) / 1024);
 }
 
 fn writeReplication(call: *Call, w: *Writer) !void {

@@ -324,6 +324,7 @@ const Primary = struct {
             const bytes = try gpa.alloc(u8, len);
             errdefer gpa.free(bytes);
             try self.peer.read(bytes);
+            self.server.state.traffic.from_primary.add(len);
             break :snapshot bytes;
         };
         defer gpa.free(snapshot);
@@ -349,6 +350,7 @@ const Primary = struct {
             const space = bytes.unusedCapacitySlice();
             const len = try stream_io.read_some_timeout(peer.io, peer.stream, space, peer.wait);
             if (len == 0) return error.EndOfStream;
+            self.server.state.traffic.from_primary.add(len);
             bytes.items.len += len;
         }
         bytes.items.len -= mark.len;
@@ -469,6 +471,7 @@ const Primary = struct {
             return error.PrimaryIsSilent;
         };
         if (len == 0) return error.PrimaryClosedConnection;
+        self.server.state.traffic.from_primary.add(len);
         requests.advance(len);
         link.heard_ms = clock.awake_ms(io);
         return true;

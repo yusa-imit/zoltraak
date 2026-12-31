@@ -408,6 +408,7 @@ pub const Server = struct {
             std.log.warn("Refused a client: out of memory", .{});
             return stream.close(self.io);
         };
+        outbox.countIn(&self.state.traffic.to_clients);
         var connection: Connection = .{
             .outbox = outbox,
             .tx = .init(self.allocator),
@@ -454,6 +455,7 @@ pub const Server = struct {
         const clients_max = self.state.config.count("maxclients");
         if (self.connections.count() >= clients_max) {
             std.log.warn("Refused a client: there are {d} already", .{self.connections.count()});
+            self.state.statistics.refused_count += 1;
             connection.outbox.append(too_many_clients, .none);
             return false;
         }
@@ -461,6 +463,7 @@ pub const Server = struct {
         const is_local = stream_io.is_this_machine(peer);
         if (is_open and !is_local and self.state.config.isOn("protected-mode")) {
             std.log.warn("Refused {s}: there is no password, see protected-mode", .{addr_str});
+            self.state.statistics.refused_count += 1;
             connection.outbox.append(no_password, .none);
             return false;
         }
@@ -525,6 +528,7 @@ pub const Server = struct {
                 if (err == error.ConnectionResetByPeer) return;
                 return std.log.warn("Read error: {any}", .{err});
             };
+            self.state.traffic.from_clients.add(len);
             if (len == 0) return;
             connection.active_ms.store(clock.awake_ms(self.io), .monotonic);
             connection.requests.advance(len);
@@ -966,6 +970,7 @@ pub const Server = struct {
         };
         if (is_psync and self.repl.keepsReplica(outbox)) {
             connection.is_replica = true;
+            outbox.countIn(&self.state.traffic.to_replicas);
             self.client_registry.setReplica(connection.id);
         }
         const now_us = clock.awake_us(io);
@@ -1268,6 +1273,7 @@ pub const Server = struct {
             {
                 self.turn.take() catch return;
                 defer self.turn.pass();
+                self.noteRates();
                 self.tendReplicas();
                 self.dropIdleClients();
             }
@@ -1277,6 +1283,18 @@ pub const Server = struct {
                 if (!self.removeSomeExpired(&cleaner)) break;
             }
         }
+    }
+
+    fn noteRates(self: *Server) void {
+        const traffic = &self.state.traffic;
+        self.state.statistics.rates.note(.{
+            .time_us = clock.awake_us(self.io),
+            .commands = self.state.statistics.commands_count,
+            .from_clients = traffic.from_clients.bytes(),
+            .to_clients = traffic.to_clients.bytes(),
+            .from_primary = traffic.from_primary.bytes(),
+            .to_replicas = traffic.to_replicas.bytes(),
+        });
     }
 
     /// Returns whether there are probably more. Whoever calls this has the turn.
