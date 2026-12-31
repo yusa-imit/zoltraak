@@ -133,7 +133,7 @@ test "nothing remains of a script that SHUTDOWN NOSAVE has ended" {
     try writer.interface.writeAll("EVAL \"redis.call('SET', 'k', 'half') while true do end\" 0\r\n");
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
-    while (try stored_data.send(server.client, arena_state.allocator(), "PING") != .error_string) {
+    while (try stored_data.send(server.client, arena_state.allocator(), "PING") != .failure) {
         try testing.io.sleep(.fromMilliseconds(5), .awake);
     }
     try server.stop(.shutdown_nosave);

@@ -14,11 +14,15 @@ const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const plain_words = @import("plain_words.zig");
-const Parser = @import("../protocol/parser.zig").Parser;
-const RespValue = @import("../protocol/parser.zig").RespValue;
 
 /// Longest line: a request of plain words, or the length of an array or of a string.
 pub const line_len_max = 64 * 1024;
+
+/// Longest word, as the default `proto-max-bulk-len` of Redis.
+const word_len_max_default = 512 * 1024 * 1024;
+
+/// The most words of one request.
+const words_count_max = 1024 * 1024;
 
 /// Longest request, as the default `client-query-buffer-limit` of Redis.
 pub const request_len_max = 1024 * 1024 * 1024;
@@ -52,7 +56,7 @@ pub const RequestReader = struct {
     /// Length of the word that arrives. Null until its line is there.
     word_len: ?usize = null,
     /// A longer word ends the connection.
-    word_len_max: u64 = Parser.bulk_len_max,
+    word_len_max: u64 = word_len_max_default,
     /// Whether the last read has filled all the space it had.
     filled: bool = false,
     /// After `error.ProtocolError`: what to tell the client before it is disconnected.
@@ -102,19 +106,17 @@ pub const RequestReader = struct {
     /// The next request, or null if more has to arrive first. The list of words is allocated with
     /// `arena`, the words themselves last until the next call of `space`. After an error there is
     /// no way to find the next request: tell the client the `problem` and disconnect it.
-    pub fn next(self: *RequestReader, arena: Allocator) Error!?[]const RespValue {
+    pub fn next(self: *RequestReader, arena: Allocator) Error!?[]const []const u8 {
         // Empty requests get no reply
         while (self.pos < self.received.items.len or self.word_count != null) {
             if (!try self.readRequest()) return null;
             defer self.endRequest();
             if (self.words.items.len == 0) continue;
 
-            const values = try arena.alloc(RespValue, self.words.items.len);
+            const texts = try arena.alloc([]const u8, self.words.items.len);
             const bytes = self.received.items[self.start..];
-            for (values, self.words.items) |*value, word| {
-                value.* = .{ .bulk_string = bytes[word.start..][0..word.len] };
-            }
-            return values;
+            for (texts, self.words.items) |*text, word| text.* = bytes[word.start..][0..word.len];
+            return texts;
         }
         return null;
     }
@@ -140,7 +142,7 @@ pub const RequestReader = struct {
             const line = try self.takeLine("too big mbulk count string") orelse return false;
             const count = parseLength(line[1..]) orelse
                 return self.fail("invalid multibulk length");
-            if (count > Parser.multibulk_count_max) return self.fail("invalid multibulk length");
+            if (count > words_count_max) return self.fail("invalid multibulk length");
             self.word_count = @intCast(@max(count, 0));
         }
         while (self.words.items.len < self.word_count.?) {
@@ -253,7 +255,7 @@ fn expectRequests(
             try testing.expect(count < expected.len);
             try testing.expectEqual(expected[count].len, request.len);
             for (expected[count], request) |word, value| {
-                try testing.expectEqualStrings(word, value.bulk_string);
+                try testing.expectEqualStrings(word, value);
             }
         }
     }

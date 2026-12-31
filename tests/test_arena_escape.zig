@@ -15,8 +15,8 @@ const Storage = zoltraak.storage.Storage;
 
 test "no command keeps an address inside the memory of its connection" {
     const gpa = testing.allocator;
-    const read_buffer = try gpa.alloc(u8, 4096);
-    defer gpa.free(read_buffer);
+    var requests: zoltraak.request.RequestReader = .init(gpa);
+    defer requests.deinit();
 
     // Not the testing allocator: some commands leak, which this test is not about
     var session: Session = undefined;
@@ -35,8 +35,10 @@ test "no command keeps an address inside the memory of its connection" {
         var arena = std.heap.ArenaAllocator.init(temporary.allocator());
         defer arena.deinit();
 
-        const request = try write_script.encode(read_buffer, line);
-        const reply = try session.execute(arena.allocator(), request);
+        const request = try write_script.encode(try requests.space(), line);
+        requests.advance(request.len);
+        const words = (try requests.next(arena.allocator())).?;
+        const reply = try session.execute(arena.allocator(), words);
         if (std.mem.startsWith(u8, reply, "-") != error_expected) {
             std.debug.print("unexpected reply to `{s}`: {s}", .{ line, reply });
             failure_count += 1;
@@ -46,7 +48,7 @@ test "no command keeps an address inside the memory of its connection" {
             .gpa = gpa,
             .arena = &arena,
             .arena_blocks = &temporary,
-            .read_buffer = read_buffer,
+            .read_buffer = requests.received.allocatedSlice(),
         };
         defer search.deinit();
         try search.walk(&session);
@@ -69,9 +71,8 @@ test "a rejected JSON.MSET frees only the documents it has parsed" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
 
-    const request = "*7\r\n$9\r\nJSON.MSET\r\n$1\r\na\r\n$1\r\n$\r\n$1\r\n1\r\n" ++
-        "$1\r\nb\r\n$3\r\n$.x\r\n$1\r\n2\r\n";
-    const reply = try session.execute(arena.allocator(), request);
+    const words = [_][]const u8{ "JSON.MSET", "a", "$", "1", "b", "$.x", "2" };
+    const reply = try session.execute(arena.allocator(), &words);
     try testing.expectEqualStrings("-ERR new objects must be created at the root\r\n", reply);
     try testing.expectEqual(@as(usize, 0), session.storage.data.count());
 }
@@ -82,7 +83,6 @@ const Session = struct {
     pubsub: zoltraak.pubsub.PubSub,
     tx: zoltraak.transactions_commands.TxState,
     registry: zoltraak.ClientRegistry,
-    scripts: zoltraak.scripting_storage.ScriptStore,
     client_id: u64,
 
     fn init(self: *Session, allocator: Allocator) !void {
@@ -91,7 +91,6 @@ const Session = struct {
             .pubsub = .init(allocator),
             .tx = .init(allocator),
             .registry = .init(allocator, testing.io),
-            .scripts = .init(allocator),
             .client_id = 0,
         };
         try self.storage.config.setAtStart("enable-debug-command", "yes");
@@ -100,35 +99,21 @@ const Session = struct {
     }
 
     fn deinit(self: *Session) void {
-        self.scripts.deinit();
         self.registry.deinit();
         self.tx.deinit();
         self.pubsub.deinit();
         self.storage.deinit();
     }
 
-    fn execute(self: *Session, arena: Allocator, request: []const u8) ![]const u8 {
-        var parser = zoltraak.protocol.Parser.init(arena);
-        const databases: []Storage = @as([*]Storage, @ptrCast(self.storage))[0..1];
-        return zoltraak.commands.executeCommand(
-            arena,
-            self.storage,
-            try parser.parse(request),
-            null,
-            &self.pubsub,
-            1,
-            &self.tx,
-            null,
-            6379,
-            null,
-            null,
-            &self.registry,
-            self.client_id,
-            &self.scripts,
-            null,
-            databases,
-            1,
-        );
+    fn execute(self: *Session, arena: Allocator, words: []const []const u8) ![]const u8 {
+        const session: zoltraak.dispatch.Session = .{
+            .databases = @as([*]Storage, @ptrCast(self.storage))[0..1],
+            .client_registry = &self.registry,
+            .pubsub = &self.pubsub,
+            .client_id = self.client_id,
+            .tx = &self.tx,
+        };
+        return session.run(arena, self.storage, words);
     }
 };
 

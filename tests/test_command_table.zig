@@ -104,7 +104,7 @@ test "a server without a cluster has every slot, at the address where the client
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const port = running.port;
-    const id = (try stored_data.send(client, arena, "CLUSTER MYID")).bulk_string;
+    const id = (try stored_data.send(client, arena, "CLUSTER MYID")).text;
     try testing.expectEqual(40, id.len);
     const expected = [_][2][]const u8{
         .{ "CLUSTER SLOTS", try std.fmt.allocPrint(arena, "[[0 16383 [127.0.0.1 {d} {s} []]]]", .{
@@ -122,7 +122,7 @@ test "a server without a cluster has every slot, at the address where the client
         try answers.write(&text.writer, try stored_data.send(client, arena, case[0]));
         try testing.expectEqualStrings(case[1], text.written());
     }
-    const shard = (try stored_data.send(client, arena, "CLUSTER MYSHARDID")).bulk_string;
+    const shard = (try stored_data.send(client, arena, "CLUSTER MYSHARDID")).text;
     try testing.expectEqual(40, shard.len);
     try testing.expect(!std.mem.eql(u8, id, shard));
 }

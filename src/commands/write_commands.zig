@@ -6,46 +6,14 @@
 //! is recorded as what it did.
 
 const std = @import("std");
+const aof_file = @import("../storage/aof_file.zig");
 const command_table = @import("command_table.zig");
 const Aof = @import("../storage/aof.zig").Aof;
-const Parser = @import("../protocol/parser.zig").Parser;
+const Info = command_table.Command;
 const ReplicationState = @import("../storage/replication.zig").ReplicationState;
-const RespValue = @import("../protocol/parser.zig").RespValue;
 const Storage = @import("../storage/memory.zig").Storage;
-const Writer = @import("../protocol/writer.zig").Writer;
 
 const Allocator = std.mem.Allocator;
-
-const names =
-    \\COPY DEL EXPIRE EXPIREAT FLUSHALL FLUSHDB MIGRATE MOVE PERSIST PEXPIRE PEXPIREAT RENAME
-    \\RENAMENX RESTORE SORT SWAPDB UNLINK
-    \\
-    \\APPEND BITFIELD BITOP DECR DECRBY DELEX GETDEL GETEX GETSET INCR INCRBY INCRBYFLOAT MSET
-    \\MSETEX MSETNX PSETEX SET SETBIT SETEX SETNX SETRANGE
-    \\
-    \\BLMOVE BLMPOP BLPOP BRPOP BRPOPLPUSH LINSERT LMOVE LMPOP LPOP LPUSH LPUSHX LREM LSET LTRIM
-    \\RPOP RPOPLPUSH RPUSH RPUSHX
-    \\
-    \\SADD SDIFFSTORE SINTERSTORE SMOVE SPOP SREM SUNIONSTORE
-    \\
-    \\HDEL HEXPIRE HEXPIREAT HGETDEL HGETEX HINCRBY HINCRBYFLOAT HMSET HPERSIST HPEXPIRE
-    \\HPEXPIREAT HSET HSETEX HSETNX
-    \\
-    \\BZMPOP BZPOPMAX BZPOPMIN GEOADD GEORADIUS GEORADIUSBYMEMBER GEOSEARCHSTORE ZADD ZDIFFSTORE
-    \\ZINCRBY ZINTERSTORE ZMPOP ZPOPMAX ZPOPMIN ZRANGESTORE ZREM ZREMRANGEBYLEX ZREMRANGEBYRANK
-    \\ZREMRANGEBYSCORE ZUNIONSTORE
-    \\
-    \\XACK XACKDEL XADD XAUTOCLAIM XCFGSET XCLAIM XDEL XDELEX XGROUP XREADGROUP XSETID XTRIM
-    \\
-    \\PFADD PFMERGE
-    \\
-    \\JSON.ARRAPPEND JSON.ARRINSERT JSON.ARRPOP JSON.ARRTRIM JSON.CLEAR JSON.DEL JSON.FORGET
-    \\JSON.MERGE JSON.MSET JSON.NUMINCRBY JSON.NUMMULTBY JSON.SET JSON.STRAPPEND JSON.TOGGLE
-    \\
-    \\FUNCTION
-;
-
-const write_commands = nameSet(names);
 
 /// The commands that write nothing themselves, but may cause something that replicas get.
 const may_replicate = std.StaticStringMap(void).initComptime(.{
@@ -64,11 +32,10 @@ pub fn passOn(
     if (aof) |log| log.append(storage.index, time_ms, words);
     const replicas = repl orelse return;
     if (!replicas.passesOn()) return;
-    var w = Writer.init(storage.allocator);
-    defer w.deinit();
-    const bytes = try w.writeArrayOfBulkStrings(words);
-    defer storage.allocator.free(bytes);
-    replicas.propagate(storage.index, time_ms, bytes);
+    var bytes: std.ArrayList(u8) = .empty;
+    defer bytes.deinit(storage.allocator);
+    try aof_file.writeCommand(.init(&bytes, storage.allocator), words);
+    replicas.propagate(storage.index, time_ms, bytes.items);
 }
 
 /// Whether CLIENT PAUSE WRITE holds a command back.
@@ -90,50 +57,38 @@ fn nameSet(comptime text: []const u8) std.StaticStringMap(void) {
     });
 }
 
-/// Whether `command` can change data. `name` is its first word in upper case.
-pub fn isWrite(name: []const u8, command: []const RespValue) bool {
-    if (!write_commands.has(name)) return false;
+/// Whether a command can change data. `info` is what the table has of it.
+pub fn isWrite(info: *const Info, words: []const []const u8) bool {
+    if (!info.hasFlag("write")) return false;
     // These only read unless they store what they find
-    if (std.mem.eql(u8, name, "SORT")) return sortDestination(command) != null;
-    if (std.mem.eql(u8, name, "GEORADIUS") or std.mem.eql(u8, name, "GEORADIUSBYMEMBER")) {
+    if (std.mem.eql(u8, info.name, "sort")) return sortDestination(words) != null;
+    for ([_][]const u8{ "georadius", "georadiusbymember" }) |name| {
+        if (!std.mem.eql(u8, info.name, name)) continue;
         // The key and the area come first
-        return findOption(command, 5, "STORE") != null or
-            findOption(command, 5, "STOREDIST") != null;
-    }
-    if (std.mem.eql(u8, name, "FUNCTION")) {
-        if (command.len < 2 or command[1] != .bulk_string) return false;
-        for ([_][]const u8{ "DELETE", "FLUSH", "LOAD", "RESTORE" }) |subcommand| {
-            if (std.ascii.eqlIgnoreCase(command[1].bulk_string, subcommand)) return true;
-        }
-        return false;
+        return findOption(words, 5, "STORE") != null or findOption(words, 5, "STOREDIST") != null;
     }
     return true;
 }
 
 /// The command to record for a write command that has just run on `storage` and changed something,
-/// or null if that is over. The words point into `command` or are allocated with `arena`.
+/// or null if that is over. `name` is its first word in upper case. What is not in `words` is
+/// allocated with `arena`.
 pub fn record(
     arena: Allocator,
     storage: *Storage,
     name: []const u8,
-    command: []const RespValue,
+    words: []const []const u8,
     reply: []const u8,
 ) !?[]const []const u8 {
-    const words = try arena.alloc([]const u8, command.len);
-    for (words, command) |*word, value| word.* = switch (value) {
-        .bulk_string, .simple_string => |text| text,
-        .integer => |number| try std.fmt.allocPrint(arena, "{d}", .{number}),
-        else => return error.InvalidCommand,
-    };
     if (std.mem.eql(u8, name, "MIGRATE")) return recordMigrate(arena, storage, words);
     if (std.mem.eql(u8, name, "SPOP")) return recordSpop(arena, words[1], reply);
     if (std.mem.eql(u8, name, "SORT")) {
-        return try recordResult(arena, storage, sortDestination(command).?);
+        return try recordResult(arena, storage, sortDestination(words).?);
     }
     if (std.mem.eql(u8, name, "XREADGROUP")) {
         // It has waited already. XREADGROUP GROUP group consumer [BLOCK time] ... STREAMS ...
-        const end = findOption(command, 4, "STREAMS").?;
-        const index = findOption(command[0..end], 4, "BLOCK") orelse return words;
+        const end = findOption(words, 4, "STREAMS").?;
+        const index = findOption(words[0..end], 4, "BLOCK") orelse return words;
         return try std.mem.concat(arena, []const u8, &.{ words[0..index], words[index + 2 ..] });
     }
     return words;
@@ -150,30 +105,26 @@ pub fn poppedKey(name: []const u8, reply: []const u8) ?[]const u8 {
     return length[length_end + 2 ..][0..count];
 }
 
-/// The index of `option` in `command`, looking from the word `start` on.
-fn findOption(command: []const RespValue, start: usize, option: []const u8) ?usize {
-    if (command.len <= start) return null;
-    for (command[start..], start..) |value, index| {
-        if (value != .bulk_string) continue;
-        if (std.ascii.eqlIgnoreCase(value.bulk_string, option)) return index;
+/// The index of `option`, looking from the word `start` on.
+fn findOption(words: []const []const u8, start: usize, option: []const u8) ?usize {
+    for (words[@min(start, words.len)..], start..) |word, index| {
+        if (std.ascii.eqlIgnoreCase(word, option)) return index;
     }
     return null;
 }
 
 /// Where SORT stores its result, or null if it only returns it.
-fn sortDestination(command: []const RespValue) ?[]const u8 {
+fn sortDestination(words: []const []const u8) ?[]const u8 {
+    const eql = std.ascii.eqlIgnoreCase;
     var destination: ?[]const u8 = null;
     var index: usize = 2;
-    while (index + 1 < command.len) : (index += 1) {
-        if (command[index] != .bulk_string or command[index + 1] != .bulk_string) return null;
-        const option = command[index].bulk_string;
-        if (std.ascii.eqlIgnoreCase(option, "LIMIT")) index += 2;
-        if (std.ascii.eqlIgnoreCase(option, "BY") or std.ascii.eqlIgnoreCase(option, "GET")) {
+    while (index + 1 < words.len) : (index += 1) {
+        const option = words[index];
+        if (eql(option, "LIMIT")) index += 2;
+        if (eql(option, "BY") or eql(option, "GET")) index += 1;
+        if (eql(option, "STORE")) {
             index += 1;
-        }
-        if (std.ascii.eqlIgnoreCase(option, "STORE")) {
-            index += 1;
-            destination = command[index].bulk_string;
+            destination = words[index];
         }
     }
     return destination;
@@ -205,19 +156,17 @@ fn recordMigrate(
     return if (gone.items.len > 1) gone.items else null;
 }
 
-/// SPOP removes any members, so record which ones they were.
+/// SPOP removes any members, so record which ones they were: the reply is one or an array of them.
 fn recordSpop(arena: Allocator, key: []const u8, reply: []const u8) !?[]const []const u8 {
-    var parser = Parser.init(arena);
-    const single = [_]RespValue{try parser.parse(reply)};
-    const members: []const RespValue = switch (single[0]) {
-        .array => |members| members,
-        .set => |members| members,
-        else => &single,
-    };
-    if (members.len == 0) return null;
-    const words = try arena.alloc([]const u8, 2 + members.len);
-    words[0] = "SREM";
-    words[1] = key;
-    for (words[2..], members) |*word, member| word.* = member.bulk_string;
-    return words;
+    var words: std.ArrayList([]const u8) = .empty;
+    try words.appendSlice(arena, &.{ "SREM", key });
+    var rest = reply;
+    while (std.mem.findScalar(u8, rest, '$')) |start| {
+        const line_end = std.mem.findPos(u8, rest, start, "\r\n").?;
+        const len = try std.fmt.parseInt(usize, rest[start + 1 .. line_end], 10);
+        const member = rest[line_end + 2 ..][0..len];
+        try words.append(arena, member);
+        rest = rest[line_end + 2 + len + 2 ..];
+    }
+    return if (words.items.len > 2) words.items else null;
 }

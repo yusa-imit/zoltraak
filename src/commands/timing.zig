@@ -13,6 +13,7 @@ const Call = @import("call.zig").Call;
 const ClientRegistry = @import("../storage/clients.zig").ClientRegistry;
 const Command = @import("call.zig").Command;
 const Storage = @import("../storage/memory.zig").Storage;
+const TxState = @import("transactions.zig").TxState;
 
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
@@ -28,13 +29,18 @@ pub const Source = ?struct { registry: *ClientRegistry, client_id: u64 };
 pub const Outcome = struct {
     /// Whether the command ran at all, and was not refused before.
     has_run: bool,
-    is_error: bool,
+    /// Null if it has not answered with one.
+    error_text: ?[]const u8,
+    /// Whether that was noted before, for another command.
+    is_counted: bool = false,
     elapsed_us: u64,
 
-    pub fn init(has_run: bool, reply: []const u8, elapsed_us: i64) Outcome {
+    /// That of the last command of `tx`.
+    pub fn init(tx: *const TxState, reply: []const u8, elapsed_us: i64) Outcome {
         return .{
-            .has_run = has_run,
-            .is_error = reply.len > 0 and reply[0] == '-',
+            .has_run = tx.has_run,
+            .error_text = std.mem.cutPrefix(u8, reply, "-"),
+            .is_counted = tx.has_counted_error,
             .elapsed_us = @intCast(@max(0, elapsed_us)),
         };
     }
@@ -47,13 +53,15 @@ pub fn note(
     words: []const []const u8,
     outcome: Outcome,
 ) void {
-    const info = command_table.findCalled(words) orelse return;
     const statistics = &storage.server.statistics;
+    const has_failed = outcome.error_text != null;
+    if (outcome.error_text) |text| if (!outcome.is_counted) statistics.countError(text);
+    const info = command_table.findCalled(words) orelse return;
     if (!outcome.has_run) {
-        if (outcome.is_error) statistics.countRefused(info.name);
+        if (has_failed) statistics.countRefused(info.name);
         return;
     }
-    statistics.countCommand(info.name, outcome.elapsed_us, outcome.is_error);
+    statistics.countCommand(info.name, outcome.elapsed_us, has_failed);
 
     const limits = &storage.config.time_limits;
     const now_s = clock.unix_s(storage.io);

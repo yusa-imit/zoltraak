@@ -7,7 +7,7 @@ const running_server = @import("running_server.zig");
 const stored_data = @import("stored_data.zig");
 const zoltraak = @import("zoltraak");
 
-const RespValue = zoltraak.protocol.RespValue;
+const Reply = zoltraak.Reply;
 const Running = running_server.Running;
 
 const wrong_type = "WRONGTYPE Operation against a key holding the wrong kind of value";
@@ -75,12 +75,12 @@ test "a scan and KEYS reply with arrays in RESP3 too" {
     _ = try stored_data.send(client, arena, "HELLO 3");
     _ = try stored_data.send(client, arena, "ZADD z 1.5 a");
     const keys = try stored_data.send(client, arena, "KEYS *");
-    try testing.expectEqualStrings("z", keys.array[0].bulk_string);
+    try testing.expectEqualStrings("z", keys.array[0].text);
     const scan = try stored_data.send(client, arena, "SCAN 0");
-    try testing.expectEqualStrings("z", scan.array[1].array[0].bulk_string);
+    try testing.expectEqualStrings("z", scan.array[1].array[0].text);
     const zscan = try stored_data.send(client, arena, "ZSCAN z 0");
-    try testing.expectEqualStrings("a", zscan.array[1].array[0].bulk_string);
-    try testing.expectEqualStrings("1.5", zscan.array[1].array[1].bulk_string);
+    try testing.expectEqualStrings("a", zscan.array[1].array[0].text);
+    try testing.expectEqualStrings("1.5", zscan.array[1].array[1].text);
 }
 
 /// Something that a scan goes through: how to scan it, and to add an element and to remove one.
@@ -143,10 +143,10 @@ fn expectAllFound(
     for (0..10 * staying) |_| {
         const command = try std.fmt.allocPrint(arena, kind.scan, .{cursor});
         const reply = (try stored_data.send(client, arena, command)).array;
-        cursor = try std.fmt.parseInt(u64, reply[0].bulk_string, 10);
+        cursor = try std.fmt.parseInt(u64, reply[0].text, 10);
         var index: usize = 0;
         while (index < reply[1].array.len) : (index += kind.words_count) {
-            const word = reply[1].array[index].bulk_string;
+            const word = reply[1].array[index].text;
             const number = std.fmt.parseInt(usize, word, 10) catch continue;
             try found.put(gpa, number, {});
         }

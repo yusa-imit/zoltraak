@@ -156,7 +156,7 @@ const Client = struct {
     fn text(self: *Client, line: []const u8) ![]const u8 {
         const reply = try stored_data.send(self.stream, self.arena_state.allocator(), line);
         return switch (reply) {
-            .simple_string, .bulk_string, .error_string => |bytes| bytes,
+            .status, .text, .failure => |bytes| bytes,
             else => error.UnexpectedReply,
         };
     }
@@ -172,7 +172,7 @@ const Client = struct {
         for (lines) |line| {
             const reply = try stored_data.send(self.stream, self.arena_state.allocator(), line);
             errdefer std.debug.print("{s}: {any}\n", .{ line, reply });
-            try testing.expect(reply != .error_string);
+            try testing.expect(reply != .failure);
         }
         return self.text("DUMP k");
     }
@@ -181,7 +181,7 @@ const Client = struct {
         const words = [_][]const u8{ "RESTORE", key, "0", dump, "REPLACE" };
         const arena = self.arena_state.allocator();
         return switch (try stored_data.sendWords(self.stream, arena, &words)) {
-            .simple_string, .error_string => |bytes| bytes,
+            .status, .failure => |bytes| bytes,
             else => error.UnexpectedReply,
         };
     }
@@ -375,8 +375,8 @@ test "a dump that someone has made up does no harm" {
             if (!std.mem.eql(u8, "OK", try client.restore("k", dump))) continue;
             // What was taken is a value like any other, unless all fields of a hash have expired
             const taken = switch (try stored_data.send(client.stream, arena, "DUMP k")) {
-                .bulk_string => |bytes| bytes,
-                .null_bulk_string => continue,
+                .text => |bytes| bytes,
+                .nil => continue,
                 else => return error.UnexpectedReply,
             };
             try testing.expectEqualStrings("OK", try client.restore("k2", taken));

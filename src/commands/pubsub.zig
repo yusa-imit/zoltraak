@@ -29,7 +29,7 @@ pub fn mayRunWhileListening(name: []const u8) bool {
         "SUNSUBSCRIBE", "PING",        "QUIT",       "RESET",
     };
     for (allowed) |candidate| {
-        if (std.mem.eql(u8, name, candidate)) return true;
+        if (std.ascii.eqlIgnoreCase(name, candidate)) return true;
     }
     return false;
 }

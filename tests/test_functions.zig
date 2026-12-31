@@ -9,7 +9,7 @@ const zoltraak = @import("zoltraak");
 
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
-const RespValue = zoltraak.protocol.RespValue;
+const Reply = zoltraak.Reply;
 const Running = running_server.Running;
 const exchange = running_server.exchange;
 const expect_reply = running_server.expect_reply;
@@ -294,11 +294,11 @@ fn readWords(
     return words.items;
 }
 
-fn readAnswer(arena: Allocator, reply: RespValue) ![]const u8 {
+fn readAnswer(arena: Allocator, reply: Reply) ![]const u8 {
     var written: Io.Writer.Allocating = .init(arena);
     try answers.write(&written.writer, reply);
     const answer = written.written();
-    const end = if (reply == .error_string) std.mem.find(u8, answer, " script: ") else null;
+    const end = if (reply == .failure) std.mem.find(u8, answer, " script: ") else null;
     return answer[0 .. end orelse answer.len];
 }
 
@@ -346,7 +346,7 @@ test "FUNCTION RESTORE takes all libraries of a payload or none" {
         .{ load ++ "a|redis.register_function('f',function()return^1^end)", "a" },
         .{ load ++ "b|redis.register_function('g',function()return^2^end)", "b" },
     });
-    const dump = (try stored_data.send(client, arena, "FUNCTION DUMP")).bulk_string;
+    const dump = (try stored_data.send(client, arena, "FUNCTION DUMP")).text;
     const list = try readAnswer(arena, try stored_data.send(client, arena, "FUNCTION LIST"));
     try testing.expectEqualStrings("[[library_name a engine LUA functions " ++
         "[[name f description nil flags []]]] [library_name b engine LUA functions " ++
@@ -430,7 +430,7 @@ fn waitUntilBusy(client: Io.net.Stream) !void {
     defer arena_state.deinit();
     for (0..poll_count_max) |_| {
         const reply = try stored_data.send(client, arena_state.allocator(), "PING");
-        if (reply == .error_string) return;
+        if (reply == .failure) return;
         try testing.io.sleep(.fromMilliseconds(5), .awake);
     }
     return error.FunctionNotBusy;

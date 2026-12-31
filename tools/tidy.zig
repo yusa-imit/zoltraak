@@ -494,7 +494,7 @@ test "stripLineForBraces: braces inside strings and comments do not count" {
 }
 
 test "isWireFormatFile: matches known wire-format paths only" {
-    try std.testing.expect(isWireFormatFile("protocol/parser.zig"));
+    try std.testing.expect(isWireFormatFile("protocol/reply.zig"));
     try std.testing.expect(isWireFormatFile("storage/persistence.zig"));
     try std.testing.expect(isWireFormatFile("storage/aof.zig"));
     try std.testing.expect(!isWireFormatFile("commands/strings.zig"));

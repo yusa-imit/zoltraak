@@ -31,7 +31,7 @@ fn fcallRo(call: *Call) !void {
 }
 
 fn callFunction(call: *Call, is_read_only: bool) !void {
-    const store = call.client.session.script_store;
+    const store = &call.storage.server.scripts;
     const found = store.libraries.functions.get(call.words[1]) orelse
         return call.fail("ERR Function not found", .{});
     const keys_count = call.integer(2) catch
@@ -79,7 +79,7 @@ fn load(call: *Call) !void {
         }
         replaces = true;
     }
-    const store = call.client.session.script_store;
+    const store = &call.storage.server.scripts;
     const engine = try store.getEngine();
     var problem: Problem = .{ .arena = call.arena };
     const io = call.storage.io;
@@ -99,7 +99,7 @@ fn refuse(call: *Call, err: Problem.Error, problem: *const Problem) Call.Error {
 
 /// FUNCTION DELETE library
 fn delete(call: *Call) !void {
-    const store = call.client.session.script_store;
+    const store = &call.storage.server.scripts;
     // Without an engine there is no library
     const was_there = if (store.engine) |engine|
         store.libraries.remove(engine, call.words[2])
@@ -116,7 +116,7 @@ fn flush(call: *Call) !void {
     if (call.words.len == 3 and !call.is(2, "SYNC") and !call.is(2, "ASYNC")) {
         return call.fail("ERR FUNCTION FLUSH only supports SYNC|ASYNC option", .{});
     }
-    const store = call.client.session.script_store;
+    const store = &call.storage.server.scripts;
     if (store.engine) |engine| store.libraries.clear(engine);
     call.noteInnerChange();
     try call.reply.ok();
@@ -145,7 +145,7 @@ fn list(call: *Call) !void {
     }
 
     var found: std.ArrayList(*const Library) = .empty;
-    for (call.client.session.script_store.libraries.libraries.values()) |library| {
+    for (call.storage.server.scripts.libraries.libraries.values()) |library| {
         const is_meant = if (pattern) |text| glob.matchGlob(text, library.name) else true;
         if (is_meant) try found.append(call.arena, library);
     }
@@ -174,7 +174,7 @@ fn writeLibrary(call: *Call, library: *const Library, has_code: bool) !void {
 fn dump(call: *Call) !void {
     var bytes: std.ArrayList(u8) = .empty;
     const writer = ListWriter.init(&bytes, call.arena);
-    for (call.client.session.script_store.libraries.libraries.values()) |library| {
+    for (call.storage.server.scripts.libraries.libraries.values()) |library| {
         try library_dump.writeLibrary(writer, library.code);
     }
     try library_dump.writeFooter(writer, &bytes);
@@ -198,7 +198,7 @@ fn restore(call: *Call) !void {
         error.Damaged => call.fail("ERR failed loading the given functions payload", .{}),
         error.OutOfMemory => error.OutOfMemory,
     };
-    const store = call.client.session.script_store;
+    const store = &call.storage.server.scripts;
     const engine = try store.getEngine();
     var problem: Problem = .{ .arena = call.arena };
     store.libraries.loadAll(engine, codes, replaces, is_alone, &problem) catch |err|
@@ -209,7 +209,7 @@ fn restore(call: *Call) !void {
 
 /// FUNCTION STATS: which function runs, and what there is.
 fn stats(call: *Call) !void {
-    const store = call.client.session.script_store;
+    const store = &call.storage.server.scripts;
     const called = if (store.running) |running| running.called orelse
         return call.fail("{s}", .{scripting.busyMessage(false)}) else null;
     const reply = &call.reply;

@@ -78,7 +78,7 @@ test "a script that says that it needs no memory runs without" {
         .{ "EVAL", "#!lua flags=allow-oom\nredis.call('SET','a',1) return 'yes'", "yes" },
     }) |case| {
         const reply = try stored_data.sendWords(client, arena, &.{ case[0], case[1], "0" });
-        const text = if (reply == .error_string) reply.error_string else reply.bulk_string;
+        const text = if (reply == .failure) reply.failure else reply.text;
         try testing.expectStringStartsWith(text, case[2]);
     }
 }
@@ -99,7 +99,7 @@ const Filling = struct {
 fn fill(client: Io.net.Stream, arena: Allocator, prefix: []const u8, options: Filling) !void {
     const value: [1000]u8 = @splat('v');
     _ = try stored_data.sendWords(client, arena, &.{ "SET", "source", &value });
-    const dump = (try stored_data.send(client, arena, "DUMP source")).bulk_string;
+    const dump = (try stored_data.send(client, arena, "DUMP source")).text;
     _ = try stored_data.send(client, arena, "DEL source");
     for (0..keys_count) |index| {
         const key = try std.fmt.allocPrint(arena, "{s}{d:0>2}", .{ prefix, index });
@@ -116,7 +116,7 @@ fn fill(client: Io.net.Stream, arena: Allocator, prefix: []const u8, options: Fi
         };
         const count: usize = if (options.use == null) 4 else 6;
         const reply = try stored_data.sendWords(client, arena, words[0..count]);
-        try testing.expectEqualStrings("OK", reply.simple_string);
+        try testing.expectEqualStrings("OK", reply.status);
     }
 }
 
@@ -139,7 +139,7 @@ fn keysLeft(client: Io.net.Stream, arena: Allocator, prefix: []const u8) ![]cons
     const line = try std.fmt.allocPrint(arena, "KEYS {s}*", .{prefix});
     const reply = try stored_data.send(client, arena, line);
     const keys = try arena.alloc([]const u8, reply.array.len);
-    for (keys, reply.array) |*key, item| key.* = item.bulk_string;
+    for (keys, reply.array) |*key, item| key.* = item.text;
     std.mem.sort([]const u8, keys, {}, struct {
         fn isLess(_: void, a: []const u8, b: []const u8) bool {
             return std.mem.lessThan(u8, a, b);
@@ -231,7 +231,7 @@ test "a key that goes is gone for everybody" {
     try running_server.expect_reply(listener, event ++ news);
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
-    const info = (try stored_data.send(client, arena_state.allocator(), "INFO stats")).bulk_string;
+    const info = (try stored_data.send(client, arena_state.allocator(), "INFO stats")).text;
     try testing.expect(std.mem.find(u8, info, "\r\nevicted_keys:1\r\n") != null);
 }
 
@@ -309,9 +309,9 @@ test "a server says how much memory it has" {
     try testing.expect(usage >= million and usage < million + 8192); // In whole pages
 
     const stats = (try stored_data.send(client, arena, "MEMORY STATS")).array;
-    try testing.expectEqualStrings("total.allocated", stats[2].bulk_string);
+    try testing.expectEqualStrings("total.allocated", stats[2].text);
     try testing.expect(stats[3].integer >= before + million);
-    try testing.expectEqualStrings("fragmentation.bytes", stats[stats.len - 2].bulk_string);
+    try testing.expectEqualStrings("fragmentation.bytes", stats[stats.len - 2].text);
 
     try answers.expect(client, &.{.{ "DEL a", "1" }});
     const after = try memoryLine(client, arena, "used_memory");
@@ -331,7 +331,7 @@ test "a server says how much memory it has" {
 }
 
 fn memoryLine(client: Io.net.Stream, arena: Allocator, name: []const u8) !u64 {
-    const info = (try stored_data.send(client, arena, "INFO memory")).bulk_string;
+    const info = (try stored_data.send(client, arena, "INFO memory")).text;
     var lines = std.mem.tokenizeSequence(u8, info, "\r\n");
     while (lines.next()) |line| {
         const colon = std.mem.findScalar(u8, line, ':') orelse continue;

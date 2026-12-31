@@ -276,7 +276,7 @@ fn prepare(
     var steps = std.mem.tokenizeScalar(u8, setup, ';');
     while (steps.next()) |step| {
         const reply = try sendFor(client, arena, step, case.index);
-        try testing.expect(reply != .error_string);
+        try testing.expect(reply != .failure);
     }
     for (others) |other| {
         var words = std.mem.splitScalar(u8, case.command, ' ');
@@ -294,7 +294,7 @@ fn sendFor(
     arena: std.mem.Allocator,
     line: []const u8,
     index: usize,
-) !zoltraak.protocol.RespValue {
+) !zoltraak.Reply {
     var numbered = std.ArrayList(u8).empty;
     var words = std.mem.splitScalar(u8, line, ' ');
     try numbered.appendSlice(arena, words.next().?);
@@ -331,7 +331,7 @@ test "SET with a time that has passed deletes the key" {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     for ([_][]const u8{ "SET a v EXAT 1000", "SET a v", "SET a v PXAT 1000" }) |line| {
-        try testing.expectEqualStrings("OK", (try stored_data.send(client, arena, line)).simple_string);
+        try testing.expectEqualStrings("OK", (try stored_data.send(client, arena, line)).status);
     }
     try testing.expectEqual(@as(i64, 0), (try stored_data.send(client, arena, "EXISTS a")).integer);
     try waitFor(client, arena, "PING", "DBSIZE", 0);
@@ -382,13 +382,13 @@ test "what has expired goes without anybody asking for it, however it got its ti
     }) |line| {
         errdefer std.debug.print("{s}\n", .{line});
         const reply = try stored_data.send(client, arena, line);
-        try testing.expect(reply != .error_string);
+        try testing.expect(reply != .failure);
     }
     // DBSIZE counts what is there and looks at no key
     try waitFor(client, arena, "SELECT 3", "DBSIZE", 0);
     try waitFor(client, arena, "SELECT 0", "DBSIZE", 5);
     try waitFor(client, arena, "SELECT 0", "HLEN fields", 1);
-    const info = (try stored_data.send(client, arena, "INFO")).bulk_string;
+    const info = (try stored_data.send(client, arena, "INFO")).text;
     for ([_][]const u8{ "expired_keys:13\r\n", "db0:keys=5,expires=1,avg_ttl=" }) |text| {
         errdefer std.debug.print("{s} is not in {s}\n", .{ text, info });
         try testing.expect(std.mem.find(u8, info, text) != null);

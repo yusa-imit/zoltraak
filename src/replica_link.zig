@@ -20,17 +20,16 @@ const Io = std.Io;
 const Aof = @import("storage/aof.zig").Aof;
 const Lsn = @import("storage/aof.zig").Lsn;
 const clock = @import("utils/clock.zig");
-const commands = @import("commands/strings.zig");
 const failover = @import("failover.zig");
 const fixed_expiry = @import("fixed_expiry.zig");
 const Peer = @import("network/peer.zig").Peer;
-const protocol = @import("protocol/parser.zig");
 const RequestReader = @import("network/request.zig").RequestReader;
 const Persistence = @import("storage/persistence.zig").Persistence;
 const redis_file = @import("storage/redis_file.zig");
 const replid_len = @import("storage/replication.zig").REPLID_LEN;
 const Server = @import("server.zig").Server;
 const stream_io = @import("network/stream_io.zig");
+const TxState = @import("commands/transactions.zig").TxState;
 
 /// How long to wait before the next try.
 const pause: Io.Duration = .fromSeconds(1);
@@ -198,7 +197,7 @@ pub const Progress = struct {
     /// When the commands that follow ran on the primary.
     time_ms: ?i64 = null,
     /// A transaction may have begun.
-    tx: commands.TxState,
+    tx: TxState,
 
     pub fn init(gpa: Allocator) Progress {
         return .{ .tx = .init(gpa) };
@@ -496,7 +495,7 @@ const Primary = struct {
                     if (isWord(words[2], "AOF")) link.is_asked_for_disk = true;
                 }
                 if (!isWord(words[1], "TIME")) continue;
-                progress.time_ms = std.fmt.parseInt(i64, words[2].bulk_string, 10) catch null;
+                progress.time_ms = std.fmt.parseInt(i64, words[2], 10) catch null;
                 continue;
             }
             if (!has_turn) {
@@ -520,7 +519,7 @@ const Primary = struct {
     fn apply(
         self: *Primary,
         arena: Allocator,
-        sent: []const protocol.RespValue,
+        sent: []const []const u8,
         client_id: u64,
     ) !void {
         const server = self.server;
@@ -531,13 +530,12 @@ const Primary = struct {
             break :words try fixed_expiry.of(arena, sent, server.turn.clock.nowMs(server.io));
         };
         const failed_before = server.state.statistics.failed_count;
-        const command: protocol.RespValue = .{ .array = words };
-        const reply = try server.applyOne(arena, command, &progress.tx, client_id, time);
+        const reply = try server.applyOne(arena, words, &progress.tx, client_id, time);
         const has_failed = std.mem.startsWith(u8, reply, "-");
         // What follows would go to another database
         if (has_failed and isWord(words[0], "SELECT")) return error.InvalidDatabaseIndex;
         if (has_failed) {
-            self.noteFailure(words[0].bulk_string, reply, 1);
+            self.noteFailure(words[0], reply, 1);
         } else if (isWord(words[0], "EXEC")) {
             const count = server.state.statistics.failed_count - failed_before;
             if (count > 0) self.noteFailure("transaction", "it has some with errors", count);
@@ -556,8 +554,8 @@ const Primary = struct {
         });
     }
 
-    fn isWord(value: protocol.RespValue, word: []const u8) bool {
-        return std.ascii.eqlIgnoreCase(value.bulk_string, word);
+    fn isWord(value: []const u8, word: []const u8) bool {
+        return std.ascii.eqlIgnoreCase(value, word);
     }
 
     /// Others can use the server meanwhile.

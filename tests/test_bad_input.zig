@@ -115,7 +115,7 @@ test "a document of JSON has a limited depth" {
         const text = try std.mem.concat(arena, u8, &.{ open[0..levels], close[0..levels] });
         const words = [_][]const u8{ "JSON.SET", "j", "$", text };
         const reply = try stored_data.sendWords(client, arena, &words);
-        try testing.expectEqual(levels > 1000, reply == .error_string);
+        try testing.expectEqual(levels > 1000, reply == .failure);
     }
     try answers.expect(client, &.{
         .{ "JSON.SET j $ {\"a\":[]}", "OK" },
@@ -127,7 +127,7 @@ test "a document of JSON has a limited depth" {
     // With a list at level 999
     const text = try std.mem.concat(arena, u8, &.{ open[0..997], "{\"a\":[]}", close[0..997] });
     const words = [_][]const u8{ "JSON.SET", "j", "$", text };
-    try testing.expect(try stored_data.sendWords(client, arena, &words) != .error_string);
+    try testing.expect(try stored_data.sendWords(client, arena, &words) != .failure);
     try answers.expect(client, &.{
         .{ "JSON.ARRAPPEND j $..a [1]", "ERR the document would be too deep" },
         .{ "JSON.ARRINSERT j $..a 0 [1]", "ERR the document would be too deep" },
@@ -185,7 +185,7 @@ test "random arguments never end the server" {
             _ = try stored_data.send(client, arena, line);
         };
         const command = table.array[random.uintLessThan(usize, table.array.len)].array;
-        const name = try std.ascii.allocUpperString(arena, command[0].bulk_string);
+        const name = try std.ascii.allocUpperString(arena, command[0].text);
         var skipped = std.mem.tokenizeAny(u8, left_out, " \n");
         const is_skipped = while (skipped.next()) |other| {
             if (std.mem.eql(u8, name, other)) break true;
@@ -210,9 +210,9 @@ test "random arguments never end the server" {
         }
         errdefer std.debug.print("{s}\n", .{line.items});
         const reply = try stored_data.send(client, arena, line.items);
-        if (reply != .error_string) continue;
+        if (reply != .failure) continue;
         // What the server says when a command failed in a way that it did not foresee
-        try testing.expect(!std.mem.startsWith(u8, reply.error_string, "ERR Internal"));
+        try testing.expect(!std.mem.startsWith(u8, reply.failure, "ERR Internal"));
     }
 }
 

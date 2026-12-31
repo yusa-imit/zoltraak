@@ -164,7 +164,7 @@ fn expectEvents(cases_expected: []const Case) !void {
         const command, const events = case;
         errdefer std.debug.print("{s}\n", .{command});
         const reply = try stored_data.send(client, arena, command);
-        try testing.expect(reply != .error_string);
+        try testing.expect(reply != .failure);
         var expected = std.ArrayList(u8).empty;
         for (events) |event| {
             const name, const key = event;

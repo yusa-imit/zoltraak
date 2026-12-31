@@ -837,7 +837,7 @@ fn waitForClients(client: std.Io.net.Stream, count: usize) !void {
     const line = try std.fmt.bufPrint(&buffer, "blocked_clients:{d}\r\n", .{count});
     for (0..1000) |_| {
         const reply = try stored_data.send(client, arena_state.allocator(), "INFO clients");
-        if (std.mem.find(u8, reply.bulk_string, line) != null) return;
+        if (std.mem.find(u8, reply.text, line) != null) return;
         try testing.io.sleep(.fromMilliseconds(5), .awake);
     }
     return error.NobodyWaits;

@@ -6,7 +6,7 @@ const stored_data = @import("stored_data.zig");
 const zoltraak = @import("zoltraak");
 
 const Io = std.Io;
-const RespValue = zoltraak.protocol.RespValue;
+const Reply = zoltraak.Reply;
 
 /// A command as `write_script.encode` reads it, and its answer as `write` writes it. Of an error
 /// only the start counts, and of a long answer or one that is `[`.
@@ -23,7 +23,7 @@ pub fn expect(client: Io.net.Stream, cases: []const Case) !void {
         var text: Io.Writer.Allocating = .init(arena_state.allocator());
         try write(&text.writer, reply);
         const answer = text.written();
-        const is_prefix = reply == .error_string or answer.len > 60 or case[1].len == 1;
+        const is_prefix = reply == .failure or answer.len > 60 or case[1].len == 1;
         const compared = if (is_prefix) answer[0..@min(answer.len, case[1].len)] else answer;
         if (std.mem.eql(u8, case[1], compared)) continue;
         wrong_count += 1;
@@ -34,10 +34,10 @@ pub fn expect(client: Io.net.Stream, cases: []const Case) !void {
 }
 
 /// An array as `[a b c]`, and null as `nil`.
-pub fn write(writer: *Io.Writer, reply: RespValue) !void {
+pub fn write(writer: *Io.Writer, reply: Reply) !void {
     switch (reply) {
-        inline .integer, .double => |number| try writer.print("{d}", .{number}),
-        .simple_string, .bulk_string, .error_string => |text| try writer.writeAll(text),
+        .integer => |number| try writer.print("{d}", .{number}),
+        .status, .text, .double, .failure => |text| try writer.writeAll(text),
         .array => |items| {
             try writer.writeByte('[');
             for (items, 0..) |item, i| {
