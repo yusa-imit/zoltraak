@@ -5,12 +5,6 @@ const parser = @import("parser.zig");
 const RespValue = parser.RespValue;
 const RespType = parser.RespType;
 
-/// Type for RESP3 map key-value pairs
-pub const MapPair = struct {
-    key: RespValue,
-    value: RespValue,
-};
-
 /// RESP protocol writer for serializing responses (RESP2 + RESP3)
 pub const Writer = struct {
     allocator: std.mem.Allocator,
@@ -177,34 +171,6 @@ pub const Writer = struct {
 
     // RESP3-specific write methods
 
-    /// Write a RESP3 null (_\r\n)
-    pub fn writeResp3Null(self: *Writer) ![]const u8 {
-        var buffer = std.ArrayList(u8).empty;
-        errdefer buffer.deinit(self.allocator);
-
-        try buffer.appendSlice(self.allocator, "_\r\n");
-        assert(buffer.items.len == 3);
-        const written_len = buffer.items.len;
-        const result = try buffer.toOwnedSlice(self.allocator);
-        assert(result.len == written_len);
-        return result;
-    }
-
-    /// Write a RESP3 boolean (#t\r\n or #f\r\n)
-    pub fn writeBoolean(self: *Writer, value: bool) ![]const u8 {
-        var buffer = std.ArrayList(u8).empty;
-        errdefer buffer.deinit(self.allocator);
-
-        try buffer.append(self.allocator, '#');
-        try buffer.append(self.allocator, if (value) 't' else 'f');
-        try buffer.appendSlice(self.allocator, "\r\n");
-        assert(buffer.items.len == 4);
-        const written_len = buffer.items.len;
-        const result = try buffer.toOwnedSlice(self.allocator);
-        assert(result.len == written_len);
-        return result;
-    }
-
     /// Write a RESP3 double (,3.14\r\n)
     pub fn writeDouble(self: *Writer, value: f64) ![]const u8 {
         var buffer = std.ArrayList(u8).empty;
@@ -215,39 +181,6 @@ pub const Writer = struct {
         try buffer.appendSlice(self.allocator, numbers.formatDouble(&text, value));
         try buffer.appendSlice(self.allocator, "\r\n");
         assert(buffer.items.len >= 4); // ',' + >=1 digit + "\r\n".
-        const written_len = buffer.items.len;
-        const result = try buffer.toOwnedSlice(self.allocator);
-        assert(result.len == written_len);
-        return result;
-    }
-
-    /// Write a RESP3 big number ((123...\r\n)
-    pub fn writeBigNumber(self: *Writer, value: []const u8) ![]const u8 {
-        assert(value.len > 0);
-        var buffer = std.ArrayList(u8).empty;
-        errdefer buffer.deinit(self.allocator);
-
-        try buffer.append(self.allocator, '(');
-        try buffer.appendSlice(self.allocator, value);
-        try buffer.appendSlice(self.allocator, "\r\n");
-        assert(buffer.items.len == value.len + 3);
-        const written_len = buffer.items.len;
-        const result = try buffer.toOwnedSlice(self.allocator);
-        assert(result.len == written_len);
-        return result;
-    }
-
-    /// Write a RESP3 bulk error (!<len>\r\n<error>\r\n)
-    pub fn writeBulkError(self: *Writer, error_msg: []const u8) ![]const u8 {
-        var buffer = std.ArrayList(u8).empty;
-        errdefer buffer.deinit(self.allocator);
-
-        try buffer.append(self.allocator, '!');
-        try buffer.print(self.allocator, "{d}", .{error_msg.len});
-        try buffer.appendSlice(self.allocator, "\r\n");
-        try buffer.appendSlice(self.allocator, error_msg);
-        try buffer.appendSlice(self.allocator, "\r\n");
-        assert(buffer.items.len >= error_msg.len + 6); // '!' + >=1 digit + CRLF + msg + CRLF.
         const written_len = buffer.items.len;
         const result = try buffer.toOwnedSlice(self.allocator);
         assert(result.len == written_len);
@@ -276,28 +209,6 @@ pub const Writer = struct {
         return result;
     }
 
-    /// Write a RESP3 map (%<count>\r\n<key><value>...\r\n)
-    pub fn writeMap(self: *Writer, pairs: []const MapPair) ![]const u8 {
-        var buffer = std.ArrayList(u8).empty;
-        errdefer buffer.deinit(self.allocator);
-
-        try buffer.append(self.allocator, '%');
-        try buffer.print(self.allocator, "{d}", .{pairs.len});
-        try buffer.appendSlice(self.allocator, "\r\n");
-
-        for (pairs) |pair| {
-            const len_before = buffer.items.len;
-            try self.writeValue(&buffer, pair.key);
-            try self.writeValue(&buffer, pair.value);
-            assert(buffer.items.len > len_before);
-        }
-
-        const written_len = buffer.items.len;
-        const result = try buffer.toOwnedSlice(self.allocator);
-        assert(result.len == written_len);
-        return result;
-    }
-
     /// Write a RESP3 set (~<count>\r\n<elem>...\r\n)
     pub fn writeSet(self: *Writer, elements: []const RespValue) ![]const u8 {
         var buffer = std.ArrayList(u8).empty;
@@ -313,73 +224,6 @@ pub const Writer = struct {
             assert(buffer.items.len > len_before);
         }
 
-        const written_len = buffer.items.len;
-        const result = try buffer.toOwnedSlice(self.allocator);
-        assert(result.len == written_len);
-        return result;
-    }
-
-    /// Write a RESP3 push message (><count>\r\n<elem>...\r\n)
-    pub fn writePush(self: *Writer, elements: []const RespValue) ![]const u8 {
-        var buffer = std.ArrayList(u8).empty;
-        errdefer buffer.deinit(self.allocator);
-
-        try buffer.append(self.allocator, '>');
-        try buffer.print(self.allocator, "{d}", .{elements.len});
-        try buffer.appendSlice(self.allocator, "\r\n");
-
-        for (elements) |elem| {
-            const len_before = buffer.items.len;
-            try self.writeValue(&buffer, elem);
-            assert(buffer.items.len > len_before);
-        }
-
-        const written_len = buffer.items.len;
-        const result = try buffer.toOwnedSlice(self.allocator);
-        assert(result.len == written_len);
-        return result;
-    }
-
-    /// Write a RESP3 push invalidation message for client-side caching
-    /// Format: >2\r\n$10\r\ninvalidate\r\n*N\r\n<keys>
-    /// This is used for CLIENT TRACKING invalidation messages
-    pub fn writePushInvalidation(self: *Writer, keys: []const []const u8) ![]const u8 {
-        var buffer = std.ArrayList(u8).empty;
-        errdefer buffer.deinit(self.allocator);
-
-        // Push type: >2\r\n (2 elements: "invalidate" and array of keys)
-        try buffer.appendSlice(self.allocator, ">2\r\n");
-
-        // First element: bulk string "invalidate"
-        try buffer.appendSlice(self.allocator, "$10\r\ninvalidate\r\n");
-
-        // Second element: array of keys
-        try buffer.append(self.allocator, '*');
-        try buffer.print(self.allocator, "{d}", .{keys.len});
-        try buffer.appendSlice(self.allocator, "\r\n");
-
-        for (keys) |key| {
-            const len_before = buffer.items.len;
-            try buffer.append(self.allocator, '$');
-            try buffer.print(self.allocator, "{d}", .{key.len});
-            try buffer.appendSlice(self.allocator, "\r\n");
-            try buffer.appendSlice(self.allocator, key);
-            try buffer.appendSlice(self.allocator, "\r\n");
-            assert(buffer.items.len > len_before);
-        }
-
-        const written_len = buffer.items.len;
-        const result = try buffer.toOwnedSlice(self.allocator);
-        assert(result.len == written_len);
-        return result;
-    }
-
-    /// Write any RespValue to a RESP-encoded response
-    pub fn writeRespValue(self: *Writer, value: RespValue) ![]const u8 {
-        var buffer = try std.ArrayList(u8).initCapacity(self.allocator, 512);
-        errdefer buffer.deinit(self.allocator);
-        try self.writeValue(&buffer, value);
-        assert(buffer.items.len > 0);
         const written_len = buffer.items.len;
         const result = try buffer.toOwnedSlice(self.allocator);
         assert(result.len == written_len);
@@ -738,42 +582,6 @@ test "RESP writer - roundtrip parser to writer" {
 
 // RESP3 writer unit tests
 
-test "RESP3 writer - null" {
-    const allocator = std.testing.allocator;
-    var writer = Writer.init(allocator);
-    writer.setVersion(3);
-    defer writer.deinit();
-
-    const result = try writer.writeResp3Null();
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("_\r\n", result);
-}
-
-test "RESP3 writer - boolean true" {
-    const allocator = std.testing.allocator;
-    var writer = Writer.init(allocator);
-    writer.setVersion(3);
-    defer writer.deinit();
-
-    const result = try writer.writeBoolean(true);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("#t\r\n", result);
-}
-
-test "RESP3 writer - boolean false" {
-    const allocator = std.testing.allocator;
-    var writer = Writer.init(allocator);
-    writer.setVersion(3);
-    defer writer.deinit();
-
-    const result = try writer.writeBoolean(false);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("#f\r\n", result);
-}
-
 test "RESP3 writer - double" {
     const allocator = std.testing.allocator;
     var writer = Writer.init(allocator);
@@ -798,30 +606,6 @@ test "RESP3 writer - double infinity" {
     try std.testing.expectEqualStrings(",inf\r\n", result);
 }
 
-test "RESP3 writer - big number" {
-    const allocator = std.testing.allocator;
-    var writer = Writer.init(allocator);
-    writer.setVersion(3);
-    defer writer.deinit();
-
-    const result = try writer.writeBigNumber("123456789012345678901234567890");
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("(123456789012345678901234567890\r\n", result);
-}
-
-test "RESP3 writer - bulk error" {
-    const allocator = std.testing.allocator;
-    var writer = Writer.init(allocator);
-    writer.setVersion(3);
-    defer writer.deinit();
-
-    const result = try writer.writeBulkError("SYNTAX invalid syntax");
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("!21\r\nSYNTAX invalid syntax\r\n", result);
-}
-
 test "RESP3 writer - verbatim string" {
     const allocator = std.testing.allocator;
     var writer = Writer.init(allocator);
@@ -832,22 +616,6 @@ test "RESP3 writer - verbatim string" {
     defer allocator.free(result);
 
     try std.testing.expectEqualStrings("=15\r\ntxt:Some string\r\n", result);
-}
-
-test "RESP3 writer - map" {
-    const allocator = std.testing.allocator;
-    var writer = Writer.init(allocator);
-    writer.setVersion(3);
-    defer writer.deinit();
-
-    const pairs = [_]struct { key: RespValue, value: RespValue }{
-        .{ .key = RespValue{ .simple_string = "key1" }, .value = RespValue{ .integer = 1 } },
-        .{ .key = RespValue{ .simple_string = "key2" }, .value = RespValue{ .integer = 2 } },
-    };
-    const result = try writer.writeMap(&pairs);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("%2\r\n+key1\r\n:1\r\n+key2\r\n:2\r\n", result);
 }
 
 test "RESP3 writer - set" {
@@ -865,20 +633,4 @@ test "RESP3 writer - set" {
     defer allocator.free(result);
 
     try std.testing.expectEqualStrings("~3\r\n+elem1\r\n+elem2\r\n+elem3\r\n", result);
-}
-
-test "RESP3 writer - push" {
-    const allocator = std.testing.allocator;
-    var writer = Writer.init(allocator);
-    writer.setVersion(3);
-    defer writer.deinit();
-
-    const elements = [_]RespValue{
-        RespValue{ .simple_string = "pubsub" },
-        RespValue{ .simple_string = "message" },
-    };
-    const result = try writer.writePush(&elements);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings(">2\r\n+pubsub\r\n+message\r\n", result);
 }

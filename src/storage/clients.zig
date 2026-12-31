@@ -637,10 +637,6 @@ pub const ClientRegistry = struct {
         return self.monitor_count > 0;
     }
 
-    pub fn isMonitoring(self: *ClientRegistry, client_id: u64) bool {
-        return self.field(client_id, "is_monitoring");
-    }
-
     /// Give a line to all clients that monitor.
     pub fn pushToMonitors(self: *ClientRegistry, line: []const u8) !void {
         self.lock();

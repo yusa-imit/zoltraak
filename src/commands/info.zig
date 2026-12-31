@@ -306,8 +306,7 @@ fn buildMemorySection(
     try bw.writeAll("mem_cluster_links:0\r\n");
     try bw.writeAll("mem_aof_buffer:0\r\n");
     try bw.writeAll("mem_allocator:" ++ system_heap.name ++ "\r\n");
-    const is_defragmenting = server.defrag_task.getStats().is_running;
-    try bw.print("active_defrag_running:{d}\r\n", .{@intFromBool(is_defragmenting)});
+    try bw.writeAll("active_defrag_running:0\r\n");
     try bw.print("lazyfree_pending_objects:{d}\r\n", .{server.lazyfree_task.getPendingCount()});
     try bw.print("lazyfreed_objects:{d}\r\n", .{server.lazyfree_task.getFreedCount()});
     try bw.writeAll("\r\n");
@@ -422,18 +421,12 @@ fn buildStatsSection(
     try bw.print("total_forks:{d}\r\n", .{storage.server.forks_count});
     try bw.writeAll("migrate_cached_sockets:0\r\n");
     try bw.writeAll("slave_expires_tracked_keys:0\r\n");
-    // Active defragmentation statistics
-    const defrag_stats = storage.server.defrag_task.getStats();
-    const defrag_running: u8 = if (defrag_stats.is_running) 1 else 0;
-    const defrag_misses = if (defrag_stats.keys_scanned > defrag_stats.keys_defragmented)
-        defrag_stats.keys_scanned - defrag_stats.keys_defragmented
-    else
-        0;
-    try bw.print("active_defrag_running:{d}\r\n", .{defrag_running});
-    try bw.print("active_defrag_hits:{d}\r\n", .{defrag_stats.keys_defragmented});
-    try bw.print("active_defrag_misses:{d}\r\n", .{defrag_misses});
-    try bw.print("active_defrag_key_hits:{d}\r\n", .{defrag_stats.keys_defragmented});
-    try bw.print("active_defrag_key_misses:{d}\r\n", .{defrag_misses});
+    // Nothing moves values to closer places here: see `activedefrag` in the settings
+    try bw.writeAll("active_defrag_running:0\r\n");
+    try bw.writeAll("active_defrag_hits:0\r\n");
+    try bw.writeAll("active_defrag_misses:0\r\n");
+    try bw.writeAll("active_defrag_key_hits:0\r\n");
+    try bw.writeAll("active_defrag_key_misses:0\r\n");
     try bw.writeAll("active_defrag_compactions:0\r\n");
     const tracking = &storage.server.tracking;
     try bw.print("tracking_total_keys:{d}\r\n", .{tracking.readers.count()});

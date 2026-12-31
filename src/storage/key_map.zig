@@ -242,10 +242,6 @@ pub const KeyMap = struct {
         return if (self.getEntry(key)) |entry| entry.value_ptr else null;
     }
 
-    pub fn getKey(self: *KeyMap, key: []const u8) ?[]const u8 {
-        return if (self.getEntry(key)) |entry| entry.key_ptr.* else null;
-    }
-
     pub fn contains(self: *KeyMap, key: []const u8) bool {
         return self.getEntry(key) != null;
     }

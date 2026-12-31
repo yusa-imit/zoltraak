@@ -12,7 +12,6 @@ const lists = @import("lists.zig");
 const sets = @import("sets.zig");
 const hashes = @import("hashes.zig");
 const clock = @import("../utils/clock.zig");
-pub const hashes_cmds = hashes;
 const sorted_sets = @import("sorted_sets.zig");
 const streams = @import("streams.zig");
 const stream_groups = @import("stream_groups.zig");
@@ -58,10 +57,7 @@ const hotkeys_cmds = @import("hotkeys.zig");
 const modules = @import("modules.zig");
 const monitor = @import("monitor.zig");
 const tracking = @import("../storage/tracking.zig");
-const command_registry = @import("command_registry.zig");
 const notifications_mod = @import("../storage/notifications.zig");
-
-const wrongtype_message = "WRONGTYPE Operation against a key holding the wrong kind of value";
 
 pub const TxState = tx_mod.TxState;
 pub const ReplicationState = repl_mod.ReplicationState;

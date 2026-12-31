@@ -12,7 +12,6 @@ const Call = @import("call.zig").Call;
 const Command = @import("call.zig").Command;
 const Reply = @import("../protocol/reply.zig").Reply;
 const ServerState = @import("../storage/server_state.zig").ServerState;
-const UnblockMode = @import("../storage/blocking.zig").UnblockMode;
 
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -296,15 +295,13 @@ fn unpause(call: *Call) !void {
 /// CLIENT UNBLOCK client-id [TIMEOUT|ERROR]
 fn unblock(call: *Call) !void {
     if (call.words.len > 4) return failForm(call);
-    const mode: UnblockMode = if (call.words.len == 3 or call.is(3, "TIMEOUT"))
-        .timeout
-    else if (call.is(3, "ERROR"))
-        .error_mode
-    else
+    const has_error = call.words.len == 4 and call.is(3, "ERROR");
+    if (call.words.len == 4 and !has_error and !call.is(3, "TIMEOUT")) {
         return call.fail("ERR CLIENT UNBLOCK reason should be TIMEOUT or ERROR", .{});
+    }
     const wanted = std.math.cast(u64, try call.integer(2)) orelse 0;
     const turn = call.storage.turn orelse return call.reply.yes(false);
-    try call.reply.yes(turn.unblock(wanted, mode));
+    try call.reply.yes(turn.unblock(wanted, has_error));
 }
 
 /// CLIENT REPLY ON|OFF|SKIP. The server leaves the reply out that this has forbidden.
