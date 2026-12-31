@@ -76,6 +76,7 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 
 ### Removed
 
+- `zoltraak-cli --tui --advanced`. Its charts showed made-up numbers. `--tui` still shows the keys.
 - `SENTINEL` on a server that is not one of a [group](README.md#three-servers). It kept a list of masters
   and never looked after one. Such a server does not know the command now, as a Redis that is no Sentinel.
 
