@@ -337,7 +337,7 @@ test "INFO counts what goes over the connections of clients" {
         .{ "total_reads_processed", "1" },
         .{ "total_writes_processed", "0" },
     });
-    // Longer than what a socket takes at once
+    // Mostly longer than what a socket takes at once
     const value = try arena.alloc(u8, 8 << 20);
     @memset(value, 'x');
     _ = try stored_data.sendWords(client, arena, &.{ "SET", "key", value });
@@ -355,7 +355,8 @@ test "INFO counts what goes over the connections of clients" {
         try second.numberOf("total_net_output_bytes"),
     );
     try testing.expect(try second.numberOf("total_reads_processed") >= 4);
-    try testing.expect(try second.numberOf("total_writes_processed") >= 4);
+    // One for each answer before this one. That to GET can take more, if the client reads slowly.
+    try testing.expect(try second.numberOf("total_writes_processed") >= 3);
     try second.expectLines(&.{
         .{ "total_net_repl_input_bytes", "0" },
         .{ "total_net_repl_output_bytes", "0" },

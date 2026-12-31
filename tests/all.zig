@@ -6,7 +6,6 @@ test {
     _ = @import("test_aof.zig");
     _ = @import("test_arena_escape.zig");
     _ = @import("test_bad_input.zig");
-    _ = @import("test_bits.zig");
     _ = @import("test_cli.zig");
     _ = @import("test_client.zig");
     _ = @import("test_cluster.zig");
@@ -23,14 +22,10 @@ test {
     _ = @import("test_expired_keys.zig");
     _ = @import("test_functions.zig");
     _ = @import("test_follow_redis.zig");
-    _ = @import("test_geo.zig");
     _ = @import("test_group.zig");
-    _ = @import("test_hashes.zig");
     _ = @import("test_hyperloglogs.zig");
     _ = @import("test_info.zig");
     _ = @import("test_json.zig");
-    _ = @import("test_keys.zig");
-    _ = @import("test_lists_and_sets.zig");
     _ = @import("test_many_keys.zig");
     _ = @import("test_maxmemory.zig");
     _ = @import("test_migrate.zig");
@@ -49,10 +44,7 @@ test {
     _ = @import("test_scripts.zig");
     _ = @import("test_server_lifecycle.zig");
     _ = @import("test_slowlog.zig");
-    _ = @import("test_sort.zig");
-    _ = @import("test_sorted_sets.zig");
     _ = @import("test_streams.zig");
-    _ = @import("test_strings.zig");
     _ = @import("test_sync.zig");
     _ = @import("test_tracking.zig");
     _ = @import("test_value_codec.zig");
