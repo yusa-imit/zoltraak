@@ -308,17 +308,6 @@
         .header_missing = true,
     },
     .{
-        .file = "tui_advanced.zig",
-        .long_lines = 19,
-        .debug_print = 0,
-        .time_calls = 0,
-        .catch_unreachable = 0,
-        .else_unreachable = 0,
-        .io_constructed = 0,
-        .usize_wire = 0,
-        .header_missing = true,
-    },
-    .{
         .file = "commands/cuckoo.zig",
         .long_lines = 38,
         .debug_print = 0,
@@ -548,11 +537,6 @@
         .file = "cli.zig",
         .name = "runTuiMode",
         .lines = 96,
-    },
-    .{
-        .file = "cli.zig",
-        .name = "runAdvancedTuiMode",
-        .lines = 137,
     },
     .{
         .file = "protocol/writer.zig",

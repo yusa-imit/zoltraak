@@ -55,7 +55,6 @@ pub const utility_commands = @import("commands/utility.zig");
 pub const write_commands = @import("commands/write_commands.zig");
 pub const json_value = @import("storage/json_value.zig");
 pub const json_commands = @import("commands/json.zig");
-pub const tui_advanced = @import("tui_advanced.zig");
 pub const version = @import("version.zig");
 pub const bloom_commands = @import("commands/bloom.zig");
 pub const timeseries_storage = @import("storage/timeseries.zig");

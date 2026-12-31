@@ -50,7 +50,6 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
-    zoltraak_mod.addImport("sailor", sailor_mod);
     zoltraak_mod.addImport("zuda", zuda_mod);
     zoltraak_mod.addImport("sigil", sigil_mod);
     zoltraak_mod.addImport("strata", strata_mod);
@@ -125,7 +124,6 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
         }),
     });
-    unit_tests.root_module.addImport("sailor", sailor_mod);
     unit_tests.root_module.addImport("zuda", zuda_mod);
     unit_tests.root_module.addImport("sigil", sigil_mod);
     unit_tests.root_module.addImport("strata", strata_mod);
@@ -203,7 +201,6 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
             .imports = &.{
                 .{ .name = "zoltraak", .module = zoltraak_mod },
-                .{ .name = "sailor", .module = sailor_mod },
                 .{ .name = "strata", .module = strata_mod },
                 .{ .name = "build_options", .module = exe_options.createModule() },
             },

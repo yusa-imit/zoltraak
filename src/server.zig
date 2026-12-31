@@ -1,6 +1,5 @@
 const std = @import("std");
 const assert = std.debug.assert;
-const sailor = @import("sailor");
 const protocol = @import("protocol/parser.zig");
 const commands = @import("commands/strings.zig");
 const storage_mod = @import("storage/memory.zig");

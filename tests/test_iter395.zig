@@ -1,10 +1,8 @@
-// Iteration 395: RESP3 double type for GEOPOS coordinates + sailor v2.73.0
+// GEOPOS in both protocols.
 //
 // Redis protocol behavior:
 // - GEOPOS RESP2: coordinates as bulk strings ($N\r\nval\r\n); missing member as null array (*-1\r\n)
 // - GEOPOS RESP3: coordinates as native double type (,val\r\n); missing member as null (_\r\n)
-//
-// sailor v2.73.0: BubbleChart widget added (library update, no API changes)
 
 const std = @import("std");
 const testing = std.testing;
@@ -314,9 +312,3 @@ test "iter395 - GEOPOS RESP3 single member no-members query returns empty outer 
     try testing.expectEqualStrings("*0\r\n", resp);
 }
 
-test "iter395 - sailor v2.73.0 build verification" {
-    // Sailor v2.73.0 adds BubbleChart widget (library-level change, no API changes needed).
-    const sailor = @import("sailor");
-    try testing.expect(@hasDecl(sailor, "tui"));
-    try testing.expect(@typeInfo(sailor.tui.widgets.BubbleChart) == .@"struct");
-}

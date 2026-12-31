@@ -1,11 +1,4 @@
-// Iteration 399: sailor v2.77.0 + DotPlot widget in TUI
-//
-// sailor v2.77.0: DotPlot widget added (Cleveland dot plot visualization).
-// tui_advanced.zig gains renderDotPlot() for per-percentile latency visualization.
-// DotPlot items: p50/p95/p99/p999 latency percentiles on horizontal axis.
-//
-// Redis compatibility: GEORADIUSBYMEMBER with missing member is an error.
-// Verify no regression in existing commands.
+// Commands for places that find nothing, and replies of sets and maps in RESP3.
 
 const std = @import("std");
 const testing = std.testing;
@@ -68,28 +61,6 @@ fn setup(allocator: std.mem.Allocator, port_str: []const u8) !struct {
     const client_id = try registry.registerClient(port_str, 10, "127.0.0.1:6379");
     const ps = PubSub.init(allocator);
     return .{ .storage = storage, .registry = registry, .ps = ps, .client_id = client_id };
-}
-
-// ─── sailor v2.77.0 build verification ────────────────────────────────────────
-
-test "iter399 - sailor v2.77.0 build verification" {
-    // Verify sailor v2.77.0 compiles (DotPlot widget added — no API breaks).
-    const sailor = @import("sailor");
-    try testing.expect(@hasDecl(sailor, "tui"));
-}
-
-test "iter399 - DotPlot widget available in sailor v2.77.0" {
-    // DotPlot lives in sailor.tui.widgets (not top-level sailor.tui).
-    const sailor = @import("sailor");
-    const DotPlot = sailor.tui.widgets.DotPlot;
-    try testing.expect(@typeInfo(DotPlot) == .@"struct");
-}
-
-test "iter399 - DotPlotItem type available in sailor v2.77.0" {
-    // DotPlotItem lives in sailor.tui.widgets (not top-level sailor.tui).
-    const sailor = @import("sailor");
-    const DotPlotItem = sailor.tui.widgets.DotPlotItem;
-    try testing.expect(@typeInfo(DotPlotItem) == .@"struct");
 }
 
 // ─── GEORADIUSBYMEMBER edge cases ─────────────────────────────────────────────

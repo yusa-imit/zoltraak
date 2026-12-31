@@ -2,7 +2,6 @@ const std = @import("std");
 const sailor = @import("sailor");
 const net = std.Io.net;
 const tui = sailor.tui;
-const tui_advanced = @import("tui_advanced.zig");
 const stream_io = @import("network/stream_io.zig");
 
 // Output format enum
@@ -29,7 +28,6 @@ const flags = [_]sailor.arg.FlagDef{
     .{ .name = "csv", .short = 'c', .type = .bool, .default = "false", .help = "Output data in CSV format" },
     .{ .name = "json", .short = 'j', .type = .bool, .default = "false", .help = "Output data in JSON format" },
     .{ .name = "tui", .short = 't', .type = .bool, .default = "false", .help = "Launch TUI key browser" },
-    .{ .name = "advanced", .short = 'a', .type = .bool, .default = "false", .help = "Use advanced TUI with Tree/LineChart/Dialog/Notification widgets (requires --tui)" },
     .{
         .name = "version",
         .short = 'v',
@@ -66,15 +64,7 @@ pub fn main(init: std.process.Init) !void {
 
     // Check if TUI mode is requested
     const use_tui = parser.getBool("tui", false);
-    const use_advanced = parser.getBool("advanced", false);
-
-    if (use_tui) {
-        if (use_advanced) {
-            return runAdvancedTuiMode(allocator, io, host, port);
-        } else {
-            return runTuiMode(allocator, io, host, port);
-        }
-    }
+    if (use_tui) return runTuiMode(allocator, io, host, port);
 
     // Determine output format
     var output_format = OutputFormat.normal;
@@ -887,144 +877,6 @@ fn fetchKeyValue(allocator: std.mem.Allocator, io: std.Io, stream: net.Stream, k
         },
         else => try allocator.dupe(u8, "(unknown)"),
     };
-}
-// Advanced TUI mode with sailor v0.5.0 widgets
-fn runAdvancedTuiMode(allocator: std.mem.Allocator, io: std.Io, host: []const u8, port: u16) !void {
-    // Connect to server
-    const address = try net.IpAddress.parse(host, port);
-    const stream = try address.connect(io, .{ .mode = .stream });
-    defer stream.close(io);
-
-    // Initialize Terminal
-    var terminal = try tui.Terminal.init(allocator);
-    defer terminal.deinit();
-
-    // Initialize Dashboard
-    var dashboard = try tui_advanced.Dashboard.init(allocator, io, &terminal, stream);
-    defer dashboard.deinit();
-
-    // Refresh data
-    try dashboard.refreshKeys();
-    try dashboard.refreshMemoryStats();
-
-    // Enter raw mode
-    const stdout_file = std.Io.File.stdout();
-    try stdout_file.writeStreamingAll(io, "\x1b[?1049h"); // Alt screen
-    try stdout_file.writeStreamingAll(io, "\x1b[?25l"); // Hide cursor
-    defer {
-        stdout_file.writeStreamingAll(io, "\x1b[?25h") catch {}; // Show cursor
-        stdout_file.writeStreamingAll(io, "\x1b[?1049l") catch {}; // Normal screen
-    }
-
-    var running = true;
-    while (running) {
-        // Clear current buffer
-        terminal.clear();
-
-        // Create frame for the full terminal area
-        const area = terminal.size();
-        var frame = tui.Frame{
-            .buffer = &terminal.current,
-            .area = area,
-        };
-
-        // Layout: 3 columns
-        // Left: Tree widget (1/3)
-        // Middle: LineChart (1/3)
-        // Right: Status (1/3)
-        const col_width = area.width / 3;
-        const tree_area = tui.Rect{ .x = 0, .y = 0, .width = col_width, .height = area.height - 2 };
-        const chart_area = tui.Rect{ .x = col_width, .y = 0, .width = col_width, .height = area.height - 2 };
-        const status_area = tui.Rect{ .x = col_width * 2, .y = 0, .width = col_width, .height = area.height - 2 };
-
-        // Render Tree widget
-        try tui_advanced.renderTree(&frame, tree_area, &dashboard.keys_tree, dashboard.selected_index);
-
-        // Render LineChart widget
-        try tui_advanced.renderLineChart(&frame, chart_area, &dashboard.memory_stats);
-
-        // Render status
-        frame.setString(status_area.x + 2, status_area.y + 1, "Status", .{ .fg = tui.Color.yellow, .bold = true });
-        var status_buf: [64]u8 = undefined;
-        const status = try std.fmt.bufPrint(&status_buf, "Keys: {}", .{dashboard.memory_stats.num_keys});
-        frame.setString(status_area.x + 2, status_area.y + 3, status, .{ .fg = tui.Color.white });
-
-        // Render help bar
-        const help_text = "q:quit r:refresh j/k:navigate d:delete";
-        frame.setString(0, area.height - 2, help_text, .{ .fg = tui.Color.black, .bg = tui.Color.white });
-
-        // Render connection info
-        var conn_buf: [128]u8 = undefined;
-        const conn_info = try std.fmt.bufPrint(&conn_buf, "Connected to {s}:{}", .{ host, port });
-        frame.setString(0, area.height - 1, conn_info, .{ .fg = tui.Color.green });
-
-        // Render Dialog if active
-        if (dashboard.show_delete_dialog) {
-            const selected_key = dashboard.keys_tree.getSelectedKey(dashboard.selected_index) orelse "unknown";
-            try tui_advanced.renderDialog(&frame, area, selected_key);
-        }
-
-        // Render Notification if active
-        if (dashboard.notification_text) |text| {
-            if (dashboard.notification_timer > 0) {
-                try tui_advanced.renderNotification(&frame, area, text);
-                dashboard.notification_timer -= 1;
-            } else {
-                dashboard.notification_text = null;
-            }
-        }
-
-        // Flush to screen
-        try flushBuffer(io, &terminal.current, stdout_file);
-
-        // Handle input
-        const key = try readKey(io);
-        switch (key) {
-            'q' => {
-                if (dashboard.show_delete_dialog) {
-                    dashboard.closeDeleteDialog();
-                } else {
-                    running = false;
-                }
-            },
-            'r' => {
-                try dashboard.refreshKeys();
-                try dashboard.refreshMemoryStats();
-                dashboard.showNotification("Data refreshed");
-            },
-            'j' => {
-                const max_keys = dashboard.keys_tree.totalKeys();
-                if (dashboard.selected_index < max_keys -| 1) {
-                    dashboard.selected_index += 1;
-                }
-            },
-            'k' => {
-                if (dashboard.selected_index > 0) {
-                    dashboard.selected_index -= 1;
-                }
-            },
-            'd' => {
-                if (!dashboard.show_delete_dialog) {
-                    dashboard.showDeleteDialog();
-                }
-            },
-            'y', 'Y' => {
-                if (dashboard.show_delete_dialog) {
-                    try dashboard.deleteSelectedKey();
-                }
-            },
-            'n', 'N' => {
-                if (dashboard.show_delete_dialog) {
-                    dashboard.closeDeleteDialog();
-                    dashboard.showNotification("Delete cancelled");
-                }
-            },
-            else => {},
-        }
-
-        // Small delay for notification timer
-        try io.sleep(.fromMilliseconds(100), .awake);
-    }
 }
 
 fn render_for_test(gpa: std.mem.Allocator, data: []const u8, format: OutputFormat) ![]u8 {
