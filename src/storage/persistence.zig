@@ -23,6 +23,7 @@ const std = @import("std");
 const memory = @import("memory.zig");
 const redis_file = @import("redis_file.zig");
 const removed_types = @import("removed_types.zig");
+const strata = @import("strata");
 const value_codec = @import("value_codec.zig");
 const Problem = @import("../scripting/libraries.zig").Problem;
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
@@ -49,11 +50,22 @@ pub fn replaceFile(io: std.Io, path: []const u8, bytes: []const u8) !void {
         const file = try createLike(io, path, tmp_path);
         defer file.close(io);
         try file.writeStreamingAll(io, bytes);
-        try file.sync(io);
+        try bringToDisk(io, file);
     }
     const cwd = std.Io.Dir.cwd();
     try cwd.rename(tmp_path, cwd, path, io);
     try syncDirectoryOf(io, path);
+}
+
+/// Go on when the bytes of `file` survive a power failure. On macOS a plain sync leaves them in the
+/// memory of the disk, so this does what strata does for the log.
+pub fn bringToDisk(io: std.Io, file: std.Io.File) !void {
+    const same: strata.file.file.File = .{
+        .handle = file,
+        .sync_policy = .full_fsync,
+        .direct = false,
+    };
+    try same.sync(io);
 }
 
 /// Create the file at `new_path`, which will take the place of the one at `path`. What only some

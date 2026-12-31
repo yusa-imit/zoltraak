@@ -88,6 +88,8 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 
 ### Fixed
 
+- On macOS, a dump, the settings and the ACL file survive a power failure right after they are written. A
+  plain sync leaves them in the memory of the disk there. The log had this already.
 - A HyperLogLog is a string for all commands that take one, as in Redis: `GET` and `SET` copy it.
   `GET` was an error, and `MGET` said that there was nothing. One that a version up to 0.3.0 made stays as
   it was, because its elements would not be known again in Redis.
