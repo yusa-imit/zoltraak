@@ -430,6 +430,29 @@ test "WAIT counts the replicas that have the writes of the client" {
     try primary.wait_for(&.{"WAIT 0 0"}, ":0\r\n");
 }
 
+test "ROLE names the replicas of a primary, and the primary of a replica" {
+    var primary: Node = undefined;
+    try primary.start(null);
+    defer primary.stop();
+    var replica: Node = undefined;
+    try replica.start(primary.port);
+    defer replica.stop();
+    try primary.run(&.{ .{ "SET s 1", "+OK\r\n" }, .{ "WAIT 1 0", ":1\r\n" } });
+
+    const offset = primary.server.repl.repl_offset;
+    var buffer: [256]u8 = undefined;
+    const master = "*3\r\n$6\r\nmaster\r\n:{0d}\r\n*1\r\n*3\r\n$9\r\n127.0.0.1\r\n" ++
+        "${2d}\r\n{1d}\r\n${3d}\r\n{0d}\r\n";
+    try primary.wait_for(&.{"ROLE"}, try std.fmt.bufPrint(&buffer, master, .{
+        offset, replica.port, std.fmt.count("{d}", .{replica.port}), std.fmt.count("{d}", .{offset}),
+    }));
+    const slave = "*5\r\n$5\r\nslave\r\n$9\r\n127.0.0.1\r\n:{d}\r\n$9\r\nconnected\r\n:{d}\r\n";
+    const role = try std.fmt.bufPrint(&buffer, slave, .{ primary.port, offset });
+    try replica.wait_for(&.{"ROLE"}, role);
+    try replica.run(&.{.{ "WAIT 0 0", "-ERR WAIT cannot be used with replica instances. " ++
+        "Writes to a replica are not possible.\r\n" }});
+}
+
 test "min-replicas-to-write refuses writes while fewer replicas keep up" {
     var primary: Node = undefined;
     try primary.start(null);

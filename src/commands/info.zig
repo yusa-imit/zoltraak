@@ -499,8 +499,7 @@ fn buildReplicationSection(
         if (!needed.isNone()) {
             try bw.print("min_slaves_good_slaves:{d}\r\n", .{repl.countGoodReplicas(needed)});
         }
-        // master_failover_state: Redis 7.x field (no-failover for standalone/no active failover)
-        try bw.print("master_failover_state:{s}\r\n", .{repl.failover_state.toString()});
+        try bw.writeAll("master_failover_state:no-failover\r\n");
     } else {
         // Replica-specific fields
         const link_status = if (repl.link == .up) "up" else "down";

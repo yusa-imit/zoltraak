@@ -116,6 +116,11 @@ pub const Reply = struct {
         try self.array(2 * len);
     }
 
+    /// What has the form of a reply already.
+    pub fn raw(self: *Reply, bytes: []const u8) Allocator.Error!void {
+        try self.bytes.appendSlice(self.gpa, bytes);
+    }
+
     pub fn texts(self: *Reply, values: []const []const u8) Allocator.Error!void {
         for (values) |value| try self.text(value);
     }

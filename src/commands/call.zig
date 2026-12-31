@@ -50,6 +50,8 @@ pub const Call = struct {
     refusal: []const u8 = "",
     /// Whether the command has changed a key.
     has_changed: bool = false,
+    /// Whether the client gets no reply.
+    is_silent: bool = false,
 
     pub const Error = error{ Refused, OutOfMemory };
 
@@ -70,6 +72,11 @@ pub const Call = struct {
     /// Fail if there are more words than that.
     pub fn atMost(self: *Call, count_max: usize) Error!void {
         if (self.words.len > count_max) return self.failWordCount();
+    }
+
+    /// The few commands that have no reply say so.
+    pub fn beSilent(self: *Call) void {
+        self.is_silent = true;
     }
 
     pub fn key(self: *const Call) []const u8 {
@@ -291,6 +298,6 @@ pub fn run(
         error.WrongType => try call.reply.refuse(wrong_type_message),
         else => return err,
     };
-    std.debug.assert(call.reply.bytes.items.len > 0);
+    std.debug.assert(call.is_silent == (call.reply.bytes.items.len == 0));
     return .{ .reply = try call.reply.take(), .has_changed = call.has_changed };
 }

@@ -502,13 +502,6 @@ INFO keyspace  $# Keyspace|db0:keys=1,expires=0,avg_ttl=0|  =txt:# Keyspace|db0:
 LOLWUT VERSION 5 1 1 1  $...Redis...  =txt:...Redis...
 LOLWUT VERSION text  -ERR value is not an integer or out of range
 CLUSTER LINKS extra  -ERR wrong number of arguments for 'cluster|links' command
-WAIT 0 100  :0
-WAIT 1 10  :0
-WAIT  -ERR wrong number of arguments for 'wait' command
-WAIT text 100  -ERR value is not an integer or out of range
-WAIT 1 text  -ERR timeout is not an integer or out of range
-REPLCONF capa eof capa psync2  +OK
-REPLCONF listening-port 6380  +OK
 MEMORY USAGE none  $nil  _
 OBJECT ENCODING none  $nil  _
 TIME  *[$1... $...]
@@ -523,6 +516,43 @@ SHUTDOWN ABORT  -ERR No shutdown in progress.
 SHUTDOWN ABORT NOW  -ERR syntax error
 SHUTDOWN NOSAVE SAVE  -ERR syntax error
 SHUTDOWN later  -ERR syntax error
+
+# Replicas
+WAIT 0 100  :0
+WAIT 1 10  :0
+WAIT  -ERR wrong number of arguments for 'wait' command
+WAIT text 100  -ERR value is not an integer or out of range
+ROLE  *[$master :... *[]]
+ROLE now  -ERR wrong number of arguments for 'role' command
+REPLICAOF NO ONE  +OK
+replicaof no one  +OK
+REPLICAOF localhost text  -ERR Invalid master port
+REPLICAOF localhost 99999  -ERR Invalid master port
+REPLICAOF localhost -1  -ERR Invalid master port
+REPLICAOF localhost  -ERR wrong number of arguments for 'replicaof' command
+SLAVEOF NO ONE  +OK
+SLAVEOF localhost  -ERR wrong number of arguments for 'slaveof' command
+REPLCONF  +OK
+REPLCONF capa  -ERR syntax error
+REPLCONF capa none  +OK
+REPLCONF none 1  -ERR Unrecognized REPLCONF option: none
+REPLCONF none  -ERR syntax error
+REPLCONF listening-port text  -ERR value is not an integer or out of range
+REPLCONF listening-port 6380 ip-address 1.2.3.4 capa eof  +OK
+REPLCONF rdb-only 2  -ERR value is out of range, value must between 0 and 1
+REPLCONF rdb-only 0  +OK
+WAIT 0 0  :0
+WAIT 0 -1  -ERR timeout is negative
+WAIT -1 0  :0
+WAIT 1 text  -ERR timeout is not an integer or out of range
+MULTI  +OK
+WAIT 1 0  +QUEUED
+ROLE  +QUEUED
+REPLICAOF NO ONE  +QUEUED
+EXEC  *[:0 *[$master :... *[]] +OK]
+PSYNC  -ERR wrong number of arguments for 'psync' command
+PSYNC a  -ERR wrong number of arguments for 'psync' command
+PSYNC a b  -ERR value is not an integer or out of range
 
 # How keys are stored
 SET s value  +OK
