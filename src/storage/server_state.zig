@@ -15,6 +15,7 @@ const AclLog = @import("acl_log.zig").Log;
 const CountedMemory = @import("counted_memory.zig").CountedMemory;
 const Saving = @import("saving.zig").Saving;
 const ScriptStore = @import("../scripting/scripts.zig").ScriptStore;
+const Statistics = @import("statistics.zig").Statistics;
 const Tracking = @import("tracking.zig").Tracking;
 const Users = @import("acl.zig").Users;
 
@@ -62,19 +63,7 @@ pub const ServerState = struct {
     last_fork_us: u64 = 0,
     /// Changes since then.
     dirty_count: Atomic(u64) = .init(0),
-    total_commands_processed: Atomic(u64) = .init(0),
-    total_connections_received: Atomic(u64) = .init(0),
-    keyspace_hits: Atomic(u64) = .init(0),
-    keyspace_misses: Atomic(u64) = .init(0),
-    expired_keys: Atomic(u64) = .init(0),
-    evicted_keys: Atomic(u64) = .init(0),
-    /// By the name of the command.
-    command_stats: std.StringHashMapUnmanaged(memory.CommandStatEntry) = .empty,
-    /// How many commands have answered with an error, also in transactions and scripts.
-    failed_calls: u64 = 0,
-    error_stats_mutex: std.Io.Mutex = .init,
-    /// How often each kind of error was answered.
-    error_stats: std.StringHashMapUnmanaged(u64) = .empty,
+    statistics: Statistics,
 
     /// `port` and `bind` are where the server listens.
     pub fn create(parent: Allocator, io: std.Io, port: u16, bind: []const u8) !*ServerState {
@@ -102,6 +91,7 @@ pub const ServerState = struct {
             .tracking = .init(gpa),
             .scripts = .init(gpa),
             .slowlog = .init(gpa),
+            .statistics = .{ .gpa = gpa },
             .lazyfree_task = lazyfree_task,
             .random_source = .init(seed(io)),
             .run_id = randomId(io),
@@ -116,7 +106,6 @@ pub const ServerState = struct {
     /// No database may use it any more.
     pub fn destroy(self: *ServerState) void {
         const gpa = self.gpa;
-        assert(self.error_stats_mutex.tryLock());
         // First the threads, which use what the others own
         self.lazyfree_task.deinit();
         self.users.deinit();
@@ -124,18 +113,11 @@ pub const ServerState = struct {
         self.tracking.deinit();
         self.scripts.deinit();
         self.slowlog.deinit();
-        freeCounters(gpa, &self.command_stats);
-        freeCounters(gpa, &self.error_stats);
+        self.statistics.deinit();
         self.config.deinit();
         const counted = self.memory;
         gpa.destroy(self);
         counted.parent.destroy(counted);
-    }
-
-    fn freeCounters(gpa: Allocator, counters: anytype) void {
-        var it = counters.keyIterator();
-        while (it.next()) |name| gpa.free(name.*);
-        counters.deinit(gpa);
     }
 
     /// A cluster that is not enabled has this server alone, with all the slots.

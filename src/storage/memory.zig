@@ -29,20 +29,6 @@ const ServerState = @import("server_state.zig").ServerState;
 pub const SlowLog = slowlog_mod.SlowLog;
 pub const LazyFreeTask = lazyfree_mod.LazyFreeTask;
 
-/// Per-command call statistics tracked for INFO commandstats
-pub const CommandStatEntry = struct {
-    calls: u64 = 0,
-    usec: u64 = 0,
-    /// Those that were refused before they ran.
-    rejected_calls: u64 = 0,
-    /// Those that ran and ended with an error.
-    failed_calls: u64 = 0,
-    times: latency_mod.Histogram = .{},
-};
-
-pub const CommandStatSnapshot = struct { name: []const u8, entry: CommandStatEntry };
-pub const ErrorStatSnapshot = struct { error_type: []const u8, count: u64 };
-
 /// Type of value stored in the key-value store
 pub const ValueType = enum {
     string,
@@ -274,130 +260,6 @@ pub const Storage = struct {
         notifications_mod.notify(gpa, self.config, pubsub, self.index, class, key, event);
     }
 
-    /// Get the total count of evicted keys (thread-safe atomic read)
-    pub fn getEvictedKeysCount(self: *Storage) u64 {
-        return self.server.evicted_keys.load(.monotonic);
-    }
-
-    /// Increment the total commands processed counter atomically
-    pub fn incrementCommandsProcessed(self: *Storage) void {
-        _ = self.server.total_commands_processed.fetchAdd(1, .monotonic);
-    }
-
-    /// Increment the total connections received counter atomically
-    pub fn incrementConnectionsReceived(self: *Storage) void {
-        _ = self.server.total_connections_received.fetchAdd(1, .monotonic);
-    }
-
-    /// Get uptime in seconds since server start
-    pub fn getUptimeSeconds(self: *Storage) i64 {
-        return clock.unix_s(self.io) - self.server.start_time_s;
-    }
-
-    /// Get current keyspace_hits count
-    pub fn getKeyspaceHits(self: *Storage) u64 {
-        return self.server.keyspace_hits.load(.monotonic);
-    }
-
-    /// Get current keyspace_misses count
-    pub fn getKeyspaceMisses(self: *Storage) u64 {
-        return self.server.keyspace_misses.load(.monotonic);
-    }
-
-    /// Reset keyspace hit/miss statistics (called by CONFIG RESETSTAT)
-    pub fn resetKeyspaceStats(self: *Storage) void {
-        self.server.keyspace_hits.store(0, .monotonic);
-        self.server.keyspace_misses.store(0, .monotonic);
-    }
-
-    /// Get total expired keys count since server start
-    pub fn getExpiredKeysCount(self: *Storage) u64 {
-        return self.server.expired_keys.load(.monotonic);
-    }
-
-    /// A command has run.
-    pub fn recordCommandStat(self: *Storage, name: []const u8, usec: u64, has_failed: bool) void {
-        const entry = self.statEntry(name) catch return;
-        entry.calls += 1;
-        entry.usec += usec;
-        entry.times.add(usec);
-        if (!has_failed) return;
-        entry.failed_calls += 1;
-        self.server.failed_calls += 1;
-    }
-
-    /// A command was refused before it ran.
-    pub fn recordRefusedCommand(self: *Storage, name: []const u8) void {
-        const entry = self.statEntry(name) catch return;
-        entry.rejected_calls += 1;
-    }
-
-    fn statEntry(self: *Storage, name: []const u8) !*CommandStatEntry {
-        const stats = &self.server.command_stats;
-        if (stats.getPtr(name)) |entry| return entry;
-        const kept = try self.allocator.dupe(u8, name);
-        errdefer self.allocator.free(kept);
-        try stats.putNoClobber(self.allocator, kept, .{});
-        return stats.getPtr(name).?;
-    }
-
-    /// Record an error response type for INFO errorstats.
-    /// error_type is the prefix word from the RESP error string (e.g. "ERR", "WRONGTYPE").
-    pub fn recordErrorStat(self: *Storage, error_type: []const u8) void {
-        self.server.error_stats_mutex.lockUncancelable(self.io);
-        defer self.server.error_stats_mutex.unlock(self.io);
-
-        const gop = self.server.error_stats.getOrPut(self.allocator, error_type) catch return;
-        if (!gop.found_existing) {
-            const owned = self.allocator.dupe(u8, error_type) catch {
-                _ = self.server.error_stats.remove(error_type);
-                return;
-            };
-            gop.key_ptr.* = owned;
-            gop.value_ptr.* = 0;
-        }
-        gop.value_ptr.* += 1;
-    }
-
-    /// Reset command and error statistics (called by CONFIG RESETSTAT).
-    pub fn resetCommandStats(self: *Storage) void {
-        {
-            var it = self.server.command_stats.valueIterator();
-            while (it.next()) |entry| entry.* = .{};
-        }
-        {
-            self.server.error_stats_mutex.lockUncancelable(self.io);
-            defer self.server.error_stats_mutex.unlock(self.io);
-            var it = self.server.error_stats.valueIterator();
-            while (it.next()) |v| {
-                v.* = 0;
-            }
-        }
-    }
-
-    /// Snapshot command stats for INFO commandstats (caller must free the slice).
-    pub fn snapshotCommandStats(self: *Storage, allocator: std.mem.Allocator) ![]CommandStatSnapshot {
-        var result = try std.ArrayList(CommandStatSnapshot).initCapacity(allocator, self.server.command_stats.count());
-        var it = self.server.command_stats.iterator();
-        while (it.next()) |kv| {
-            try result.append(allocator, CommandStatSnapshot{ .name = kv.key_ptr.*, .entry = kv.value_ptr.* });
-        }
-        return result.toOwnedSlice(allocator);
-    }
-
-    /// Snapshot error stats for INFO errorstats (caller must free the slice).
-    pub fn snapshotErrorStats(self: *Storage, allocator: std.mem.Allocator) ![]ErrorStatSnapshot {
-        self.server.error_stats_mutex.lockUncancelable(self.io);
-        defer self.server.error_stats_mutex.unlock(self.io);
-
-        var result = try std.ArrayList(ErrorStatSnapshot).initCapacity(allocator, self.server.error_stats.count());
-        var it = self.server.error_stats.iterator();
-        while (it.next()) |kv| {
-            try result.append(allocator, ErrorStatSnapshot{ .error_type = kv.key_ptr.*, .count = kv.value_ptr.* });
-        }
-        return result.toOwnedSlice(allocator);
-    }
-
     /// Counterpart of `init`.
     pub fn deinit(self: *Storage) void {
         const allocator = self.allocator;
@@ -478,7 +340,7 @@ pub const Storage = struct {
         self.notify(.expired, "expired", key);
         self.server.tracking.keyChanged(key, tracking.nobody);
         if (self.turn) |turn| turn.keysChanged(self, &.{key});
-        _ = self.server.expired_keys.fetchAdd(1, .monotonic);
+        self.server.statistics.expired_count += 1;
         const is_lazy = self.config.frees_later.expired;
         if (is_lazy) self.destroyKeyLater(key) else self.destroyKey(key);
     }
@@ -488,7 +350,7 @@ pub const Storage = struct {
         self.notify(.evicted, "evicted", key);
         self.server.tracking.keyChanged(key, tracking.nobody);
         if (self.turn) |turn| turn.keysChanged(self, &.{key});
-        _ = self.server.evicted_keys.fetchAdd(1, .monotonic);
+        self.server.statistics.evicted_count += 1;
         const is_lazy = self.config.frees_later.evicted;
         if (is_lazy) self.destroyKeyLater(key) else self.destroyKey(key);
     }
@@ -512,14 +374,14 @@ pub const Storage = struct {
         defer self.mutex.unlock(self.io);
 
         const entry = self.data.getEntry(key) orelse {
-            _ = self.server.keyspace_misses.fetchAdd(1, .monotonic);
+            self.server.statistics.countRead(false);
             return null;
         };
 
         // Check type — only strings count as hits for the GET command path
         return switch (entry.value_ptr.*) {
             .string => |s| blk: {
-                _ = self.server.keyspace_hits.fetchAdd(1, .monotonic);
+                self.server.statistics.countRead(true);
                 break :blk s.data;
             },
             else => null, // WRONGTYPE — do not track as hit or miss (will return WRONGTYPE error)
@@ -567,15 +429,9 @@ pub const Storage = struct {
     /// The same for a command that takes a value of any type.
     pub fn readAny(self: *Storage, key: []const u8) ?*Value {
         const value = self.data.getPtr(key);
-        self.countRead(value != null);
+        self.server.statistics.countRead(value != null);
         if (value == null) self.notify(.missed, "keymiss", key);
         return value;
-    }
-
-    pub fn countRead(self: *Storage, has_key: bool) void {
-        const server = self.server;
-        const counter = if (has_key) &server.keyspace_hits else &server.keyspace_misses;
-        _ = counter.fetchAdd(1, .monotonic);
     }
 
     /// Give a key a value, which belongs to the database then, in place of the one that it has.
@@ -1011,13 +867,13 @@ test "keyspace hits - GET on existing string key increments hit counter" {
     defer storage.deinit();
 
     try storage.set("mykey", "hello", null);
-    const initial_hits = storage.getKeyspaceHits();
-    const initial_misses = storage.getKeyspaceMisses();
+    const initial_hits = storage.server.statistics.hits_count;
+    const initial_misses = storage.server.statistics.misses_count;
 
     _ = storage.get("mykey");
 
-    try std.testing.expectEqual(initial_hits + 1, storage.getKeyspaceHits());
-    try std.testing.expectEqual(initial_misses, storage.getKeyspaceMisses());
+    try std.testing.expectEqual(initial_hits + 1, storage.server.statistics.hits_count);
+    try std.testing.expectEqual(initial_misses, storage.server.statistics.misses_count);
 }
 
 test "keyspace misses - GET on non-existent key increments miss counter" {
@@ -1025,13 +881,13 @@ test "keyspace misses - GET on non-existent key increments miss counter" {
     const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    const initial_hits = storage.getKeyspaceHits();
-    const initial_misses = storage.getKeyspaceMisses();
+    const initial_hits = storage.server.statistics.hits_count;
+    const initial_misses = storage.server.statistics.misses_count;
 
     _ = storage.get("nosuchkey");
 
-    try std.testing.expectEqual(initial_hits, storage.getKeyspaceHits());
-    try std.testing.expectEqual(initial_misses + 1, storage.getKeyspaceMisses());
+    try std.testing.expectEqual(initial_hits, storage.server.statistics.hits_count);
+    try std.testing.expectEqual(initial_misses + 1, storage.server.statistics.misses_count);
 }
 
 test "keyspace hits/misses - multiple GETs accumulate correctly" {
@@ -1048,27 +904,8 @@ test "keyspace hits/misses - multiple GETs accumulate correctly" {
     _ = storage.get("k4"); // miss
     _ = storage.get("k5"); // miss
 
-    try std.testing.expectEqual(@as(u64, 2), storage.getKeyspaceHits());
-    try std.testing.expectEqual(@as(u64, 3), storage.getKeyspaceMisses());
-}
-
-test "keyspace stats - resetKeyspaceStats clears both counters" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.set("mykey", "hello", null);
-    _ = storage.get("mykey");
-    _ = storage.get("nosuchkey");
-
-    // Verify counters are non-zero
-    try std.testing.expect(storage.getKeyspaceHits() > 0);
-    try std.testing.expect(storage.getKeyspaceMisses() > 0);
-
-    storage.resetKeyspaceStats();
-
-    try std.testing.expectEqual(@as(u64, 0), storage.getKeyspaceHits());
-    try std.testing.expectEqual(@as(u64, 0), storage.getKeyspaceMisses());
+    try std.testing.expectEqual(@as(u64, 2), storage.server.statistics.hits_count);
+    try std.testing.expectEqual(@as(u64, 3), storage.server.statistics.misses_count);
 }
 
 test "keyspace hits - GET on expired key counts as miss" {
@@ -1080,98 +917,12 @@ test "keyspace hits - GET on expired key counts as miss" {
     const past_time_ms: i64 = 1;
     try storage.set("expiredkey", "value", past_time_ms);
 
-    const initial_misses = storage.getKeyspaceMisses();
+    const initial_misses = storage.server.statistics.misses_count;
 
     // Attempt to GET the expired key — should count as miss
     _ = storage.get("expiredkey");
 
-    try std.testing.expectEqual(initial_misses + 1, storage.getKeyspaceMisses());
-}
-
-test "commandstats - recordCommandStat increments calls and usec" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    storage.recordCommandStat("GET", 10, false);
-    storage.recordCommandStat("GET", 20, false);
-    storage.recordCommandStat("SET", 5, false);
-
-    const snap = try storage.snapshotCommandStats(allocator);
-    defer allocator.free(snap);
-
-    var found_get = false;
-    var found_set = false;
-    for (snap) |item| {
-        if (std.mem.eql(u8, item.name, "GET")) {
-            try std.testing.expectEqual(@as(u64, 2), item.entry.calls);
-            try std.testing.expectEqual(@as(u64, 30), item.entry.usec);
-            found_get = true;
-        }
-        if (std.mem.eql(u8, item.name, "SET")) {
-            try std.testing.expectEqual(@as(u64, 1), item.entry.calls);
-            try std.testing.expectEqual(@as(u64, 5), item.entry.usec);
-            found_set = true;
-        }
-    }
-    try std.testing.expect(found_get);
-    try std.testing.expect(found_set);
-}
-
-test "commandstats - resetCommandStats zeroes all entries" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    storage.recordCommandStat("GET", 100, false);
-    storage.recordCommandStat("SET", 50, false);
-    storage.resetCommandStats();
-
-    const snap = try storage.snapshotCommandStats(allocator);
-    defer allocator.free(snap);
-
-    for (snap) |item| {
-        try std.testing.expectEqual(@as(u64, 0), item.entry.calls);
-        try std.testing.expectEqual(@as(u64, 0), item.entry.usec);
-    }
-}
-
-test "errorstats - recordErrorStat increments count per type" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    storage.recordErrorStat("ERR");
-    storage.recordErrorStat("ERR");
-    storage.recordErrorStat("WRONGTYPE");
-
-    const snap = try storage.snapshotErrorStats(allocator);
-    defer allocator.free(snap);
-
-    var err_count: u64 = 0;
-    var wt_count: u64 = 0;
-    for (snap) |item| {
-        if (std.mem.eql(u8, item.error_type, "ERR")) err_count = item.count;
-        if (std.mem.eql(u8, item.error_type, "WRONGTYPE")) wt_count = item.count;
-    }
-    try std.testing.expectEqual(@as(u64, 2), err_count);
-    try std.testing.expectEqual(@as(u64, 1), wt_count);
-}
-
-test "errorstats - resetCommandStats zeroes error counts" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    storage.recordErrorStat("ERR");
-    storage.resetCommandStats();
-
-    const snap = try storage.snapshotErrorStats(allocator);
-    defer allocator.free(snap);
-
-    for (snap) |item| {
-        try std.testing.expectEqual(@as(u64, 0), item.count);
-    }
+    try std.testing.expectEqual(initial_misses + 1, storage.server.statistics.misses_count);
 }
 
 test "storage - expired_keys counter increments on lazy expiration" {
@@ -1179,7 +930,7 @@ test "storage - expired_keys counter increments on lazy expiration" {
     const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
 
-    try std.testing.expectEqual(@as(u64, 0), storage.getExpiredKeysCount());
+    try std.testing.expectEqual(@as(u64, 0), storage.server.statistics.expired_count);
 
     const past = Storage.getCurrentTimestamp(std.testing.io) - 1000;
     try storage.set("key1", "val1", past);
@@ -1187,9 +938,9 @@ test "storage - expired_keys counter increments on lazy expiration" {
 
     // Accessing expired keys triggers lazy deletion and increments the counter
     _ = storage.get("key1");
-    try std.testing.expectEqual(@as(u64, 1), storage.getExpiredKeysCount());
+    try std.testing.expectEqual(@as(u64, 1), storage.server.statistics.expired_count);
     _ = storage.get("key2");
-    try std.testing.expectEqual(@as(u64, 2), storage.getExpiredKeysCount());
+    try std.testing.expectEqual(@as(u64, 2), storage.server.statistics.expired_count);
 }
 
 test "storage - run_id is 40 hex chars" {
@@ -1262,35 +1013,6 @@ test "storage - dirty_count increments on hset()" {
 }
 
 // ── Tiger Style assertion baseline: lifecycle/stats/introspection coverage ──
-
-test "storage - getUptimeSeconds reflects elapsed time since server_start_time" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try std.testing.expect(storage.getUptimeSeconds() >= 0);
-
-    // Reuse the existing millisecond clock helper (rather than a fresh
-    // direct stdlib time call) to push server_start_time 100s into the past.
-    storage.server.start_time_s = @divFloor(Storage.getCurrentTimestamp(std.testing.io), 1000) - 100;
-    try std.testing.expect(storage.getUptimeSeconds() >= 100);
-}
-
-test "storage - incrementCommandsProcessed and incrementConnectionsReceived are independent" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try std.testing.expectEqual(@as(u64, 0), storage.server.total_commands_processed.load(.monotonic));
-    try std.testing.expectEqual(@as(u64, 0), storage.server.total_connections_received.load(.monotonic));
-
-    storage.incrementCommandsProcessed();
-    storage.incrementCommandsProcessed();
-    storage.incrementConnectionsReceived();
-
-    try std.testing.expectEqual(@as(u64, 2), storage.server.total_commands_processed.load(.monotonic));
-    try std.testing.expectEqual(@as(u64, 1), storage.server.total_connections_received.load(.monotonic));
-}
 
 test "storage - the notification flags follow the setting" {
     const allocator = std.testing.allocator;

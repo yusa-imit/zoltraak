@@ -140,8 +140,15 @@ fn rewrite(call: *Call) !void {
 
 /// CONFIG RESETSTAT
 fn resetStat(call: *Call) !void {
-    call.storage.resetKeyspaceStats();
-    call.storage.resetCommandStats();
+    const state = call.storage.server;
+    state.statistics.reset();
+    state.forks_count = 0;
+    state.last_fork_us = 0;
+    state.lazyfree_task.freed_count.store(0, .monotonic);
+    if (call.client.session.repl) |repl| {
+        repl.syncs = .{};
+        repl.failed_count = 0;
+    }
     try call.reply.ok();
 }
 

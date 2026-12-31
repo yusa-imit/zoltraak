@@ -592,7 +592,7 @@ pub const Group = struct {
     /// behind.
     fn noteExpired(self: *Group, aof: *aof_mod.Aof) void {
         const server = self.server;
-        const count = server.state.expired_keys.load(.monotonic);
+        const count = server.state.statistics.expired_count;
         if (count == self.expired_told_count) return;
         self.expired_told_count = count;
         // The others are told until when they may remove keys, and a record says that anyway

@@ -1,48 +1,29 @@
+//! INFO: what people and their monitoring want to know about a server.
+//!
+//! Every line that Redis 7.0 has is here, in its order, because a program may take one that is
+//! missing for an error. What this server does not have or count is 0.
+//!
+//! Allocation: the text is in the arena of the command until it is in the reply.
+
 const std = @import("std");
-const numbers = @import("../utils/numbers.zig");
 const builtin = @import("builtin");
-const writer_mod = @import("../protocol/writer.zig");
-const storage_mod = @import("../storage/memory.zig");
-const repl_mod = @import("../storage/replication.zig");
-const client_mod = @import("client.zig");
-const clock = @import("../utils/clock.zig");
-const system_heap = @import("../utils/system_heap.zig");
-const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 const aof_mod = @import("../storage/aof.zig");
+const call_mod = @import("call.zig");
+const clock = @import("../utils/clock.zig");
 const group_replies = @import("group_replies.zig");
-
-const Aof = aof_mod.Aof;
-const Writer = writer_mod.Writer;
+const system_heap = @import("../utils/system_heap.zig");
+const version = @import("../version.zig");
+const Call = call_mod.Call;
 const Map = @import("../storage/key_map.zig").Map;
-const version_mod = @import("../version.zig");
 const MemoryNumbers = @import("memory.zig").Numbers;
-const Storage = storage_mod.Storage;
-const ReplicationState = repl_mod.ReplicationState;
-const ClientRegistry = client_mod.ClientRegistry;
-const RespProtocol = client_mod.RespProtocol;
+const ReplicationState = @import("../storage/replication.zig").ReplicationState;
+const Storage = @import("../storage/memory.zig").Storage;
+const Syncs = @import("../storage/replication.zig").Syncs;
 
-/// Server configuration for INFO command
-pub const ServerConfig = struct {
-    port: u16,
-    bind: []const u8,
-    maxmemory: i64,
-    maxmemory_policy: []const u8,
-    timeout: i64,
-    tcp_keepalive: i64,
-    save: []const u8,
-    appendonly: bool,
-    appendfsync: []const u8,
-    databases: i64,
-};
+const Allocator = std.mem.Allocator;
+const Writer = std.Io.Writer;
 
-/// Server statistics for INFO command
-pub const ServerStats = struct {
-    client_count: usize,
-    total_commands_processed: u64,
-    total_connections_received: u64,
-    start_time_seconds: i64,
-    log: ?*const Aof = null,
-};
+pub const commands = [_]struct { []const u8, call_mod.Command }{.{ "INFO", info }};
 
 /// The parts of INFO, in the order in which they are told.
 const Section = enum {
@@ -59,9 +40,37 @@ const Section = enum {
     latencystats,
     cluster,
     keyspace,
+
+    fn title(self: Section) []const u8 {
+        return switch (self) {
+            .cpu => "CPU",
+            inline else => |section| comptime blk: {
+                const name = @tagName(section);
+                break :blk [1]u8{std.ascii.toUpper(name[0])} ++ name[1..];
+            },
+        };
+    }
+
+    fn write(self: Section, call: *Call, w: *Writer) !void {
+        return switch (self) {
+            .server => writeServer(call, w),
+            .clients => writeClients(call, w),
+            .memory => writeMemory(call, w),
+            .persistence => writePersistence(call, w),
+            .stats => writeStats(call, w),
+            .replication => writeReplication(call, w),
+            .cpu => writeCpu(call, w),
+            .modules => {}, // There are none
+            .commandstats => writeCommandStats(call, w),
+            .errorstats => writeErrorStats(call, w),
+            .latencystats => writeLatencyStats(call, w),
+            .cluster => writeLines(w, .{ .cluster_enabled = call.client.session.isForCluster() }),
+            .keyspace => writeKeyspace(call, w),
+        };
+    }
 };
 
-const Sections = std.EnumSet(Section);
+const Sections = std.enums.EnumSet(Section);
 
 /// What a client gets that names none.
 const usual_sections: Sections = .initMany(&.{
@@ -85,533 +94,468 @@ fn sectionsOf(names: []const []const u8) Sections {
 }
 
 /// INFO [section ...]
-pub fn cmdInfo(
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-    repl: *ReplicationState,
-    config: ServerConfig,
-    stats: ServerStats,
-    args: []const []const u8,
-    databases: ?[]Storage,
-    num_databases: u16,
-    protocol_version: RespProtocol,
-) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
-    var buf = std.ArrayList(u8).empty;
-    defer buf.deinit(allocator);
-
-    var sections = sectionsOf(args[1..]);
+fn info(call: *Call) !void {
+    var text: Writer.Allocating = .init(call.arena);
+    const w = &text.writer;
+    const sections = sectionsOf(call.words[1..]);
     var wanted = sections.iterator();
-    while (wanted.next()) |section| try switch (section) {
-        .server => buildServerSection(
-            &buf,
-            allocator,
-            config,
-            storage,
-            stats.start_time_seconds,
-            num_databases,
-        ),
-        .clients => buildClientsSection(&buf, allocator, stats.client_count, storage),
-        .memory => buildMemorySection(&buf, allocator, storage, databases orelse storage[0..1], repl),
-        .persistence => buildPersistenceSection(&buf, allocator, stats.log, storage),
-        .stats => buildStatsSection(&buf, allocator, stats, repl, storage),
-        .replication => buildReplicationSection(&buf, allocator, repl, storage),
-        .cpu => buildCpuSection(&buf, allocator),
-        .modules => buildModulesSection(&buf, allocator),
-        .commandstats => buildCommandstatsSection(&buf, allocator, storage),
-        .errorstats => buildErrorstatsSection(&buf, allocator, storage),
-        .latencystats => buildLatencystatsSection(&buf, allocator, storage),
-        .cluster => buildClusterSection(&buf, allocator, repl),
-        .keyspace => buildKeyspaceSection(&buf, allocator, storage, databases, num_databases),
-    };
-
-    // Each section ends with an empty line, which only stands between two of them
-    const has_end = std.mem.endsWith(u8, buf.items, "\r\n\r\n");
-    const info = if (has_end) buf.items[0 .. buf.items.len - "\r\n".len] else buf.items;
-    // RESP3: return verbatim string (txt format), RESP2: return bulk string
-    if (protocol_version == .RESP3) {
-        return w.writeVerbatimString("txt", info);
+    while (wanted.next()) |section| {
+        if (text.written().len > 0) try w.writeAll("\r\n");
+        try w.print("# {s}\r\n", .{section.title()});
+        try section.write(call, w);
     }
-    return w.writeBulkString(info);
+    try call.reply.verbatim(text.written());
 }
 
-/// Returns total physical system memory in bytes using platform-specific APIs.
-/// Falls back to 0 on unsupported platforms or on error.
-fn getTotalSystemMemory(io: std.Io) usize {
-    switch (builtin.os.tag) {
-        .linux => {
-            // Read MemTotal from /proc/meminfo (format: "MemTotal: XXXXX kB")
-            const file = std.Io.Dir.openFileAbsolute(io, "/proc/meminfo", .{}) catch return 0;
-            defer file.close(io);
-            var buf: [512]u8 = undefined;
-            const n = file.readStreaming(io, &.{&buf}) catch return 0;
-            const content = buf[0..n];
-            const prefix = "MemTotal:";
-            const idx = std.mem.find(u8, content, prefix) orelse return 0;
-            const after = std.mem.trim(u8, content[idx + prefix.len ..], " \t");
-            const end = std.mem.find(u8, after, " ") orelse after.len;
-            const kb = numbers.parseCount(after[0..end]) catch return 0;
-            return kb * 1024;
+/// Write each field of `lines`, which is a number, a text or a yes or no, with its name before it.
+fn writeLines(w: *Writer, lines: anytype) Writer.Error!void {
+    inline for (comptime std.meta.fieldNames(@TypeOf(lines))) |name| {
+        const value = @field(lines, name);
+        const format = name ++ if (@typeInfo(@TypeOf(value)) == .pointer) ":{s}\r\n" else ":{d}\r\n";
+        try w.print(format, .{if (@TypeOf(value) == bool) @intFromBool(value) else value});
+    }
+}
+
+fn writeServer(call: *Call, w: *Writer) !void {
+    const state = call.storage.server;
+    const io = call.storage.io;
+    const uptime_s = clock.unix_s(io) - state.start_time_s;
+    const hz = call.storage.config.integer("hz");
+    const lru_clock: u24 = @truncate(@as(u64, @intCast(clock.unix_s(io))));
+    const executable = std.process.executablePathAlloc(io, call.arena) catch "";
+    try writeLines(w, .{
+        .redis_version = version.redis,
+        .server_name = "zoltraak",
+        .zoltraak_version = version.own,
+        .redis_git_sha1 = "00000000",
+        .redis_git_dirty = 0,
+        .redis_build_id = "zoltraak",
+        .redis_mode = if (call.client.session.isForCluster()) "cluster" else "standalone",
+        .os = try systemName(call.arena),
+        .arch_bits = @bitSizeOf(usize),
+        .monotonic_clock = "POSIX clock_gettime",
+        .multiplexing_api = switch (builtin.os.tag) {
+            .linux => "epoll",
+            .macos, .freebsd, .openbsd, .netbsd, .dragonfly => "kqueue",
+            else => "select",
         },
-        .macos, .ios, .tvos, .watchos => {
-            // Use sysctlbyname("hw.memsize") to get physical RAM
-            var memsize: usize = 0;
-            var memsize_len: usize = @sizeOf(usize);
-            const result = std.c.sysctlbyname("hw.memsize", &memsize, &memsize_len, null, 0);
-            if (result == 0) return memsize;
-            return 0;
-        },
-        else => return 0,
+        .atomicvar_api = "atomic-builtin",
+        .gcc_version = "0.0.0",
+        .process_id = if (builtin.os.tag == .linux) std.os.linux.getpid() else std.c.getpid(),
+        .process_supervised = "no",
+        .run_id = @as([]const u8, &state.run_id),
+        .tcp_port = call.storage.config.integer("port"),
+        .server_time_usec = clock.unix_us(io),
+        .uptime_in_seconds = uptime_s,
+        .uptime_in_days = @divTrunc(uptime_s, 24 * 60 * 60),
+        .hz = hz,
+        .configured_hz = hz,
+        .lru_clock = lru_clock,
+        .executable = executable,
+        .config_file = state.settings_path orelse "",
+        .io_threads_active = 0,
+    });
+}
+
+/// Its name, version and processor, as in Redis.
+fn systemName(arena: Allocator) Allocator.Error![]const u8 {
+    const system = std.posix.uname();
+    return std.fmt.allocPrint(arena, "{s} {s} {s}", .{
+        std.mem.sliceTo(&system.sysname, 0),
+        std.mem.sliceTo(&system.release, 0),
+        std.mem.sliceTo(&system.machine, 0),
+    });
+}
+
+fn writeClients(call: *Call, w: *Writer) !void {
+    const turn = call.storage.turn;
+    try writeLines(w, .{
+        .connected_clients = call.client.session.client_registry.countWithoutReplicas(),
+        .cluster_connections = 0,
+        .maxclients = call.storage.config.integer("maxclients"),
+        .client_recent_max_input_buffer = 0,
+        .client_recent_max_output_buffer = 0,
+        .blocked_clients = if (turn) |t| t.waits.len() else 0,
+        .tracking_clients = call.storage.server.tracking.clients.count(),
+        .clients_in_timeout_table = 0,
+        .total_blocking_keys = 0,
+        .total_blocking_keys_on_nokey = 0,
+        .total_watched_keys = if (turn) |t| try t.countWatchedKeys(call.arena) else 0,
+    });
+}
+
+fn writeMemory(call: *Call, w: *Writer) !void {
+    const arena = call.arena;
+    const server = call.storage.server;
+    const limits = &call.storage.config.limits;
+    const now: MemoryNumbers = .read(call.databases, call.client.session.repl);
+    const machine_bytes = std.process.totalSystemMemory() catch 0;
+    try writeLines(w, .{
+        .used_memory = now.used,
+        .used_memory_human = try sizeText(arena, now.used),
+        .used_memory_rss = now.resident,
+        .used_memory_rss_human = try sizeText(arena, now.resident),
+        .used_memory_peak = now.peak,
+        .used_memory_peak_human = try sizeText(arena, now.peak),
+        .used_memory_peak_perc = try std.fmt.allocPrint(arena, "{d:.2}%", .{now.peakPercentage()}),
+        .used_memory_overhead = now.overhead,
+        .used_memory_startup = now.start,
+        .used_memory_dataset = now.dataset(),
+        .used_memory_dataset_perc = try std.fmt.allocPrint(arena, "{d:.2}%", .{
+            now.datasetPercentage(),
+        }),
+        .allocator_allocated = now.used,
+        .allocator_active = now.resident,
+        .allocator_resident = now.resident,
+        .total_system_memory = machine_bytes,
+        .total_system_memory_human = try sizeText(arena, machine_bytes),
+        .used_memory_lua = now.lua,
+        .used_memory_vm_eval = now.lua,
+        .used_memory_lua_human = try sizeText(arena, now.lua),
+        .used_memory_scripts_eval = 0,
+        .number_of_cached_scripts = server.scripts.scripts.count(),
+        .number_of_functions = server.scripts.libraries.functions.count(),
+        .number_of_libraries = server.scripts.libraries.libraries.count(),
+        .used_memory_vm_functions = 0, // They are in the same one
+        .used_memory_vm_total = now.lua,
+        .used_memory_vm_total_human = try sizeText(arena, now.lua),
+        .used_memory_functions = 0,
+        .used_memory_scripts = 0,
+        .used_memory_scripts_human = "0B",
+        .maxmemory = limits.bytes_max,
+        .maxmemory_human = try sizeText(arena, limits.bytes_max),
+        .maxmemory_policy = @as([]const u8, @tagName(limits.policy)),
+        .allocator_frag_ratio = try ratioText(arena, now.fragmentation()),
+        .allocator_frag_bytes = now.fragmentationBytes(),
+        .allocator_rss_ratio = "1.00",
+        .allocator_rss_bytes = 0,
+        .rss_overhead_ratio = "1.00",
+        .rss_overhead_bytes = 0,
+        .mem_fragmentation_ratio = try ratioText(arena, now.fragmentation()),
+        .mem_fragmentation_bytes = now.fragmentationBytes(),
+        .mem_not_counted_for_evict = now.replicas,
+        .mem_replication_backlog = now.backlog,
+        .mem_total_replication_buffers = now.replicas,
+        .mem_clients_slaves = now.replicas,
+        .mem_clients_normal = 0,
+        .mem_cluster_links = 0,
+        .mem_aof_buffer = 0,
+        .mem_allocator = system_heap.name,
+        .active_defrag_running = 0,
+        .lazyfree_pending_objects = server.lazyfree_task.getPendingCount(),
+        .lazyfreed_objects = server.lazyfree_task.getFreedCount(),
+    });
+}
+
+fn ratioText(arena: Allocator, ratio: f64) Allocator.Error![]const u8 {
+    return std.fmt.allocPrint(arena, "{d:.2}", .{ratio});
+}
+
+/// A number of bytes for people.
+fn sizeText(arena: Allocator, bytes: u64) Allocator.Error![]const u8 {
+    if (bytes < 1024) return std.fmt.allocPrint(arena, "{d}B", .{bytes});
+    var value = @as(f64, @floatFromInt(bytes)) / 1024;
+    var units: []const u8 = "KMGTPE";
+    while (value >= 1024 and units.len > 1) : (units = units[1..]) value /= 1024;
+    return std.fmt.allocPrint(arena, "{d:.2}{c}", .{ value, units[0] });
+}
+
+test "sizeText has two digits after the point and the largest unit that fits" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    for ([_]struct { u64, []const u8 }{
+        .{ 0, "0B" },
+        .{ 1023, "1023B" },
+        .{ 1024, "1.00K" },
+        .{ 1536 * 1024, "1.50M" },
+        .{ std.math.maxInt(u64), "16.00E" },
+    }) |case| {
+        const text = try sizeText(arena_state.allocator(), case[0]);
+        try std.testing.expectEqualStrings(case[1], text);
     }
 }
 
-fn buildServerSection(
-    buf: *std.ArrayList(u8),
-    allocator: std.mem.Allocator,
-    config: ServerConfig,
-    storage: *Storage,
-    start_time_seconds: i64,
-    num_databases: u16,
-) !void {
-    const bw = ListWriter.init(buf, allocator);
-
-    const multiplexing_api = comptime switch (builtin.os.tag) {
-        .linux => "epoll",
-        .macos, .freebsd, .openbsd, .netbsd, .dragonfly => "kqueue",
-        else => "select",
-    };
-
-    try bw.writeAll("# Server\r\n");
-    try bw.writeAll("redis_version:" ++ version_mod.redis ++ "\r\n");
-    try bw.writeAll("server_name:zoltraak\r\n");
-    try bw.writeAll("zoltraak_version:" ++ version_mod.own ++ "\r\n");
-    try bw.writeAll("redis_git_sha1:00000000\r\n");
-    try bw.writeAll("redis_git_dirty:0\r\n");
-    try bw.writeAll("redis_build_id:zoltraak\r\n");
-    try bw.writeAll("redis_mode:standalone\r\n");
-    try bw.writeAll("os:");
-    try bw.writeAll(@tagName(builtin.os.tag));
-    try bw.writeAll("\r\n");
-    try bw.writeAll("arch_bits:");
-    try bw.print("{d}\r\n", .{@bitSizeOf(usize)});
-    try bw.writeAll("monotonic_clock:POSIX clock_gettime\r\n");
-    try bw.print("multiplexing_api:{s}\r\n", .{multiplexing_api});
-    try bw.writeAll("atomicvar_api:atomic-builtin\r\n");
-    try bw.writeAll("gcc_version:0.0.0\r\n");
-    try bw.writeAll("process_id:");
-    if (comptime @import("builtin").os.tag == .linux) {
-        try bw.print("{d}\r\n", .{std.os.linux.getpid()});
-    } else {
-        try bw.print("{d}\r\n", .{std.c.getpid()});
-    }
-    try bw.print("run_id:{s}\r\n", .{&storage.server.run_id});
-    try bw.print("tcp_port:{d}\r\n", .{config.port});
-    // server_time_usec: current Unix time in microseconds (Redis 7.0+ field)
-    try bw.print("server_time_usec:{d}\r\n", .{clock.unix_us(storage.io)});
-    try bw.print("uptime_in_seconds:{d}\r\n", .{clock.unix_s(storage.io) - start_time_seconds});
-    try bw.print("uptime_in_days:{d}\r\n", .{@divTrunc(clock.unix_s(storage.io) - start_time_seconds, 86400)});
-    const hz = storage.config.integer("hz");
-    try bw.print("hz:{d}\r\n", .{hz});
-    try bw.print("configured_hz:{d}\r\n", .{hz});
-    try bw.writeAll("lru_clock:");
-    // Redis LRU clock: Unix time in seconds, truncated to 24 bits (modulo 2^24)
-    try bw.print("{d}\r\n", .{@as(u32, @intCast(@as(u64, @intCast(clock.unix_s(storage.io))) & 0xFFFFFF))});
-    try bw.writeAll("executable:./zig-out/bin/zoltraak\r\n");
-    try bw.writeAll("config_file:\r\n");
-    try bw.print("databases:{d}\r\n", .{num_databases});
-    try bw.writeAll("\r\n");
-}
-
-fn buildClientsSection(
-    buf: *std.ArrayList(u8),
-    allocator: std.mem.Allocator,
-    client_count: usize,
-    storage: *Storage,
-) !void {
-    const bw = ListWriter.init(buf, allocator);
-
-    const maxclients = storage.config.integer("maxclients");
-
-    try bw.writeAll("# Clients\r\n");
-    try bw.print("connected_clients:{d}\r\n", .{client_count});
-    try bw.writeAll("cluster_connections:0\r\n");
-    try bw.print("maxclients:{d}\r\n", .{maxclients});
-    try bw.writeAll("client_recent_max_input_buffer:0\r\n");
-    try bw.writeAll("client_recent_max_output_buffer:0\r\n");
-    try bw.writeAll("total_blocking_keys:0\r\n");
-    try bw.writeAll("total_blocking_keys_on_nokey:0\r\n");
-    const blocked_clients = if (storage.turn) |turn| turn.waits.len() else 0;
-    try bw.print("blocked_clients:{d}\r\n", .{blocked_clients});
-    try bw.print("tracking_clients:{d}\r\n", .{storage.server.tracking.clients.count()});
-    try bw.writeAll("clients_in_timeout_table:0\r\n");
-    const watched = if (storage.turn) |turn| try turn.countWatchedKeys(allocator) else 0;
-    try bw.print("total_watched_keys:{d}\r\n", .{watched});
-    try bw.writeAll("\r\n");
-}
-
-/// Lines whose number the server does not measure are 0.
-fn buildMemorySection(
-    buf: *std.ArrayList(u8),
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-    databases: []const Storage,
-    repl: *const ReplicationState,
-) !void {
-    const bw = ListWriter.init(buf, allocator);
-    const numbers_now: MemoryNumbers = .read(databases, repl);
-    const used = numbers_now.used;
-    const server = storage.server;
-    const limits = &storage.config.limits;
-    const machine_bytes = getTotalSystemMemory(storage.io);
-
-    try bw.writeAll("# Memory\r\n");
-    try writeBytes(bw, "used_memory", used);
-    try writeBytes(bw, "used_memory_rss", numbers_now.resident);
-    try writeBytes(bw, "used_memory_peak", numbers_now.peak);
-    try bw.print("used_memory_peak_perc:{d:.2}%\r\n", .{numbers_now.peakPercentage()});
-    try bw.print("used_memory_overhead:{d}\r\n", .{numbers_now.overhead});
-    try bw.print("used_memory_startup:{d}\r\n", .{numbers_now.start});
-    try bw.print("used_memory_dataset:{d}\r\n", .{numbers_now.dataset()});
-    try bw.print("used_memory_dataset_perc:{d:.2}%\r\n", .{numbers_now.datasetPercentage()});
-    try bw.print("allocator_allocated:{d}\r\n", .{used});
-    try bw.print("allocator_active:{d}\r\n", .{numbers_now.resident});
-    try bw.print("allocator_resident:{d}\r\n", .{numbers_now.resident});
-    try bw.writeAll("allocator_muzzy:0\r\n");
-    try writeBytes(bw, "total_system_memory", machine_bytes);
-    try writeBytes(bw, "used_memory_lua", numbers_now.lua);
-    try bw.print("used_memory_vm_eval:{d}\r\n", .{numbers_now.lua});
-    try bw.writeAll("used_memory_scripts_eval:0\r\n");
-    try bw.print("number_of_cached_scripts:{d}\r\n", .{server.scripts.scripts.count()});
-    try bw.print("number_of_functions:{d}\r\n", .{server.scripts.libraries.functions.count()});
-    try bw.print("number_of_libraries:{d}\r\n", .{server.scripts.libraries.libraries.count()});
-    try bw.writeAll("used_memory_vm_functions:0\r\n"); // They are in the same one
-    try writeBytes(bw, "used_memory_vm_total", numbers_now.lua);
-    try bw.writeAll("used_memory_functions:0\r\n");
-    try writeBytes(bw, "used_memory_scripts", 0);
-    try writeBytes(bw, "maxmemory", limits.bytes_max);
-    try bw.print("maxmemory_policy:{t}\r\n", .{limits.policy});
-    try bw.print("allocator_frag_ratio:{d:.2}\r\n", .{numbers_now.fragmentation()});
-    try bw.print("allocator_frag_bytes:{d}\r\n", .{numbers_now.fragmentationBytes()});
-    try bw.writeAll("allocator_rss_ratio:1.00\r\n");
-    try bw.writeAll("allocator_rss_bytes:0\r\n");
-    try bw.writeAll("rss_overhead_ratio:1.00\r\n");
-    try bw.writeAll("rss_overhead_bytes:0\r\n");
-    try bw.print("mem_fragmentation_ratio:{d:.2}\r\n", .{numbers_now.fragmentation()});
-    try bw.print("mem_fragmentation_bytes:{d}\r\n", .{numbers_now.fragmentationBytes()});
-    try bw.print("mem_not_counted_for_evict:{d}\r\n", .{numbers_now.replicas});
-    try bw.print("mem_replication_backlog:{d}\r\n", .{numbers_now.backlog});
-    try bw.print("mem_total_replication_buffers:{d}\r\n", .{numbers_now.replicas});
-    try bw.print("mem_clients_slaves:{d}\r\n", .{numbers_now.replicas});
-    try bw.writeAll("mem_clients_normal:0\r\n");
-    try bw.writeAll("mem_cluster_links:0\r\n");
-    try bw.writeAll("mem_aof_buffer:0\r\n");
-    try bw.writeAll("mem_allocator:" ++ system_heap.name ++ "\r\n");
-    try bw.writeAll("active_defrag_running:0\r\n");
-    try bw.print("lazyfree_pending_objects:{d}\r\n", .{server.lazyfree_task.getPendingCount()});
-    try bw.print("lazyfreed_objects:{d}\r\n", .{server.lazyfree_task.getFreedCount()});
-    try bw.writeAll("\r\n");
-}
-
-/// A number of bytes, and once more for people to read.
-fn writeBytes(bw: ListWriter, name: []const u8, bytes: u64) !void {
-    var text_buf: [32]u8 = undefined;
-    const text = formatBytes(bytes, &text_buf);
-    try bw.print("{s}:{d}\r\n{s}_human:{s}\r\n", .{ name, bytes, name, text });
-}
-
-fn buildPersistenceSection(
-    buf: *std.ArrayList(u8),
-    allocator: std.mem.Allocator,
-    log: ?*const Aof,
-    storage: *Storage,
-) !void {
-    const bw = ListWriter.init(buf, allocator);
-
-    const dirty = storage.getDirtyCount();
-    const last_save = storage.getLastSaveTime();
-
-    try bw.writeAll("# Persistence\r\n");
-    try bw.writeAll("loading:0\r\n");
-    try bw.print("rdb_changes_since_last_save:{d}\r\n", .{dirty});
-    const saving = &storage.server.saving;
-    const now_us = clock.awake_us(storage.io);
+fn writePersistence(call: *Call, w: *Writer) !void {
+    const state = call.storage.server;
+    const saving = &state.saving;
+    const now_us = clock.awake_us(call.storage.io);
     const since_us = if (saving.under_way) |under_way| under_way.since_us else null;
     const has_failed = saving.failed > 0 and saving.failed == saving.ended;
-    try bw.print("rdb_bgsave_in_progress:{d}\r\n", .{@intFromBool(since_us != null)});
-    try bw.print("rdb_last_save_time:{d}\r\n", .{last_save});
-    try bw.print("rdb_last_bgsave_status:{s}\r\n", .{if (has_failed) "err" else "ok"});
-    try bw.print("rdb_last_bgsave_time_sec:{d}\r\n", .{@divFloor(saving.last_us, 1_000_000)});
-    try bw.print("rdb_current_bgsave_time_sec:{d}\r\n", .{
-        if (since_us) |us| @divFloor(now_us - us, 1_000_000) else -1,
+    try writeLines(w, .{
+        .loading = 0,
+        .async_loading = 0,
+        .current_cow_peak = 0,
+        .current_cow_size = 0,
+        .current_cow_size_age = 0,
+        .current_fork_perc = "0.00",
+        .current_save_keys_processed = 0,
+        .current_save_keys_total = 0,
+        .rdb_changes_since_last_save = state.dirty_count.load(.monotonic),
+        .rdb_bgsave_in_progress = since_us != null,
+        .rdb_last_save_time = state.last_save_time_s,
+        .rdb_last_bgsave_status = if (has_failed) "err" else "ok",
+        .rdb_last_bgsave_time_sec = secondsOf(if (saving.ended > 0) saving.last_us else null),
+        .rdb_current_bgsave_time_sec = secondsOf(if (since_us) |us| now_us - us else null),
+        .rdb_saves = saving.count,
+        .rdb_last_cow_size = 0,
+        .rdb_last_load_keys_expired = 0,
+        .rdb_last_load_keys_loaded = 0,
     });
-    try bw.writeAll("rdb_last_cow_size:0\r\n");
-
-    try writeLogFields(bw, log);
-    try bw.writeAll("\r\n");
-}
-
-fn writeLogFields(bw: ListWriter, aof_or_group: ?*const Aof) !void {
     // A group has its own log instead
-    const log = if (aof_or_group) |aof| if (aof.isInGroup()) null else aof else null;
-    const progress = if (log) |aof| aof.progress else aof_mod.Progress{};
-    try bw.print("aof_enabled:{d}\r\n", .{@intFromBool(log != null)});
-    try bw.print("aof_rewrite_in_progress:{d}\r\n", .{@intFromBool(progress.since_us != null)});
-    try bw.print("aof_rewrite_scheduled:{d}\r\n", .{@intFromBool(progress.is_wanted)});
-    const last_s = if (progress.last_us) |us| @divFloor(us, 1_000_000) else -1;
-    try bw.print("aof_last_rewrite_time_sec:{d}\r\n", .{last_s});
-    const current_s = if (progress.since_us) |since_us|
-        @divFloor(clock.awake_us(log.?.io) - since_us, 1_000_000)
-    else
-        -1;
-    try bw.print("aof_current_rewrite_time_sec:{d}\r\n", .{current_s});
-    const rewrite_status = if (progress.has_failed) "err" else "ok";
-    try bw.print("aof_last_bgrewrite_status:{s}\r\n", .{rewrite_status});
-    const aof = log orelse return bw.writeAll("aof_last_write_status:ok\r\n");
-    try bw.print("aof_last_write_status:{s}\r\n", .{if (aof.failing) "err" else "ok"});
-    try bw.writeAll("aof_last_cow_size:0\r\n");
-    try bw.print("aof_current_size:{d}\r\n", .{aof.length()});
-    try bw.print("aof_base_size:{d}\r\n", .{aof.baseLen()});
+    const aof = call.client.session.aof;
+    const log = if (aof != null and !aof.?.isInGroup()) aof else null;
+    const progress = if (log) |l| l.progress else aof_mod.Progress{};
+    const rewrite_us = if (progress.since_us) |us| now_us - us else null;
+    try writeLines(w, .{
+        .aof_enabled = log != null,
+        .aof_rewrite_in_progress = progress.since_us != null,
+        .aof_rewrite_scheduled = progress.is_wanted,
+        .aof_last_rewrite_time_sec = secondsOf(progress.last_us),
+        .aof_current_rewrite_time_sec = secondsOf(rewrite_us),
+        .aof_last_bgrewrite_status = if (progress.failed_count > 0) "err" else "ok",
+        .aof_rewrites = progress.count,
+        .aof_rewrites_consecutive_failures = progress.failed_count,
+        .aof_last_write_status = if (log != null and log.?.failing) "err" else "ok",
+        .aof_last_cow_size = 0,
+        .module_fork_in_progress = 0,
+        .module_fork_last_cow_size = 0,
+    });
+    if (log) |l| try writeLines(w, .{
+        .aof_current_size = l.length(),
+        .aof_base_size = l.baseLen(),
+        .aof_pending_rewrite = 0,
+        .aof_buffer_length = 0,
+        .aof_pending_bio_fsync = 0,
+        .aof_delayed_fsync = 0,
+    });
 }
 
-fn buildStatsSection(
-    buf: *std.ArrayList(u8),
-    allocator: std.mem.Allocator,
-    stats: ServerStats,
-    repl: *const ReplicationState,
-    storage: *Storage,
-) !void {
-    const bw = ListWriter.init(buf, allocator);
-
-    try bw.writeAll("# Stats\r\n");
-    try bw.print("total_connections_received:{d}\r\n", .{stats.total_connections_received});
-    try bw.print("total_commands_processed:{d}\r\n", .{stats.total_commands_processed});
-    try bw.writeAll("instantaneous_ops_per_sec:0\r\n");
-    try bw.writeAll("total_net_input_bytes:0\r\n");
-    try bw.writeAll("total_net_output_bytes:0\r\n");
-    try bw.writeAll("total_net_repl_input_bytes:0\r\n");
-    try bw.writeAll("total_net_repl_output_bytes:0\r\n");
-    try bw.writeAll("instantaneous_input_kbps:0.00\r\n");
-    try bw.writeAll("instantaneous_output_kbps:0.00\r\n");
-    try bw.writeAll("rejected_connections:0\r\n");
-    try bw.print("sync_full:{d}\r\n", .{repl.syncs.full});
-    try bw.print("sync_partial_ok:{d}\r\n", .{repl.syncs.partial});
-    try bw.print("sync_partial_err:{d}\r\n", .{repl.syncs.refused});
-    try bw.print("unexpected_error_replies:{d}\r\n", .{repl.failed_count});
-    try bw.print("expired_keys:{d}\r\n", .{storage.getExpiredKeysCount()});
-    try bw.writeAll("expired_stale_perc:0.00\r\n");
-    try bw.writeAll("expired_time_cap_reached_count:0\r\n");
-    try bw.writeAll("expire_cycle_cpu_milliseconds:0\r\n");
-    try bw.print("evicted_keys:{d}\r\n", .{storage.getEvictedKeysCount()});
-    try bw.writeAll("evicted_clients:0\r\n");
-    try bw.writeAll("total_eviction_exceeded_time:0\r\n");
-    try bw.writeAll("current_eviction_exceeded_time:0\r\n");
-    try bw.print("keyspace_hits:{d}\r\n", .{storage.getKeyspaceHits()});
-    try bw.print("keyspace_misses:{d}\r\n", .{storage.getKeyspaceMisses()});
-    // Pub/Sub channel and pattern counts from live state
-    if (storage.pubsub_state) |ps| {
-        try bw.print("pubsub_channels:{d}\r\n", .{ps.allNames(.channel).len});
-        try bw.print("pubsub_patterns:{d}\r\n", .{ps.allNames(.pattern).len});
-        try bw.print("pubsubshard_channels:{d}\r\n", .{ps.allNames(.shard).len});
-    } else {
-        try bw.writeAll("pubsub_channels:0\r\n");
-        try bw.writeAll("pubsub_patterns:0\r\n");
-        try bw.writeAll("pubsubshard_channels:0\r\n");
-    }
-    try bw.print("latest_fork_usec:{d}\r\n", .{storage.server.last_fork_us});
-    try bw.print("total_forks:{d}\r\n", .{storage.server.forks_count});
-    try bw.writeAll("migrate_cached_sockets:0\r\n");
-    try bw.writeAll("slave_expires_tracked_keys:0\r\n");
-    // Nothing moves values to closer places here: see `activedefrag` in the settings
-    try bw.writeAll("active_defrag_running:0\r\n");
-    try bw.writeAll("active_defrag_hits:0\r\n");
-    try bw.writeAll("active_defrag_misses:0\r\n");
-    try bw.writeAll("active_defrag_key_hits:0\r\n");
-    try bw.writeAll("active_defrag_key_misses:0\r\n");
-    try bw.writeAll("active_defrag_compactions:0\r\n");
-    const tracking = &storage.server.tracking;
-    try bw.print("tracking_total_keys:{d}\r\n", .{tracking.readers.count()});
-    try bw.print("tracking_total_items:{d}\r\n", .{tracking.reads_count});
-    try bw.print("tracking_total_prefixes:{d}\r\n", .{tracking.audiences.count()});
-    try bw.writeAll("total_reads_processed:0\r\n");
-    try bw.writeAll("total_writes_processed:0\r\n");
-    try bw.writeAll("io_threaded_reads_processed:0\r\n");
-    try bw.writeAll("io_threaded_writes_processed:0\r\n");
-    try bw.writeAll("reply_buffer_shrinks:0\r\n");
-    try bw.writeAll("reply_buffer_expands:0\r\n");
-    try bw.writeAll("eventloop_cycles:0\r\n");
-    try bw.writeAll("eventloop_duration_sum:0\r\n");
-    try bw.writeAll("eventloop_duration_cmd_sum:0\r\n");
-    try bw.writeAll("instantaneous_eventloop_cycles_per_sec:0\r\n");
-    try bw.writeAll("instantaneous_eventloop_duration_usec:0\r\n");
-    const denied = &storage.server.acl_log.denied_counts;
-    try bw.print("acl_access_denied_auth:{d}\r\n", .{denied.get(.auth)});
-    try bw.print("acl_access_denied_cmd:{d}\r\n", .{denied.get(.command)});
-    try bw.print("acl_access_denied_key:{d}\r\n", .{denied.get(.key)});
-    try bw.print("acl_access_denied_channel:{d}\r\n", .{denied.get(.channel)});
-    const lazyfree = &storage.server.lazyfree_task;
-    try bw.print("lazyfree_pending_objects:{d}\r\n", .{lazyfree.getPendingCount()});
-    try bw.print("lazyfreed_objects:{d}\r\n", .{storage.server.lazyfree_task.getFreedCount()});
-    try bw.writeAll("\r\n");
+/// How long something took, or -1 if there was nothing.
+fn secondsOf(duration_us: ?i64) i64 {
+    return @divFloor(duration_us orelse return -1, 1_000_000);
 }
 
-fn buildReplicationSection(
-    buf: *std.ArrayList(u8),
-    allocator: std.mem.Allocator,
-    repl: *ReplicationState,
-    storage: *Storage,
-) !void {
-    const bw = ListWriter.init(buf, allocator);
+fn writeStats(call: *Call, w: *Writer) !void {
+    const state = call.storage.server;
+    const statistics = &state.statistics;
+    const pubsub = call.client.pubsub;
+    const tracking = &state.tracking;
+    const denied = &state.acl_log.denied_counts;
+    const repl = call.client.session.repl;
+    const syncs: Syncs = if (repl) |r| r.syncs else .{};
+    try writeLines(w, .{
+        .total_connections_received = statistics.connections_count,
+        .total_commands_processed = statistics.commands_count,
+        .instantaneous_ops_per_sec = 0,
+        .total_net_input_bytes = 0,
+        .total_net_output_bytes = 0,
+        .total_net_repl_input_bytes = 0,
+        .total_net_repl_output_bytes = 0,
+        .instantaneous_input_kbps = "0.00",
+        .instantaneous_output_kbps = "0.00",
+        .instantaneous_input_repl_kbps = "0.00",
+        .instantaneous_output_repl_kbps = "0.00",
+        .rejected_connections = 0,
+        .sync_full = syncs.full,
+        .sync_partial_ok = syncs.partial,
+        .sync_partial_err = syncs.refused,
+        .expired_keys = statistics.expired_count - statistics.expired_before_count,
+        .expired_stale_perc = "0.00",
+        .expired_time_cap_reached_count = 0,
+        .expire_cycle_cpu_milliseconds = 0,
+        .evicted_keys = statistics.evicted_count,
+        .evicted_clients = 0,
+        .total_eviction_exceeded_time = 0,
+        .current_eviction_exceeded_time = 0,
+        .keyspace_hits = statistics.hits_count,
+        .keyspace_misses = statistics.misses_count,
+        .pubsub_channels = pubsub.allNames(.channel).len,
+        .pubsub_patterns = pubsub.allNames(.pattern).len,
+        .pubsubshard_channels = pubsub.allNames(.shard).len,
+        .latest_fork_usec = state.last_fork_us,
+        .total_forks = state.forks_count,
+        .migrate_cached_sockets = 0,
+        .slave_expires_tracked_keys = 0,
+        // Nothing moves values to closer places here: see `activedefrag` in the settings
+        .active_defrag_hits = 0,
+        .active_defrag_misses = 0,
+        .active_defrag_key_hits = 0,
+        .active_defrag_key_misses = 0,
+        .total_active_defrag_time = 0,
+        .current_active_defrag_time = 0,
+        .tracking_total_keys = tracking.readers.count(),
+        .tracking_total_items = tracking.reads_count,
+        .tracking_total_prefixes = tracking.audiences.count(),
+        .unexpected_error_replies = if (repl) |r| r.failed_count else 0,
+        .total_error_replies = statistics.countErrors(),
+        .dump_payload_sanitizations = 0,
+        .total_reads_processed = 0,
+        .total_writes_processed = 0,
+        .io_threaded_reads_processed = 0,
+        .io_threaded_writes_processed = 0,
+        .reply_buffer_shrinks = 0,
+        .reply_buffer_expands = 0,
+        .acl_access_denied_auth = denied.get(.auth),
+        .acl_access_denied_cmd = denied.get(.command),
+        .acl_access_denied_key = denied.get(.key),
+        .acl_access_denied_channel = denied.get(.channel),
+    });
+}
 
-    try bw.writeAll("# Replication\r\n");
+fn writeReplication(call: *Call, w: *Writer) !void {
+    const repl = call.client.session.repl orelse return;
+    const config = call.storage.config;
+    try writeLines(w, .{ .role = if (repl.role == .primary) "master" else "slave" });
+    if (repl.group) |group| return group_replies.writeInfo(w, repl, group);
 
-    const role_str: []const u8 = switch (repl.role) {
-        .primary => "master",
-        .replica => "slave",
-    };
-    try bw.print("role:{s}\r\n", .{role_str});
-    if (repl.group) |group| {
-        try group_replies.writeInfo(bw, repl, group);
-        return bw.writeAll("\r\n");
-    }
-
-    if (repl.role == .primary) {
-        // Master-specific fields: connected_slaves, per-slave info, failover state
-        try bw.print("connected_slaves:{d}\r\n", .{repl.replicas.items.len});
+    if (repl.role == .replica) {
+        const is_up = repl.link == .up;
         const now_ms = clock.awake_ms(repl.io);
-        for (repl.replicas.items, 0..) |r, i| {
-            const state_str: []const u8 = switch (r.state) {
-                .handshake => "wait_bgsave",
-                .rdb_transfer => "send_bulk",
-                .online => "online",
-            };
-            var ip_buf: [64]u8 = undefined;
-            try bw.print("slave{d}:ip={s},port={d},state={s},offset={d},lag={d}\r\n", .{
-                i,
-                r.ip(&ip_buf),
-                r.port,
-                state_str,
-                r.repl_offset,
-                @divFloor(now_ms - (r.heard_ms orelse now_ms), 1000),
-            });
-        }
-        const needed = storage.config.replicas_needed;
-        if (!needed.isNone()) {
-            try bw.print("min_slaves_good_slaves:{d}\r\n", .{repl.countGoodReplicas(needed)});
-        }
-        const stage = if (repl.failover) |failover| failover.stage else .failed;
-        try bw.print("master_failover_state:{s}\r\n", .{switch (stage) {
+        try writeLines(w, .{
+            .master_host = @as([]const u8, repl.primary_host orelse "unknown"),
+            .master_port = repl.primary_port,
+            .master_link_status = if (is_up) "up" else "down",
+            .master_last_io_seconds_ago = if (is_up) msToS(now_ms - repl.heard_ms) else -1,
+            .master_sync_in_progress = repl.link == .syncing,
+            .slave_read_repl_offset = repl.repl_offset,
+            .slave_repl_offset = repl.repl_offset,
+        });
+        if (!is_up) try writeLines(w, .{
+            .master_link_down_since_seconds = if (repl.lost_ms) |ms| msToS(now_ms - ms) else -1,
+        });
+        try writeLines(w, .{
+            .slave_priority = config.integer("replica-priority"),
+            .slave_read_only = 1,
+            .replica_announced = config.isOn("replica-announced"),
+        });
+    }
+    try writeReplicas(call, w, repl);
+
+    const stage = if (repl.failover) |failover| failover.stage else .failed;
+    const none: ReplicationState.Previous = .{ .replid = @splat('0'), .offset = -2 };
+    const previous = repl.previous orelse none;
+    try writeLines(w, .{
+        .master_failover_state = switch (stage) {
             .waiting => "waiting-for-sync",
             .handing_over => "failover-in-progress",
             .failed => "no-failover",
-        }});
-    } else {
-        // Replica-specific fields
-        const link_status = if (repl.link == .up) "up" else "down";
-        try bw.print("master_host:{s}\r\n", .{repl.primary_host orelse "unknown"});
-        try bw.print("master_port:{d}\r\n", .{repl.primary_port});
-        try bw.print("master_link_status:{s}\r\n", .{link_status});
-        const silent_ms = clock.awake_ms(repl.io) - repl.heard_ms;
-        const silent_s = if (repl.link == .up) @divFloor(silent_ms, 1000) else -1;
-        try bw.print("master_last_io_seconds_ago:{d}\r\n", .{silent_s});
-        try bw.print("master_sync_in_progress:{d}\r\n", .{@intFromBool(repl.link == .syncing)});
-    }
-
-    // Common fields (both master and replica)
-    try bw.print("master_replid:{s}\r\n", .{repl.replid});
-    const none: ReplicationState.Previous = .{ .replid = @splat('0'), .offset = -2 };
-    const previous = repl.previous orelse none;
-    try bw.print("master_replid2:{s}\r\n", .{previous.replid});
-    try bw.print("master_repl_offset:{d}\r\n", .{repl.repl_offset});
-    try bw.print("second_repl_offset:{d}\r\n", .{previous.offset + 1});
-    try bw.print("repl_backlog_active:{d}\r\n", .{@intFromBool(repl.backlog != null)});
-    const size = storage.config.integer("repl-backlog-size");
-    try bw.print("repl_backlog_size:{d}\r\n", .{size});
-    const first = if (repl.backlog) |*backlog| backlog.start() + 1 else 0;
-    try bw.print("repl_backlog_first_byte_offset:{d}\r\n", .{first});
-    const len = if (repl.backlog) |*backlog| backlog.len else 0;
-    try bw.print("repl_backlog_histlen:{d}\r\n", .{len});
-    try bw.writeAll("\r\n");
-}
-
-/// CPU usage from getrusage(2)
-const CpuUsage = struct {
-    user_sec: f64,
-    sys_sec: f64,
-    children_user_sec: f64,
-    children_sys_sec: f64,
-};
-
-/// Returns actual CPU time consumed by this process via getrusage.
-/// Falls back to zeros on platforms without getrusage (e.g. Windows).
-fn getCpuUsage() CpuUsage {
-    if (comptime !@hasDecl(std.c, "getrusage")) {
-        return .{ .user_sec = 0, .sys_sec = 0, .children_user_sec = 0, .children_sys_sec = 0 };
-    }
-
-    var self_ru = std.mem.zeroes(std.c.rusage);
-    _ = std.c.getrusage(std.c.rusage.SELF, &self_ru);
-
-    var ch_ru = std.mem.zeroes(std.c.rusage);
-    _ = std.c.getrusage(std.c.rusage.CHILDREN, &ch_ru);
-
-    return .{
-        .user_sec = @as(f64, @floatFromInt(self_ru.utime.sec)) +
-            @as(f64, @floatFromInt(self_ru.utime.usec)) / 1_000_000.0,
-        .sys_sec = @as(f64, @floatFromInt(self_ru.stime.sec)) +
-            @as(f64, @floatFromInt(self_ru.stime.usec)) / 1_000_000.0,
-        .children_user_sec = @as(f64, @floatFromInt(ch_ru.utime.sec)) +
-            @as(f64, @floatFromInt(ch_ru.utime.usec)) / 1_000_000.0,
-        .children_sys_sec = @as(f64, @floatFromInt(ch_ru.stime.sec)) +
-            @as(f64, @floatFromInt(ch_ru.stime.usec)) / 1_000_000.0,
-    };
-}
-
-fn buildCpuSection(
-    buf: *std.ArrayList(u8),
-    allocator: std.mem.Allocator,
-) !void {
-    const bw = ListWriter.init(buf, allocator);
-    const cpu = getCpuUsage();
-
-    try bw.writeAll("# CPU\r\n");
-    try bw.print("used_cpu_sys:{d:.6}\r\n", .{cpu.sys_sec});
-    try bw.print("used_cpu_user:{d:.6}\r\n", .{cpu.user_sec});
-    try bw.print("used_cpu_sys_children:{d:.6}\r\n", .{cpu.children_sys_sec});
-    try bw.print("used_cpu_user_children:{d:.6}\r\n", .{cpu.children_user_sec});
-    // Redis 7.0+ per-thread CPU stats — approximate with process-level values
-    try bw.print("used_cpu_sys_main_thread:{d:.6}\r\n", .{cpu.sys_sec});
-    try bw.print("used_cpu_user_main_thread:{d:.6}\r\n", .{cpu.user_sec});
-    try bw.writeAll("\r\n");
-}
-
-fn buildKeyspaceSection(
-    buf: *std.ArrayList(u8),
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-    databases: ?[]Storage,
-    num_databases: u16,
-) !void {
-    const bw = ListWriter.init(buf, allocator);
-
-    try bw.writeAll("# Keyspace\r\n");
-
-    if (databases) |dbs| {
-        for (dbs[0..@min(num_databases, dbs.len)]) |*database| try describeKeys(bw, database);
-    } else try describeKeys(bw, storage);
-    try bw.writeAll("\r\n");
-}
-
-/// One line about the keys of a database, or nothing if it is empty.
-fn describeKeys(bw: ListWriter, storage: *Storage) !void {
-    const map = &storage.data.map;
-    if (map.count() == 0) return;
-    try bw.print("db{d}:keys={d},expires={d},avg_ttl={d}\r\n", .{
-        storage.index,
-        map.count(),
-        map.expiring_count,
-        averageTtl(map, storage.nowMs()),
+        },
+        .master_replid = @as([]const u8, &repl.replid),
+        .master_replid2 = @as([]const u8, &previous.replid),
+        .master_repl_offset = repl.repl_offset,
+        .second_repl_offset = previous.offset + 1,
+        .repl_backlog_active = repl.backlog != null,
+        .repl_backlog_size = config.integer("repl-backlog-size"),
+        .repl_backlog_first_byte_offset = if (repl.backlog) |*log| log.start() + 1 else 0,
+        .repl_backlog_histlen = if (repl.backlog) |*log| log.len else 0,
     });
+}
+
+fn writeReplicas(call: *Call, w: *Writer, repl: *const ReplicationState) !void {
+    try writeLines(w, .{ .connected_slaves = repl.replicas.items.len });
+    const needed = call.storage.config.replicas_needed;
+    if (!needed.isNone()) {
+        try writeLines(w, .{ .min_slaves_good_slaves = repl.countGoodReplicas(needed) });
+    }
+    const now_ms = clock.awake_ms(repl.io);
+    for (repl.replicas.items, 0..) |*replica, number| {
+        var ip_buffer: [64]u8 = undefined;
+        try w.print("slave{d}:ip={s},port={d},state={s},offset={d},lag={d}\r\n", .{
+            number,
+            replica.ip(&ip_buffer),
+            replica.port,
+            switch (replica.state) {
+                .handshake => "wait_bgsave",
+                .rdb_transfer => "send_bulk",
+                .online => "online",
+            },
+            replica.repl_offset,
+            msToS(now_ms - (replica.heard_ms orelse now_ms)),
+        });
+    }
+}
+
+fn msToS(duration_ms: i64) i64 {
+    return @divFloor(duration_ms, 1000);
+}
+
+/// How long the server and its children have computed.
+fn writeCpu(call: *Call, w: *Writer) !void {
+    const own = std.posix.getrusage(std.posix.rusage.SELF);
+    const children = std.posix.getrusage(std.posix.rusage.CHILDREN);
+    const system = try timeText(call.arena, own.stime);
+    const user = try timeText(call.arena, own.utime);
+    try writeLines(w, .{
+        .used_cpu_sys = system,
+        .used_cpu_user = user,
+        .used_cpu_sys_children = try timeText(call.arena, children.stime),
+        .used_cpu_user_children = try timeText(call.arena, children.utime),
+        // Any thread runs commands
+        .used_cpu_sys_main_thread = system,
+        .used_cpu_user_main_thread = user,
+    });
+}
+
+fn timeText(arena: Allocator, time: std.posix.timeval) Allocator.Error![]const u8 {
+    return std.fmt.allocPrint(arena, "{d}.{d:0>6}", .{ time.sec, @as(u32, @intCast(time.usec)) });
+}
+
+fn writeCommandStats(call: *Call, w: *Writer) !void {
+    var commands_run = call.storage.server.statistics.commands.iterator();
+    while (commands_run.next()) |entry| {
+        const stat = entry.value_ptr;
+        const usec: f64 = @floatFromInt(stat.usec);
+        const calls: f64 = @floatFromInt(@max(1, stat.calls));
+        try w.print("cmdstat_{s}:calls={d},usec={d},usec_per_call={d:.2},rejected_calls={d}," ++
+            "failed_calls={d}\r\n", .{
+            entry.key_ptr.*,     stat.calls,        stat.usec, usec / calls,
+            stat.rejected_calls, stat.failed_calls,
+        });
+    }
+}
+
+/// How long the commands took, as exact as the times of LATENCY HISTOGRAM.
+fn writeLatencyStats(call: *Call, w: *Writer) !void {
+    var commands_run = call.storage.server.statistics.commands.iterator();
+    while (commands_run.next()) |entry| {
+        if (entry.value_ptr.calls == 0) continue;
+        const times = &entry.value_ptr.times;
+        const line = "latency_percentiles_usec_{s}:p50={d}.000,p99={d}.000,p99.9={d}.000\r\n";
+        try w.print(line, .{
+            entry.key_ptr.*,       times.percentile(500),
+            times.percentile(990), times.percentile(999),
+        });
+    }
+}
+
+/// How many errors of each kind there were, by their names.
+fn writeErrorStats(call: *Call, w: *Writer) !void {
+    const errors = &call.storage.server.statistics.errors;
+    var names: std.ArrayList([]const u8) = .empty;
+    var it = errors.keyIterator();
+    while (it.next()) |name| try names.append(call.arena, name.*);
+    std.mem.sort([]const u8, names.items, {}, isBefore);
+    for (names.items) |name| {
+        try w.print("errorstat_{s}:count={d}\r\n", .{ name, errors.get(name).? });
+    }
+}
+
+fn isBefore(_: void, a: []const u8, b: []const u8) bool {
+    return std.mem.lessThan(u8, a, b);
+}
+
+/// One line about each database that has keys.
+fn writeKeyspace(call: *Call, w: *Writer) !void {
+    for (call.databases) |*database| {
+        const map = &database.data.map;
+        if (map.count() == 0) continue;
+        try w.print("db{d}:keys={d},expires={d},avg_ttl={d}\r\n", .{
+            database.index,
+            map.count(),
+            map.expiring_count,
+            averageTtl(map, database.nowMs()),
+        });
+    }
 }
 
 /// For how long keys that expire still live, in milliseconds. Keys have places by chance, so in a
@@ -631,1697 +575,15 @@ fn averageTtl(map: *const Map, now_ms: i64) i64 {
     return if (count == 0) 0 else @divTrunc(sum_ms, count);
 }
 
-fn buildCommandstatsSection(
-    buf: *std.ArrayList(u8),
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-) !void {
-    const bw = ListWriter.init(buf, allocator);
-    try bw.writeAll("# Commandstats\r\n");
-
-    const snapshot = try storage.snapshotCommandStats(allocator);
-    defer allocator.free(snapshot);
-
-    for (snapshot) |item| {
-        const name_lower = try std.ascii.allocLowerString(allocator, item.name);
-        defer allocator.free(name_lower);
-
-        const usec_per_call: f64 = if (item.entry.calls > 0)
-            @as(f64, @floatFromInt(item.entry.usec)) / @as(f64, @floatFromInt(item.entry.calls))
-        else
-            0.0;
-
-        try bw.print(
-            "cmdstat_{s}:calls={d},usec={d},usec_per_call={d:.2},rejected_calls={d},failed_calls={d}\r\n",
-            .{ name_lower, item.entry.calls, item.entry.usec, usec_per_call, item.entry.rejected_calls, item.entry.failed_calls },
-        );
-    }
-
-    try bw.writeAll("\r\n");
-}
-
-fn buildErrorstatsSection(
-    buf: *std.ArrayList(u8),
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-) !void {
-    const bw = ListWriter.init(buf, allocator);
-    try bw.writeAll("# Errorstats\r\n");
-
-    const snapshot = try storage.snapshotErrorStats(allocator);
-    defer allocator.free(snapshot);
-
-    for (snapshot) |item| {
-        try bw.print("errorstat_{s}:count={d}\r\n", .{ item.error_type, item.count });
-    }
-
-    try bw.writeAll("\r\n");
-}
-
-/// How long the commands took, as exact as the times of LATENCY HISTOGRAM.
-fn buildLatencystatsSection(
-    buf: *std.ArrayList(u8),
-    allocator: std.mem.Allocator,
-    storage: *Storage,
-) !void {
-    const bw = ListWriter.init(buf, allocator);
-    try bw.writeAll("# Latencystats\r\n");
-    var it = storage.server.command_stats.iterator();
-    while (it.next()) |entry| {
-        if (entry.value_ptr.calls == 0) continue;
-        const times = &entry.value_ptr.times;
-        const line = "latency_percentiles_usec_{s}:p50={d}.000,p99={d}.000,p99.9={d}.000\r\n";
-        try bw.print(line, .{
-            entry.key_ptr.*,
-            times.percentile(500),
-            times.percentile(990),
-            times.percentile(999),
-        });
-    }
-    try bw.writeAll("\r\n");
-}
-
-fn buildModulesSection(
-    buf: *std.ArrayList(u8),
-    allocator: std.mem.Allocator,
-) !void {
-    const bw = ListWriter.init(buf, allocator);
-    try bw.writeAll("# Modules\r\n");
-    try bw.writeAll("\r\n");
-}
-
-fn buildClusterSection(
-    buf: *std.ArrayList(u8),
-    allocator: std.mem.Allocator,
-    repl: *const ReplicationState,
-) !void {
-    const is_enabled = if (repl.group) |group| group.cluster != null else false;
-    const bw = ListWriter.init(buf, allocator);
-    try bw.writeAll("# Cluster\r\n");
-    try bw.print("cluster_enabled:{d}\r\n\r\n", .{@intFromBool(is_enabled)});
-}
-
-// ── Helper Functions ──────────────────────────────────────────────────────────
-
-fn formatBytes(bytes: u64, buf: *[32]u8) []const u8 {
-    if (bytes < 1024) return std.fmt.bufPrint(buf, "{d}B", .{bytes}) catch unreachable; // 5 bytes
-    var value = @as(f64, @floatFromInt(bytes)) / 1024;
-    var units: []const u8 = "KMGTPE";
-    while (value >= 1024 and units.len > 1) : (units = units[1..]) value /= 1024;
-    // Four digits before the point at most
-    return std.fmt.bufPrint(buf, "{d:.2}{c}", .{ value, units[0] }) catch unreachable; // 8 bytes
-}
-
-// ── Unit Tests ────────────────────────────────────────────────────────────────
-
-test "INFO server section" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
+test "averageTtl leaves out keys that stay" {
+    const storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    const config = ServerConfig{
-        .port = 6379,
-        .bind = "127.0.0.1",
-        .maxmemory = 0,
-        .maxmemory_policy = "noeviction",
-        .timeout = 0,
-        .tcp_keepalive = 300,
-        .save = "900 1 300 10 60 10000",
-        .appendonly = false,
-        .appendfsync = "everysec",
-        .databases = 1,
-    };
-
-    const stats = ServerStats{
-        .client_count = 1,
-        .total_commands_processed = 100,
-        .total_connections_received = 50,
-        .start_time_seconds = 1000000,
-    };
-
-    const args = [_][]const u8{ "INFO", "SERVER" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "# Server") != null);
-    try std.testing.expect(std.mem.find(u8, result, "redis_version:") != null);
-    try std.testing.expect(std.mem.find(u8, result, "tcp_port:6379") != null);
-}
-
-test "INFO clients section" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    const config = ServerConfig{
-        .port = 6379,
-        .bind = "127.0.0.1",
-        .maxmemory = 0,
-        .maxmemory_policy = "noeviction",
-        .timeout = 0,
-        .tcp_keepalive = 300,
-        .save = "900 1 300 10 60 10000",
-        .appendonly = false,
-        .appendfsync = "everysec",
-        .databases = 1,
-    };
-
-    const stats = ServerStats{
-        .client_count = 5,
-        .total_commands_processed = 100,
-        .total_connections_received = 50,
-        .start_time_seconds = 1000000,
-    };
-
-    const args = [_][]const u8{ "INFO", "CLIENTS" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "# Clients") != null);
-    try std.testing.expect(std.mem.find(u8, result, "connected_clients:5") != null);
-}
-
-test "INFO keyspace section with data" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Add some test data
-    _ = try storage.set("key1", "value1", null);
-    _ = try storage.set("key2", "value2", 5000);
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    const config = ServerConfig{
-        .port = 6379,
-        .bind = "127.0.0.1",
-        .maxmemory = 0,
-        .maxmemory_policy = "noeviction",
-        .timeout = 0,
-        .tcp_keepalive = 300,
-        .save = "900 1 300 10 60 10000",
-        .appendonly = false,
-        .appendfsync = "everysec",
-        .databases = 1,
-    };
-
-    const stats = ServerStats{
-        .client_count = 1,
-        .total_commands_processed = 100,
-        .total_connections_received = 50,
-        .start_time_seconds = 1000000,
-    };
-
-    const args = [_][]const u8{ "INFO", "KEYSPACE" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "# Keyspace") != null);
-    try std.testing.expect(std.mem.find(u8, result, "db0:keys=2") != null);
-}
-
-test "INFO default shows multiple sections" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    const config = ServerConfig{
-        .port = 6379,
-        .bind = "127.0.0.1",
-        .maxmemory = 0,
-        .maxmemory_policy = "noeviction",
-        .timeout = 0,
-        .tcp_keepalive = 300,
-        .save = "900 1 300 10 60 10000",
-        .appendonly = false,
-        .appendfsync = "everysec",
-        .databases = 1,
-    };
-
-    const stats = ServerStats{
-        .client_count = 1,
-        .total_commands_processed = 100,
-        .total_connections_received = 50,
-        .start_time_seconds = 1000000,
-    };
-
-    const args = [_][]const u8{"INFO"};
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "# Server") != null);
-    try std.testing.expect(std.mem.find(u8, result, "# Clients") != null);
-    try std.testing.expect(std.mem.find(u8, result, "# Memory") != null);
-    try std.testing.expect(std.mem.find(u8, result, "# Persistence") != null);
-    try std.testing.expect(std.mem.find(u8, result, "# Stats") != null);
-    try std.testing.expect(std.mem.find(u8, result, "# Replication") != null);
-    try std.testing.expect(std.mem.find(u8, result, "# CPU") != null);
-    try std.testing.expect(std.mem.find(u8, result, "# Keyspace") != null);
-}
-
-test "INFO server section uptime is reasonable (not Unix timestamp)" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    const config = ServerConfig{
-        .port = 6379,
-        .bind = "127.0.0.1",
-        .maxmemory = 0,
-        .maxmemory_policy = "noeviction",
-        .timeout = 0,
-        .tcp_keepalive = 300,
-        .save = "900 1 300 10 60 10000",
-        .appendonly = false,
-        .appendfsync = "everysec",
-        .databases = 1,
-    };
-
-    // Use real server start time (just now)
-    const now = clock.unix_s(std.testing.io);
-    const stats = ServerStats{
-        .client_count = 1,
-        .total_commands_processed = 0,
-        .total_connections_received = 0,
-        .start_time_seconds = now,
-    };
-
-    const args = [_][]const u8{ "INFO", "SERVER" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    // uptime_in_seconds must be < 5 seconds (we just set start_time = now)
-    const uptime_line_start = std.mem.find(u8, result, "uptime_in_seconds:") orelse unreachable;
-    const line_start = uptime_line_start + "uptime_in_seconds:".len;
-    var line_end = line_start;
-    while (line_end < result.len and result[line_end] != '\r') line_end += 1;
-    const uptime_str = result[line_start..line_end];
-    const uptime = try numbers.parseInt(i64, uptime_str);
-
-    // Must be small (< 5s since we just started), NOT a Unix timestamp (which would be ~1.7B)
-    try std.testing.expect(uptime >= 0);
-    try std.testing.expect(uptime < 5);
-}
-
-test "INFO server section lru_clock is 24-bit truncated" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    const config = ServerConfig{
-        .port = 6379,
-        .bind = "127.0.0.1",
-        .maxmemory = 0,
-        .maxmemory_policy = "noeviction",
-        .timeout = 0,
-        .tcp_keepalive = 300,
-        .save = "900 1 300 10 60 10000",
-        .appendonly = false,
-        .appendfsync = "everysec",
-        .databases = 1,
-    };
-
-    const stats = ServerStats{
-        .client_count = 1,
-        .total_commands_processed = 0,
-        .total_connections_received = 0,
-        .start_time_seconds = clock.unix_s(std.testing.io),
-    };
-
-    const args = [_][]const u8{ "INFO", "SERVER" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    // lru_clock must be <= 2^24 - 1 = 16777215
-    const lru_start = std.mem.find(u8, result, "lru_clock:") orelse unreachable;
-    const val_start = lru_start + "lru_clock:".len;
-    var val_end = val_start;
-    while (val_end < result.len and result[val_end] != '\r') val_end += 1;
-    const lru_str = result[val_start..val_end];
-    const lru_val = try numbers.parseInt(u32, lru_str);
-
-    try std.testing.expect(lru_val <= 0xFFFFFF); // Must fit in 24 bits
-}
-
-test "INFO stats section shows real command/connection counts" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    const config = ServerConfig{
-        .port = 6379,
-        .bind = "127.0.0.1",
-        .maxmemory = 0,
-        .maxmemory_policy = "noeviction",
-        .timeout = 0,
-        .tcp_keepalive = 300,
-        .save = "900 1 300 10 60 10000",
-        .appendonly = false,
-        .appendfsync = "everysec",
-        .databases = 1,
-    };
-
-    const stats = ServerStats{
-        .client_count = 3,
-        .total_commands_processed = 42,
-        .total_connections_received = 7,
-        .start_time_seconds = clock.unix_s(std.testing.io),
-    };
-
-    const args = [_][]const u8{ "INFO", "STATS" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "total_commands_processed:42") != null);
-    try std.testing.expect(std.mem.find(u8, result, "total_connections_received:7") != null);
-}
-
-test "INFO stats section shows keyspace hits and misses" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Simulate some GET hits and misses
-    try storage.set("k1", "v1", null);
-    _ = storage.get("k1"); // hit
-    _ = storage.get("missing"); // miss
-    _ = storage.get("missing"); // miss
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    const config = ServerConfig{
-        .port = 6379,
-        .bind = "127.0.0.1",
-        .maxmemory = 0,
-        .maxmemory_policy = "noeviction",
-        .timeout = 0,
-        .tcp_keepalive = 300,
-        .save = "900 1 300 10 60 10000",
-        .appendonly = false,
-        .appendfsync = "everysec",
-        .databases = 1,
-    };
-
-    const stats = ServerStats{
-        .client_count = 1,
-        .total_commands_processed = 3,
-        .total_connections_received = 1,
-        .start_time_seconds = clock.unix_s(std.testing.io),
-    };
-
-    const args = [_][]const u8{ "INFO", "STATS" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "keyspace_hits:1") != null);
-    try std.testing.expect(std.mem.find(u8, result, "keyspace_misses:2") != null);
-}
-
-test "INFO commandstats section is empty when no commands recorded" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    const config = ServerConfig{
-        .port = 6379,
-        .bind = "127.0.0.1",
-        .maxmemory = 0,
-        .maxmemory_policy = "noeviction",
-        .timeout = 0,
-        .tcp_keepalive = 300,
-        .save = "900 1 300 10 60 10000",
-        .appendonly = false,
-        .appendfsync = "everysec",
-        .databases = 1,
-    };
-
-    const stats = ServerStats{
-        .client_count = 0,
-        .total_commands_processed = 0,
-        .total_connections_received = 0,
-        .start_time_seconds = clock.unix_s(std.testing.io),
-    };
-
-    const args = [_][]const u8{ "INFO", "COMMANDSTATS" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "# Commandstats") != null);
-    try std.testing.expect(std.mem.find(u8, result, "cmdstat_") == null);
-}
-
-test "INFO commandstats section shows recorded commands" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    storage.recordCommandStat("GET", 15, false);
-    storage.recordCommandStat("GET", 25, false);
-    storage.recordCommandStat("SET", 10, false);
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    const config = ServerConfig{
-        .port = 6379,
-        .bind = "127.0.0.1",
-        .maxmemory = 0,
-        .maxmemory_policy = "noeviction",
-        .timeout = 0,
-        .tcp_keepalive = 300,
-        .save = "900 1 300 10 60 10000",
-        .appendonly = false,
-        .appendfsync = "everysec",
-        .databases = 1,
-    };
-
-    const stats = ServerStats{
-        .client_count = 1,
-        .total_commands_processed = 3,
-        .total_connections_received = 1,
-        .start_time_seconds = clock.unix_s(std.testing.io),
-    };
-
-    const args = [_][]const u8{ "INFO", "COMMANDSTATS" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "cmdstat_get:calls=2") != null);
-    try std.testing.expect(std.mem.find(u8, result, "cmdstat_set:calls=1") != null);
-    try std.testing.expect(std.mem.find(u8, result, "usec=40") != null); // GET: 15+25
-}
-
-test "INFO errorstats section shows recorded errors" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    storage.recordErrorStat("ERR");
-    storage.recordErrorStat("ERR");
-    storage.recordErrorStat("WRONGTYPE");
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    const config = ServerConfig{
-        .port = 6379,
-        .bind = "127.0.0.1",
-        .maxmemory = 0,
-        .maxmemory_policy = "noeviction",
-        .timeout = 0,
-        .tcp_keepalive = 300,
-        .save = "900 1 300 10 60 10000",
-        .appendonly = false,
-        .appendfsync = "everysec",
-        .databases = 1,
-    };
-
-    const stats = ServerStats{
-        .client_count = 1,
-        .total_commands_processed = 3,
-        .total_connections_received = 1,
-        .start_time_seconds = clock.unix_s(std.testing.io),
-    };
-
-    const args = [_][]const u8{ "INFO", "ERRORSTATS" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "# Errorstats") != null);
-    try std.testing.expect(std.mem.find(u8, result, "errorstat_ERR:count=2") != null);
-    try std.testing.expect(std.mem.find(u8, result, "errorstat_WRONGTYPE:count=1") != null);
-}
-
-test "INFO ALL includes commandstats and errorstats sections" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    storage.recordCommandStat("PING", 5, false);
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    const config = ServerConfig{
-        .port = 6379,
-        .bind = "127.0.0.1",
-        .maxmemory = 0,
-        .maxmemory_policy = "noeviction",
-        .timeout = 0,
-        .tcp_keepalive = 300,
-        .save = "900 1 300 10 60 10000",
-        .appendonly = false,
-        .appendfsync = "everysec",
-        .databases = 1,
-    };
-
-    const stats = ServerStats{
-        .client_count = 1,
-        .total_commands_processed = 1,
-        .total_connections_received = 1,
-        .start_time_seconds = clock.unix_s(std.testing.io),
-    };
-
-    const args = [_][]const u8{ "INFO", "ALL" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "# Commandstats") != null);
-    try std.testing.expect(std.mem.find(u8, result, "# Errorstats") != null);
-    try std.testing.expect(std.mem.find(u8, result, "# Latencystats") != null);
-    try std.testing.expect(std.mem.find(u8, result, "cmdstat_ping:calls=1") != null);
-}
-
-test "INFO cluster section appears in default and all" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    const config = ServerConfig{
-        .port = 6379,
-        .bind = "127.0.0.1",
-        .maxmemory = 0,
-        .maxmemory_policy = "noeviction",
-        .timeout = 0,
-        .tcp_keepalive = 300,
-        .save = "",
-        .appendonly = false,
-        .appendfsync = "everysec",
-        .databases = 1,
-    };
-    const stats = ServerStats{
-        .client_count = 0,
-        .total_commands_processed = 0,
-        .total_connections_received = 0,
-        .start_time_seconds = clock.unix_s(std.testing.io),
-    };
-
-    // INFO default must include cluster section
-    const default_args = [_][]const u8{ "INFO", "default" };
-    const default_result = try cmdInfo(allocator, &storage, &repl, config, stats, &default_args, null, 1, .RESP2);
-    defer allocator.free(default_result);
-    try std.testing.expect(std.mem.find(u8, default_result, "# Cluster") != null);
-    try std.testing.expect(std.mem.find(u8, default_result, "cluster_enabled:0") != null);
-
-    // INFO all must also include cluster section
-    const all_args = [_][]const u8{ "INFO", "all" };
-    const all_result = try cmdInfo(allocator, &storage, &repl, config, stats, &all_args, null, 1, .RESP2);
-    defer allocator.free(all_result);
-    try std.testing.expect(std.mem.find(u8, all_result, "# Cluster") != null);
-
-    // INFO cluster specifically
-    const cluster_args = [_][]const u8{ "INFO", "cluster" };
-    const cluster_result = try cmdInfo(allocator, &storage, &repl, config, stats, &cluster_args, null, 1, .RESP2);
-    defer allocator.free(cluster_result);
-    try std.testing.expect(std.mem.find(u8, cluster_result, "# Cluster") != null);
-    try std.testing.expect(std.mem.find(u8, cluster_result, "cluster_enabled:0") != null);
-    // cluster section should not include server section
-    try std.testing.expect(std.mem.find(u8, cluster_result, "redis_version:") == null);
-}
-
-test "INFO modules section appears in default and all" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    const config = ServerConfig{
-        .port = 6379,
-        .bind = "127.0.0.1",
-        .maxmemory = 0,
-        .maxmemory_policy = "noeviction",
-        .timeout = 0,
-        .tcp_keepalive = 300,
-        .save = "",
-        .appendonly = false,
-        .appendfsync = "everysec",
-        .databases = 1,
-    };
-    const stats = ServerStats{
-        .client_count = 0,
-        .total_commands_processed = 0,
-        .total_connections_received = 0,
-        .start_time_seconds = clock.unix_s(std.testing.io),
-    };
-
-    // INFO default must include modules section
-    const default_args = [_][]const u8{ "INFO", "default" };
-    const default_result = try cmdInfo(allocator, &storage, &repl, config, stats, &default_args, null, 1, .RESP2);
-    defer allocator.free(default_result);
-    try std.testing.expect(std.mem.find(u8, default_result, "# Modules") != null);
-
-    // INFO modules specifically
-    const modules_args = [_][]const u8{ "INFO", "modules" };
-    const modules_result = try cmdInfo(allocator, &storage, &repl, config, stats, &modules_args, null, 1, .RESP2);
-    defer allocator.free(modules_result);
-    try std.testing.expect(std.mem.find(u8, modules_result, "# Modules") != null);
-}
-
-test "INFO keyspace shows avg_ttl for keys with expiry" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Add a key with 10-second TTL (expires_at in ms)
-    const expire_at = clock.unix_ms(std.testing.io) + 10_000; // 10 seconds in the future
-    try storage.set("mykey", "value", expire_at);
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    const config = ServerConfig{
-        .port = 6379,
-        .bind = "127.0.0.1",
-        .maxmemory = 0,
-        .maxmemory_policy = "noeviction",
-        .timeout = 0,
-        .tcp_keepalive = 300,
-        .save = "",
-        .appendonly = false,
-        .appendfsync = "everysec",
-        .databases = 1,
-    };
-    const stats = ServerStats{
-        .client_count = 0,
-        .total_commands_processed = 0,
-        .total_connections_received = 0,
-        .start_time_seconds = clock.unix_s(std.testing.io),
-    };
-
-    const args = [_][]const u8{ "INFO", "keyspace" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "# Keyspace") != null);
-    try std.testing.expect(std.mem.find(u8, result, "db0:keys=1") != null);
-    try std.testing.expect(std.mem.find(u8, result, "expires=1") != null);
-    // avg_ttl should be close to 10000 ms (9000–10000 range is acceptable)
-    try std.testing.expect(std.mem.find(u8, result, "avg_ttl=0") == null);
-}
-
-test "INFO keyspace avg_ttl is 0 when no keys have expiry" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Add a key WITHOUT TTL
-    try storage.set("mykey", "value", null);
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    const config = ServerConfig{
-        .port = 6379,
-        .bind = "127.0.0.1",
-        .maxmemory = 0,
-        .maxmemory_policy = "noeviction",
-        .timeout = 0,
-        .tcp_keepalive = 300,
-        .save = "",
-        .appendonly = false,
-        .appendfsync = "everysec",
-        .databases = 1,
-    };
-    const stats = ServerStats{
-        .client_count = 0,
-        .total_commands_processed = 0,
-        .total_connections_received = 0,
-        .start_time_seconds = clock.unix_s(std.testing.io),
-    };
-
-    const args = [_][]const u8{ "INFO", "keyspace" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "db0:keys=1,expires=0,avg_ttl=0") != null);
-}
-
-test "INFO keyspace multi-database shows all non-empty databases" {
-    const allocator = std.testing.allocator;
-
-    // Create three databases
-    var db0 = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer db0.deinit();
-    var db1 = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer db1.deinit();
-    var db2 = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer db2.deinit();
-
-    // Add a key to db0 and db2 (but NOT db1)
-    try db0.set("key0", "val0", null);
-    try db2.set("key2", "val2", null);
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    // Use the actual storages directly as a slice (not copies)
-    var dbs = [3]Storage{ db0, db1, db2 };
-
-    const config = ServerConfig{
-        .port = 6379,
-        .bind = "127.0.0.1",
-        .maxmemory = 0,
-        .maxmemory_policy = "noeviction",
-        .timeout = 0,
-        .tcp_keepalive = 300,
-        .save = "",
-        .appendonly = false,
-        .appendfsync = "everysec",
-        .databases = 3,
-    };
-    const stats = ServerStats{
-        .client_count = 0,
-        .total_commands_processed = 0,
-        .total_connections_received = 0,
-        .start_time_seconds = clock.unix_s(std.testing.io),
-    };
-
-    const args = [_][]const u8{ "INFO", "keyspace" };
-    const result = try cmdInfo(allocator, &db0, &repl, config, stats, &args, &dbs, 3, .RESP2);
-    defer allocator.free(result);
-
-    // db0 and db2 should appear, db1 should not
-    try std.testing.expect(std.mem.find(u8, result, "db0:keys=1") != null);
-    try std.testing.expect(std.mem.find(u8, result, "db1:") == null);
-    try std.testing.expect(std.mem.find(u8, result, "db2:keys=1") != null);
-}
-
-test "INFO server section shows correct databases count" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    const config = ServerConfig{
-        .port = 6379,
-        .bind = "127.0.0.1",
-        .maxmemory = 0,
-        .maxmemory_policy = "noeviction",
-        .timeout = 0,
-        .tcp_keepalive = 300,
-        .save = "",
-        .appendonly = false,
-        .appendfsync = "everysec",
-        .databases = 16,
-    };
-    const stats = ServerStats{
-        .client_count = 0,
-        .total_commands_processed = 0,
-        .total_connections_received = 0,
-        .start_time_seconds = clock.unix_s(std.testing.io),
-    };
-
-    const args = [_][]const u8{ "INFO", "server" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 16, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "databases:16") != null);
-}
-
-test "INFO memory section shows default maxmemory:0 and maxmemory_policy:noeviction" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    const config = ServerConfig{
-        .port = 6379,
-        .bind = "127.0.0.1",
-        .maxmemory = 0,
-        .maxmemory_policy = "noeviction",
-        .timeout = 0,
-        .tcp_keepalive = 300,
-        .save = "",
-        .appendonly = false,
-        .appendfsync = "everysec",
-        .databases = 1,
-    };
-    const stats = ServerStats{
-        .client_count = 0,
-        .total_commands_processed = 0,
-        .total_connections_received = 0,
-        .start_time_seconds = clock.unix_s(std.testing.io),
-    };
-
-    const args = [_][]const u8{ "INFO", "memory" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "# Memory") != null);
-    try std.testing.expect(std.mem.find(u8, result, "maxmemory:0\r\n") != null);
-    try std.testing.expect(std.mem.find(u8, result, "maxmemory_human:0B\r\n") != null);
-    try std.testing.expect(std.mem.find(u8, result, "maxmemory_policy:noeviction\r\n") != null);
-}
-
-test "INFO memory section reflects CONFIG SET maxmemory" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Set maxmemory to 1GB
-    try storage.config.set("maxmemory", "1073741824");
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    const config = ServerConfig{
-        .port = 6379,
-        .bind = "127.0.0.1",
-        .maxmemory = 0,
-        .maxmemory_policy = "noeviction",
-        .timeout = 0,
-        .tcp_keepalive = 300,
-        .save = "",
-        .appendonly = false,
-        .appendfsync = "everysec",
-        .databases = 1,
-    };
-    const stats = ServerStats{
-        .client_count = 0,
-        .total_commands_processed = 0,
-        .total_connections_received = 0,
-        .start_time_seconds = clock.unix_s(std.testing.io),
-    };
-
-    const args = [_][]const u8{ "INFO", "memory" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "maxmemory:1073741824\r\n") != null);
-    try std.testing.expect(std.mem.find(u8, result, "maxmemory_human:1G\r\n") != null);
-}
-
-test "INFO memory section reflects CONFIG SET maxmemory-policy" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Set maxmemory-policy to allkeys-lru
-    try storage.config.set("maxmemory-policy", "allkeys-lru");
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    const config = ServerConfig{
-        .port = 6379,
-        .bind = "127.0.0.1",
-        .maxmemory = 0,
-        .maxmemory_policy = "noeviction",
-        .timeout = 0,
-        .tcp_keepalive = 300,
-        .save = "",
-        .appendonly = false,
-        .appendfsync = "everysec",
-        .databases = 1,
-    };
-    const stats = ServerStats{
-        .client_count = 0,
-        .total_commands_processed = 0,
-        .total_connections_received = 0,
-        .start_time_seconds = clock.unix_s(std.testing.io),
-    };
-
-    const args = [_][]const u8{ "INFO", "memory" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "maxmemory_policy:allkeys-lru\r\n") != null);
-}
-
-test "INFO server section run_id is 40 hex chars" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-    const config = ServerConfig{ .port = 6379, .bind = "127.0.0.1", .maxmemory = 0, .maxmemory_policy = "noeviction", .timeout = 0, .tcp_keepalive = 300, .save = "", .appendonly = false, .appendfsync = "everysec", .databases = 1 };
-    const stats = ServerStats{ .client_count = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
-
-    const args = [_][]const u8{ "INFO", "server" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    // run_id: must appear with exactly 40 hex chars
-    const run_id_prefix = "run_id:";
-    const pos = std.mem.find(u8, result, run_id_prefix) orelse return error.TestExpectedRunId;
-    const id_start = pos + run_id_prefix.len;
-    try std.testing.expect(id_start + 40 <= result.len);
-    for (result[id_start .. id_start + 40]) |c| {
-        try std.testing.expect((c >= '0' and c <= '9') or (c >= 'a' and c <= 'f'));
-    }
-    // run_id must not be the old hardcoded value
-    try std.testing.expect(std.mem.find(u8, result, "run_id:zoltraak-instance-001") == null);
-}
-
-test "INFO stats section expired_keys counter" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Simulate 3 expired key events
-    storage.incrementExpiredKeys();
-    storage.incrementExpiredKeys();
-    storage.incrementExpiredKeys();
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-    const config = ServerConfig{ .port = 6379, .bind = "127.0.0.1", .maxmemory = 0, .maxmemory_policy = "noeviction", .timeout = 0, .tcp_keepalive = 300, .save = "", .appendonly = false, .appendfsync = "everysec", .databases = 1 };
-    const stats = ServerStats{ .client_count = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
-
-    const args = [_][]const u8{ "INFO", "stats" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "expired_keys:3\r\n") != null);
-}
-
-test "INFO server section multiplexing_api is platform-appropriate" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-    const config = ServerConfig{ .port = 6379, .bind = "127.0.0.1", .maxmemory = 0, .maxmemory_policy = "noeviction", .timeout = 0, .tcp_keepalive = 300, .save = "", .appendonly = false, .appendfsync = "everysec", .databases = 1 };
-    const stats = ServerStats{ .client_count = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
-
-    const args = [_][]const u8{ "INFO", "server" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    // Must contain multiplexing_api: field with a valid value
-    const expected_api = comptime switch (builtin.os.tag) {
-        .linux => "multiplexing_api:epoll\r\n",
-        .macos, .freebsd, .openbsd, .netbsd, .dragonfly => "multiplexing_api:kqueue\r\n",
-        else => "multiplexing_api:select\r\n",
-    };
-    try std.testing.expect(std.mem.find(u8, result, expected_api) != null);
-}
-
-test "Storage run_id is unique across instances" {
-    const allocator = std.testing.allocator;
-    var s1 = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer s1.deinit();
-    var s2 = try Storage.init(allocator, std.testing.io, 6380, "127.0.0.1");
-    defer s2.deinit();
-
-    // Two instances should have different run_ids (extremely unlikely to collide)
-    try std.testing.expect(!std.mem.eql(u8, &s1.server.run_id, &s2.server.run_id));
-
-    // Each run_id must be 40 valid hex chars
-    for (s1.server.run_id) |c| {
-        try std.testing.expect((c >= '0' and c <= '9') or (c >= 'a' and c <= 'f'));
-    }
-}
-
-test "INFO persistence section begins with the start of the server" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    const config = ServerConfig{
-        .port = 6379,
-        .bind = "127.0.0.1",
-        .maxmemory = 0,
-        .maxmemory_policy = "noeviction",
-        .timeout = 0,
-        .tcp_keepalive = 300,
-        .save = "",
-        .appendonly = false,
-        .appendfsync = "everysec",
-        .databases = 16,
-    };
-    const stats = ServerStats{
-        .client_count = 0,
-        .total_commands_processed = 0,
-        .total_connections_received = 0,
-        .start_time_seconds = clock.unix_s(std.testing.io),
-    };
-
-    const args = [_][]const u8{ "INFO", "persistence" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    var buffer: [64]u8 = undefined;
-    const line = try std.fmt.bufPrint(&buffer, "rdb_last_save_time:{d}\r\n", .{
-        storage.server.start_time_s,
-    });
-    try std.testing.expect(std.mem.find(u8, result, line) != null);
-    try std.testing.expect(std.mem.find(u8, result, "rdb_changes_since_last_save:0\r\n") != null);
-}
-
-test "INFO persistence section shows real dirty count after writes" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    // Make 3 write operations
-    try storage.set("k1", "v1", null);
-    try storage.set("k2", "v2", null);
-    try storage.set("k3", "v3", null);
-
-    const config = ServerConfig{
-        .port = 6379,
-        .bind = "127.0.0.1",
-        .maxmemory = 0,
-        .maxmemory_policy = "noeviction",
-        .timeout = 0,
-        .tcp_keepalive = 300,
-        .save = "",
-        .appendonly = false,
-        .appendfsync = "everysec",
-        .databases = 16,
-    };
-    const stats = ServerStats{
-        .client_count = 0,
-        .total_commands_processed = 0,
-        .total_connections_received = 0,
-        .start_time_seconds = clock.unix_s(std.testing.io),
-    };
-
-    const args = [_][]const u8{ "INFO", "persistence" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    // dirty count should be 3
-    try std.testing.expect(std.mem.find(u8, result, "rdb_changes_since_last_save:3\r\n") != null);
-}
-
-test "INFO persistence section rdb_changes_since_last_save resets after save" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    try storage.set("k1", "v1", null);
-    try storage.set("k2", "v2", null);
-
-    // Simulate a successful save
-    storage.updateLastSaveTime();
-
-    const config = ServerConfig{
-        .port = 6379,
-        .bind = "127.0.0.1",
-        .maxmemory = 0,
-        .maxmemory_policy = "noeviction",
-        .timeout = 0,
-        .tcp_keepalive = 300,
-        .save = "",
-        .appendonly = false,
-        .appendfsync = "everysec",
-        .databases = 16,
-    };
-    const stats = ServerStats{
-        .client_count = 0,
-        .total_commands_processed = 0,
-        .total_connections_received = 0,
-        .start_time_seconds = clock.unix_s(std.testing.io),
-    };
-
-    const args = [_][]const u8{ "INFO", "persistence" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    // dirty count should be 0 after save
-    try std.testing.expect(std.mem.find(u8, result, "rdb_changes_since_last_save:0\r\n") != null);
-    // rdb_last_save_time should now be non-zero
-    try std.testing.expect(std.mem.find(u8, result, "rdb_last_save_time:0\r\n") == null);
-}
-
-test "INFO memory section used_memory_peak grows monotonically" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    const config = ServerConfig{
-        .port = 6379,
-        .bind = "127.0.0.1",
-        .maxmemory = 0,
-        .maxmemory_policy = "noeviction",
-        .timeout = 0,
-        .tcp_keepalive = 300,
-        .save = "",
-        .appendonly = false,
-        .appendfsync = "everysec",
-        .databases = 16,
-    };
-    const stats = ServerStats{
-        .client_count = 0,
-        .total_commands_processed = 0,
-        .total_connections_received = 0,
-        .start_time_seconds = clock.unix_s(std.testing.io),
-    };
-
-    // First INFO call — establishes baseline peak
-    const args = [_][]const u8{ "INFO", "memory" };
-    const result1 = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result1);
-    try std.testing.expect(std.mem.find(u8, result1, "used_memory_peak:") != null);
-
-    // Add some data
-    try storage.set("k1", "v1", null);
-    try storage.set("k2", "v2", null);
-
-    // Second INFO call — peak should be >= first peak
-    const result2 = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result2);
-    // used_memory_peak must appear
-    try std.testing.expect(std.mem.find(u8, result2, "used_memory_peak:") != null);
-    // peak should not be 0 after adding data (memory > 0)
-    try std.testing.expect(std.mem.find(u8, result2, "used_memory_peak:0\r\n") == null);
-}
-
-test "INFO memory section total_system_memory is non-negative" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    const config = ServerConfig{
-        .port = 6379,
-        .bind = "127.0.0.1",
-        .maxmemory = 0,
-        .maxmemory_policy = "noeviction",
-        .timeout = 0,
-        .tcp_keepalive = 300,
-        .save = "",
-        .appendonly = false,
-        .appendfsync = "everysec",
-        .databases = 16,
-    };
-    const stats = ServerStats{
-        .client_count = 0,
-        .total_commands_processed = 0,
-        .total_connections_received = 0,
-        .start_time_seconds = clock.unix_s(std.testing.io),
-    };
-
-    const args = [_][]const u8{ "INFO", "memory" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    // total_system_memory field must exist (value ≥ 0, exact value is platform-dependent)
-    try std.testing.expect(std.mem.find(u8, result, "total_system_memory:") != null);
-    // On supported platforms (macOS/Linux), system memory should be non-zero
-    // On other platforms, it falls back to 0 — we just require the field exists
-}
-
-test "INFO clients section includes cluster_connections and maxclients" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-    // Set maxclients to 500 via config
-    try storage.config.set("maxclients", "500");
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-    const config = ServerConfig{ .port = 6379, .bind = "127.0.0.1", .maxmemory = 0, .maxmemory_policy = "noeviction", .timeout = 0, .tcp_keepalive = 300, .save = "", .appendonly = false, .appendfsync = "everysec", .databases = 1 };
-    const stats = ServerStats{ .client_count = 3, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
-
-    const args = [_][]const u8{ "INFO", "clients" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "cluster_connections:0\r\n") != null);
-    try std.testing.expect(std.mem.find(u8, result, "maxclients:500\r\n") != null);
-    try std.testing.expect(std.mem.find(u8, result, "connected_clients:3\r\n") != null);
-}
-
-test "INFO clients section includes blocking and watched key fields" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-    const config = ServerConfig{ .port = 6379, .bind = "127.0.0.1", .maxmemory = 0, .maxmemory_policy = "noeviction", .timeout = 0, .tcp_keepalive = 300, .save = "", .appendonly = false, .appendfsync = "everysec", .databases = 1 };
-    const stats = ServerStats{ .client_count = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
-
-    const args = [_][]const u8{ "INFO", "clients" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "total_blocking_keys:0\r\n") != null);
-    try std.testing.expect(std.mem.find(u8, result, "total_blocking_keys_on_nokey:0\r\n") != null);
-    try std.testing.expect(std.mem.find(u8, result, "total_watched_keys:0\r\n") != null);
-}
-
-test "INFO stats section includes active defrag fields" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-    const config = ServerConfig{ .port = 6379, .bind = "127.0.0.1", .maxmemory = 0, .maxmemory_policy = "noeviction", .timeout = 0, .tcp_keepalive = 300, .save = "", .appendonly = false, .appendfsync = "everysec", .databases = 1 };
-    const stats = ServerStats{ .client_count = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
-
-    const args = [_][]const u8{ "INFO", "stats" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    // All 5 active_defrag fields must be present
-    try std.testing.expect(std.mem.find(u8, result, "active_defrag_running:") != null);
-    try std.testing.expect(std.mem.find(u8, result, "active_defrag_hits:") != null);
-    try std.testing.expect(std.mem.find(u8, result, "active_defrag_misses:") != null);
-    try std.testing.expect(std.mem.find(u8, result, "active_defrag_key_hits:") != null);
-    try std.testing.expect(std.mem.find(u8, result, "active_defrag_key_misses:") != null);
-    // Initially defrag is not running
-    try std.testing.expect(std.mem.find(u8, result, "active_defrag_running:0\r\n") != null);
-}
-
-test "INFO clients section maxclients defaults to 10000 when not configured" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-    // Do NOT set maxclients — should default to 10000
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-    const config = ServerConfig{ .port = 6379, .bind = "127.0.0.1", .maxmemory = 0, .maxmemory_policy = "noeviction", .timeout = 0, .tcp_keepalive = 300, .save = "", .appendonly = false, .appendfsync = "everysec", .databases = 1 };
-    const stats = ServerStats{ .client_count = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
-
-    const args = [_][]const u8{ "INFO", "clients" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "maxclients:10000\r\n") != null);
-}
-
-test "INFO replication includes master_failover_state (Redis 7.x)" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-    const config = ServerConfig{ .port = 6379, .bind = "127.0.0.1", .maxmemory = 0, .maxmemory_policy = "noeviction", .timeout = 0, .tcp_keepalive = 300, .save = "", .appendonly = false, .appendfsync = "everysec", .databases = 1 };
-    const stats = ServerStats{ .client_count = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
-
-    const args = [_][]const u8{ "INFO", "replication" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "master_failover_state:no-failover\r\n") != null);
-}
-
-test "INFO replication includes master_replid2 (Redis 7.x)" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-    const config = ServerConfig{ .port = 6379, .bind = "127.0.0.1", .maxmemory = 0, .maxmemory_policy = "noeviction", .timeout = 0, .tcp_keepalive = 300, .save = "", .appendonly = false, .appendfsync = "everysec", .databases = 1 };
-    const stats = ServerStats{ .client_count = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
-
-    const args = [_][]const u8{ "INFO", "replication" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "master_replid2:0000000000000000000000000000000000000000\r\n") != null);
-}
-
-test "INFO replication repl_backlog_active is 0 when no replicas connected" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-    const config = ServerConfig{ .port = 6379, .bind = "127.0.0.1", .maxmemory = 0, .maxmemory_policy = "noeviction", .timeout = 0, .tcp_keepalive = 300, .save = "", .appendonly = false, .appendfsync = "everysec", .databases = 1 };
-    const stats = ServerStats{ .client_count = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
-
-    const args = [_][]const u8{ "INFO", "replication" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "repl_backlog_active:0\r\n") != null);
-}
-
-test "INFO memory section includes used_memory_peak_perc (Redis 7.2+)" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-    _ = try storage.set("k1", "v1", null);
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-    const config = ServerConfig{ .port = 6379, .bind = "127.0.0.1", .maxmemory = 0, .maxmemory_policy = "noeviction", .timeout = 0, .tcp_keepalive = 300, .save = "", .appendonly = false, .appendfsync = "everysec", .databases = 1 };
-    const stats = ServerStats{ .client_count = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
-
-    const args = [_][]const u8{ "INFO", "memory" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "used_memory_peak_perc:") != null);
-    try std.testing.expect(std.mem.find(u8, result, "used_memory_dataset:") != null);
-    try std.testing.expect(std.mem.find(u8, result, "used_memory_dataset_perc:") != null);
-    try std.testing.expect(std.mem.find(u8, result, "allocator_allocated:") != null);
-    try std.testing.expect(std.mem.find(u8, result, "allocator_muzzy:0") != null);
-}
-
-test "INFO memory section includes Lua and script fields (Redis 7.2+)" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-    const config = ServerConfig{ .port = 6379, .bind = "127.0.0.1", .maxmemory = 0, .maxmemory_policy = "noeviction", .timeout = 0, .tcp_keepalive = 300, .save = "", .appendonly = false, .appendfsync = "everysec", .databases = 1 };
-    const stats = ServerStats{ .client_count = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
-
-    const args = [_][]const u8{ "INFO", "memory" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "used_memory_lua:31744") != null);
-    try std.testing.expect(std.mem.find(u8, result, "number_of_cached_scripts:0") != null);
-    try std.testing.expect(std.mem.find(u8, result, "number_of_functions:0") != null);
-    try std.testing.expect(std.mem.find(u8, result, "number_of_libraries:0") != null);
-    try std.testing.expect(std.mem.find(u8, result, "used_memory_scripts:216") != null);
-}
-
-test "INFO memory section includes mem fragmentation and replication fields (Redis 7.2+)" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-    const config = ServerConfig{ .port = 6379, .bind = "127.0.0.1", .maxmemory = 0, .maxmemory_policy = "noeviction", .timeout = 0, .tcp_keepalive = 300, .save = "", .appendonly = false, .appendfsync = "everysec", .databases = 1 };
-    const stats = ServerStats{ .client_count = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
-
-    const args = [_][]const u8{ "INFO", "memory" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "mem_fragmentation_bytes:") != null);
-    try std.testing.expect(std.mem.find(u8, result, "mem_replication_backlog:0") != null);
-    try std.testing.expect(std.mem.find(u8, result, "mem_clients_slaves:0") != null);
-    try std.testing.expect(std.mem.find(u8, result, "mem_aof_buffer:0") != null);
-    try std.testing.expect(std.mem.find(u8, result, "mem_allocator:libc") != null);
-    try std.testing.expect(std.mem.find(u8, result, "lazyfree_pending_objects:") != null);
-    try std.testing.expect(std.mem.find(u8, result, "lazyfreed_objects:") != null);
-}
-
-test "INFO stats section includes Redis 7.2+ fields" {
-    const allocator = std.testing.allocator;
-
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-    const config = ServerConfig{ .port = 6379, .bind = "127.0.0.1", .maxmemory = 0, .maxmemory_policy = "noeviction", .timeout = 0, .tcp_keepalive = 300, .save = "", .appendonly = false, .appendfsync = "everysec", .databases = 1 };
-    const stats = ServerStats{ .client_count = 0, .total_commands_processed = 0, .total_connections_received = 0, .start_time_seconds = clock.unix_s(std.testing.io) };
-
-    const args = [_][]const u8{ "INFO", "stats" };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &args, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "total_net_repl_input_bytes:0") != null);
-    try std.testing.expect(std.mem.find(u8, result, "expired_stale_perc:0.00") != null);
-    try std.testing.expect(std.mem.find(u8, result, "evicted_clients:0") != null);
-    try std.testing.expect(std.mem.find(u8, result, "pubsubshard_channels:0") != null);
-    try std.testing.expect(std.mem.find(u8, result, "total_forks:0") != null);
-    try std.testing.expect(std.mem.find(u8, result, "active_defrag_compactions:0") != null);
-    try std.testing.expect(std.mem.find(u8, result, "tracking_table_size:0") != null);
-    try std.testing.expect(std.mem.find(u8, result, "acl_access_denied_auth:0") != null);
-    try std.testing.expect(std.mem.find(u8, result, "acl_access_denied_cmd:0") != null);
-    try std.testing.expect(std.mem.find(u8, result, "lazyfreed_objects:0") != null);
-}
-
-test "INFO cpu section includes Redis 7.0+ main thread fields" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    const config = ServerConfig{
-        .port = 6379,
-        .bind = "127.0.0.1",
-        .maxmemory = 0,
-        .maxmemory_policy = "noeviction",
-        .timeout = 0,
-        .tcp_keepalive = 300,
-        .save = "",
-        .appendonly = false,
-        .appendfsync = "everysec",
-        .databases = 1,
-    };
-    const stats = ServerStats{
-        .client_count = 1,
-        .total_commands_processed = 0,
-        .total_connections_received = 0,
-        .start_time_seconds = clock.unix_s(std.testing.io),
-    };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &[_][]const u8{ "INFO", "cpu" }, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    // Redis 7.0+ adds per-thread CPU stats — values are non-negative reals, not hardcoded zeros
-    try std.testing.expect(std.mem.find(u8, result, "used_cpu_sys_main_thread:") != null);
-    try std.testing.expect(std.mem.find(u8, result, "used_cpu_user_main_thread:") != null);
-}
-
-test "INFO cpu section has all 6 fields" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    const config = ServerConfig{
-        .port = 6379,
-        .bind = "127.0.0.1",
-        .maxmemory = 0,
-        .maxmemory_policy = "noeviction",
-        .timeout = 0,
-        .tcp_keepalive = 300,
-        .save = "",
-        .appendonly = false,
-        .appendfsync = "everysec",
-        .databases = 1,
-    };
-    const stats = ServerStats{
-        .client_count = 1,
-        .total_commands_processed = 0,
-        .total_connections_received = 0,
-        .start_time_seconds = clock.unix_s(std.testing.io),
-    };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &[_][]const u8{ "INFO", "cpu" }, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "used_cpu_sys:") != null);
-    try std.testing.expect(std.mem.find(u8, result, "used_cpu_user:") != null);
-    try std.testing.expect(std.mem.find(u8, result, "used_cpu_sys_children:") != null);
-    try std.testing.expect(std.mem.find(u8, result, "used_cpu_user_children:") != null);
-    try std.testing.expect(std.mem.find(u8, result, "used_cpu_sys_main_thread:") != null);
-    try std.testing.expect(std.mem.find(u8, result, "used_cpu_user_main_thread:") != null);
-}
-
-test "getCpuUsage returns non-negative values" {
-    const cpu = getCpuUsage();
-    try std.testing.expect(cpu.user_sec >= 0.0);
-    try std.testing.expect(cpu.sys_sec >= 0.0);
-    try std.testing.expect(cpu.children_user_sec >= 0.0);
-    try std.testing.expect(cpu.children_sys_sec >= 0.0);
-}
-
-test "getCpuUsage returns non-zero after computation" {
-    // After running tests (which consume CPU), process CPU usage should be > 0
-    const cpu = getCpuUsage();
-    // At least user or sys CPU must be non-zero by this point in the test suite
-    try std.testing.expect(cpu.user_sec + cpu.sys_sec > 0.0);
-}
-
-test "INFO cpu section values are in decimal format with 6 places" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    const config = ServerConfig{
-        .port = 6379,
-        .bind = "127.0.0.1",
-        .maxmemory = 0,
-        .maxmemory_policy = "noeviction",
-        .timeout = 0,
-        .tcp_keepalive = 300,
-        .save = "",
-        .appendonly = false,
-        .appendfsync = "everysec",
-        .databases = 1,
-    };
-    const stats = ServerStats{
-        .client_count = 1,
-        .total_commands_processed = 0,
-        .total_connections_received = 0,
-        .start_time_seconds = clock.unix_s(std.testing.io),
-    };
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &[_][]const u8{ "INFO", "cpu" }, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    // Verify the format contains a decimal point (not just integer zeros)
-    const sys_start = std.mem.find(u8, result, "used_cpu_sys:") orelse return error.MissingField;
-    const sys_line_end = std.mem.findScalarPos(u8, result, sys_start, '\r') orelse result.len;
-    const sys_val = result[sys_start + "used_cpu_sys:".len .. sys_line_end];
-    try std.testing.expect(std.mem.findScalar(u8, sys_val, '.') != null);
-}
-
-test "INFO everything includes all sections including latencystats" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    const config = ServerConfig{
-        .port = 6379,
-        .bind = "127.0.0.1",
-        .maxmemory = 0,
-        .maxmemory_policy = "noeviction",
-        .timeout = 0,
-        .tcp_keepalive = 300,
-        .save = "",
-        .appendonly = false,
-        .appendfsync = "everysec",
-        .databases = 1,
-    };
-    const stats = ServerStats{
-        .client_count = 0,
-        .total_commands_processed = 0,
-        .total_connections_received = 0,
-        .start_time_seconds = clock.unix_s(std.testing.io),
-    };
-
-    const result = try cmdInfo(allocator, &storage, &repl, config, stats, &[_][]const u8{ "INFO", "everything" }, null, 1, .RESP2);
-    defer allocator.free(result);
-
-    // everything includes all sections
-    try std.testing.expect(std.mem.find(u8, result, "# Server") != null);
-    try std.testing.expect(std.mem.find(u8, result, "# Clients") != null);
-    try std.testing.expect(std.mem.find(u8, result, "# Memory") != null);
-    try std.testing.expect(std.mem.find(u8, result, "# CPU") != null);
-    try std.testing.expect(std.mem.find(u8, result, "# Cluster") != null);
-    try std.testing.expect(std.mem.find(u8, result, "# Keyspace") != null);
-    // everything also includes latencystats (like "all", unlike "default")
-    try std.testing.expect(std.mem.find(u8, result, "# Latencystats") != null);
-}
-
-test "INFO default does NOT include latencystats (only all/everything)" {
-    const allocator = std.testing.allocator;
-    var storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-    var repl = try ReplicationState.initPrimary(allocator, std.testing.io);
-    defer repl.deinit();
-
-    const config = ServerConfig{
-        .port = 6379,
-        .bind = "127.0.0.1",
-        .maxmemory = 0,
-        .maxmemory_policy = "noeviction",
-        .timeout = 0,
-        .tcp_keepalive = 300,
-        .save = "",
-        .appendonly = false,
-        .appendfsync = "everysec",
-        .databases = 1,
-    };
-    const stats = ServerStats{
-        .client_count = 0,
-        .total_commands_processed = 0,
-        .total_connections_received = 0,
-        .start_time_seconds = clock.unix_s(std.testing.io),
-    };
-
-    const default_result = try cmdInfo(allocator, &storage, &repl, config, stats, &[_][]const u8{ "INFO", "default" }, null, 1, .RESP2);
-    defer allocator.free(default_result);
-
-    // "default" includes all major sections
-    try std.testing.expect(std.mem.find(u8, default_result, "# Server") != null);
-    try std.testing.expect(std.mem.find(u8, default_result, "# Cluster") != null);
-    // but "default" does NOT include latencystats
-    try std.testing.expect(std.mem.find(u8, default_result, "# Latencystats") == null);
+    const map = &storage.data.map;
+    try storage.set("stays", "value", null);
+    try std.testing.expectEqual(0, averageTtl(map, 0));
+    try storage.set("a", "value", 10_000);
+    try storage.set("b", "value", 30_000);
+    try std.testing.expectEqual(20_000, averageTtl(map, 0));
+    // One that is over but still there has no time left
+    try std.testing.expectEqual(5_000, averageTtl(map, 20_000));
 }

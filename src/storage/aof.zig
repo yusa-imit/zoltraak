@@ -89,7 +89,9 @@ pub const Progress = struct {
     since_us: ?i64 = null,
     /// How long the last one took. Null if there was none.
     last_us: ?i64 = null,
-    has_failed: bool = false,
+    /// How many there were, also those that failed, and how many of the last ones have.
+    count: u64 = 0,
+    failed_count: u64 = 0,
 };
 
 /// Where the records of a server go that is one of a group. See `group.zig`.

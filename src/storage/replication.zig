@@ -213,6 +213,9 @@ pub const ReplicationState = struct {
     /// When the primary has sent something last (replica-side only)
     heard_ms: i64 = 0,
 
+    /// Since when the link is not up any more. Null if it is, or never was (replica-side only)
+    lost_ms: ?i64 = null,
+
     /// Task that links to the primary and applies what it sends (replica-side only)
     follower: ?std.Io.Future(void) = null,
 
@@ -727,12 +730,18 @@ pub const ReplicationState = struct {
         return null;
     }
 
+    pub fn setLink(self: *ReplicationState, link: LinkState) void {
+        if (link == .up) self.lost_ms = null;
+        if (self.link == .up and link != .up) self.lost_ms = clock.awake_ms(self.io);
+        self.link = link;
+    }
+
     /// End the task that links to the primary. It has to be gone before anyone changes which
     /// primary that is, or destroys the databases that it works on.
     pub fn stopFollowing(self: *ReplicationState) void {
         if (self.follower) |*follower| follower.cancel(self.io);
         self.follower = null;
-        self.link = .down;
+        self.setLink(.down);
     }
 };
 

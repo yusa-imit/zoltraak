@@ -2,12 +2,12 @@
 //! one that leads is a master for them, and the others are its replicas, so that programs that look
 //! after Redis servers understand it. Offsets are places in the log of the group.
 
+const std = @import("std");
 const command_turn = @import("../storage/command_turn.zig");
 const synod_group = @import("synod").group;
 const replication = @import("replication.zig");
 const Call = @import("call.zig").Call;
 const Group = @import("../group.zig").Group;
-const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 const Reply = @import("../protocol/reply.zig").Reply;
 const ReplicationState = @import("../storage/replication.zig").ReplicationState;
 
@@ -56,7 +56,7 @@ pub fn wait(call: *Call, repl: *ReplicationState, needed: i64, timeout_ms: u64) 
 }
 
 /// The lines of INFO about the others.
-pub fn writeInfo(w: ListWriter, repl: *const ReplicationState, group: *Group) !void {
+pub fn writeInfo(w: *std.Io.Writer, repl: *const ReplicationState, group: *Group) !void {
     const state = group.state();
     if (repl.role == .primary) {
         var others_buffer: synod_group.OthersBuffer = undefined;

@@ -89,14 +89,6 @@ test "the record of a command has what changed data and nothing else" {
     }
 }
 
-test "a reply says whether the command has changed data" {
-    const repliesWithChange = zoltraak.write_commands.repliesWithChange;
-    try testing.expect(repliesWithChange("XDEL", ":1\r\n"));
-    try testing.expect(!repliesWithChange("XDEL", ":0\r\n"));
-    try testing.expect(!repliesWithChange("XADD", "$-1\r\n"));
-    try testing.expect(!repliesWithChange("XADD", "_\r\n"));
-}
-
 test "SORT and GEORADIUS change data only if they store the result" {
     const lines = [_][]const u8{
         "SORT k",

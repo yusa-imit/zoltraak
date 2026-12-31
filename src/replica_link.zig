@@ -220,7 +220,7 @@ const State = @import("storage/replication.zig").LinkState;
 fn setState(server: *Server, state: State) Io.Cancelable!void {
     try server.turn.take();
     defer server.turn.pass();
-    server.repl.link = state;
+    server.repl.setLink(state);
 }
 
 /// One link from its beginning to its end, which is always an error.
@@ -305,7 +305,7 @@ const Primary = struct {
         const id = std.mem.trim(u8, reply[goes_on.len..], " ");
         if (id.len == replid_len) server.repl.replid = id[0..replid_len].*;
         server.repl.heard_ms = clock.awake_ms(server.io);
-        server.repl.link = .up;
+        server.repl.setLink(.up);
     }
 
     /// Put the data that follows `reply` in the place of ours.
@@ -397,7 +397,7 @@ const Primary = struct {
         server.repl.repl_offset = start_point.offset;
         server.repl.applied_until_ms = null;
         server.repl.heard_ms = clock.awake_ms(server.io);
-        server.repl.link = .up;
+        server.repl.setLink(.up);
     }
 
     /// Apply what the primary sends until the link ends.
@@ -530,7 +530,7 @@ const Primary = struct {
             server.turn.clock.stop(server.io);
             break :words try fixed_expiry.of(arena, sent, server.turn.clock.nowMs(server.io));
         };
-        const failed_before = server.state.failed_calls;
+        const failed_before = server.state.statistics.failed_count;
         const command: protocol.RespValue = .{ .array = words };
         const reply = try server.applyOne(arena, command, &progress.tx, client_id, time);
         const has_failed = std.mem.startsWith(u8, reply, "-");
@@ -539,7 +539,7 @@ const Primary = struct {
         if (has_failed) {
             self.noteFailure(words[0].bulk_string, reply, 1);
         } else if (isWord(words[0], "EXEC")) {
-            const count = server.state.failed_calls - failed_before;
+            const count = server.state.statistics.failed_count - failed_before;
             if (count > 0) self.noteFailure("transaction", "it has some with errors", count);
         }
     }

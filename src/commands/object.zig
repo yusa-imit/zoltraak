@@ -60,7 +60,7 @@ fn help(call: *Call) !void {
 /// it if there is none.
 fn find(call: *Call) ?*const Value {
     const value = call.storage.data.getPtr(call.words[2]);
-    call.storage.countRead(value != null);
+    call.storage.server.statistics.countRead(value != null);
     return value;
 }
 
