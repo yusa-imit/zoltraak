@@ -126,8 +126,9 @@ pub fn cmdInfo(
         .keyspace => buildKeyspaceSection(&buf, allocator, storage, databases, num_databases),
     };
 
-    const info = try buf.toOwnedSlice(allocator);
-    defer allocator.free(info);
+    // Each section ends with an empty line, which only stands between two of them
+    const has_end = std.mem.endsWith(u8, buf.items, "\r\n\r\n");
+    const info = if (has_end) buf.items[0 .. buf.items.len - "\r\n".len] else buf.items;
     // RESP3: return verbatim string (txt format), RESP2: return bulk string
     if (protocol_version == .RESP3) {
         return w.writeVerbatimString("txt", info);

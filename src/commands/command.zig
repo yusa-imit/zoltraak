@@ -603,7 +603,7 @@ fn writeCommandInfo(
         try reply.print(gpa, ":{d}\r\n", .{place});
     }
     try writeWords(gpa, reply, command.categories, protocol);
-    for (0..3) |_| try reply.appendSlice(gpa, "*0\r\n");
+    for (0..3) |_| try writeWords(gpa, reply, &.{}, protocol);
 }
 
 fn writeWords(

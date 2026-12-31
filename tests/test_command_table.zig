@@ -7,7 +7,6 @@ const running_server = @import("running_server.zig");
 const stored_data = @import("stored_data.zig");
 
 const Running = running_server.Running;
-const exchange = running_server.exchange;
 
 fn expectAnswers(cases: []const answers.Case) !void {
     var running: Running = undefined;
@@ -143,24 +142,6 @@ test "COMMAND LIST has subcommands too, and says what is wrong with a filter" {
         .{ "COMMAND LIST FILTERBY", "ERR syntax error" },
         .{ "COMMAND LIST x", "ERR syntax error" },
     });
-}
-
-test "COMMAND INFO marks sets for a client that speaks RESP3" {
-    var running: Running = undefined;
-    try running.start();
-    defer running.deinit();
-    const client = try running.connect();
-    defer client.close(testing.io);
-    const start = "*1\r\n*10\r\n$3\r\nget\r\n:2\r\n";
-    const keys = ":1\r\n:1\r\n:1\r\n";
-    const flags = "2\r\n+readonly\r\n+fast\r\n";
-    const categories = "3\r\n+@read\r\n+@string\r\n+@fast\r\n";
-    const empty = "*0\r\n*0\r\n*0\r\n";
-    const old = start ++ "*" ++ flags ++ keys ++ "*" ++ categories ++ empty;
-    try exchange(client, "COMMAND INFO get\r\n", old);
-    try running_server.speak_resp3(client);
-    const new = start ++ "~" ++ flags ++ keys ++ "~" ++ categories ++ empty;
-    try exchange(client, "COMMAND INFO get\r\n", new);
 }
 
 test "the README lists the commands of the server" {

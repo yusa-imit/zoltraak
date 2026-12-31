@@ -677,8 +677,7 @@ pub fn executeCommand(
                     else => "",
                 };
             }
-            const client_protocol = client_registry.getProtocol(client_id);
-            break :blk try utility_cmds.cmdDebug(allocator, args, storage, ps, null, client_registry, client_id, storage.config, @backingInt(client_protocol), repl);
+            break :blk try utility_cmds.cmdDebug(allocator, args, storage, ps, null, client_registry, client_id, storage.config, repl);
         } else if (std.mem.eql(u8, cmd_upper, "LOLWUT")) {
             var args = try allocator.alloc([]const u8, array.len);
             defer allocator.free(args);

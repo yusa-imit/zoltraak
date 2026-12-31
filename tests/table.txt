@@ -1,0 +1,592 @@
+## Commands with their answers, for `table.zig`. Two spaces stand between a command and its answer in
+## RESP2, and before the one in RESP3 if that is another. A value has the character of its kind before
+## it: `+` a status, `-` an error, `:` a number, `,` a number with a fraction, `$` a text, `=` a text for
+## people, `_` nothing, and `*[a b]`, `~[a b]`, `%[a b]` and `>[a b]` a list, a set, pairs and a message.
+## In a word `^` is a space and `|` a line end, and `''` is the empty word. `...` is anything.
+##
+## Each chapter begins with an empty server and two new clients. The second one sends what has `2: `
+## before it, and `recv` waits for what comes by itself.
+
+# Connections and words
+PING  +PONG
+ping  +PONG
+PING hello  $hello
+PING one two  -ERR wrong number of arguments for 'ping' command
+ECHO two^words  $two words
+UNKNOWNCMD  -ERR unknown command 'UNKNOWNCMD', with args beginning with:...
+AUTH password  -ERR AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?
+AUTH nobody password  -WRONGPASS invalid username-password pair or user is disabled.
+CLIENT GETNAME  $nil  _
+CLIENT SETNAME me  +OK
+CLIENT GETNAME  $me
+CLIENT NO-EVICT ON  +OK
+CLIENT NO-EVICT  -ERR wrong number of arguments for 'client|no-evict' command
+CLIENT NO-EVICT ON EXTRA  -ERR wrong number of arguments for 'client|no-evict' command
+
+# Databases
+SELECT 1  +OK
+SET a 1  +OK
+SELECT 0  +OK
+GET a  $nil  _
+SWAPDB 0 1  +OK
+GET a  $1
+SWAPDB 0 0  +OK
+SWAPDB 0 99  -ERR DB index is out of range
+SWAPDB -1 0  -ERR DB index is out of range
+SWAPDB none 0  -ERR invalid first DB index
+SWAPDB 0  -ERR wrong number of arguments for 'swapdb' command
+MOVE a 1  :1
+SELECT 99  -ERR DB index is out of range
+SELECT -1  -ERR DB index is out of range
+SELECT none  -ERR value is not an integer or out of range
+SELECT  -ERR wrong number of arguments for 'select' command
+RESET  +RESET
+RESET now  -ERR wrong number of arguments for 'reset' command
+
+# Strings
+SET s value  +OK
+sEt s other  +OK
+GET s  $other
+GET none  $nil  _
+GET  -ERR wrong number of arguments for 'get' command
+SET s  -ERR wrong number of arguments for 'set' command
+SET s value NX XX  -ERR syntax error
+SET s value EX -1  -ERR invalid expire time in 'set' command
+SET s value NX  $nil  _
+SET none value XX  $nil  _
+SET s value GET  $other
+SET s value XX EX 60  +OK
+TTL s  :60
+SET s value PX 5000  +OK
+SET new value NX EX 60  +OK
+SET '' ''  +OK
+GET ''  $
+SET s -.,:;!?"%&/()=[]{}\~+*#^|  +OK
+GET s  $-.,:;!?"%&/()=[]{}\~+*# |
+LPUSH l a  :1
+GET l  -WRONGTYPE Operation against a key holding the wrong kind of value
+EXISTS s  :1
+EXISTS s none s new  :3
+EXISTS  -ERR wrong number of arguments for 'exists' command
+DEL s none new  :2
+DEL s  :0
+DEL  -ERR wrong number of arguments for 'del' command
+DBSIZE  :2
+FLUSHALL  +OK
+DBSIZE  :0
+
+# Numbers in strings
+SET n 5000  +OK
+INCRBYFLOAT n 200  $5200
+SET n 10.50  +OK
+INCRBYFLOAT n 0.1  $10.6
+INCRBYFLOAT n -1.6  $9
+INCRBYFLOAT none 3.14  $3.14
+SET n text  +OK
+INCRBYFLOAT n 1  -ERR value is not a valid float
+INCR n  -ERR value is not an integer or out of range
+INCR i  :1
+DECRBY i 5  :-4
+
+# Common parts of two strings
+SET a ohmytext  +OK
+SET b mynewtext  +OK
+SET empty ''  +OK
+LCS a b  $mytext
+LCS a b LEN  :6
+LCS a b IDX  *[$matches *[*[*[:4 :7] *[:5 :8]] *[*[:2 :3] *[:0 :1]]] $len :6]  %[$matches *[*[*[:4 :7] *[:5 :8]] *[*[:2 :3] *[:0 :1]]] $len :6]
+LCS a b IDX WITHMATCHLEN  *[$matches *[*[*[:4 :7] *[:5 :8] :4] *[*[:2 :3] *[:0 :1] :2]] $len :6]  %[$matches *[*[*[:4 :7] *[:5 :8] :4] *[*[:2 :3] *[:0 :1] :2]] $len :6]
+LCS a b IDX MINMATCHLEN 3  *[$matches *[*[*[:4 :7] *[:5 :8]]] $len :6]  %[$matches *[*[*[:4 :7] *[:5 :8]]] $len :6]
+LCS a empty  $
+
+# Bits
+SETBIT b 7 1  :0
+GETBIT b 7  :1
+GETBIT b 0  :0
+GETBIT none 100  :0
+SETBIT b 7 0  :1
+SETBIT b 20 1  :0
+BITCOUNT b  :1
+BITCOUNT b 0 1  :0
+BITCOUNT none  :0
+BITPOS b 1  :20
+BITPOS b 1 0 1  :-1
+BITPOS b 1 2 2  :20
+BITPOS b 1 16 23 BIT  :20
+BITPOS b 1 21 23 BIT  :-1
+BITPOS b 0 -16 -1 BIT  :8
+BITPOS none 1  :-1
+BITPOS none 0  :0
+SET ones ||  +OK
+SET x foo  +OK
+SET y bar  +OK
+BITOP AND to x y  :3
+GET to  $bab
+BITOP OR to x y  :3
+GET to  $fo
+BITOP XOR to x x  :3
+BITOP NOT to x y  -ERR BITOP NOT must be called with a single source key.
+LPUSH l a  :1
+SETBIT l 0 1  -WRONGTYPE Operation against a key holding the wrong kind of value
+BITPOS l 1  -WRONGTYPE Operation against a key holding the wrong kind of value
+
+# Numbers of some bits
+BITFIELD b SET u8 0 250  *[:0]
+BITFIELD b GET u8 0 GET i8 0  *[:250 :-6]
+BITFIELD b INCRBY u8 0 10  *[:4]
+BITFIELD b INCRBY i8 0 -46  *[:-42]
+BITFIELD b OVERFLOW SAT INCRBY u8 0 100  *[:255]
+BITFIELD b OVERFLOW FAIL INCRBY u8 0 1  *[$nil]  *[_]
+BITFIELD b SET u8 0 100 GET u8 0 INCRBY u8 0 20  *[:255 :100 :120]
+BITFIELD b GET u99 0  -ERR Invalid bitfield type. Use something like i16 u8. Note that u64 is not supported but i64 is.
+BITFIELD_RO b GET u8 0 GET u4 0  *[:120 :7]
+BITFIELD_RO b SET u8 0 42  -ERR BITFIELD_RO only supports the GET subcommand
+
+# Lists
+RPUSH l b c d  :3
+LPUSH l a z  :5
+LPUSH  -ERR wrong number of arguments for 'lpush' command
+LLEN l  :5
+LLEN none  :0
+LLEN  -ERR wrong number of arguments for 'llen' command
+LRANGE l 0 -1  *[$z $a $b $c $d]
+LRANGE l 1 3  *[$a $b $c]
+LRANGE l -3 -1  *[$b $c $d]
+LRANGE l -100 100  *[$z $a $b $c $d]
+LRANGE l 5 1  *[]
+LRANGE none 0 -1  *[]
+LINDEX l 1  $a
+LINDEX l -1  $d
+LINDEX l 10  $nil  _
+LINDEX none 0  $nil  _
+LSET l 1 b  +OK
+LSET l 9 b  -ERR index out of range
+LSET none 0 b  -ERR no such key
+LPOS l b  :1
+LPOS l none  $nil  _
+LPOS l b RANK 2  :2
+LPOS l b COUNT 0  *[:1 :2]
+LPOS l none COUNT 0  *[]
+LINSERT l BEFORE b new  :6
+LINSERT l AFTER d new  :7
+LINSERT l BEFORE none new  :-1
+LINSERT none BEFORE b new  :0
+LREM l 1 new  :1
+LREM l -1 b  :1
+LREM l 0 none  :0
+LREM none 1 b  :0
+LRANGE l 0 -1  *[$z $b $c $d $new]
+LTRIM l 1 3  +OK
+LTRIM none 0 1  +OK
+LRANGE l 0 -1  *[$b $c $d]
+LPUSHX l a  :4
+RPUSHX l e  :5
+LPUSHX none a  :0
+RPUSHX none a  :0
+LPOP l  $a
+RPOP l  $e
+LPOP l 2  *[$b $c]
+RPOP l 10  *[$d]
+EXISTS l  :0
+LPOP none  $nil  _
+RPOP none  $nil  _
+LPOP none 5  *nil  _
+SET s value  +OK
+LPUSH s a  -WRONGTYPE Operation against a key holding the wrong kind of value
+RPUSH s a  -WRONGTYPE Operation against a key holding the wrong kind of value
+LLEN s  -WRONGTYPE Operation against a key holding the wrong kind of value
+
+# Lists that hand on what they hold
+RPUSH from a b c d  :4
+LMOVE from to LEFT RIGHT  $a
+LMOVE from to RIGHT LEFT  $d
+LMOVE from from LEFT RIGHT  $b
+LMOVE none to LEFT RIGHT  $nil  _
+RPOPLPUSH from to  $b
+RPOPLPUSH from from  $c
+RPOPLPUSH none to  $nil  _
+LRANGE from 0 -1  *[$c]
+LRANGE to 0 -1  *[$b $d $a]
+BLMOVE from to LEFT RIGHT 1  $c
+BLMOVE from to LEFT RIGHT 0.01  *nil  _
+BLMOVE from to INVALID LEFT 1  -ERR syntax error
+BLPOP none to 1  *[$to $b]
+BRPOP none to 1  *[$to $c]
+BLPOP none from 0.01  *nil  _
+BRPOP none from 0.01  *nil  _
+BLPOP none never  -ERR timeout is not a float or out of range
+
+# Sets
+SADD s a b c  :3
+SADD s c d d  :1
+SADD s  -ERR wrong number of arguments for 'sadd' command
+SCARD s  :4
+SCARD none  :0
+SCARD  -ERR wrong number of arguments for 'scard' command
+SISMEMBER s a  :1
+SISMEMBER s none  :0
+SISMEMBER none a  :0
+SISMEMBER s  -ERR wrong number of arguments for 'sismember' command
+SREM s b c none  :2
+SREM none a  :0
+SREM s  -ERR wrong number of arguments for 'srem' command
+SREM s d  :1
+SMEMBERS s  *[$a]  ~[$a]
+SMEMBERS none  *[]  ~[]
+SMEMBERS  -ERR wrong number of arguments for 'smembers' command
+SPOP s 0  *[]  ~[]
+SPOP s 10  *[$a]  ~[$a]
+EXISTS s  :0
+SPOP none  $nil  _
+SPOP none 0  *[]  ~[]
+SADD s a  :1
+SPOP s -1  -ERR value is out of range, must be positive
+SPOP s  $a
+SET t value  +OK
+SADD t a  -WRONGTYPE Operation against a key holding the wrong kind of value
+SREM t a  -WRONGTYPE Operation against a key holding the wrong kind of value
+SISMEMBER t a  -WRONGTYPE Operation against a key holding the wrong kind of value
+SMEMBERS t  -WRONGTYPE Operation against a key holding the wrong kind of value
+SCARD t  -WRONGTYPE Operation against a key holding the wrong kind of value
+
+# Hashes
+HSET h name Ann empty '' age 30  :3
+HSET h name Bob  :0
+HSET h none  -ERR wrong number of arguments for 'hset' command
+HGET h name  $Bob
+HGET h empty  $
+HGET h none  $nil  _
+HGET none name  $nil  _
+HGETALL h  *[$name $Bob $empty $ $age $30]  %[$name $Bob $empty $ $age $30]
+HGETALL none  *[]  %[]
+HKEYS h  *[$name $empty $age]
+HVALS h  *[$Bob $ $30]
+HLEN h  :3
+HLEN none  :0
+HEXISTS h name  :1
+HEXISTS h none  :0
+HEXISTS none name  :0
+HSTRLEN h name  :3
+HSTRLEN h empty  :0
+HSTRLEN h none  :0
+HINCRBYFLOAT h age 0.5  $30.5
+HINCRBYFLOAT h age 1.5  $32
+HRANDFIELD h 0  *[]
+HDEL h empty age none  :2
+HRANDFIELD h  $name
+HRANDFIELD h 2 WITHVALUES  *[$name $Bob]  *[*[$name $Bob]]
+HRANDFIELD h -2 WITHVALUES  *[$name $Bob $name $Bob]  *[*[$name $Bob] *[$name $Bob]]
+HDEL h name  :1
+EXISTS h  :0
+SET s value  +OK
+HSET s name Ann  -WRONGTYPE Operation against a key holding the wrong kind of value
+
+# Sorted sets
+ZADD z 1.5 a 2 b 3 c 4 d  :4
+ZADD z 10 a  :0
+ZADD z NX 99 a 5 e  :1
+ZADD z XX 1 a 6 f  :0
+ZADD z CH 1 a 7 b  :1
+ZADD z INCR 0.5 a  $1.5  ,1.5
+ZADD z NX XX 1 a  -ERR XX and NX options at the same time are not compatible
+ZADD z text a  -ERR value is not a valid float
+ZADD z  -ERR wrong number of arguments for 'zadd' command
+ZSCORE z a  $1.5  ,1.5
+ZSCORE z none  $nil  _
+ZSCORE none a  $nil  _
+ZSCORE z  -ERR wrong number of arguments for 'zscore' command
+ZMSCORE z a b none  *[$1.5 $7 $nil]  *[,1.5 ,7 _]
+ZINCRBY z 2 a  $3.5  ,3.5
+ZRANK z a  :1
+ZREVRANK z a  :3
+ZRANK z none  $nil  _
+ZCARD z  :5
+ZCARD none  :0
+ZCARD  -ERR wrong number of arguments for 'zcard' command
+ZRANGE z 0 -1  *[$c $a $d $e $b]
+ZRANGE z 0 -1 WITHSCORES  *[$c $3 $a $3.5 $d $4 $e $5 $b $7]  *[*[$c ,3] *[$a ,3.5] *[$d ,4] *[$e ,5] *[$b ,7]]
+ZRANGE z 1 2  *[$a $d]
+ZRANGE z 9 10  *[]
+ZRANGE none 0 -1  *[]
+ZRANGE z 0  -ERR wrong number of arguments for 'zrange' command
+ZRANGEBYSCORE z 4 5  *[$d $e]
+ZRANGEBYSCORE z (3.5 5  *[$d $e]
+ZRANGEBYSCORE z 4 (5  *[$d]
+ZRANGEBYSCORE z (4 (7  *[$e]
+ZRANGEBYSCORE z -inf +inf  *[$c $a $d $e $b]
+ZRANGEBYSCORE z 90 99  *[]
+ZRANGEBYSCORE none -inf +inf  *[]
+ZRANGEBYSCORE z 0  -ERR wrong number of arguments for 'zrangebyscore' command
+ZREM z a none  :1
+ZREM none a  :0
+ZREM z  -ERR wrong number of arguments for 'zrem' command
+ZREMRANGEBYSCORE z 3 4  :2
+ZREMRANGEBYRANK z 0 0  :1
+ZREMRANGEBYLEX z - +  :1
+EXISTS z  :0
+SET s value  +OK
+ZADD s 1 a  -WRONGTYPE Operation against a key holding the wrong kind of value
+ZREM s a  -WRONGTYPE Operation against a key holding the wrong kind of value
+ZRANGE s 0 -1  -WRONGTYPE Operation against a key holding the wrong kind of value
+ZRANGEBYSCORE s 0 1  -WRONGTYPE Operation against a key holding the wrong kind of value
+ZSCORE s a  -WRONGTYPE Operation against a key holding the wrong kind of value
+ZCARD s  -WRONGTYPE Operation against a key holding the wrong kind of value
+
+# Sorted sets that lose their first or last
+ZADD z 1.5 a 2 b +inf c -inf d 5 e 6 f 7 g  :7
+ZPOPMIN z  *[$d $-inf]  *[$d ,-inf]
+ZPOPMAX z  *[$c $inf]  *[$c ,inf]
+ZPOPMAX z 2  *[$g $7 $f $6]  *[*[$g ,7] *[$f ,6]]
+ZPOPMIN z 0  *[]
+ZPOPMIN none  *[]
+ZMPOP 1 z MIN  *[$z *[*[$a $1.5]]]  *[$z *[*[$a ,1.5]]]
+ZMPOP 1 none MIN  *nil  _
+ZMPOP 2 none z MAX COUNT 2  *[$z *[*[$e $5] *[$b $2]]]  *[$z *[*[$e ,5] *[$b ,2]]]
+ZADD z 1.5 a 2 b 3 c  :3
+BZPOPMIN none z 1  *[$z $a $1.5]  *[$z $a ,1.5]
+BZPOPMAX none z 1  *[$z $c $3]  *[$z $c ,3]
+BZMPOP 1 1 z MIN  *[$z *[*[$b $2]]]  *[$z *[*[$b ,2]]]
+BZPOPMIN z 0.01  *nil  _
+BZMPOP 0.01 1 z MIN  *nil  _
+
+# Several sorted sets
+ZADD z 1 a 2 b  :2
+ZADD y 3 b 4 c  :2
+ZUNION 2 z y  *[$a $c $b]
+ZUNION 2 z y WITHSCORES  *[$a $1 $c $4 $b $5]  *[*[$a ,1] *[$c ,4] *[$b ,5]]
+ZINTER 2 z y WITHSCORES  *[$b $5]  *[*[$b ,5]]
+ZDIFF 2 z y WITHSCORES  *[$a $1]  *[*[$a ,1]]
+ZUNION 0 z  -ERR at least 1 input key is needed for 'zunion' command
+ZINTER 0 z  -ERR at least 1 input key is needed for 'zinter' command
+ZDIFF 0 z  -ERR at least 1 input key is needed for 'zdiff' command
+ZUNIONSTORE to 0 z  -ERR at least 1 input key is needed for 'zunionstore' command
+ZINTERSTORE to 0 z  -ERR at least 1 input key is needed for 'zinterstore' command
+ZDIFFSTORE to 0 z  -ERR at least 1 input key is needed for 'zdiffstore' command
+ZUNIONSTORE to 2 z y  :3
+ZRANGESTORE to z 0 0  :1
+ZRANGE to 0 -1  *[$a]
+ZRANGESTORE to z 0 -1 WITHSCORES  -ERR syntax error
+
+# Places
+GEOADD g 13.361389 38.115556 Palermo 15.087269 37.502669 Catania  :2
+GEOPOS g Palermo none  *[*[$13.36138933897018433 $38.11555639549629859] *nil]  *[*[,13.36138933897018433 ,38.11555639549629859] _]
+GEOPOS g  *[]
+GEOPOS  -ERR wrong number of arguments for 'geopos' command
+GEOPOS none Palermo Catania  *[*nil *nil]  *[_ _]
+GEODIST g Palermo Catania km  $166.2742
+GEODIST g Palermo none  $nil  _
+GEOHASH g Palermo none  *[$sqc8b49rny0 $nil]  *[$sqc8b49rny0 _]
+GEORADIUSBYMEMBER g Palermo 200 km  *[$Palermo $Catania]
+GEORADIUSBYMEMBER g none 200 km  -ERR could not decode requested zset member
+GEORADIUSBYMEMBER none Palermo 200 km  *[]
+GEOSEARCH g FROMLONLAT 0 0 BYRADIUS 1 km  *[]
+GEOSEARCH g FROMMEMBER Palermo BYRADIUS 200 km ASC WITHDIST  *[*[$Palermo $0.0000] *[$Catania $166.2742]]
+SET to value  +OK
+GEORADIUS g 0 0 1 km STORE to  :0
+EXISTS to  :0
+
+# Streams
+XADD x 1-1 name Ann  $1-1
+XADD x 2-1 name Bob age 30  $2-1
+XADD x 1-1 name Ann  -ERR The ID specified in XADD is equal or smaller than the target stream top item
+XLEN x  :2
+XRANGE x - +  *[*[$1-1 *[$name $Ann]] *[$2-1 *[$name $Bob $age $30]]]
+XREAD STREAMS x 1-1  *[*[$x *[*[$2-1 *[$name $Bob $age $30]]]]]  %[$x *[*[$2-1 *[$name $Bob $age $30]]]]
+XREAD STREAMS x 2-1  *nil  _
+XGROUP CREATE x group 0  +OK
+XGROUP CREATE x group 0  -BUSYGROUP Consumer Group name already exists
+XGROUP CREATECONSUMER x group me  :1
+XGROUP CREATECONSUMER x group me  :0
+XGROUP CREATECONSUMER none group me  -ERR The XGROUP subcommand requires the key to exist. Note that for CREATE you may want to use the MKSTREAM option to create an empty stream automatically.
+XGROUP CREATECONSUMER x none me  -NOGROUP No such consumer group 'none' for key name 'x'
+XREADGROUP GROUP group me COUNT 10 STREAMS x >  *[*[$x *[*[$1-1 *[$name $Ann]] *[$2-1 *[$name $Bob $age $30]]]]]  %[$x *[*[$1-1 *[$name $Ann]] *[$2-1 *[$name $Bob $age $30]]]]
+XREADGROUP GROUP group me COUNT 10 STREAMS x >  *nil  _
+XPENDING x group  *[:2 $1-1 $2-1 *[*[$me $2]]]
+XACK x group 1-1  :1
+XGROUP DELCONSUMER x group me  :1
+XGROUP DELCONSUMER x group me  :0
+XGROUP DELCONSUMER x none me  -NOGROUP No such consumer group 'none' for key name 'x'
+XGROUP DESTROY x group  :1
+
+# Transactions
+SET s value  +OK
+MULTI  +OK
+MULTI  -ERR MULTI calls can not be nested
+WATCH s  -ERR WATCH inside MULTI is not allowed
+GET s  +QUEUED
+LPUSH s a  +QUEUED
+SET s other  +QUEUED
+EXEC  *[$value -WRONGTYPE Operation against a key holding the wrong kind of value +OK]
+MULTI  +OK
+EXEC  *[]
+MULTI  +OK
+SET s third  +QUEUED
+DISCARD  +OK
+GET s  $other
+EXEC  -ERR EXEC without MULTI
+DISCARD  -ERR DISCARD without MULTI
+WATCH s  +OK
+2: SET s changed  +OK
+MULTI  +OK
+SET s mine  +QUEUED
+EXEC  *nil  _
+GET s  $changed
+WATCH s  +OK
+UNWATCH  +OK
+2: SET s again  +OK
+MULTI  +OK
+SET s mine  +QUEUED
+EXEC  *[+OK]
+MULTI  +OK
+SET s  -ERR wrong number of arguments for 'set' command
+GET s  +QUEUED
+EXEC  -EXECABORT Transaction discarded because of previous errors.
+
+# Channels
+PUBLISH news hello  :0
+PUBSUB CHANNELS  *[]
+UNSUBSCRIBE  *[$unsubscribe $nil :0]  >[$unsubscribe _ :0]
+SUBSCRIBE news sport  *[$subscribe $news :1]  >[$subscribe $news :1]
+recv  *[$subscribe $sport :2]  >[$subscribe $sport :2]
+2: PUBSUB CHANNELS n*  *[$news]
+2: PUBSUB NUMSUB news none  *[$news :1 $none :0]
+2: PUBLISH news hello  :1
+recv  *[$message $news $hello]  >[$message $news $hello]
+UNSUBSCRIBE news  *[$unsubscribe $news :1]  >[$unsubscribe $news :1]
+2: PUBLISH news hello  :0
+UNSUBSCRIBE  *[$unsubscribe $sport :0]  >[$unsubscribe $sport :0]
+
+# Settings
+CONFIG GET maxmemory  *[$maxmemory $0]  %[$maxmemory $0]
+CONFIG SET maxmemory 1gb  +OK
+CONFIG GET maxmemory  *[$maxmemory $1073741824]  %[$maxmemory $1073741824]
+CONFIG SET maxmemory 0 timeout 60  +OK
+CONFIG GET maxmemory  *[$maxmemory $0]  %[$maxmemory $0]
+config get TIMEOUT  *[$TIMEOUT $60]  %[$TIMEOUT $60]
+CONFIG GET none  *[]  %[]
+CONFIG SET maxmemory text  -ERR CONFIG SET failed (possibly related to argument 'maxmemory') - argument must be a memory value
+CONFIG SET none 1  -ERR Unknown option or number of arguments for CONFIG SET - 'none'
+CONFIG SET lazyfree-lazy-user-del yes  +OK
+CONFIG GET lazyfree-lazy-user-del  *[$lazyfree-lazy-user-del $yes]  %[$lazyfree-lazy-user-del $yes]
+CONFIG RESETSTAT  +OK
+CONFIG HELP  *[+CONFIG <subcommand> [<arg> [value] [opt] ...]. Subcommands are:...+HELP...]
+
+# What a server says of itself
+INFO server  $# Server|redis_version:7...|uptime_in_seconds:...|  =txt:# Server|redis_version:7...|uptime_in_seconds:...|
+INFO replication  $# Replication|role:master|connected_slaves:0|...|  =txt:# Replication|role:master|connected_slaves:0|...|
+INFO SERVER replication  $# Server|redis_version:...||# Replication|role:master|...|  =txt:# Server|redis_version:...||# Replication|role:master|...|
+INFO everything  $# Server|...||# Clients|...||# Memory|used_memory:...||# Persistence|...||# Stats|...||# Replication|...||# CPU|...||# Commandstats|...||# Cluster|...||# Keyspace|...  =txt:# Server|...||# Clients|...||# Memory|used_memory:...||# Persistence|...||# Stats|...||# Replication|...||# CPU|...||# Commandstats|...||# Cluster|...||# Keyspace|...
+INFO none  $  =txt:
+SET s value  +OK
+INFO keyspace  $# Keyspace|db0:keys=1,expires=0,avg_ttl=0|  =txt:# Keyspace|db0:keys=1,expires=0,avg_ttl=0|
+LOLWUT VERSION 5 1 1 1  $...Redis...  =txt:...Redis...
+LOLWUT VERSION text  -ERR value is not an integer or out of range
+CLUSTER LINKS extra  -ERR wrong number of arguments for 'cluster|links' command
+WAIT 0 100  :0
+WAIT 1 10  :0
+WAIT  -ERR wrong number of arguments for 'wait' command
+WAIT text 100  -ERR value is not an integer or out of range
+WAIT 1 text  -ERR timeout is not an integer or out of range
+REPLCONF capa eof capa psync2  +OK
+REPLCONF listening-port 6380  +OK
+MEMORY USAGE none  $nil  _
+OBJECT ENCODING none  $nil  _
+
+# How keys are stored
+SET s value  +OK
+SET i 12345  +OK
+SET long aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  +OK
+HSET h a 1  :1
+ZADD z 1 a  :1
+SADD n 1 2 3  :3
+DEBUG OBJECT s  +Value at:0x... refcount:1 encoding:embstr serializedlength:... lru:... lru_seconds_idle:0
+DEBUG OBJECT i  +Value at:0x... refcount:1 encoding:int serializedlength:... lru:... lru_seconds_idle:0
+DEBUG OBJECT long  +Value at:0x... refcount:1 encoding:raw serializedlength:... lru:... lru_seconds_idle:0
+DEBUG OBJECT h  +Value at:0x... refcount:1 encoding:listpack serializedlength:... lru:... lru_seconds_idle:0
+DEBUG OBJECT z  +Value at:0x... refcount:1 encoding:listpack serializedlength:... lru:... lru_seconds_idle:0
+DEBUG OBJECT n  +Value at:0x... refcount:1 encoding:intset serializedlength:... lru:... lru_seconds_idle:0
+DEBUG OBJECT none  -ERR no such key
+DEBUG OBJECT  -ERR unknown subcommand or wrong number of arguments for 'OBJECT'. Try DEBUG HELP.
+
+# Commands about commands
+COMMAND COUNT  :2...
+COMMAND INFO get none  *[*[$get :2 *[+readonly +fast] :1 :1 :1 *[+@read +@string +@fast] *[...] *[...] *[]] $nil]  *[*[$get :2 ~[+readonly +fast] :1 :1 :1 ~[+@read +@string +@fast] ~[...] ~[...] ~[]] _]
+COMMAND DOCS get none  *[$get *[$summary $Get the value of a key $since $1.0.0 $group $string $complexity $O(1) $arguments *[...]]]  %[$get %[$summary $Get the value of a key $since $1.0.0 $group $string $complexity $O(1) $arguments *[...]]]
+COMMAND DOCS none  *[]  %[]
+COMMAND LIST FILTERBY PATTERN msetn*  *[$msetnx]
+COMMAND GETKEYS MSET a 1 b 2  *[$a $b]
+COMMAND GETKEYS GET  -ERR wrong number of arguments for 'command|getkeys' command
+COMMAND GETKEYS PING  -ERR wrong number of arguments for 'command|getkeys' command
+COMMAND NONE  -ERR unknown subcommand 'NONE'. Try COMMAND HELP.
+
+# Later than Redis 7.0: a place with its score
+ZADD z 1.5 a 20 b  :2
+ZRANK z a WITHSCORE  *[:0 $1.5]  *[:0 ,1.5]
+ZREVRANK z a WITHSCORE  *[:1 $1.5]  *[:1 ,1.5]
+ZRANK z none WITHSCORE  *nil  _
+ZREVRANK none a WITHSCORE  *nil  _
+ZRANK z a none  -ERR syntax error
+CLIENT NO-TOUCH ON  +OK
+CLIENT NO-TOUCH  -ERR wrong number of arguments for 'client|no-touch' command
+
+# Later than Redis 7.0: how small lists and sets are stored
+RPUSH l a b  :2
+SADD t a b  :2
+DEBUG OBJECT l  +Value at:0x... refcount:1 encoding:listpack serializedlength:... lru:... lru_seconds_idle:0
+DEBUG OBJECT t  +Value at:0x... refcount:1 encoding:listpack serializedlength:... lru:... lru_seconds_idle:0
+
+# Later than Redis 7.0: DELEX
+DELEX s  :0
+SET s Text  +OK
+DELEX s IFEQ text  :0
+DELEX s IFNE Text  :0
+DELEX s IFDEQ 0000000000000000  :0
+DIGEST s  $8d5f9907bdeb9fff
+SET s testvalue  +OK
+DIGEST s  $ddf9d8d1b1e25173
+DELEX s IFDNE ddf9d8d1b1e25173  :0
+GET s  $testvalue
+DELEX s IFDEQ ddf9d8d1b1e25173  :1
+GET s  $nil  _
+SET s ''  +OK
+DELEX s ifeq ''  :1
+SET s a|b  +OK
+DELEX s IFEQ a|b  :1
+SET s a  +OK
+DELEX s IFNE b  :1
+SET s a  +OK
+DELEX s IFDNE 0000000000000000  :1
+SET s a  +OK
+DELEX s  :1
+EXISTS s  :0
+DELEX s IFEQ a  :0
+DELEX s IFNE a  :0
+DELEX s IFDEQ ddf9d8d1b1e25173  :0
+DELEX s IFDNE ddf9d8d1b1e25173  :0
+SET s a  +OK
+DELEX  -ERR wrong number of arguments for 'delex' command
+DELEX s IFEQ  -ERR wrong number of arguments for 'delex' command
+DELEX s IFEQ a IFNE b  -ERR wrong number of arguments for 'delex' command
+DELEX s UNKNOWN a  -ERR Invalid condition. Use IFEQ, IFNE, IFDEQ, or IFDNE
+LPUSH l a  :1
+DELEX l IFEQ a  -WRONGTYPE Operation against a key holding the wrong kind of value
+DELEX l  :1
+
+# Later than Redis 7.0: MSETEX
+MSETEX 2 a 1 b 2  :1
+MGET a b  *[$1 $2]
+MSETEX 2 a 3 c 4 NX  :0
+MSETEX 2 a 3 c 4 XX  :0
+MSETEX 2 a 3 b 4 XX EX 100  :1
+MGET a b c  *[$3 $4 $nil]  *[$3 $4 _]
+TTL a  :100
+MSETEX 2 a 5 b 6 KEEPTTL  :1
+TTL a  :100
+MSETEX 2 a 5 b 6  :1
+TTL a  :-1
+MSETEX none a 1  -ERR invalid numkeys value
+MSETEX 2 a 1 b 2 NX XX  -ERR syntax error
+
+# Here only: a server that is alone knows itself as a cluster of one
+CLUSTER INFO  $cluster_enabled:0|cluster_state:ok|cluster_slots_assigned:16384|cluster_slots_ok:16384|cluster_slots_pfail:0|cluster_slots_fail:0|cluster_known_nodes:1|cluster_size:1|cluster_current_epoch:1|cluster_my_epoch:1|  =txt:cluster_enabled:0|cluster_state:ok|cluster_slots_assigned:16384|cluster_slots_ok:16384|cluster_slots_pfail:0|cluster_slots_fail:0|cluster_known_nodes:1|cluster_size:1|cluster_current_epoch:1|cluster_my_epoch:1|
+CLUSTER LINKS  *[]

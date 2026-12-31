@@ -55,6 +55,9 @@ jobs:
       - name: Install LuaJIT and Redis
         run: sudo apt-get update && sudo apt-get install -y libluajit-5.1-dev redis-server
 
+      - name: Check the table of the tests with Redis
+        run: zig build compare -- --table
+
       - name: Send random commands to both
         run: zig build compare -- --commands 40000 --seed 1
 

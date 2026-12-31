@@ -5,9 +5,7 @@ test {
     _ = @import("test_acl.zig");
     _ = @import("test_aof.zig");
     _ = @import("test_arena_escape.zig");
-    _ = @import("test_auth.zig");
     _ = @import("test_bad_input.zig");
-    _ = @import("test_bitfield.zig");
     _ = @import("test_bits.zig");
     _ = @import("test_cli.zig");
     _ = @import("test_client.zig");
@@ -15,14 +13,12 @@ test {
     _ = @import("test_cluster_leave.zig");
     _ = @import("test_cluster_messages.zig");
     _ = @import("test_cluster_moves.zig");
-    _ = @import("test_cluster_myshardid.zig");
     _ = @import("test_cluster_table.zig");
     _ = @import("test_command_table.zig");
     _ = @import("test_command_turn.zig");
     _ = @import("test_config.zig");
     _ = @import("test_connections.zig");
     _ = @import("test_databases.zig");
-    _ = @import("test_delex.zig");
     _ = @import("test_events.zig");
     _ = @import("test_expired_keys.zig");
     _ = @import("test_functions.zig");
@@ -32,7 +28,6 @@ test {
     _ = @import("test_hashes.zig");
     _ = @import("test_hyperloglogs.zig");
     _ = @import("test_info.zig");
-    _ = @import("test_integration.zig");
     _ = @import("test_json.zig");
     _ = @import("test_keys.zig");
     _ = @import("test_lists_and_sets.zig");
@@ -60,30 +55,4 @@ test {
     _ = @import("test_sync.zig");
     _ = @import("test_tracking.zig");
     _ = @import("test_value_codec.zig");
-    _ = @import("test_wait_per_client.zig");
-
-    // From before the files were named after what they test
-    _ = @import("test_iter344.zig");
-    _ = @import("test_iter355.zig");
-    _ = @import("test_iter356.zig");
-    _ = @import("test_iter359.zig");
-    _ = @import("test_iter362.zig");
-    _ = @import("test_iter364.zig");
-    _ = @import("test_iter366.zig");
-    _ = @import("test_iter374.zig");
-    _ = @import("test_iter375.zig");
-    _ = @import("test_iter376.zig");
-    _ = @import("test_iter377.zig");
-    _ = @import("test_iter386.zig");
-    _ = @import("test_iter389.zig");
-    _ = @import("test_iter392.zig");
-    _ = @import("test_iter393.zig");
-    _ = @import("test_iter395.zig");
-    _ = @import("test_iter397.zig");
-    _ = @import("test_iter398.zig");
-    _ = @import("test_iter399.zig");
-    _ = @import("test_iter401.zig");
-    _ = @import("test_iter415.zig");
-    _ = @import("test_iter432.zig");
-    _ = @import("test_iter442.zig");
 }

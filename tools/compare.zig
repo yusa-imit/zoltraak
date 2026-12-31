@@ -3,11 +3,12 @@
 //! RESTORE, and has to have the same as before. Now and then new servers begin with the files that
 //! both have saved, each with that of the other one. Finds commands that end zoltraak as well.
 //!
-//! `zig build compare -- [--commands COUNT] [--seed SEED] [--servers 1|3 | --follow]` needs
+//! `zig build compare -- [--commands COUNT] [--seed SEED] [--servers 1|3 | --follow | --table]` needs
 //! `redis-server` 7.0 in the path. The same seed makes the same commands, so that a run on another
 //! machine finds the same. With three servers of zoltraak, which are a group then, the two that do
 //! not lead must have the same data in the end as the one that got the commands. With `--follow`
-//! only redis-server gets the commands, and zoltraak is its replica.
+//! only redis-server gets the commands, and zoltraak is its replica. With `--table` redis-server gets
+//! the commands of `tests/table.txt`, and has to give the answers that the tests expect of zoltraak.
 
 const std = @import("std");
 const commands = @import("compare/commands.zig");
@@ -17,6 +18,7 @@ const Connection = @import("compare/connection.zig").Connection;
 const Generator = commands.Generator;
 const Reply = @import("compare/connection.zig").Reply;
 const Round = commands.Round;
+const table = @import("table");
 
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -92,6 +94,7 @@ const Options = struct {
     servers_count: u64 = 1,
     /// Whether zoltraak is a replica of redis-server.
     follows: bool = false,
+    is_table: bool = false,
 
     fn parse(args: []const [:0]const u8) !Options {
         if (args.len < 2) return error.NoServer;
@@ -99,6 +102,10 @@ const Options = struct {
         var index: usize = 2;
         if (args.len > index and std.mem.eql(u8, args[index], "--follow")) {
             options.follows = true;
+            index += 1;
+        }
+        if (args.len == index + 1 and std.mem.eql(u8, args[index], "--table")) {
+            options.is_table = true;
             index += 1;
         }
         while (index + 1 < args.len) : (index += 2) {
@@ -683,8 +690,28 @@ pub fn main(init: std.process.Init) !void {
     var out = Io.File.stdout().writer(io, &out_buffer);
     const writer = &out.interface;
 
-    const unknown_count = try compare(io, init.gpa, arena, &options, writer);
+    const unknown_count = if (options.is_table)
+        try checkTable(io, init.gpa, arena, writer)
+    else
+        try compare(io, init.gpa, arena, &options, writer);
     if (unknown_count > 0) std.process.exit(1);
+}
+
+/// Returns how many answers of the table redis-server does not give.
+fn checkTable(io: Io, gpa: Allocator, arena: Allocator, writer: *Io.Writer) !usize {
+    const argv = &.{ "redis-server", "--save", "", "--enable-debug-command", "yes" };
+    var redis: Server = undefined;
+    try redis.start(io, arena, try freePort(io), argv);
+    defer redis.stop(io);
+    const address: Io.net.IpAddress = .{ .ip4 = .loopback(redis.port) };
+    var wrong_count: usize = 0;
+    for ([_]table.Protocol{ .resp2, .resp3 }) |protocol| {
+        const options: table.Options = .{ .protocol = protocol, .is_redis_7_0 = true };
+        wrong_count += try table.play(gpa, io, address, options);
+    }
+    try writer.print("redis-server gives {d} other answers than the table\n", .{wrong_count});
+    try writer.flush();
+    return wrong_count;
 }
 
 /// Returns how many differences there are that nobody knows of.
