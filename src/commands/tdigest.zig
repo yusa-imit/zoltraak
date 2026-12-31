@@ -194,7 +194,7 @@ pub fn cmdTdigestMerge(allocator: std.mem.Allocator, storage: *Storage, args: []
     }
 
     // Parse source keys
-    if (args.len < 3 + numkeys) {
+    if (args.len - 3 < numkeys) {
         return protocol.RespValue{ .error_string = "ERR numkeys does not match number of source keys" };
     }
 

@@ -149,6 +149,7 @@ test "commands of modules go on where they ended the server or never answered" {
         .{ "CF.RESERVE cf 1000000000", "ERR" },
         .{ "CMS.INITBYDIM cm 4294967295 100", "ERR" },
         .{ "TOPK.RESERVE tk2 2 4294967295 100 0.9", "ERR" },
+        .{ "TDIGEST.MERGE td2 4294967295 td", "ERR numkeys does not match" },
         .{ "TOPK.RESERVE tk2 4294967295 8 2 0.9", "OK" },
         .{ "MEMORY USAGE tk2", "593" },
         .{ "TDIGEST.ADD td 1e300 1e300 1e300 1e300", "OK" },
@@ -236,9 +237,9 @@ const setup = [_][]const u8{
     "VADD v VALUES 2 1 2 a",
 };
 const key_names = "s n l S I h z x p j bf cf geo cm tk td ts v missing";
-const numbers = "0 1 -1 2 -2 3 100 1099511627776 9223372036854775807 -9223372036854775808 " ++
-    "9223372036854775806 18446744073709551615 99999999999999999999 1.5 -1.5 1e400 1e308 nan inf " ++
-    "-inf 0-0 1-1 5-* 0x10";
+const numbers = "0 1 -1 2 -2 3 100 4294967295 1099511627776 9223372036854775807 " ++
+    "-9223372036854775808 9223372036854775806 18446744073709551615 99999999999999999999 1.5 -1.5 1e400 " ++
+    "1e308 nan inf -inf 0-0 1-1 5-* 0x10";
 const other_words = "a b f g . * $ > = ~ - + ( [ [a (1 { \\ \xff\xfe 한글 $.a [1,2] EX PX EXAT NX " ++
     "XX GT LT CH INCR WITHSCORES WITHVALUES LIMIT COUNT MATCH TYPE BYSCORE BYLEX REV AGGREGATE " ++
     "SUM MIN MAX WEIGHTS STORE BY GET ASC DESC ALPHA LEFT RIGHT BEFORE AFTER RANK MAXLEN MINID " ++
