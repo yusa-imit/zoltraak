@@ -44,6 +44,21 @@ const ReplicaState = enum {
     online,
 };
 
+/// What a replica says of itself with REPLCONF before PSYNC.
+pub const Introduction = struct {
+    /// Where others reach it, if that is not where its connection comes from. It belongs to that
+    /// connection.
+    host: []const u8 = "",
+    /// Where it listens for clients.
+    port: u16 = 0,
+    /// Whether it can go on as the replica of a Zoltraak that takes over from this server. A Redis
+    /// could not read all data of one.
+    is_zoltraak: bool = false,
+
+    /// As in Redis.
+    pub const host_len_max = 255;
+};
+
 /// Information about a connected replica (primary-side view).
 pub const ReplicaInfo = struct {
     /// TCP stream to the replica
@@ -55,31 +70,28 @@ pub const ReplicaInfo = struct {
     limit: Limit = .none,
     /// How long the snapshot was that the replica got when it connected
     snapshot_len: u64 = 0,
-    /// Port the replica told us via REPLCONF listening-port
-    port: u16,
+    introduction: Introduction,
     /// Bytes the replica has acknowledged
     repl_offset: i64,
     /// Bytes whose changes are on its disk, or -1 if it has not said that yet
     synced_offset: i64 = -1,
-    /// Whether it can go on as the replica of a Zoltraak that takes over from this server. A Redis
-    /// could not read all data of one.
-    is_zoltraak: bool = false,
     /// When it has done so last. Null until then: replicas of older versions never do.
     heard_ms: ?i64 = null,
     /// Current handshake / sync state
     state: ReplicaState,
 
-    pub fn isAt(self: *const ReplicaInfo, host: []const u8, port: u16) bool {
+    pub fn isAt(self: *const ReplicaInfo, name: []const u8, port: u16) bool {
         var buffer: [64]u8 = undefined;
-        return self.port == port and std.ascii.eqlIgnoreCase(self.ip(&buffer), host);
+        return self.introduction.port == port and std.ascii.eqlIgnoreCase(self.host(&buffer), name);
     }
 
     /// Where the replica is, without its port.
-    pub fn ip(self: *const ReplicaInfo, buffer: *[64]u8) []const u8 {
+    pub fn host(self: *const ReplicaInfo, buffer: *[64]u8) []const u8 {
+        if (self.introduction.host.len > 0) return self.introduction.host;
         const text = std.fmt.bufPrint(buffer, "{f}", .{self.stream.socket.address}) catch
             return "unknown";
-        const host = text[0 .. std.mem.findScalarLast(u8, text, ':') orelse text.len];
-        return std.mem.trim(u8, host, "[]");
+        const address = text[0 .. std.mem.findScalarLast(u8, text, ':') orelse text.len];
+        return std.mem.trim(u8, address, "[]");
     }
 };
 
@@ -333,16 +345,14 @@ pub const ReplicationState = struct {
     pub fn addReplica(
         self: *ReplicationState,
         outbox: *Outbox,
-        port: u16,
-        is_zoltraak: bool,
+        introduction: Introduction,
         limit: Limit,
     ) !void {
         try self.replicas.append(self.allocator, ReplicaInfo{
             .stream = outbox.stream,
             .outbox = outbox,
             .limit = limit,
-            .port = port,
-            .is_zoltraak = is_zoltraak,
+            .introduction = introduction,
             .repl_offset = 0,
             .state = .handshake,
         });

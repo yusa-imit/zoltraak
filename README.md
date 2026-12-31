@@ -192,6 +192,11 @@ Redis Sentinel can do that. Tell three Sentinels of Redis 7.0 of the primary wit
 for a Redis. What the primary had not sent to a replica when it went is lost, as with Redis. In
 [a group](#three-servers) nothing is.
 
+In a container, or behind an address that is not its own, a replica has to say where others reach it:
+start it with `--replica-announce-ip db2.example.org --replica-announce-port 6380`. The primary tells that
+to Sentinels and to whoever asks with `ROLE` or `INFO`. Of several replicas, Sentinel prefers the one with
+the lowest `replica-priority`, and never takes one with 0.
+
 To let a replica lead while both run, send `FAILOVER` to the primary. It holds writes back until the
 replica has everything, which takes a moment, and is its replica from then on. Clients that have waited to
 write get a `READONLY` error and have to go to the other one. `FAILOVER TO host port TIMEOUT 1000` names

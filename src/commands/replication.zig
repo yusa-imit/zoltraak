@@ -13,6 +13,7 @@ const repl_mod = @import("../storage/replication.zig");
 const Call = call_mod.Call;
 const Reply = @import("../protocol/reply.zig").Reply;
 const Failover = repl_mod.Failover;
+const Introduction = repl_mod.Introduction;
 const ReplicationState = repl_mod.ReplicationState;
 
 pub const commands = [_]struct { []const u8, call_mod.Command }{
@@ -90,7 +91,12 @@ fn replconf(call: *Call) !void {
                 if (value != 0 and value != 1) return call.fail("ERR value is out of range, " ++
                     "value must between 0 and 1", .{});
             },
-            .@"ip-address", .capa, .@"rdb-filter-only" => {},
+            .@"ip-address" => {
+                const len = call.words[index + 1].len;
+                if (len > Introduction.host_len_max) return call.fail("ERR REPLCONF ip-address " ++
+                    "provided by replica instance is too long: {d} bytes", .{len});
+            },
+            .capa, .@"rdb-filter-only" => {},
             // Only a replica or a primary would say more to that
             .ack, .getack => return call.beSilent(),
         }
@@ -134,7 +140,7 @@ fn takeOver(call: *Call, repl: *ReplicationState, index: usize) !void {
     if (repl.role == .primary) {
         return call.fail("ERR PSYNC FAILOVER can't be sent to a master.", .{});
     }
-    if (!repl.replicas.items[index].is_zoltraak) {
+    if (!repl.replicas.items[index].introduction.is_zoltraak) {
         return call.fail("ERR PSYNC FAILOVER is only possible between two Zoltraaks.", .{});
     }
     if (!std.ascii.eqlIgnoreCase(call.words[1], &repl.replid)) {
@@ -165,7 +171,8 @@ fn role(call: *Call) !void {
     try reply.array(repl.replicas.items.len);
     for (repl.replicas.items) |*replica| {
         var buffer: [64]u8 = undefined;
-        try writeServer(reply, replica.ip(&buffer), replica.port, replica.repl_offset);
+        const port = replica.introduction.port;
+        try writeServer(reply, replica.host(&buffer), port, replica.repl_offset);
     }
 }
 

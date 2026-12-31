@@ -458,6 +458,39 @@ test "ROLE names the replicas of a primary, and the primary of a replica" {
         "Writes to a replica are not possible.\r\n" }});
 }
 
+test "a replica in a container says where others reach it" {
+    var primary: Node = undefined;
+    try primary.start(null);
+    defer primary.stop();
+    var replica: Node = undefined;
+    try replica.start(null);
+    defer replica.stop();
+    var buffer: [64]u8 = undefined;
+    const follow = try std.fmt.bufPrint(&buffer, "REPLICAOF 127.0.0.1 {d}", .{primary.port});
+    try replica.run(&.{
+        .{ "CONFIG SET replica-announce-ip db.example.org replica-announce-port 6390", "+OK\r\n" },
+        .{ follow, "+OK\r\n" },
+    });
+    try replica.wait_for_link(true);
+    try primary.run(&.{ .{ "SET s 1", "+OK\r\n" }, .{ "WAIT 1 0", ":1\r\n" } });
+
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const client = try primary.connect();
+    defer client.close(testing.io);
+    const info = (try stored_data.send(client, arena, "INFO replication")).text;
+    const line = "\r\nslave0:ip=db.example.org,port=6390,state=online,";
+    try testing.expect(std.mem.find(u8, info, line) != null);
+    const role = (try stored_data.send(client, arena, "ROLE")).array;
+    try testing.expectEqualStrings("db.example.org", role[2].array[0].array[0].text);
+    try testing.expectEqualStrings("6390", role[2].array[0].array[1].text);
+    // This is how one finds the replica again
+    try primary.run(&.{
+        .{ "FAILOVER TO 127.0.0.1 6390", "-ERR FAILOVER target HOST and PORT is not a replica.\r\n" },
+    });
+}
+
 test "min-replicas-to-write refuses writes while fewer replicas keep up" {
     var primary: Node = undefined;
     try primary.start(null);

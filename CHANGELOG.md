@@ -55,6 +55,10 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - `INFO stats` says how many commands a second there are now, how many bytes come and go, with clients and
   between a primary and its replicas, and how many clients were refused. All of these were 0.
 
+- A replica in a container can say where others reach it, with `replica-announce-ip` and
+  `replica-announce-port`. `replica-priority` and `replica-announced`, which Sentinel goes by, can be
+  chosen too. See [Replicas](README.md#replicas).
+
 ### Changed
 
 - Commands for JSON answer as RedisJSON does. A path that starts with `$` finds any number of places, so
