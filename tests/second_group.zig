@@ -93,7 +93,11 @@ pub const SecondGroup = struct {
 
     fn meet(self: *SecondGroup, arena: Allocator) !void {
         const begin = [_][]const u8{ "CLUSTER", "ADDSLOTSRANGE", "0", "16383" };
-        if (!(try askLeader(self.first, arena, &begin)).isText("OK")) return error.WrongReply;
+        const begun = try askLeader(self.first, arena, &begin);
+        // It was asked twice if the leader has changed in between
+        const is_begun = begun == .failure and
+            std.mem.find(u8, begun.failure, "to groups already") != null;
+        if (!begun.isText("OK") and !is_begun) return error.WrongReply;
         const leader = try self.cluster.leader_wait(null);
         const port = try std.fmt.allocPrint(arena, "{d}", .{leader.port});
         const words = [_][]const u8{ "CLUSTER", "MEET", "127.0.0.1", port };
@@ -110,8 +114,6 @@ pub const SecondGroup = struct {
     }
 
     fn keep(self: *SecondGroup, arena: Allocator) !void {
-        var client = try openLeader(self.first);
-        defer client.close();
         for (&self.kept, 0..) |*pair, number| {
             const value = try arena.create([kept_len]u8);
             @memset(value, '.');
@@ -120,7 +122,7 @@ pub const SecondGroup = struct {
         }
         var commands: [kept_count][]const []const u8 = undefined;
         for (&commands, &self.kept) |*words, *kept| words.* = kept;
-        for (try client.askAll(arena, &commands)) |reply| {
+        for (try askLeaderAll(self.first, arena, &commands)) |reply| {
             if (!reply.isText("OK")) return error.WrongReply;
         }
     }
@@ -220,13 +222,11 @@ pub const SecondGroup = struct {
         const has_seen = try arena.alloc(bool, kept_count);
         @memset(has_seen, false);
         for ([_]*Cluster{ self.first, self.cluster }) |cluster| {
-            var client = try openLeader(cluster);
-            defer client.close();
             var commands: [kept_count][]const []const u8 = undefined;
             for (&commands, &self.kept) |*words, *kept| {
                 words.* = try arena.dupe([]const u8, &.{ "GET", kept[1] });
             }
-            const replies = try client.askAll(arena, &commands);
+            const replies = try askLeaderAll(cluster, arena, &commands);
             for (has_seen, &self.kept, replies) |*has, *kept, reply| {
                 const is_moved = reply == .failure and
                     std.mem.startsWith(u8, reply.failure, "MOVED ");
@@ -276,9 +276,42 @@ fn openLeader(cluster: *Cluster) !Client {
 }
 
 fn askLeader(cluster: *Cluster, arena: Allocator, words: []const []const u8) !Reply {
-    var client = try openLeader(cluster);
+    return (try askLeaderAll(cluster, arena, &.{words}))[0];
+}
+
+/// Ask again if the server did not lead until it had answered everything, so it has to be no matter
+/// if the commands run twice.
+fn askLeaderAll(
+    cluster: *Cluster,
+    arena: Allocator,
+    commands: []const []const []const u8,
+) ![]const Reply {
+    const start_ms = failures.now_ms(cluster.io);
+    while (failures.now_ms(cluster.io) - start_ms < patience_ms) {
+        const leader = try cluster.leader_wait(null);
+        if (askAll(cluster, arena, leader, commands)) |replies| {
+            if (try stillLeads(cluster, leader)) return replies;
+        } else |err| if (!client_mod.isGone(err)) return err;
+        try cluster.io.sleep(.fromMilliseconds(20), .awake);
+    }
+    return error.NoLeader;
+}
+
+fn askAll(
+    cluster: *Cluster,
+    arena: Allocator,
+    node: *const Node,
+    commands: []const []const []const u8,
+) ![]const Reply {
+    var client = try Client.open(cluster.gpa, cluster.io, node.port, patience_ms);
     defer client.close();
-    return client.ask(arena, words);
+    return client.askAll(arena, commands);
+}
+
+fn stillLeads(cluster: *Cluster, node: *const Node) !bool {
+    return cluster.program.leads(cluster, node) catch |err| {
+        return if (err == error.Canceled) err else false;
+    };
 }
 
 /// Returns whether it was OK. The server may be stopped while it does that.
@@ -298,7 +331,9 @@ fn askWhatever(cluster: *Cluster, arena: Allocator, words: []const []const u8) !
 fn quietWait(cluster: *Cluster, arena: Allocator) !void {
     const start_ms = failures.now_ms(cluster.io);
     while (failures.now_ms(cluster.io) - start_ms < patience_ms) {
-        if (try isQuiet(cluster, arena)) return;
+        if (isQuiet(cluster, arena)) |is_quiet| {
+            if (is_quiet) return;
+        } else |err| if (!client_mod.isGone(err)) return err;
         try cluster.io.sleep(.fromMilliseconds(50), .awake);
     }
     return error.NoProgress;

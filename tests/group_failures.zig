@@ -507,19 +507,22 @@ const Line = struct {
 
 /// All data of a server, the same text for the same data. Waits until none of it goes away.
 fn describe(cluster: *Cluster, arena: Allocator, node: *const Node) ![]const u8 {
-    var client = try Client.open(cluster.gpa, cluster.io, node.port, patience_ms);
-    defer client.close();
-    _ = try client.ask(arena, &.{"READONLY"});
     const start_ms = failures.now_ms(cluster.io);
     while (failures.now_ms(cluster.io) - start_ms < patience_ms) {
-        if (try describeOnce(arena, &client)) |text| return text;
+        const described = describeOnce(cluster, arena, node) catch |err|
+            if (client_mod.isGone(err)) null else return err;
+        if (described) |text| return text;
         try cluster.io.sleep(.fromMilliseconds(5), .awake);
     }
     return error.KeysStillGo;
 }
 
 /// Null if a key has gone in between.
-fn describeOnce(arena: Allocator, client: *Client) !?[]const u8 {
+fn describeOnce(cluster: *Cluster, arena: Allocator, node: *const Node) !?[]const u8 {
+    var opened = try Client.open(cluster.gpa, cluster.io, node.port, patience_ms);
+    defer opened.close();
+    const client = &opened;
+    _ = try client.ask(arena, &.{"READONLY"});
     const keys = try client.ask(arena, &.{ "KEYS", "*" });
     if (keys != .array) return error.WrongReply;
     const kinds = try askEach(arena, client, "TYPE", keys.array);
