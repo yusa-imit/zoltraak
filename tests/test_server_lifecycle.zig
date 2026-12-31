@@ -43,7 +43,7 @@ test "server lifecycle - the lazy-free thread frees unlinked values" {
     try expect_freed(db, 4);
 }
 
-test "server lifecycle - SWAPDB moves the keys, which UNLINK still finds" {
+test "server lifecycle - swapping databases moves the keys, which UNLINK still finds" {
     const gpa = testing.allocator;
     const server = try Server.init(gpa, testing.io, .{});
     defer server.deinit();
@@ -52,21 +52,7 @@ test "server lifecycle - SWAPDB moves the keys, which UNLINK still finds" {
     try db_0.set("zero", "a", null);
     try db_1.set("one", "b", null);
 
-    const reply = try zoltraak.utility_commands.cmdSwapdb(
-        gpa,
-        &.{ "SWAPDB", "0", "1" },
-        db_0,
-        &server.pubsub,
-        null,
-        &server.client_registry,
-        1,
-        db_0.config,
-        2,
-        server.databases,
-        server.num_databases,
-    );
-    defer gpa.free(reply);
-    try testing.expectEqualStrings("+OK\r\n", reply);
+    db_0.swapContents(db_1);
 
     try testing.expectEqualStrings("b", db_0.get("one").?);
     try testing.expectEqualStrings("a", db_1.get("zero").?);
@@ -131,7 +117,9 @@ test "server lifecycle - SHUTDOWN ends the server while its client stays connect
     const client = try running.connect();
     defer client.close(testing.io);
 
-    try exchange(client, "*2\r\n$8\r\nSHUTDOWN\r\n$6\r\nNOSAVE\r\n", "+OK\r\n");
+    // Clients take the end of the connection for a success, and any reply for an error
+    try running_server.write_all(client, "*2\r\n$8\r\nSHUTDOWN\r\n$6\r\nNOSAVE\r\n");
+    try running_server.expect_disconnected(client);
     try running.expect_stopped();
 }
 

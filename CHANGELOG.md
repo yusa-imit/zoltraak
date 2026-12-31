@@ -78,6 +78,9 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   write one line for each reply, and none for each element. They have no short forms any more.
 - `DEBUG OBJECT` answers with a status in both protocols and without `type:`, `INFO` has no empty line at
   its end, and `COMMAND INFO` has sets in RESP3 where Redis has them.
+- `SHUTDOWN` ends the connection without a reply if it works, as in Redis. Clients such as redis-py take
+  any reply for a failure, also the `OK` that came until now.
+- `DEBUG POPULATE` makes the keys and values that Redis makes, and `DEBUG SET-ACTIVE-EXPIRE` answers `OK`.
 
 ### Removed
 
@@ -130,6 +133,10 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - `CLIENT LIST` and `CLIENT KILL` with `TYPE replica` find the links of replicas, and `connected_clients` in
   `INFO` leaves them out.
 - `INFO latencystats` says how long the commands took, and was empty.
+- `LASTSAVE` and `rdb_last_save_time` begin with the time when the server was started, and were 0. `TIME`
+  has microseconds, and had only milliseconds.
+- `COMMAND INFO` lists the subcommands of `config` and the like, and all commands if none is named.
+  `COMMAND DOCS` says of old commands since when they are old, and what takes their place.
 - `COMMAND LIST` has subcommands such as `config|get`, takes any pattern, and says when a filter is wrong.
 - `XREADGROUP` with `BLOCK` ends with an error when the stream expires, and not only when it is deleted.
 - `RAFT NODES` says `voter` for a new server only when the group can go on with it in the place of an

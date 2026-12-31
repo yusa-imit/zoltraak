@@ -122,6 +122,7 @@ test "a file has the data of one moment, and others go on meanwhile" {
     }
 
     const first = try saver.number("GET a");
+    saver.running.server.state.last_save_time_s = 0;
     try saver.expect("BGSAVE", "Background saving started");
     try answers.expect(saver.client, &.{
         .{ "BGSAVE", "ERR Background save already in progress" },
@@ -150,7 +151,9 @@ test "SAVE says when there is no file, and one within a transaction keeps the tu
     try saver.expect("BGSAVE", "Background saving started");
     try saver.awaitFile();
     try testing.expectEqual(2, saver.running.server.state.saving.failed);
-    try testing.expectEqual(0, try saver.number("LASTSAVE"));
+    // As if the last one had been when the server was started
+    const started_s = saver.running.server.state.start_time_s;
+    try testing.expectEqual(started_s, try saver.number("LASTSAVE"));
     try saver.dir.dir.deleteDir(testing.io, "dump.rdb.new");
     try saver.expect("SAVE", "OK");
     try testing.expectEqual(1, try saver.readFile());
@@ -167,7 +170,7 @@ test "SAVE says when there is no file, and one within a transaction keeps the tu
 }
 
 test "what BGSAVE writes does not replace the newer file of SHUTDOWN" {
-    for ([_][]const u8{ "SHUTDOWN SAVE", "SHUTDOWN NOSAVE" }) |line| {
+    for ([_][]const u8{ "SHUTDOWN SAVE\r\n", "SHUTDOWN NOSAVE\r\n" }) |line| {
         var saver: Saver = undefined;
         try saver.init();
         defer saver.deinit();
@@ -177,9 +180,9 @@ test "what BGSAVE writes does not replace the newer file of SHUTDOWN" {
         try saver.expect("MSET a 2 b 2", "OK");
         try saver.expect("BGSAVE", "Background saving started");
         try saver.expect("MSET a 3 b 3", "OK");
-        try saver.expect(line, "OK");
+        try running_server.write_all(saver.client, line);
         try saver.running.expect_stopped();
-        const expected: i64 = if (std.mem.endsWith(u8, line, "NOSAVE")) 1 else 3;
+        const expected: i64 = if (std.mem.find(u8, line, "NOSAVE") != null) 1 else 3;
         try testing.expectEqual(expected, try saver.readFile());
         try saver.expectNoOtherFile();
     }

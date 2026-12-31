@@ -1,0 +1,280 @@
+acl	6.0.0	server	Depends on subcommand.	A container for Access List Control commands 
+append	2.0.0	string	O(1). The amortized time complexity is O(1) assuming the appended value is small and the already present value is of any size, since the dynamic string library used by Redis will double the free space available on every reallocation.	Append a value to a key
+asking	3.0.0	cluster	O(1)	Sent by cluster clients after an -ASK redirect
+auth	1.0.0	connection	O(N) where N is the number of passwords defined for the user	Authenticate to the server
+bgrewriteaof	1.0.0	server	O(1)	Asynchronously rewrite the append-only file
+bgsave	1.0.0	server	O(1)	Asynchronously save the dataset to disk
+bitcount	2.6.0	bitmap	O(N)	Count set bits in a string
+bitfield	3.2.0	bitmap	O(1) for each subcommand specified	Perform arbitrary bitfield integer operations on strings
+bitfield_ro	6.0.0	bitmap	O(1) for each subcommand specified	Perform arbitrary bitfield integer operations on strings. Read-only variant of BITFIELD
+bitop	2.6.0	bitmap	O(N)	Perform bitwise operations between strings
+bitpos	2.8.7	bitmap	O(N)	Find first bit set or clear in a string
+blmove	6.2.0	list	O(1)	Pop an element from a list, push it to another list and return it; or block until one is available
+blmpop	7.0.0	list	O(N+M) where N is the number of provided keys and M is the number of elements returned.	Pop elements from a list, or block until one is available
+blpop	2.0.0	list	O(N) where N is the number of provided keys.	Remove and get the first element in a list, or block until one is available
+brpop	2.0.0	list	O(N) where N is the number of provided keys.	Remove and get the last element in a list, or block until one is available
+brpoplpush	2.2.0	list	O(1)	Pop an element from a list, push it to another list and return it; or block until one is available	6.2.0	`BLMOVE` with the `RIGHT` and `LEFT` arguments
+bzmpop	7.0.0	sorted-set	O(K) + O(M*log(N)) where K is the number of provided keys, N being the number of elements in the sorted set, and M being the number of elements popped.	Remove and return members with scores in a sorted set or block until one is available
+bzpopmax	5.0.0	sorted-set	O(log(N)) with N being the number of elements in the sorted set.	Remove and return the member with the highest score from one or more sorted sets, or block until one is available
+bzpopmin	5.0.0	sorted-set	O(log(N)) with N being the number of elements in the sorted set.	Remove and return the member with the lowest score from one or more sorted sets, or block until one is available
+client	2.4.0	connection	Depends on subcommand.	A container for client connection commands
+cluster	3.0.0	cluster	Depends on subcommand.	A container for cluster commands
+command	2.8.13	server	O(N) where N is the total number of Redis commands	Get array of Redis command details
+config	2.0.0	server	Depends on subcommand.	A container for server configuration commands
+copy	6.2.0	generic	O(N) worst case for collections, where N is the number of nested items. O(1) for string values.	Copy a key
+dbsize	1.0.0	server	O(1)	Return the number of keys in the selected database
+debug	1.0.0	server	Depends on subcommand.	A container for debugging commands
+decr	1.0.0	string	O(1)	Decrement the integer value of a key by one
+decrby	1.0.0	string	O(1)	Decrement the integer value of a key by the given number
+del	1.0.0	generic	O(N) where N is the number of keys that will be removed. When a key to remove holds a value other than a string, the individual complexity for this key is O(M) where M is the number of elements in the list, set, sorted set or hash. Removing a single key that holds a string value is O(1).	Delete a key
+delex	8.4.0	generic	O(1) for IFEQ/IFNE, O(N) for IFDEQ/IFDNE	Conditionally delete a key based on value or digest comparison
+digest	8.4.0	generic	O(N) where N is the size of the value	Get the hash digest for the value stored in a key
+discard	2.0.0	transactions	O(N), when N is the number of queued commands	Discard all commands issued after MULTI
+dump	2.6.0	generic	O(1) to access the key and additional O(N*M) to serialize it, where N is the number of Redis objects composing the value and M their average size. For small string values the time complexity is thus O(1)+O(1*M) where M is small, so simply O(1).	Return a serialized version of the value stored at the specified key.
+echo	1.0.0	connection	O(1)	Echo the given string
+eval	2.6.0	scripting	Depends on the script that is executed.	Execute a Lua script server side
+eval_ro	7.0.0	scripting	Depends on the script that is executed.	Execute a read-only Lua script server side
+evalsha	2.6.0	scripting	Depends on the script that is executed.	Execute a Lua script server side
+evalsha_ro	7.0.0	scripting	Depends on the script that is executed.	Execute a read-only Lua script server side
+exec	1.2.0	transactions	Depends on commands in the transaction	Execute all commands issued after MULTI
+exists	1.0.0	generic	O(N) where N is the number of keys to check.	Determine if a key exists
+expire	1.0.0	generic	O(1)	Set a key's time to live in seconds
+expireat	1.2.0	generic	O(1)	Set the expiration for a key as a UNIX timestamp
+expiretime	7.0.0	generic	O(1)	Get the expiration Unix timestamp for a key
+failover	6.2.0	server	O(1)	Start a coordinated failover between this server and one of its replicas.
+fcall	7.0.0	scripting	Depends on the function that is executed.	Invoke a function
+fcall_ro	7.0.0	scripting	Depends on the function that is executed.	Invoke a read-only function
+flushall	1.0.0	server	O(N) where N is the total number of keys in all databases	Remove all keys from all databases
+flushdb	1.0.0	server	O(N) where N is the number of keys in the selected database	Remove all keys from the current database
+function	7.0.0	scripting	Depends on subcommand.	A container for function commands
+geoadd	3.2.0	geo	O(log(N)) for each item added, where N is the number of elements in the sorted set.	Add one or more geospatial items in the geospatial index represented using a sorted set
+geodist	3.2.0	geo	O(log(N))	Returns the distance between two members of a geospatial index
+geohash	3.2.0	geo	O(log(N)) for each member requested, where N is the number of elements in the sorted set.	Returns members of a geospatial index as standard geohash strings
+geopos	3.2.0	geo	O(N) where N is the number of members requested.	Returns longitude and latitude of members of a geospatial index
+georadius	3.2.0	geo	O(N+log(M)) where N is the number of elements inside the bounding box of the circular area delimited by center and radius and M is the number of items inside the index.	Query a sorted set representing a geospatial index to fetch members matching a given maximum distance from a point	6.2.0	`GEOSEARCH` and `GEOSEARCHSTORE` with the `BYRADIUS` argument
+georadius_ro	3.2.10	geo	O(N+log(M)) where N is the number of elements inside the bounding box of the circular area delimited by center and radius and M is the number of items inside the index.	A read-only variant for GEORADIUS	6.2.0	`GEOSEARCH` with the `BYRADIUS` argument
+georadiusbymember	3.2.0	geo	O(N+log(M)) where N is the number of elements inside the bounding box of the circular area delimited by center and radius and M is the number of items inside the index.	Query a sorted set representing a geospatial index to fetch members matching a given maximum distance from a member	6.2.0	`GEOSEARCH` and `GEOSEARCHSTORE` with the `BYRADIUS` and `FROMMEMBER` arguments
+georadiusbymember_ro	3.2.10	geo	O(N+log(M)) where N is the number of elements inside the bounding box of the circular area delimited by center and radius and M is the number of items inside the index.	A read-only variant for GEORADIUSBYMEMBER	6.2.0	`GEOSEARCH` with the `BYRADIUS` and `FROMMEMBER` arguments
+geosearch	6.2.0	geo	O(N+log(M)) where N is the number of elements in the grid-aligned bounding box area around the shape provided as the filter and M is the number of items inside the shape	Query a sorted set representing a geospatial index to fetch members inside an area of a box or a circle.
+geosearchstore	6.2.0	geo	O(N+log(M)) where N is the number of elements in the grid-aligned bounding box area around the shape provided as the filter and M is the number of items inside the shape	Query a sorted set representing a geospatial index to fetch members inside an area of a box or a circle, and store the result in another key.
+get	1.0.0	string	O(1)	Get the value of a key
+getbit	2.2.0	bitmap	O(1)	Returns the bit value at offset in the string value stored at key
+getdel	6.2.0	string	O(1)	Get the value of a key and delete the key
+getex	6.2.0	string	O(1)	Get the value of a key and optionally set its expiration
+getrange	2.4.0	string	O(N) where N is the length of the returned string. The complexity is ultimately determined by the returned length, but because creating a substring from an existing string is very cheap, it can be considered O(1) for small strings.	Get a substring of the string stored at a key
+getset	1.0.0	string	O(1)	Set the string value of a key and return its old value	6.2.0	`SET` with the `!GET` argument
+hdel	2.0.0	hash	O(N) where N is the number of fields to be removed.	Delete one or more hash fields
+hello	6.0.0	connection	O(1)	Handshake with Redis
+hexists	2.0.0	hash	O(1)	Determine if a hash field exists
+hexpire	7.4.0	hash	O(N) where N is the number of specified fields	Set expiry for hash field using relative time to expire (seconds)
+hexpireat	7.4.0	hash	O(N) where N is the number of specified fields	Set expiry for hash field using an absolute Unix timestamp (seconds)
+hexpiretime	7.4.0	hash	O(N) where N is the number of specified fields	Get the expiration Unix timestamp for hash fields in seconds
+hget	2.0.0	hash	O(1)	Get the value of a hash field
+hgetall	2.0.0	hash	O(N) where N is the size of the hash.	Get all the fields and values in a hash
+hgetdel	8.0.0	hash	O(N) where N is the number of fields	Get the value of a field and delete it
+hgetex	8.0.0	hash	O(N) where N is the number of fields	Get the value of a field and set its expiration
+hincrby	2.0.0	hash	O(1)	Increment the integer value of a hash field by the given number
+hincrbyfloat	2.6.0	hash	O(1)	Increment the float value of a hash field by the given amount
+hkeys	2.0.0	hash	O(N) where N is the size of the hash.	Get all the fields in a hash
+hlen	2.0.0	hash	O(1)	Get the number of fields in a hash
+hmget	2.0.0	hash	O(N) where N is the number of fields being requested.	Get the values of all the given hash fields
+hmset	2.0.0	hash	O(N) where N is the number of fields being set.	Set multiple hash fields to multiple values	4.0.0	`HSET` with multiple field-value pairs
+hpersist	7.4.0	hash	O(N) where N is the number of specified fields	Remove the expiration of a hash field
+hpexpire	7.4.0	hash	O(N) where N is the number of specified fields	Set expiry for hash field using relative time to expire (milliseconds)
+hpexpireat	7.4.0	hash	O(N) where N is the number of specified fields	Set expiry for hash field using an absolute Unix timestamp (milliseconds)
+hpexpiretime	7.4.0	hash	O(N) where N is the number of specified fields	Get the expiration Unix timestamp for hash fields in milliseconds
+hpttl	7.4.0	hash	O(N) where N is the number of specified fields	Get the TTL for hash fields in milliseconds
+hrandfield	6.2.0	hash	O(N) where N is the number of fields returned	Get one or multiple random fields from a hash
+hscan	2.8.0	hash	O(1) for every call. O(N) for a complete iteration, including enough command calls for the cursor to return back to 0. N is the number of elements inside the collection..	Incrementally iterate hash fields and associated values
+hset	2.0.0	hash	O(1) for each field/value pair added, so O(N) to add N field/value pairs when the command is called with multiple field/value pairs.	Set the string value of a hash field
+hsetex	8.0.0	hash	O(N) where N is the number of fields	Set the value of a field with expiration
+hsetnx	2.0.0	hash	O(1)	Set the value of a hash field, only if the field does not exist
+hstrlen	3.2.0	hash	O(1)	Get the length of the value of a hash field
+httl	7.4.0	hash	O(N) where N is the number of specified fields	Get the TTL for hash fields in seconds
+hvals	2.0.0	hash	O(N) where N is the size of the hash.	Get all the values in a hash
+incr	1.0.0	string	O(1)	Increment the integer value of a key by one
+incrby	1.0.0	string	O(1)	Increment the integer value of a key by the given amount
+incrbyfloat	2.6.0	string	O(1)	Increment the float value of a key by the given amount
+info	1.0.0	server	O(1)	Get information and statistics about the server
+json.arrappend	1.0.0	json	O(1) when path is evaluated to a single value, O(N) when path is evaluated to multiple values	Append the json values into the array at path after the last element in it
+json.arrindex	1.0.0	json	O(N) where N is the size of the array	Search for the first occurrence of a JSON scalar value in an array
+json.arrinsert	1.0.0	json	O(N) where N is the size of the array	Insert the json-values into the array at path before the index
+json.arrlen	1.0.0	json	O(1) when path is evaluated to a single value, O(N) when path is evaluated to multiple values	Report the length of the JSON Array at path in each path
+json.arrpop	1.0.0	json	O(N) where N is the size of the array	Remove and return element from the index in the array
+json.arrtrim	1.0.0	json	O(N) where N is the size of the array	Trim an array so that it contains only the specified inclusive range of elements
+json.clear	2.0.0	json	O(N) where N is the number of values in the key	Clear container values (arrays/objects) and set numeric values to 0
+json.debug	1.0.0	json	O(1)	A container for JSON DEBUG commands
+json.del	1.0.0	json	O(N) where N is the size of the deleted value	Delete a value
+json.forget	1.0.0	json	O(N) where N is the size of the deleted value	Delete a value (alias for JSON.DEL)	1.0.0	json.del
+json.get	1.0.0	json	O(N) when path is evaluated to a single value, O(N) when path is evaluated to multiple values	Return the value at path in JSON serialized form
+json.merge	2.6.0	json	O(M+N) where M is the size of the original value and N is the size of the value to merge	Merge a given JSON value into matching paths
+json.mget	1.0.0	json	O(M*N) where M is the number of keys and N is the size of the value	Returns the values at path from multiple key arguments
+json.mset	2.6.0	json	O(M+N) where M is the original size and N is the new size	Sets or updates the JSON value of one or more keys
+json.numincrby	1.0.0	json	O(1) when path is evaluated to a single value, O(N) when path is evaluated to multiple values	Increment the number value stored at path by a value
+json.nummultby	1.0.0	json	O(1) when path is evaluated to a single value, O(N) when path is evaluated to multiple values	Multiply the number value stored at path by a value	1.0.0	json.numincrby
+json.objkeys	1.0.0	json	O(1) when path is evaluated to a single value, O(N) when path is evaluated to multiple values	Return the keys in the object that's referenced by path
+json.objlen	1.0.0	json	O(1) when path is evaluated to a single value, O(N) when path is evaluated to multiple values	Report the number of keys in the JSON Object at path in each path
+json.resp	1.0.0	json	O(N) where N is the size of the JSON value	Return the JSON in path in Redis Serialization Protocol (RESP)
+json.set	1.0.0	json	O(M+N) where M is the original size and N is the new size	Sets the JSON value at path in each key
+json.strappend	1.0.0	json	O(1) when path is evaluated to a single value, O(N) when path is evaluated to multiple values	Append a string to the string values at path
+json.strlen	1.0.0	json	O(1) when path is evaluated to a single value, O(N) when path is evaluated to multiple values	Report the length of the JSON String at path in each path
+json.toggle	2.0.0	json	O(1) when path is evaluated to a single value, O(N) when path is evaluated to multiple values	Toggle a Boolean value stored at path
+json.type	1.0.0	json	O(1) when path is evaluated to a single value, O(N) when path is evaluated to multiple values	Report the type of JSON value at path
+keys	1.0.0	generic	O(N) with N being the number of keys in the database, under the assumption that the key names in the database and the given pattern have limited length.	Find all keys matching the given pattern
+lastsave	1.0.0	server	O(1)	Get the UNIX time stamp of the last successful save to disk
+latency	2.8.13	server	Depends on subcommand.	A container for latency diagnostics commands
+lcs	7.0.0	string	O(N*M) where N and M are the lengths of s1 and s2, respectively	Find longest common substring
+lindex	1.0.0	list	O(N) where N is the number of elements to traverse to get to the element at index. This makes asking for the first or the last element of the list O(1).	Get an element from a list by its index
+linsert	2.2.0	list	O(N) where N is the number of elements to traverse before seeing the value pivot. This means that inserting somewhere on the left end on the list (head) can be considered O(1) and inserting somewhere on the right end (tail) is O(N).	Insert an element before or after another element in a list
+llen	1.0.0	list	O(1)	Get the length of a list
+lmove	6.2.0	list	O(1)	Pop an element from a list, push it to another list and return it
+lmpop	7.0.0	list	O(N+M) where N is the number of provided keys and M is the number of elements returned.	Pop elements from a list
+lolwut	5.0.0	server		Display some computer art and the Redis version
+lpop	1.0.0	list	O(N) where N is the number of elements returned	Remove and get the first elements in a list
+lpos	6.0.6	list	O(N) where N is the number of elements in the list, for the average case. When searching for elements near the head or the tail of the list, or when the MAXLEN option is provided, the command may run in constant time.	Return the index of matching elements on a list
+lpush	1.0.0	list	O(1) for each element added, so O(N) to add N elements when the command is called with multiple arguments.	Prepend one or multiple elements to a list
+lpushx	2.2.0	list	O(1) for each element added, so O(N) to add N elements when the command is called with multiple arguments.	Prepend an element to a list, only if the list exists
+lrange	1.0.0	list	O(S+N) where S is the distance of start offset from HEAD for small lists, from nearest end (HEAD or TAIL) for large lists; and N is the number of elements in the specified range.	Get a range of elements from a list
+lrem	1.0.0	list	O(N+M) where N is the length of the list and M is the number of elements removed.	Remove elements from a list
+lset	1.0.0	list	O(N) where N is the length of the list. Setting either the first or the last element of the list is O(1).	Set the value of an element in a list by its index
+ltrim	1.0.0	list	O(N) where N is the number of elements to be removed by the operation.	Trim a list to the specified range
+memory	4.0.0	server	Depends on subcommand.	A container for memory diagnostics commands
+mget	1.0.0	string	O(N) where N is the number of keys to retrieve.	Get the values of all the given keys
+migrate	2.6.0	generic	This command actually executes a DUMP+DEL in the source instance, and a RESTORE in the target instance. See the pages of these commands for time complexity. Also an O(N) data transfer between the two instances is performed.	Atomically transfer a key from a Redis instance to another one.
+module	4.0.0	server	Depends on subcommand.	A container for module commands
+monitor	1.0.0	server		Listen for all requests received by the server in real time
+move	1.0.0	generic	O(1)	Move a key to another database
+mset	1.0.1	string	O(N) where N is the number of keys to set.	Set multiple keys to multiple values
+msetex	8.0.0	string	O(N) where N is the number of keys to set	Set multiple keys with a shared expiration time
+msetnx	1.0.1	string	O(N) where N is the number of keys to set.	Set multiple keys to multiple values, only if none of the keys exist
+multi	1.2.0	transactions	O(1)	Mark the start of a transaction block
+object	2.2.3	generic	Depends on subcommand.	A container for object introspection commands
+persist	2.2.0	generic	O(1)	Remove the expiration from a key
+pexpire	2.6.0	generic	O(1)	Set a key's time to live in milliseconds
+pexpireat	2.6.0	generic	O(1)	Set the expiration for a key as a UNIX timestamp specified in milliseconds
+pexpiretime	7.0.0	generic	O(1)	Get the expiration Unix timestamp for a key in milliseconds
+pfadd	2.8.9	hyperloglog	O(1) to add every element.	Adds the specified elements to the specified HyperLogLog.
+pfcount	2.8.9	hyperloglog	O(1) with a very small average constant time when called with a single key. O(N) with N being the number of keys, and much bigger constant times, when called with multiple keys.	Return the approximated cardinality of the set(s) observed by the HyperLogLog at key(s).
+pfmerge	2.8.9	hyperloglog	O(N) to merge N HyperLogLogs, but with high constant times.	Merge N different HyperLogLogs into a single one.
+ping	1.0.0	connection	O(1)	Ping the server
+psetex	2.6.0	string	O(1)	Set the value and expiration in milliseconds of a key
+psubscribe	2.0.0	pubsub	O(N) where N is the number of patterns the client is already subscribed to.	Listen for messages published to channels matching the given patterns
+psync	2.8.0	server		Internal command used for replication
+pttl	2.6.0	generic	O(1)	Get the time to live for a key in milliseconds
+publish	2.0.0	pubsub	O(N+M) where N is the number of clients subscribed to the receiving channel and M is the total number of subscribed patterns (by any client).	Post a message to a channel
+pubsub	2.8.0	pubsub	Depends on subcommand.	A container for Pub/Sub commands
+punsubscribe	2.0.0	pubsub	O(N+M) where N is the number of patterns the client is already subscribed and M is the number of total patterns subscribed in the system (by any client).	Stop listening for messages posted to channels matching the given patterns
+quit	1.0.0	connection	O(1)	Close the connection
+randomkey	1.0.0	generic	O(1)	Return a random key from the keyspace
+readonly	3.0.0	cluster	O(1)	Enables read queries for a connection to a cluster replica node
+readwrite	3.0.0	cluster	O(1)	Disables read queries for a connection to a cluster replica node
+rename	1.0.0	generic	O(1)	Rename a key
+renamenx	1.0.0	generic	O(1)	Rename a key, only if the new key does not exist
+replconf	3.0.0	server	O(1)	An internal command for configuring the replication stream
+replicaof	5.0.0	server	O(1)	Make the server a replica of another instance, or promote it as master.
+reset	6.2.0	connection	O(1)	Reset the connection
+restore	2.6.0	generic	O(1) to create the new key and additional O(N*M) to reconstruct the serialized value, where N is the number of Redis objects composing the value and M their average size. For small string values the time complexity is thus O(1)+O(1*M) where M is small, so simply O(1). However for sorted set values the complexity is O(N*M*log(N)) because inserting values into sorted sets is O(log(N)).	Create a key using the provided serialized value, previously obtained using DUMP.
+role	2.8.12	server	O(1)	Return the role of the instance in the context of replication
+rpop	1.0.0	list	O(N) where N is the number of elements returned	Remove and get the last elements in a list
+rpoplpush	1.2.0	list	O(1)	Remove the last element in a list, prepend it to another list and return it	6.2.0	`LMOVE` with the `RIGHT` and `LEFT` arguments
+rpush	1.0.0	list	O(1) for each element added, so O(N) to add N elements when the command is called with multiple arguments.	Append one or multiple elements to a list
+rpushx	2.2.0	list	O(1) for each element added, so O(N) to add N elements when the command is called with multiple arguments.	Append an element to a list, only if the list exists
+sadd	1.0.0	set	O(1) for each element added, so O(N) to add N elements when the command is called with multiple arguments.	Add one or more members to a set
+save	1.0.0	server	O(N) where N is the total number of keys in all databases	Synchronously save the dataset to disk
+scan	2.8.0	generic	O(1) for every call. O(N) for a complete iteration, including enough command calls for the cursor to return back to 0. N is the number of elements inside the collection.	Incrementally iterate the keys space
+scard	1.0.0	set	O(1)	Get the number of members in a set
+script	2.6.0	scripting	Depends on subcommand.	A container for Lua scripts management commands
+sdiff	1.0.0	set	O(N) where N is the total number of elements in all given sets.	Subtract multiple sets
+sdiffstore	1.0.0	set	O(N) where N is the total number of elements in all given sets.	Subtract multiple sets and store the resulting set in a key
+select	1.0.0	connection	O(1)	Change the selected database for the current connection
+sentinel	2.8.4	server	O(1)	A container for Sentinel commands
+set	1.0.0	string	O(1)	Set the string value of a key
+setbit	2.2.0	bitmap	O(1)	Sets or clears the bit at offset in the string value stored at key
+setex	2.0.0	string	O(1)	Set the value and expiration of a key
+setnx	1.0.0	string	O(1)	Set the value of a key, only if the key does not exist
+setrange	2.2.0	string	O(1), not counting the time taken to copy the new string in place. Usually, this string is very small so the amortized complexity is O(1). Otherwise, complexity is O(M) with M being the length of the value argument.	Overwrite part of a string at key starting at the specified offset
+shutdown	1.0.0	server	O(N) when saving, where N is the total number of keys in all databases when saving data, otherwise O(1)	Synchronously save the dataset to disk and then shut down the server
+sinter	1.0.0	set	O(N*M) worst case where N is the cardinality of the smallest set and M is the number of sets.	Intersect multiple sets
+sintercard	7.0.0	set	O(N*M) worst case where N is the cardinality of the smallest set and M is the number of sets.	Intersect multiple sets and return the cardinality of the result
+sinterstore	1.0.0	set	O(N*M) worst case where N is the cardinality of the smallest set and M is the number of sets.	Intersect multiple sets and store the resulting set in a key
+sismember	1.0.0	set	O(1)	Determine if a given value is a member of a set
+slaveof	1.0.0	server	O(1)	Make the server a replica of another instance, or promote it as master.	5.0.0	`REPLICAOF`
+slowlog	2.2.12	server	Depends on subcommand.	A container for slow log commands
+smembers	1.0.0	set	O(N) where N is the set cardinality.	Get all the members in a set
+smismember	6.2.0	set	O(N) where N is the number of elements being checked for membership	Returns the membership associated with the given elements for a set
+smove	1.0.0	set	O(1)	Move a member from one set to another
+sort	1.0.0	generic	O(N+M*log(M)) where N is the number of elements in the list or set to sort, and M the number of returned elements. When the elements are not sorted, complexity is O(N).	Sort the elements in a list, set or sorted set
+sort_ro	7.0.0	generic	O(N+M*log(M)) where N is the number of elements in the list or set to sort, and M the number of returned elements. When the elements are not sorted, complexity is O(N).	Sort the elements in a list, set or sorted set. Read-only variant of SORT.
+spop	1.0.0	set	Without the count argument O(1), otherwise O(N) where N is the value of the passed count.	Remove and return one or multiple random members from a set
+spublish	7.0.0	pubsub	O(N) where N is the number of clients subscribed to the receiving shard channel.	Post a message to a shard channel
+srandmember	1.0.0	set	Without the count argument O(1), otherwise O(N) where N is the absolute value of the passed count.	Get one or multiple random members from a set
+srem	1.0.0	set	O(N) where N is the number of members to be removed.	Remove one or more members from a set
+sscan	2.8.0	set	O(1) for every call. O(N) for a complete iteration, including enough command calls for the cursor to return back to 0. N is the number of elements inside the collection..	Incrementally iterate Set elements
+ssubscribe	7.0.0	pubsub	O(N) where N is the number of shard channels to subscribe to.	Listen for messages published to the given shard channels
+strlen	2.2.0	string	O(1)	Get the length of the value stored in a key
+subscribe	2.0.0	pubsub	O(N) where N is the number of channels to subscribe to.	Listen for messages published to the given channels
+substr	1.0.0	string	O(N) where N is the length of the returned string. The complexity is ultimately determined by the returned length, but because creating a substring from an existing string is very cheap, it can be considered O(1) for small strings.	Get a substring of the string stored at a key	2.0.0	`GETRANGE`
+sunion	1.0.0	set	O(N) where N is the total number of elements in all given sets.	Add multiple sets
+sunionstore	1.0.0	set	O(N) where N is the total number of elements in all given sets.	Add multiple sets and store the resulting set in a key
+sunsubscribe	7.0.0	pubsub	O(N) where N is the number of clients already subscribed to a shard channel.	Stop listening for messages posted to the given shard channels
+swapdb	4.0.0	server	O(N) where N is the count of clients watching or blocking on keys from both databases.	Swaps two Redis databases
+time	2.6.0	server	O(1)	Return the current server time
+touch	3.2.1	generic	O(N) where N is the number of keys that will be touched.	Alters the last access time of a key(s). Returns the number of existing keys specified.
+ttl	1.0.0	generic	O(1)	Get the time to live for a key in seconds
+type	1.0.0	generic	O(1)	Determine the type stored at key
+unlink	4.0.0	generic	O(1) for each key removed regardless of its size. Then the command does O(N) work in a different thread in order to reclaim memory, where N is the number of allocations the deleted objects where composed of.	Delete a key asynchronously in another thread. Otherwise it is just as DEL, but non blocking.
+unsubscribe	2.0.0	pubsub	O(N) where N is the number of clients already subscribed to a channel.	Stop listening for messages posted to the given channels
+unwatch	2.2.0	transactions	O(1)	Forget about all watched keys
+wait	3.0.0	generic	O(1)	Wait for the synchronous replication of all the write commands sent in the context of the current connection
+waitaof	7.2.0	generic	O(1)	Wait until writes are synced to AOF and fsync'd to the disk
+watch	2.2.0	transactions	O(1) for every key.	Watch the given keys to determine execution of the MULTI/EXEC block
+xack	5.0.0	stream	O(1) for each message ID processed.	Marks a pending message as correctly processed, effectively removing it from the pending entries list of the consumer group. Return value of the command is the number of messages successfully acknowledged, that is, the IDs we were actually able to resolve in the PEL.
+xackdel	8.2.0	stream	O(M) where M is the number of IDs being acknowledged and deleted	Acknowledge and delete entries from a stream consumer group
+xadd	5.0.0	stream	O(1) when adding a new entry, O(N) when trimming where N being the number of entries evicted.	Appends a new entry to a stream
+xautoclaim	6.2.0	stream	O(1) if COUNT is small.	Changes (or acquires) ownership of messages in a consumer group, as if the messages were delivered to the specified consumer.
+xcfgset	8.6.0	stream	O(1)	Set configuration parameters for a stream
+xclaim	5.0.0	stream	O(log N) with N being the number of messages in the PEL of the consumer group.	Changes (or acquires) ownership of a message in a consumer group, as if the message was delivered to the specified consumer.
+xdel	5.0.0	stream	O(1) for each single item to delete in the stream, regardless of the stream size.	Removes the specified entries from the stream. Returns the number of items actually deleted, that may be different from the number of IDs passed in case certain IDs do not exist.
+xdelex	8.2.0	stream	O(M) where M is the number of IDs deleted	Delete stream entries with consumer group reference handling
+xgroup	5.0.0	stream	Depends on subcommand.	A container for consumer groups commands
+xinfo	5.0.0	stream	Depends on subcommand.	A container for stream introspection commands
+xlen	5.0.0	stream	O(1)	Return the number of entries in a stream
+xpending	5.0.0	stream	O(N) with N being the number of elements returned, so asking for a small fixed number of entries per call is O(1). O(M), where M is the total number of entries scanned when used with the IDLE filter. When the command returns just the summary and the list of consumers is small, it runs in O(1) time; otherwise, an additional O(N) time for iterating every consumer.	Return information and entries from a stream consumer group pending entries list, that are messages fetched but never acknowledged.
+xrange	5.0.0	stream	O(N) with N being the number of elements being returned. If N is constant (e.g. always asking for the first 10 elements with COUNT), you can consider it O(1).	Return a range of elements in a stream, with IDs matching the specified IDs interval
+xread	5.0.0	stream	For each stream mentioned: O(N) with N being the number of elements being returned, it means that XREAD-ing with a fixed COUNT is O(1). Note that when the BLOCK option is used, XADD will pay O(M) time in order to serve the M clients blocked on the stream getting new data.	Return never seen elements in multiple streams, with IDs greater than the ones reported by the caller for each stream. Can block.
+xreadgroup	5.0.0	stream	For each stream mentioned: O(M) with M being the number of elements returned. If M is constant (e.g. always asking for the first 10 elements with COUNT), you can consider it O(1). On the other side when XREADGROUP blocks, XADD will pay the O(N) time in order to serve the N clients blocked on the stream getting new data.	Return new entries from a stream using a consumer group, or access the history of the pending entries for a given consumer. Can block.
+xrevrange	5.0.0	stream	O(N) with N being the number of elements returned. If N is constant (e.g. always asking for the first 10 elements with COUNT), you can consider it O(1).	Return a range of elements in a stream, with IDs matching the specified IDs interval, in reverse order (from greater to smaller IDs) compared to XRANGE
+xsetid	5.0.0	stream	O(1)	An internal command for replicating stream values
+xtrim	5.0.0	stream	O(N), with N being the number of evicted entries. Constant times are very small however, since entries are organized in macro nodes containing multiple entries that can be released with a single deallocation.	Trims the stream to (approximately if '~' is passed) a certain size
+zadd	1.2.0	sorted-set	O(log(N)) for each item added, where N is the number of elements in the sorted set.	Add one or more members to a sorted set, or update its score if it already exists
+zcard	1.2.0	sorted-set	O(1)	Get the number of members in a sorted set
+zcount	2.0.0	sorted-set	O(log(N)) with N being the number of elements in the sorted set.	Count the members in a sorted set with scores within the given values
+zdiff	6.2.0	sorted-set	O(L + (N-K)log(N)) worst case where L is the total number of elements in all the sets, N is the size of the first set, and K is the size of the result set.	Subtract multiple sorted sets
+zdiffstore	6.2.0	sorted-set	O(L + (N-K)log(N)) worst case where L is the total number of elements in all the sets, N is the size of the first set, and K is the size of the result set.	Subtract multiple sorted sets and store the resulting sorted set in a new key
+zincrby	1.2.0	sorted-set	O(log(N)) where N is the number of elements in the sorted set.	Increment the score of a member in a sorted set
+zinter	6.2.0	sorted-set	O(N*K)+O(M*log(M)) worst case with N being the smallest input sorted set, K being the number of input sorted sets and M being the number of elements in the resulting sorted set.	Intersect multiple sorted sets
+zintercard	7.0.0	sorted-set	O(N*K) worst case with N being the smallest input sorted set, K being the number of input sorted sets.	Intersect multiple sorted sets and return the cardinality of the result
+zinterstore	2.0.0	sorted-set	O(N*K)+O(M*log(M)) worst case with N being the smallest input sorted set, K being the number of input sorted sets and M being the number of elements in the resulting sorted set.	Intersect multiple sorted sets and store the resulting sorted set in a new key
+zlexcount	2.8.9	sorted-set	O(log(N)) with N being the number of elements in the sorted set.	Count the number of members in a sorted set between a given lexicographical range
+zmpop	7.0.0	sorted-set	O(K) + O(M*log(N)) where K is the number of provided keys, N being the number of elements in the sorted set, and M being the number of elements popped.	Remove and return members with scores in a sorted set
+zmscore	6.2.0	sorted-set	O(N) where N is the number of members being requested.	Get the score associated with the given members in a sorted set
+zpopmax	5.0.0	sorted-set	O(log(N)*M) with N being the number of elements in the sorted set, and M being the number of elements popped.	Remove and return members with the highest scores in a sorted set
+zpopmin	5.0.0	sorted-set	O(log(N)*M) with N being the number of elements in the sorted set, and M being the number of elements popped.	Remove and return members with the lowest scores in a sorted set
+zrandmember	6.2.0	sorted-set	O(N) where N is the number of elements returned	Get one or multiple random elements from a sorted set
+zrange	1.2.0	sorted-set	O(log(N)+M) with N being the number of elements in the sorted set and M the number of elements returned.	Return a range of members in a sorted set
+zrangebylex	2.8.9	sorted-set	O(log(N)+M) with N being the number of elements in the sorted set and M the number of elements being returned. If M is constant (e.g. always asking for the first 10 elements with LIMIT), you can consider it O(log(N)).	Return a range of members in a sorted set, by lexicographical range	6.2.0	`ZRANGE` with the `BYLEX` argument
+zrangebyscore	1.0.5	sorted-set	O(log(N)+M) with N being the number of elements in the sorted set and M the number of elements being returned. If M is constant (e.g. always asking for the first 10 elements with LIMIT), you can consider it O(log(N)).	Return a range of members in a sorted set, by score	6.2.0	`ZRANGE` with the `BYSCORE` argument
+zrangestore	6.2.0	sorted-set	O(log(N)+M) with N being the number of elements in the sorted set and M the number of elements stored into the destination key.	Store a range of members from sorted set into another key
+zrank	2.0.0	sorted-set	O(log(N))	Determine the index of a member in a sorted set
+zrem	1.2.0	sorted-set	O(M*log(N)) with N being the number of elements in the sorted set and M the number of elements to be removed.	Remove one or more members from a sorted set
+zremrangebylex	2.8.9	sorted-set	O(log(N)+M) with N being the number of elements in the sorted set and M the number of elements removed by the operation.	Remove all members in a sorted set between the given lexicographical range
+zremrangebyrank	2.0.0	sorted-set	O(log(N)+M) with N being the number of elements in the sorted set and M the number of elements removed by the operation.	Remove all members in a sorted set within the given indexes
+zremrangebyscore	1.2.0	sorted-set	O(log(N)+M) with N being the number of elements in the sorted set and M the number of elements removed by the operation.	Remove all members in a sorted set within the given scores
+zrevrange	1.2.0	sorted-set	O(log(N)+M) with N being the number of elements in the sorted set and M the number of elements returned.	Return a range of members in a sorted set, by index, with scores ordered from high to low	6.2.0	`ZRANGE` with the `REV` argument
+zrevrangebylex	2.8.9	sorted-set	O(log(N)+M) with N being the number of elements in the sorted set and M the number of elements being returned. If M is constant (e.g. always asking for the first 10 elements with LIMIT), you can consider it O(log(N)).	Return a range of members in a sorted set, by lexicographical range, ordered from higher to lower strings.	6.2.0	`ZRANGE` with the `REV` and `BYLEX` arguments
+zrevrangebyscore	2.2.0	sorted-set	O(log(N)+M) with N being the number of elements in the sorted set and M the number of elements being returned. If M is constant (e.g. always asking for the first 10 elements with LIMIT), you can consider it O(log(N)).	Return a range of members in a sorted set, by score, with scores ordered from high to low	6.2.0	`ZRANGE` with the `REV` and `BYSCORE` arguments
+zrevrank	2.0.0	sorted-set	O(log(N))	Determine the index of a member in a sorted set, with scores ordered from high to low
+zscan	2.8.0	sorted-set	O(1) for every call. O(N) for a complete iteration, including enough command calls for the cursor to return back to 0. N is the number of elements inside the collection..	Incrementally iterate sorted sets elements and associated scores
+zscore	1.2.0	sorted-set	O(1)	Get the score associated with the given member in a sorted set
+zunion	6.2.0	sorted-set	O(N)+O(M*log(M)) with N being the sum of the sizes of the input sorted sets, and M being the number of elements in the resulting sorted set.	Add multiple sorted sets
+zunionstore	2.0.0	sorted-set	O(N)+O(M log(M)) with N being the sum of the sizes of the input sorted sets, and M being the number of elements in the resulting sorted set.	Add multiple sorted sets and store the resulting sorted set in a new key

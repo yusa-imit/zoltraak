@@ -1,13 +1,15 @@
-//! SAVE and BGSAVE, which write all data into `dump.rdb`.
+//! SAVE and BGSAVE, which write all data into `dump.rdb`, LASTSAVE, and BGREWRITEAOF, which writes
+//! the log anew.
 
-const std = @import("std");
 const persistence = @import("../storage/persistence.zig");
 const Call = @import("call.zig").Call;
 const Command = @import("call.zig").Command;
 const Wait = @import("../storage/command_turn.zig").Wait;
 
 pub const commands = [_]struct { []const u8, Command }{
+    .{ "BGREWRITEAOF", bgrewriteaof },
     .{ "BGSAVE", bgsave },
+    .{ "LASTSAVE", lastsave },
     .{ "SAVE", save },
 };
 
@@ -54,6 +56,24 @@ fn bgsave(call: *Call) !void {
             return call.fail("ERR BGSAVE failed: {t}", .{err});
     }
     try call.reply.word("Background saving started");
+}
+
+/// LASTSAVE: when the last file was written, or when the server was started.
+fn lastsave(call: *Call) !void {
+    try call.reply.integer(call.storage.getLastSaveTime());
+}
+
+/// BGREWRITEAOF: a snapshot of all databases takes the place of the log. The server does that once
+/// this command has ended.
+fn bgrewriteaof(call: *Call) !void {
+    const log = call.client.session.aof orelse
+        return call.fail("ERR There is no append only file", .{});
+    if (log.progress.since_us != null) {
+        return call.fail("ERR Background append only file rewriting already in progress", .{});
+    }
+    log.progress.is_wanted = true;
+    log.wanted.set(log.io);
+    try call.reply.word("Background append only file rewriting started");
 }
 
 fn saveNow(call: *Call) !void {

@@ -1,108 +1,179 @@
+//! COMMAND, which tells about the commands of the server.
+
 const std = @import("std");
-const client_mod = @import("./client.zig");
+const call_mod = @import("call.zig");
+const command_docs = @import("command_docs.zig");
 const command_keys = @import("command_keys.zig");
 const command_table = @import("command_table.zig");
 const glob = @import("../utils/glob.zig");
-const RespProtocol = client_mod.RespProtocol;
 
-/// COMMAND - Return all commands
-pub fn cmdCommand(allocator: std.mem.Allocator, protocol_version: RespProtocol) ![]const u8 {
-    var buf = std.ArrayList(u8).empty;
-    errdefer buf.deinit(allocator);
+const Call = call_mod.Call;
 
-    try buf.append(allocator, '*');
-    try buf.print(allocator, "{d}", .{command_table.all.len});
-    try buf.appendSlice(allocator, "\r\n");
+pub const commands = [_]struct { []const u8, call_mod.Command }{.{ "COMMAND", command }};
 
-    for (command_table.all) |cmd| {
-        try writeCommandInfo(allocator, &buf, &cmd, protocol_version);
-    }
+/// The table of commands says how many words each of them takes.
+const subcommands: std.StaticStringMapWithEql(
+    call_mod.Command,
+    std.static_string_map.eqlAsciiIgnoreCase,
+) = .initComptime(.{
+    .{ "COUNT", count },
+    .{ "DOCS", docs },
+    .{ "GETKEYS", getKeys },
+    .{ "GETKEYSANDFLAGS", getKeysAndFlags },
+    .{ "HELP", help },
+    .{ "INFO", info },
+    .{ "LIST", list },
+});
 
-    return buf.toOwnedSlice(allocator);
+/// COMMAND [subcommand [argument ...]]
+fn command(call: *Call) !void {
+    if (call.words.len == 1) return describeAll(call);
+    const run = subcommands.get(call.words[1]) orelse
+        return call.fail("ERR unknown subcommand '{s}'. Try COMMAND HELP.", .{call.words[1]});
+    try run(call);
 }
 
-/// COMMAND COUNT - Return number of commands
-pub fn cmdCommandCount(allocator: std.mem.Allocator) ![]const u8 {
-    var buf = std.ArrayList(u8).empty;
-    errdefer buf.deinit(allocator);
-
-    try buf.append(allocator, ':');
-    try buf.print(allocator, "{d}", .{command_table.all.len});
-    try buf.appendSlice(allocator, "\r\n");
-
-    return buf.toOwnedSlice(allocator);
+fn describeAll(call: *Call) !void {
+    try call.reply.array(command_table.all.len);
+    for (command_table.all) |*described| try describe(call, described);
 }
 
-/// COMMAND INFO - Return specific command info
-pub fn cmdCommandInfo(allocator: std.mem.Allocator, args: []const []const u8, protocol_version: RespProtocol) ![]const u8 {
-    var buf = std.ArrayList(u8).empty;
-    errdefer buf.deinit(allocator);
+/// COMMAND COUNT
+fn count(call: *Call) !void {
+    try call.reply.integer(command_table.all.len);
+}
 
-    try buf.append(allocator, '*');
-    try buf.print(allocator, "{d}", .{args.len});
-    try buf.appendSlice(allocator, "\r\n");
-
-    for (args) |name| {
-        if (command_table.find(name)) |command| {
-            try writeCommandInfo(allocator, &buf, command, protocol_version);
-        } else {
-            try buf.appendSlice(allocator, "$-1\r\n");
+/// COMMAND INFO [name ...]
+fn info(call: *Call) !void {
+    const names = call.words[2..];
+    if (names.len == 0) return describeAll(call);
+    try call.reply.array(names.len);
+    for (names) |name| {
+        if (command_table.find(name)) |found| try describe(call, found) else {
+            try call.reply.nothing();
         }
     }
-
-    return buf.toOwnedSlice(allocator);
 }
 
-/// COMMAND GETKEYS command [arg ...]
-pub fn cmdCommandGetKeys(gpa: std.mem.Allocator, args: []const []const u8) ![]const u8 {
-    return replyKeys(gpa, "getkeys", args);
+/// Name, number of words, flags, places of the keys, categories, and then tips and key
+/// specifications, which this server does not have, and subcommands.
+fn describe(call: *Call, described: *const command_table.Command) !void {
+    const reply = &call.reply;
+    try reply.array(10);
+    try reply.text(described.name);
+    try reply.integer(described.arity);
+    try writeWords(call, described.flags);
+    for ([_]i32{ described.first_key, described.last_key, described.step }) |place| {
+        try reply.integer(place);
+    }
+    try writeWords(call, described.categories);
+    for (0..2) |_| try reply.set(0);
+    if (described.subcommands.len == 0) return reply.set(0);
+    try reply.array(described.subcommands.len);
+    for (described.subcommands) |*subcommand| try describe(call, subcommand);
 }
 
-/// COMMAND GETKEYSANDFLAGS command [arg ...]
-pub fn cmdCommandGetKeysAndFlags(gpa: std.mem.Allocator, args: []const []const u8) ![]const u8 {
-    return replyKeys(gpa, "getkeysandflags", args);
+fn writeWords(call: *Call, words: []const []const u8) !void {
+    try call.reply.set(words.len);
+    for (words) |word| try call.reply.word(word);
 }
 
-fn replyKeys(gpa: std.mem.Allocator, subcommand: []const u8, args: []const []const u8) ![]const u8 {
-    var arena_state = std.heap.ArenaAllocator.init(gpa);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    if (args.len < 2) {
-        const message = "-ERR wrong number of arguments for 'command|{s}' command\r\n";
-        return std.fmt.allocPrint(gpa, message, .{subcommand});
+/// COMMAND DOCS [name ...]
+fn docs(call: *Call) !void {
+    const names = call.words[2..];
+    var found: std.ArrayList(command_docs.Doc) = .empty;
+    if (names.len == 0) {
+        var all = command_docs.iterate();
+        while (all.next()) |doc| try found.append(call.arena, doc);
+    } else for (names) |name| {
+        if (command_docs.find(name)) |doc| try found.append(call.arena, doc);
     }
-    const info = command_table.find(args[0]) orelse
-        return gpa.dupe(u8, "-ERR Invalid command specified\r\n");
-    if (!info.takes(args.len)) {
-        return gpa.dupe(u8, "-ERR Invalid number of arguments specified for command\r\n");
+    try call.reply.map(found.items.len);
+    for (found.items) |doc| {
+        try call.reply.text(doc.name);
+        try writeDoc(call, &doc);
     }
-    const keys = try command_keys.find(arena, args);
-    if (keys.len == 0 and !info.hasFlag("no_mandatory_keys")) {
-        return gpa.dupe(u8, if (info.first_key == 0 and !info.hasFlag("movablekeys"))
-            "-ERR The command has no key arguments\r\n"
-        else
-            "-ERR Invalid arguments specified for command\r\n");
-    }
+}
 
-    var reply = std.ArrayList(u8).empty;
-    try reply.print(arena, "*{d}\r\n", .{keys.len});
-    const with_flags = std.mem.eql(u8, subcommand, "getkeysandflags");
+fn writeDoc(call: *Call, doc: *const command_docs.Doc) !void {
+    const reply = &call.reply;
+    const has_complexity = doc.complexity.len > 0;
+    const old_count: usize = if (doc.deprecated_since == null) 0 else 2;
+    try reply.map(@as(usize, 3) + @intFromBool(has_complexity) + old_count +
+        @intFromBool(doc.replaced_by != null));
+    try reply.texts(&.{ "summary", doc.summary, "since", doc.since, "group", doc.group });
+    if (has_complexity) try reply.texts(&.{ "complexity", doc.complexity });
+    const version = doc.deprecated_since orelse return;
+    try reply.text("doc_flags");
+    try writeWords(call, &.{"deprecated"});
+    try reply.texts(&.{ "deprecated_since", version });
+    if (doc.replaced_by) |other| try reply.texts(&.{ "replaced_by", other });
+}
+
+/// COMMAND GETKEYS command [argument ...]
+fn getKeys(call: *Call) !void {
+    const keys = try findKeys(call);
+    try call.reply.array(keys.len);
+    for (keys) |key| try call.reply.text(call.words[2..][key.index]);
+}
+
+/// COMMAND GETKEYSANDFLAGS command [argument ...]
+fn getKeysAndFlags(call: *Call) !void {
+    const keys = try findKeys(call);
+    try call.reply.array(keys.len);
     for (keys) |key| {
-        if (with_flags) try reply.appendSlice(arena, "*2\r\n");
-        try writeBulkString(arena, &reply, args[key.index]);
-        if (!with_flags) continue;
-        try reply.print(arena, "*{d}\r\n", .{std.mem.countScalar(u8, key.flags, ' ') + 1});
-        var it = std.mem.splitScalar(u8, key.flags, ' ');
-        while (it.next()) |flag| try reply.print(arena, "+{s}\r\n", .{flag});
+        try call.reply.array(2);
+        try call.reply.text(call.words[2..][key.index]);
+        try call.reply.set(std.mem.countScalar(u8, key.flags, ' ') + 1);
+        var flags = std.mem.splitScalar(u8, key.flags, ' ');
+        while (flags.next()) |flag| try call.reply.word(flag);
     }
-    return gpa.dupe(u8, reply.items);
+}
+
+fn findKeys(call: *Call) ![]const command_keys.Key {
+    const words = call.words[2..];
+    const described = command_table.find(words[0]) orelse
+        return call.fail("ERR Invalid command specified", .{});
+    if (!described.takes(words.len)) {
+        return call.fail("ERR Invalid number of arguments specified for command", .{});
+    }
+    const keys = try command_keys.find(call.arena, words);
+    if (keys.len > 0 or described.hasFlag("no_mandatory_keys")) return keys;
+    if (described.first_key == 0 and !described.hasFlag("movablekeys")) {
+        return call.fail("ERR The command has no key arguments", .{});
+    }
+    return call.fail("ERR Invalid arguments specified for command", .{});
+}
+
+fn help(call: *Call) !void {
+    const lines = [_][]const u8{
+        "COMMAND <subcommand> [<arg> [value] [opt] ...]. Subcommands are:",
+        "(no subcommand)",
+        "    Return what is known of all commands.",
+        "COUNT",
+        "    Return the number of commands.",
+        "DOCS [<command-name> ...]",
+        "    Return what commands are for, all of them if none is named.",
+        "GETKEYS <full-command>",
+        "    Return the keys in a command.",
+        "GETKEYSANDFLAGS <full-command>",
+        "    Return the keys in a command, and what it does with each.",
+        "INFO [<command-name> ...]",
+        "    Return what is known of commands, all of them if none is named.",
+        "LIST [FILTERBY (MODULE <name>|ACLCAT <category>|PATTERN <pattern>)]",
+        "    Return the names of commands.",
+        "HELP",
+        "    Print this help.",
+    };
+    try call.reply.array(lines.len);
+    for (lines) |line| try call.reply.word(line);
 }
 
 /// `category` is with or without the `@` in front.
-fn isInCategory(command: *const command_table.Command, category: []const u8) bool {
+fn isInCategory(candidate: *const command_table.Command, category: []const u8) bool {
     const name = std.mem.cutPrefix(u8, category, "@") orelse category;
-    for (command.categories) |candidate| {
-        if (std.ascii.eqlIgnoreCase(candidate[1..], name)) return true;
+    for (candidate.categories) |other| {
+        if (std.ascii.eqlIgnoreCase(other[1..], name)) return true;
     }
     return std.ascii.eqlIgnoreCase(name, "all");
 }
@@ -126,752 +197,27 @@ const ListFilter = union(enum) {
         return null;
     }
 
-    fn matches(self: ListFilter, command: *const command_table.Command) bool {
+    fn matches(self: ListFilter, candidate: *const command_table.Command) bool {
         return switch (self) {
             .none => true,
-            .aclcat => |category| isInCategory(command, category),
-            .pattern => |pattern| glob.matchGlob(pattern, command.name),
+            .aclcat => |category| isInCategory(candidate, category),
+            .pattern => |pattern| glob.matchGlob(pattern, candidate.name),
             .module => false, // None of the commands here comes from one
         };
     }
 };
 
 /// COMMAND LIST [FILTERBY (ACLCAT category | PATTERN pattern | MODULE module)]
-/// `words` are those behind LIST.
-pub fn cmdCommandList(gpa: std.mem.Allocator, words: []const []const u8) ![]const u8 {
-    var arena_state: std.heap.ArenaAllocator = .init(gpa);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const filter = try ListFilter.parse(arena, words) orelse
-        return gpa.dupe(u8, "-ERR syntax error\r\n");
+fn list(call: *Call) !void {
+    const filter = try ListFilter.parse(call.arena, call.words[2..]) orelse
+        return call.failSyntax();
     var names: std.ArrayList([]const u8) = .empty;
-    for (command_table.all) |*command| {
-        if (filter.matches(command)) try names.append(arena, command.name);
-        for (command.subcommands) |*subcommand| {
-            if (filter.matches(subcommand)) try names.append(arena, subcommand.name);
+    for (command_table.all) |*described| {
+        if (filter.matches(described)) try names.append(call.arena, described.name);
+        for (described.subcommands) |*subcommand| {
+            if (filter.matches(subcommand)) try names.append(call.arena, subcommand.name);
         }
     }
-    var reply: std.ArrayList(u8) = .empty;
-    errdefer reply.deinit(gpa);
-    try reply.print(gpa, "*{d}\r\n", .{names.items.len});
-    for (names.items) |name| try writeBulkString(gpa, &reply, name);
-    return reply.toOwnedSlice(gpa);
-}
-
-/// Documentation entry for COMMAND DOCS
-pub const CommandDoc = struct {
-    name: []const u8,
-    summary: []const u8,
-    since: []const u8,
-    group: []const u8,
-    complexity: []const u8,
-    doc_flags: []const u8 = "",
-    replaced_by: []const u8 = "",
-};
-
-/// Command documentation database (Redis 7.0+ COMMAND DOCS)
-pub const COMMAND_DOCS = [_]CommandDoc{
-    // String commands
-    .{ .name = "set", .summary = "Set the string value of a key", .since = "1.0.0", .group = "string", .complexity = "O(1)" },
-    .{ .name = "get", .summary = "Get the value of a key", .since = "1.0.0", .group = "string", .complexity = "O(1)" },
-    .{ .name = "del", .summary = "Delete a key", .since = "1.0.0", .group = "generic", .complexity = "O(N) where N is the number of keys" },
-    .{ .name = "exists", .summary = "Determine if a key exists", .since = "1.0.0", .group = "generic", .complexity = "O(N) where N is the number of keys" },
-    .{ .name = "append", .summary = "Append a value to a key", .since = "2.0.0", .group = "string", .complexity = "O(1)" },
-    .{ .name = "strlen", .summary = "Get the length of the value stored in a key", .since = "2.2.0", .group = "string", .complexity = "O(1)" },
-    .{ .name = "incr", .summary = "Increment the integer value of a key by one", .since = "1.0.0", .group = "string", .complexity = "O(1)" },
-    .{ .name = "incrby", .summary = "Increment the integer value of a key by the given amount", .since = "1.0.0", .group = "string", .complexity = "O(1)" },
-    .{ .name = "incrbyfloat", .summary = "Increment the float value of a key by the given amount", .since = "2.6.0", .group = "string", .complexity = "O(1)" },
-    .{ .name = "decr", .summary = "Decrement the integer value of a key by one", .since = "1.0.0", .group = "string", .complexity = "O(1)" },
-    .{ .name = "decrby", .summary = "Decrement the integer value of a key by the given number", .since = "1.0.0", .group = "string", .complexity = "O(1)" },
-    .{ .name = "mget", .summary = "Get the values of all the given keys", .since = "1.0.0", .group = "string", .complexity = "O(N) where N is the number of keys" },
-    .{ .name = "mset", .summary = "Set multiple keys to multiple values", .since = "1.0.1", .group = "string", .complexity = "O(N) where N is the number of keys" },
-    .{ .name = "msetnx", .summary = "Set multiple keys to multiple values, only if none of the keys exist", .since = "1.0.1", .group = "string", .complexity = "O(N) where N is the number of keys" },
-    .{ .name = "getset", .summary = "Set the string value of a key and return its old value", .since = "1.0.0", .group = "string", .complexity = "O(1)", .doc_flags = "deprecated", .replaced_by = "set with get" },
-    .{ .name = "getdel", .summary = "Get the value of a key and delete the key", .since = "6.2.0", .group = "string", .complexity = "O(1)" },
-    .{ .name = "getex", .summary = "Get the value of a key and optionally set its expiration", .since = "6.2.0", .group = "string", .complexity = "O(1)" },
-    .{ .name = "setnx", .summary = "Set the value of a key, only if the key does not exist", .since = "1.0.0", .group = "string", .complexity = "O(1)", .doc_flags = "deprecated", .replaced_by = "set with nx" },
-    .{ .name = "setex", .summary = "Set the value and expiration of a key", .since = "1.0.0", .group = "string", .complexity = "O(1)", .doc_flags = "deprecated", .replaced_by = "set with ex" },
-    .{ .name = "psetex", .summary = "Set the value and expiration in milliseconds of a key", .since = "2.6.0", .group = "string", .complexity = "O(1)", .doc_flags = "deprecated", .replaced_by = "set with px" },
-    .{ .name = "getrange", .summary = "Get a substring of the string stored at a key", .since = "2.4.0", .group = "string", .complexity = "O(N) where N is the length of the returned string" },
-    .{ .name = "setrange", .summary = "Overwrite part of a string at key starting at the specified offset", .since = "2.2.0", .group = "string", .complexity = "O(1)" },
-    .{ .name = "substr", .summary = "Get a substring of the string stored at a key", .since = "1.0.0", .group = "string", .complexity = "O(N)", .doc_flags = "deprecated", .replaced_by = "getrange" },
-    .{ .name = "lcs", .summary = "Find longest common substring", .since = "7.0.0", .group = "string", .complexity = "O(N*M) where N and M are the lengths of s1 and s2" },
-    // List commands
-    .{ .name = "lpush", .summary = "Prepend one or multiple elements to a list", .since = "1.0.0", .group = "list", .complexity = "O(N) where N is the number of elements" },
-    .{ .name = "rpush", .summary = "Append one or multiple elements to a list", .since = "1.0.0", .group = "list", .complexity = "O(N) where N is the number of elements" },
-    .{ .name = "lpop", .summary = "Remove and get the first elements in a list", .since = "1.0.0", .group = "list", .complexity = "O(N) where N is the number of elements returned" },
-    .{ .name = "rpop", .summary = "Remove and get the last elements in a list", .since = "1.0.0", .group = "list", .complexity = "O(N) where N is the number of elements returned" },
-    .{ .name = "lrange", .summary = "Get a range of elements from a list", .since = "1.0.0", .group = "list", .complexity = "O(S+N) where S is the distance of start and N is the number of elements" },
-    .{ .name = "llen", .summary = "Get the length of a list", .since = "1.0.0", .group = "list", .complexity = "O(1)" },
-    .{ .name = "lindex", .summary = "Get an element from a list by its index", .since = "1.0.0", .group = "list", .complexity = "O(N) where N is the number of elements to traverse" },
-    .{ .name = "lset", .summary = "Set the value of an element in a list by its index", .since = "1.0.0", .group = "list", .complexity = "O(N) where N is the length of the list" },
-    .{ .name = "linsert", .summary = "Insert an element before or after another element in a list", .since = "2.2.0", .group = "list", .complexity = "O(N) where N is the number of elements to traverse" },
-    .{ .name = "lrem", .summary = "Remove elements from a list", .since = "1.0.0", .group = "list", .complexity = "O(N+M) where N is the length of the list and M is the number of elements removed" },
-    .{ .name = "ltrim", .summary = "Trim a list to the specified range", .since = "1.0.0", .group = "list", .complexity = "O(N) where N is the number of elements removed" },
-    .{ .name = "lpos", .summary = "Return the index of matching elements on a list", .since = "6.0.6", .group = "list", .complexity = "O(N) where N is the number of elements in the list" },
-    .{ .name = "lmove", .summary = "Pop an element from one list, push and return it to another list", .since = "6.2.0", .group = "list", .complexity = "O(1)" },
-    .{ .name = "lmpop", .summary = "Pop elements from a list", .since = "7.0.0", .group = "list", .complexity = "O(K)+(N) where K is the number of provided keys and N is the number of elements returned" },
-    .{ .name = "blpop", .summary = "Remove and get the first element in a list, or block until one is available", .since = "2.0.0", .group = "list", .complexity = "O(N) where N is the number of provided keys" },
-    .{ .name = "brpop", .summary = "Remove and get the last element in a list, or block until one is available", .since = "2.0.0", .group = "list", .complexity = "O(N) where N is the number of provided keys" },
-    .{ .name = "blmove", .summary = "Pop an element from one list, push and return it to another list, block until the source is non-empty", .since = "6.2.0", .group = "list", .complexity = "O(1)" },
-    .{ .name = "blmpop", .summary = "Pop elements from a list, or block until one is available", .since = "7.0.0", .group = "list", .complexity = "O(K)+(N) where K is the number of provided keys" },
-    .{ .name = "rpoplpush", .summary = "Remove the last element in a list, prepend it to another list and return it", .since = "1.2.0", .group = "list", .complexity = "O(1)", .doc_flags = "deprecated", .replaced_by = "lmove" },
-    .{ .name = "brpoplpush", .summary = "Pop an element from a list, push it to another list and return it; or block until one is available", .since = "2.2.0", .group = "list", .complexity = "O(1)", .doc_flags = "deprecated", .replaced_by = "blmove" },
-    // Hash commands
-    .{ .name = "hset", .summary = "Set the string value of a hash field", .since = "2.0.0", .group = "hash", .complexity = "O(N) where N is the number of fields being set" },
-    .{ .name = "hget", .summary = "Get the value of a hash field", .since = "2.0.0", .group = "hash", .complexity = "O(1)" },
-    .{ .name = "hdel", .summary = "Delete one or more hash fields", .since = "2.0.0", .group = "hash", .complexity = "O(N) where N is the number of fields to be deleted" },
-    .{ .name = "hexists", .summary = "Determine if a hash field exists", .since = "2.0.0", .group = "hash", .complexity = "O(1)" },
-    .{ .name = "hgetall", .summary = "Get all the fields and values in a hash", .since = "2.0.0", .group = "hash", .complexity = "O(N) where N is the size of the hash" },
-    .{ .name = "hkeys", .summary = "Get all the fields in a hash", .since = "2.0.0", .group = "hash", .complexity = "O(N) where N is the size of the hash" },
-    .{ .name = "hvals", .summary = "Get all the values in a hash", .since = "2.0.0", .group = "hash", .complexity = "O(N) where N is the size of the hash" },
-    .{ .name = "hlen", .summary = "Get the number of fields in a hash", .since = "2.0.0", .group = "hash", .complexity = "O(1)" },
-    .{ .name = "hmget", .summary = "Get the values of all the given hash fields", .since = "2.0.0", .group = "hash", .complexity = "O(N) where N is the number of fields" },
-    .{ .name = "hmset", .summary = "Set multiple hash fields to multiple values", .since = "2.0.0", .group = "hash", .complexity = "O(N) where N is the number of fields", .doc_flags = "deprecated", .replaced_by = "hset" },
-    .{ .name = "hincrby", .summary = "Increment the integer value of a hash field by the given number", .since = "2.0.0", .group = "hash", .complexity = "O(1)" },
-    .{ .name = "hincrbyfloat", .summary = "Increment the float value of a hash field by the given amount", .since = "2.6.0", .group = "hash", .complexity = "O(1)" },
-    .{ .name = "hsetnx", .summary = "Set the value of a hash field, only if the field does not exist", .since = "2.0.0", .group = "hash", .complexity = "O(1)" },
-    .{ .name = "hscan", .summary = "Incrementally iterate hash fields and associated values", .since = "2.8.0", .group = "hash", .complexity = "O(1) for every call. O(N) for a complete iteration" },
-    .{ .name = "hrandfield", .summary = "Get one or multiple random fields from a hash", .since = "6.2.0", .group = "hash", .complexity = "O(N) where N is the number of fields returned" },
-    .{ .name = "hgetdel", .summary = "Get the value of a field and delete it", .since = "8.0.0", .group = "hash", .complexity = "O(N) where N is the number of fields" },
-    .{ .name = "hgetex", .summary = "Get the value of a field and set its expiration", .since = "8.0.0", .group = "hash", .complexity = "O(N) where N is the number of fields" },
-    .{ .name = "hsetex", .summary = "Set the value of a field with expiration", .since = "8.0.0", .group = "hash", .complexity = "O(N) where N is the number of fields" },
-    .{ .name = "hstrlen", .summary = "Get the length of the value of a hash field", .since = "3.2.0", .group = "hash", .complexity = "O(1)" },
-    .{ .name = "hexpire", .summary = "Set expiry for hash field using relative time to expire (seconds)", .since = "7.4.0", .group = "hash", .complexity = "O(N) where N is the number of specified fields" },
-    .{ .name = "hpexpire", .summary = "Set expiry for hash field using relative time to expire (milliseconds)", .since = "7.4.0", .group = "hash", .complexity = "O(N) where N is the number of specified fields" },
-    .{ .name = "hexpireat", .summary = "Set expiry for hash field using an absolute Unix timestamp (seconds)", .since = "7.4.0", .group = "hash", .complexity = "O(N) where N is the number of specified fields" },
-    .{ .name = "hpexpireat", .summary = "Set expiry for hash field using an absolute Unix timestamp (milliseconds)", .since = "7.4.0", .group = "hash", .complexity = "O(N) where N is the number of specified fields" },
-    .{ .name = "hpersist", .summary = "Remove the expiration of a hash field", .since = "7.4.0", .group = "hash", .complexity = "O(N) where N is the number of specified fields" },
-    .{ .name = "httl", .summary = "Get the TTL for hash fields in seconds", .since = "7.4.0", .group = "hash", .complexity = "O(N) where N is the number of specified fields" },
-    .{ .name = "hpttl", .summary = "Get the TTL for hash fields in milliseconds", .since = "7.4.0", .group = "hash", .complexity = "O(N) where N is the number of specified fields" },
-    .{ .name = "hexpiretime", .summary = "Get the expiration Unix timestamp for hash fields in seconds", .since = "7.4.0", .group = "hash", .complexity = "O(N) where N is the number of specified fields" },
-    .{ .name = "hpexpiretime", .summary = "Get the expiration Unix timestamp for hash fields in milliseconds", .since = "7.4.0", .group = "hash", .complexity = "O(N) where N is the number of specified fields" },
-    // Set commands
-    .{ .name = "sadd", .summary = "Add one or more members to a set", .since = "1.0.0", .group = "set", .complexity = "O(N) where N is the number of elements added" },
-    .{ .name = "srem", .summary = "Remove one or more members from a set", .since = "1.0.0", .group = "set", .complexity = "O(N) where N is the number of members" },
-    .{ .name = "sismember", .summary = "Determine if a given value is a member of a set", .since = "1.0.0", .group = "set", .complexity = "O(1)" },
-    .{ .name = "smismember", .summary = "Returns the membership associated with the given elements for a set", .since = "6.2.0", .group = "set", .complexity = "O(N) where N is the number of elements" },
-    .{ .name = "smembers", .summary = "Get all the members in a set", .since = "1.0.0", .group = "set", .complexity = "O(N) where N is the set cardinality" },
-    .{ .name = "scard", .summary = "Get the number of members in a set", .since = "1.0.0", .group = "set", .complexity = "O(1)" },
-    .{ .name = "sunion", .summary = "Add multiple sets", .since = "1.0.0", .group = "set", .complexity = "O(N) where N is the total number of elements in all sets" },
-    .{ .name = "sinter", .summary = "Intersect multiple sets", .since = "1.0.0", .group = "set", .complexity = "O(N*M) where N is smallest set and M is the number of sets" },
-    .{ .name = "sdiff", .summary = "Subtract multiple sets", .since = "1.0.0", .group = "set", .complexity = "O(N) where N is the total number of elements in all sets" },
-    .{ .name = "sunionstore", .summary = "Add multiple sets and store the resulting set in a key", .since = "1.0.0", .group = "set", .complexity = "O(N) where N is the total number of elements in all sets" },
-    .{ .name = "sinterstore", .summary = "Intersect multiple sets and store the resulting set in a key", .since = "1.0.0", .group = "set", .complexity = "O(N*M) where N is smallest set and M is the number of sets" },
-    .{ .name = "sdiffstore", .summary = "Subtract multiple sets and store the resulting set in a key", .since = "1.0.0", .group = "set", .complexity = "O(N) where N is the total number of elements in all sets" },
-    .{ .name = "smove", .summary = "Move a member from one set to another", .since = "1.0.0", .group = "set", .complexity = "O(1)" },
-    .{ .name = "spop", .summary = "Remove and return one or multiple random members from a set", .since = "1.0.0", .group = "set", .complexity = "O(N) where N is the count value" },
-    .{ .name = "srandmember", .summary = "Get one or multiple random members from a set", .since = "1.0.0", .group = "set", .complexity = "O(N) where N is the count" },
-    .{ .name = "sscan", .summary = "Incrementally iterate Set elements", .since = "2.8.0", .group = "set", .complexity = "O(1) for every call. O(N) for a complete iteration" },
-    .{ .name = "sintercard", .summary = "Intersect multiple sets and return the cardinality of the result", .since = "7.0.0", .group = "set", .complexity = "O(N*M) where N is smallest set and M is the number of sets" },
-    // Sorted set commands
-    .{ .name = "zadd", .summary = "Add one or more members to a sorted set, or update its score if it already exists", .since = "1.2.0", .group = "sorted_set", .complexity = "O(log(N)) for each item added" },
-    .{ .name = "zrem", .summary = "Remove one or more members from a sorted set", .since = "1.2.0", .group = "sorted_set", .complexity = "O(M*log(N)) where N is the number of elements and M is the number removed" },
-    .{ .name = "zscore", .summary = "Get the score associated with the given member in a sorted set", .since = "1.2.0", .group = "sorted_set", .complexity = "O(1)" },
-    .{ .name = "zrank", .summary = "Determine the index of a member in a sorted set", .since = "2.0.0", .group = "sorted_set", .complexity = "O(log(N))" },
-    .{ .name = "zrevrank", .summary = "Determine the index of a member in a sorted set, with scores ordered from high to low", .since = "2.0.0", .group = "sorted_set", .complexity = "O(log(N))" },
-    .{ .name = "zcard", .summary = "Get the number of members in a sorted set", .since = "1.2.0", .group = "sorted_set", .complexity = "O(1)" },
-    .{ .name = "zcount", .summary = "Count the members in a sorted set with scores within the given values", .since = "2.0.0", .group = "sorted_set", .complexity = "O(log(N)) where N is the number of elements" },
-    .{ .name = "zlexcount", .summary = "Count the number of members in a sorted set between a given lexicographical range", .since = "2.8.9", .group = "sorted_set", .complexity = "O(log(N)) where N is the number of elements" },
-    .{ .name = "zincrby", .summary = "Increment the score of a member in a sorted set", .since = "1.2.0", .group = "sorted_set", .complexity = "O(log(N)) where N is the number of elements" },
-    .{ .name = "zrange", .summary = "Return a range of members in a sorted set", .since = "1.2.0", .group = "sorted_set", .complexity = "O(log(N)+M) where N is the number of elements and M is the number returned" },
-    .{ .name = "zrangebyscore", .summary = "Return a range of members in a sorted set, by score", .since = "1.0.5", .group = "sorted_set", .complexity = "O(log(N)+M) where N is the number of elements and M is the number returned", .doc_flags = "deprecated", .replaced_by = "zrange with byscore" },
-    .{ .name = "zrevrangebyscore", .summary = "Return a range of members in a sorted set, by score, with scores ordered from high to low", .since = "2.2.0", .group = "sorted_set", .complexity = "O(log(N)+M) where N is the number of elements and M is the number returned", .doc_flags = "deprecated", .replaced_by = "zrange with byscore rev" },
-    .{ .name = "zrangebylex", .summary = "Return a range of members in a sorted set, by lexicographical range", .since = "2.8.9", .group = "sorted_set", .complexity = "O(log(N)+M) where N is the number of elements and M is the number returned", .doc_flags = "deprecated", .replaced_by = "zrange with bylex" },
-    .{ .name = "zrevrangebylex", .summary = "Return a range of members in a sorted set, by lexicographical range, ordered from higher to lower strings", .since = "2.8.9", .group = "sorted_set", .complexity = "O(log(N)+M) where N is the number of elements and M is the number returned", .doc_flags = "deprecated", .replaced_by = "zrange with bylex rev" },
-    .{ .name = "zrevrange", .summary = "Return a range of members in a sorted set, by index, with scores ordered from high to low", .since = "1.2.0", .group = "sorted_set", .complexity = "O(log(N)+M) where N is the number of elements and M is the number returned", .doc_flags = "deprecated", .replaced_by = "zrange with rev" },
-    .{ .name = "zrangestore", .summary = "Store a range of members from sorted set into another key", .since = "6.2.0", .group = "sorted_set", .complexity = "O(log(N)+M) where N is the number of elements and M is the number of elements returned" },
-    .{ .name = "zremrangebyrank", .summary = "Remove all members in a sorted set within the given indexes", .since = "2.0.0", .group = "sorted_set", .complexity = "O(log(N)+M) where N is the number of elements and M is the number removed" },
-    .{ .name = "zremrangebyscore", .summary = "Remove all members in a sorted set within the given scores", .since = "1.2.0", .group = "sorted_set", .complexity = "O(log(N)+M) where N is the number of elements and M is the number removed" },
-    .{ .name = "zremrangebylex", .summary = "Remove all members in a sorted set between the given lexicographical range", .since = "2.8.9", .group = "sorted_set", .complexity = "O(log(N)+M) where N is the number of elements and M is the number removed" },
-    .{ .name = "zmscore", .summary = "Get the score associated with the given members in a sorted set", .since = "6.2.0", .group = "sorted_set", .complexity = "O(N) where N is the number of members" },
-    .{ .name = "zpopmin", .summary = "Remove and return members with the lowest scores in a sorted set", .since = "5.0.0", .group = "sorted_set", .complexity = "O(log(N)*M) where N is the number of elements and M is the number popped" },
-    .{ .name = "zpopmax", .summary = "Remove and return members with the highest scores in a sorted set", .since = "5.0.0", .group = "sorted_set", .complexity = "O(log(N)*M) where N is the number of elements and M is the number popped" },
-    .{ .name = "bzpopmin", .summary = "Remove and return the member with the lowest score from one or more sorted sets, or block until one is available", .since = "5.0.0", .group = "sorted_set", .complexity = "O(log(N)) where N is the number of elements" },
-    .{ .name = "bzpopmax", .summary = "Remove and return the member with the highest score from one or more sorted sets, or block until one is available", .since = "5.0.0", .group = "sorted_set", .complexity = "O(log(N)) where N is the number of elements" },
-    .{ .name = "bzmpop", .summary = "Remove and return members with scores in a sorted set or block until one is available", .since = "7.0.0", .group = "sorted_set", .complexity = "O(K)+(M*log(N)) where K is the number of provided keys" },
-    .{ .name = "zmpop", .summary = "Remove and return members with scores in a sorted set", .since = "7.0.0", .group = "sorted_set", .complexity = "O(K)+(M*log(N)) where K is the number of provided keys" },
-    .{ .name = "zunionstore", .summary = "Add multiple sorted sets and store the resulting sorted set in a new key", .since = "2.0.0", .group = "sorted_set", .complexity = "O(N)+O(M log(M)) where N is the sum of sizes of the input sorted sets and M is the number of elements in the resulting sorted set" },
-    .{ .name = "zinterstore", .summary = "Intersect multiple sorted sets and store the resulting sorted set in a new key", .since = "2.0.0", .group = "sorted_set", .complexity = "O(N*K)+O(M*log(M)) where N is the smallest input sorted set and M is the number of elements in the resulting sorted set and K is the number of sorted sets" },
-    .{ .name = "zdiffstore", .summary = "Subtract multiple sorted sets and store the resulting sorted set in a new key", .since = "6.2.0", .group = "sorted_set", .complexity = "O(L + (K-1)*M*log(M)) where L is the total number of elements in all the sets, K is the number of sets, M is the number of elements in the result" },
-    .{ .name = "zunion", .summary = "Add multiple sorted sets", .since = "6.2.0", .group = "sorted_set", .complexity = "O(N)+O(M*log(M)) where N is the sum of sizes of the input sorted sets and M is the number of elements in the resulting sorted set" },
-    .{ .name = "zinter", .summary = "Intersect multiple sorted sets", .since = "6.2.0", .group = "sorted_set", .complexity = "O(N*K)+O(M*log(M)) where N is the smallest input sorted set, K is the number of input sorted sets, and M is the number of elements in the resulting sorted set" },
-    .{ .name = "zdiff", .summary = "Subtract multiple sorted sets", .since = "6.2.0", .group = "sorted_set", .complexity = "O(L + (K-1)*M*log(M)) where L is the total number of elements in all the sets, K is the number of sets, M is the number of elements in the result" },
-    .{ .name = "zintercard", .summary = "Intersect multiple sorted sets and return the cardinality of the result", .since = "7.0.0", .group = "sorted_set", .complexity = "O(N*K) worst case where N is the smallest input sorted set, K is the number of input sorted sets" },
-    .{ .name = "zrandmember", .summary = "Get one or multiple random elements from a sorted set", .since = "6.2.0", .group = "sorted_set", .complexity = "O(N) where N is the number of elements returned" },
-    .{ .name = "zscan", .summary = "Incrementally iterate sorted sets elements and associated scores", .since = "2.8.0", .group = "sorted_set", .complexity = "O(1) for every call. O(N) for a complete iteration" },
-    // Key management
-    .{ .name = "expire", .summary = "Set a key's time to live in seconds", .since = "1.0.0", .group = "generic", .complexity = "O(1)" },
-    .{ .name = "expireat", .summary = "Set the expiration for a key as a UNIX timestamp", .since = "1.2.0", .group = "generic", .complexity = "O(1)" },
-    .{ .name = "pexpire", .summary = "Set a key's time to live in milliseconds", .since = "2.6.0", .group = "generic", .complexity = "O(1)" },
-    .{ .name = "pexpireat", .summary = "Set the expiration for a key as a UNIX timestamp specified in milliseconds", .since = "2.6.0", .group = "generic", .complexity = "O(1)" },
-    .{ .name = "ttl", .summary = "Get the time to live for a key in seconds", .since = "1.0.0", .group = "generic", .complexity = "O(1)" },
-    .{ .name = "pttl", .summary = "Get the time to live for a key in milliseconds", .since = "2.6.0", .group = "generic", .complexity = "O(1)" },
-    .{ .name = "expiretime", .summary = "Get the expiration Unix timestamp for a key", .since = "7.0.0", .group = "generic", .complexity = "O(1)" },
-    .{ .name = "pexpiretime", .summary = "Get the expiration Unix timestamp for a key in milliseconds", .since = "7.0.0", .group = "generic", .complexity = "O(1)" },
-    .{ .name = "persist", .summary = "Remove the expiration from a key", .since = "2.2.0", .group = "generic", .complexity = "O(1)" },
-    .{ .name = "keys", .summary = "Find all keys matching the given pattern", .since = "1.0.0", .group = "generic", .complexity = "O(N) where N is the number of keys in the database" },
-    .{ .name = "scan", .summary = "Incrementally iterate the keys space", .since = "2.8.0", .group = "generic", .complexity = "O(1) for every call. O(N) for a complete iteration" },
-    .{ .name = "type", .summary = "Determine the type stored at key", .since = "1.0.0", .group = "generic", .complexity = "O(1)" },
-    .{ .name = "rename", .summary = "Rename a key", .since = "1.0.0", .group = "generic", .complexity = "O(1)" },
-    .{ .name = "renamenx", .summary = "Rename a key, only if the new key does not exist", .since = "1.0.0", .group = "generic", .complexity = "O(1)" },
-    .{ .name = "randomkey", .summary = "Return a random key from the keyspace", .since = "1.0.0", .group = "generic", .complexity = "O(N) where N is the number of keys" },
-    .{ .name = "unlink", .summary = "Delete a key asynchronously in another thread. Otherwise it is just as DEL, but non blocking", .since = "4.0.0", .group = "generic", .complexity = "O(1) for each key removed" },
-    .{ .name = "copy", .summary = "Copy a key", .since = "6.2.0", .group = "generic", .complexity = "O(N) where N is the number of nested values" },
-    .{ .name = "move", .summary = "Move a key to another database", .since = "1.0.0", .group = "generic", .complexity = "O(1)" },
-    .{ .name = "dump", .summary = "Return a serialized version of the value stored at the specified key", .since = "2.6.0", .group = "generic", .complexity = "O(1) to access the key and additional O(N*M) to serialize" },
-    .{ .name = "restore", .summary = "Create a key using the provided serialized value, previously obtained using DUMP", .since = "2.6.0", .group = "generic", .complexity = "O(1) to create the new key and additional O(N*M) to reconstruct the serialized value" },
-    .{ .name = "touch", .summary = "Alters the last access time of a key(s)", .since = "3.2.1", .group = "generic", .complexity = "O(N) where N is the number of keys" },
-    .{ .name = "object", .summary = "A container for object introspection commands", .since = "2.2.3", .group = "generic", .complexity = "O(1)" },
-    .{ .name = "sort", .summary = "Sort the elements in a list, set or sorted set", .since = "1.0.0", .group = "generic", .complexity = "O(N+M*log(M)) where N is the number of elements and M the number of returned elements" },
-    .{ .name = "sort_ro", .summary = "Sort the elements in a list, set or sorted set. Read-only variant of SORT", .since = "7.0.0", .group = "generic", .complexity = "O(N+M*log(M)) where N is the number of elements and M the number of returned elements" },
-    .{ .name = "wait", .summary = "Wait for the synchronous replication of all the write commands sent in the context of the current connection", .since = "3.0.0", .group = "generic", .complexity = "O(1)" },
-    .{ .name = "waitaof", .summary = "Wait until writes are synced to AOF and fsync'd to the disk", .since = "7.2.0", .group = "generic", .complexity = "O(1)" },
-    // Pub/Sub
-    .{ .name = "subscribe", .summary = "Listen for messages published to the given channels", .since = "2.0.0", .group = "pubsub", .complexity = "O(N) where N is the number of channels to subscribe" },
-    .{ .name = "unsubscribe", .summary = "Stop listening for messages posted to the given channels", .since = "2.0.0", .group = "pubsub", .complexity = "O(N) where N is the number of clients to be unsubscribed" },
-    .{ .name = "publish", .summary = "Post a message to a channel", .since = "2.0.0", .group = "pubsub", .complexity = "O(N+M) where N is the number of clients subscribed to the receiving channel and M is the total number of subscribed patterns" },
-    .{ .name = "psubscribe", .summary = "Listen for messages published to channels matching the given patterns", .since = "2.0.0", .group = "pubsub", .complexity = "O(N) where N is the number of patterns the client is already subscribed to" },
-    .{ .name = "punsubscribe", .summary = "Stop listening for messages posted to channels matching the given patterns", .since = "2.0.0", .group = "pubsub", .complexity = "O(N+M) where N is the number of patterns the client is already subscribed to and M is the number of total patterns subscribed in the system" },
-    .{ .name = "pubsub", .summary = "A container for Pub/Sub commands", .since = "2.8.0", .group = "pubsub", .complexity = "O(N)" },
-    .{ .name = "ssubscribe", .summary = "Listen for messages published to the given shard channels", .since = "7.0.0", .group = "pubsub", .complexity = "O(N) where N is the number of shard channels to subscribe" },
-    .{ .name = "sunsubscribe", .summary = "Stop listening for messages posted to the given shard channels", .since = "7.0.0", .group = "pubsub", .complexity = "O(N) where N is the number of shard channels to unsubscribe" },
-    .{ .name = "spublish", .summary = "Post a message to a shard channel", .since = "7.0.0", .group = "pubsub", .complexity = "O(N) where N is the number of clients subscribed to the receiving shard channel" },
-    // Transactions
-    .{ .name = "multi", .summary = "Mark the start of a transaction block", .since = "1.2.0", .group = "transactions", .complexity = "O(1)" },
-    .{ .name = "exec", .summary = "Execute all commands issued after MULTI", .since = "1.2.0", .group = "transactions", .complexity = "Depends on commands in the transaction" },
-    .{ .name = "discard", .summary = "Discard all commands issued after MULTI", .since = "2.0.0", .group = "transactions", .complexity = "O(N) where N is the number of commands in the transaction" },
-    .{ .name = "watch", .summary = "Watch the given keys to determine execution of the MULTI/EXEC block", .since = "2.2.0", .group = "transactions", .complexity = "O(1) for every key" },
-    .{ .name = "unwatch", .summary = "Forget about all watched keys", .since = "2.2.0", .group = "transactions", .complexity = "O(1)" },
-    // Connection
-    .{ .name = "ping", .summary = "Ping the server", .since = "1.0.0", .group = "connection", .complexity = "O(1)" },
-    .{ .name = "echo", .summary = "Echo the given string", .since = "1.0.0", .group = "connection", .complexity = "O(1)" },
-    .{ .name = "quit", .summary = "Close the connection", .since = "1.0.0", .group = "connection", .complexity = "O(1)", .doc_flags = "deprecated" },
-    .{ .name = "select", .summary = "Change the selected database for the current connection", .since = "1.0.0", .group = "connection", .complexity = "O(1)" },
-    .{ .name = "auth", .summary = "Authenticate to the server", .since = "1.0.0", .group = "connection", .complexity = "O(N) where N is the password length" },
-    .{ .name = "reset", .summary = "Reset the connection", .since = "6.2.0", .group = "connection", .complexity = "O(1)" },
-    .{ .name = "hello", .summary = "Handshake with Redis", .since = "6.0.0", .group = "connection", .complexity = "O(1)" },
-    // Server
-    .{ .name = "info", .summary = "Get information and statistics about the server", .since = "1.0.0", .group = "server", .complexity = "O(1)" },
-    .{ .name = "dbsize", .summary = "Return the number of keys in the selected database", .since = "1.0.0", .group = "server", .complexity = "O(1)" },
-    .{ .name = "flushdb", .summary = "Remove all keys from the current database", .since = "1.0.0", .group = "server", .complexity = "O(N) where N is the number of keys in the database" },
-    .{ .name = "flushall", .summary = "Remove all keys from all databases", .since = "1.0.0", .group = "server", .complexity = "O(N) where N is the total number of keys in all databases" },
-    .{ .name = "bgsave", .summary = "Asynchronously save the dataset to disk", .since = "1.0.0", .group = "server", .complexity = "O(1)" },
-    .{ .name = "bgrewriteaof", .summary = "Asynchronously rewrite the append-only file", .since = "1.0.0", .group = "server", .complexity = "O(1)" },
-    .{ .name = "save", .summary = "Synchronously save the dataset to disk", .since = "1.0.0", .group = "server", .complexity = "O(N)" },
-    .{ .name = "lastsave", .summary = "Get the UNIX time stamp of the last successful save to disk", .since = "1.0.0", .group = "server", .complexity = "O(1)" },
-    .{ .name = "shutdown", .summary = "Synchronously save the dataset to disk and then shut down the server", .since = "1.0.0", .group = "server", .complexity = "O(N)" },
-    .{ .name = "time", .summary = "Return the current server time", .since = "2.6.0", .group = "server", .complexity = "O(1)" },
-    .{ .name = "command", .summary = "Get array of Redis command details", .since = "2.8.13", .group = "server", .complexity = "O(N) where N is the total number of Redis commands" },
-    .{ .name = "client", .summary = "A container for client connection commands", .since = "2.4.0", .group = "server", .complexity = "O(1)" },
-    .{ .name = "config", .summary = "A container for server configuration commands", .since = "2.0.0", .group = "server", .complexity = "O(N) when called with a value" },
-    .{ .name = "debug", .summary = "A container for debugging commands", .since = "1.0.0", .group = "server", .complexity = "Depends on subcommand" },
-    .{ .name = "slowlog", .summary = "A container for slow log commands", .since = "2.2.12", .group = "server", .complexity = "O(1)" },
-    .{ .name = "memory", .summary = "A container for memory introspection commands", .since = "4.0.0", .group = "server", .complexity = "Depends on subcommand" },
-    .{ .name = "latency", .summary = "A container for latency diagnostics commands", .since = "2.8.13", .group = "server", .complexity = "O(1)" },
-    .{ .name = "monitor", .summary = "Listen for all requests received by the server in real time", .since = "1.0.0", .group = "server", .complexity = "O(1)" },
-    .{ .name = "acl", .summary = "A container for Access Control List commands", .since = "6.0.0", .group = "server", .complexity = "Depends on subcommand" },
-    .{ .name = "module", .summary = "A container for module commands", .since = "4.0.0", .group = "server", .complexity = "O(1)" },
-    .{ .name = "lolwut", .summary = "Display some computer art and the Redis version", .since = "5.0.0", .group = "server", .complexity = "Depends on version" },
-    .{ .name = "swapdb", .summary = "Swaps two Redis databases", .since = "4.0.0", .group = "server", .complexity = "O(N) where N is the count of clients watching or blocking on keys from both databases" },
-    .{ .name = "replicaof", .summary = "Make the server a replica of another instance, or promote it as master", .since = "5.0.0", .group = "server", .complexity = "O(1)" },
-    .{ .name = "slaveof", .summary = "Make the server a replica of another instance, or promote it as master", .since = "1.0.0", .group = "server", .complexity = "O(1)", .doc_flags = "deprecated", .replaced_by = "replicaof" },
-    .{ .name = "failover", .summary = "Start a coordinated failover between this server and one of its replicas", .since = "6.2.0", .group = "server", .complexity = "O(1)" },
-    .{ .name = "role", .summary = "Return the role of the server in the context of replication", .since = "2.8.12", .group = "server", .complexity = "O(1)" },
-    .{ .name = "cluster", .summary = "A container for cluster commands", .since = "3.0.0", .group = "cluster", .complexity = "O(1)" },
-    .{ .name = "sentinel", .summary = "A container for Sentinel commands", .since = "2.8.4", .group = "server", .complexity = "O(1)" },
-    // Scripting
-    .{ .name = "eval", .summary = "Execute a Lua script server side", .since = "2.6.0", .group = "scripting", .complexity = "Depends on the script" },
-    .{ .name = "evalsha", .summary = "Execute a Lua script server side", .since = "2.6.0", .group = "scripting", .complexity = "Depends on the script" },
-    .{ .name = "eval_ro", .summary = "Execute a read-only Lua script server side", .since = "7.0.0", .group = "scripting", .complexity = "Depends on the script" },
-    .{ .name = "evalsha_ro", .summary = "Execute a read-only Lua script server side", .since = "7.0.0", .group = "scripting", .complexity = "Depends on the script" },
-    .{ .name = "script", .summary = "A container for Lua scripts management commands", .since = "2.6.0", .group = "scripting", .complexity = "Depends on subcommand" },
-    .{ .name = "fcall", .summary = "Invoke a function", .since = "7.0.0", .group = "scripting", .complexity = "Depends on the function" },
-    .{ .name = "fcall_ro", .summary = "Read-only variant of FCALL that cannot execute commands that modify data", .since = "7.0.0", .group = "scripting", .complexity = "Depends on the function" },
-    .{ .name = "function", .summary = "A container for function commands", .since = "7.0.0", .group = "scripting", .complexity = "Depends on subcommand" },
-    // Streams
-    .{ .name = "xadd", .summary = "Appends a new entry to a stream", .since = "5.0.0", .group = "stream", .complexity = "O(1) when adding a new entry" },
-    .{ .name = "xlen", .summary = "Return the number of entries in a stream", .since = "5.0.0", .group = "stream", .complexity = "O(1)" },
-    .{ .name = "xrange", .summary = "Return a range of elements in a stream, with IDs matching the specified IDs interval", .since = "5.0.0", .group = "stream", .complexity = "O(N) where N is the number of elements" },
-    .{ .name = "xrevrange", .summary = "Return a range of elements in a stream, with IDs matching the specified IDs interval, in reverse order", .since = "5.0.0", .group = "stream", .complexity = "O(N) where N is the number of elements returned" },
-    .{ .name = "xread", .summary = "Return never seen elements in multiple streams, with IDs greater than the ones reported by the caller for each stream", .since = "5.0.0", .group = "stream", .complexity = "O(N) where N is the total number of elements returned" },
-    .{ .name = "xdel", .summary = "Removes the specified entries from the stream", .since = "5.0.0", .group = "stream", .complexity = "O(1) for each single item to delete in the stream" },
-    .{ .name = "xtrim", .summary = "Trims the stream to a given number of items, evicting older items", .since = "5.0.0", .group = "stream", .complexity = "O(N) where N is the number of evicted entries" },
-    .{ .name = "xinfo", .summary = "A container for stream introspection commands", .since = "5.0.0", .group = "stream", .complexity = "O(N) where N is the number of entries for some subcommands" },
-    .{ .name = "xgroup", .summary = "A container for consumer groups commands", .since = "5.0.0", .group = "stream", .complexity = "Depends on subcommand" },
-    .{ .name = "xack", .summary = "Marks a pending message as correctly processed, effectively removing it from the pending entries list of the consumer group", .since = "5.0.0", .group = "stream", .complexity = "O(1) for each message ID processed" },
-    .{ .name = "xclaim", .summary = "Changes the ownership of a pending message, so that the new owner is the consumer specified as the command argument", .since = "5.0.0", .group = "stream", .complexity = "O(log(N)) with N being the number of messages in the PEL" },
-    .{ .name = "xautoclaim", .summary = "Changes the ownership of pending messages, so that the new owner is the consumer specified as the command argument", .since = "6.2.0", .group = "stream", .complexity = "O(1) if COUNT is small" },
-    .{ .name = "xpending", .summary = "Return information and entries from a stream consumer group pending entries list", .since = "5.0.0", .group = "stream", .complexity = "O(N) with N being the number of elements returned" },
-    .{ .name = "xreadgroup", .summary = "Return new or history entries from a stream consumer group", .since = "5.0.0", .group = "stream", .complexity = "O(M) with M being the number of elements returned per call" },
-    .{ .name = "xsetid", .summary = "An internal command for replicating stream values", .since = "5.0.0", .group = "stream", .complexity = "O(1)" },
-    // Bitmap
-    .{ .name = "setbit", .summary = "Sets or clears the bit at offset in the string value stored at key", .since = "2.2.0", .group = "bitmap", .complexity = "O(1)" },
-    .{ .name = "getbit", .summary = "Returns the bit value at offset in the string value stored at key", .since = "2.2.0", .group = "bitmap", .complexity = "O(1)" },
-    .{ .name = "bitcount", .summary = "Count set bits in a string", .since = "2.6.0", .group = "bitmap", .complexity = "O(N)" },
-    .{ .name = "bitop", .summary = "Perform bitwise operations between strings", .since = "2.6.0", .group = "bitmap", .complexity = "O(N)" },
-    .{ .name = "bitpos", .summary = "Find first bit set or clear in a string", .since = "2.8.7", .group = "bitmap", .complexity = "O(N)" },
-    .{ .name = "bitfield", .summary = "Perform arbitrary bitfield integer operations on strings", .since = "3.2.0", .group = "bitmap", .complexity = "O(1) for each subcommand specified" },
-    .{ .name = "bitfield_ro", .summary = "Perform arbitrary bitfield integer operations on strings, read-only variant", .since = "6.0.0", .group = "bitmap", .complexity = "O(1) for each subcommand specified" },
-    // HyperLogLog
-    .{ .name = "pfadd", .summary = "Adds the specified elements to the specified HyperLogLog", .since = "2.8.9", .group = "hyperloglog", .complexity = "O(1) to add every element" },
-    .{ .name = "pfcount", .summary = "Return the approximated cardinality of the set(s) observed by the HyperLogLog at key(s)", .since = "2.8.9", .group = "hyperloglog", .complexity = "O(1) for single key, O(N) for multiple keys" },
-    .{ .name = "pfmerge", .summary = "Merge N different HyperLogLogs into a single one", .since = "2.8.9", .group = "hyperloglog", .complexity = "O(N) to merge N HyperLogLogs" },
-    // Geospatial
-    .{ .name = "geoadd", .summary = "Add one or more geospatial items in the geospatial index represented using a sorted set", .since = "3.2.0", .group = "geo", .complexity = "O(log(N)) for each item added" },
-    .{ .name = "geodist", .summary = "Returns the distance between two members in the geospatial index represented by the sorted set", .since = "3.2.0", .group = "geo", .complexity = "O(log(N))" },
-    .{ .name = "geohash", .summary = "Returns members of a geospatial index as standard geohash strings", .since = "3.2.0", .group = "geo", .complexity = "O(log(N)) for each member requested" },
-    .{ .name = "geopos", .summary = "Returns longitude and latitude of members of a geospatial index", .since = "3.2.0", .group = "geo", .complexity = "O(N) where N is the number of members requested" },
-    .{ .name = "georadius", .summary = "Query a sorted set representing a geospatial index to fetch members matching a given maximum distance from a point", .since = "3.2.0", .group = "geo", .complexity = "O(N+log(M)) where M is the number of elements inside the bounding box and N is the number of elements", .doc_flags = "deprecated", .replaced_by = "geosearch" },
-    .{ .name = "georadiusbymember", .summary = "Query a sorted set representing a geospatial index to fetch members matching a given maximum distance from a member", .since = "3.2.0", .group = "geo", .complexity = "O(N+log(M)) where M is the number of elements inside the bounding box and N is the number of elements", .doc_flags = "deprecated", .replaced_by = "geosearch" },
-    .{ .name = "geosearch", .summary = "Query a sorted set representing a geospatial index to fetch members inside an area of a box or a circle", .since = "6.2.0", .group = "geo", .complexity = "O(N+log(M)) where M is the number of elements in the geo index and N is the number of items being returned" },
-    .{ .name = "geosearchstore", .summary = "Query a sorted set representing a geospatial index to fetch members inside an area of a box or a circle, and store the result in another key", .since = "6.2.0", .group = "geo", .complexity = "O(N+log(M)) where M is the number of elements in the geo index and N is the number of items being stored" },
-    .{ .name = "georadius_ro", .summary = "A read-only variant for GEORADIUS", .since = "3.2.10", .group = "geo", .complexity = "O(N+log(M)) where M is the number of elements inside the bounding box and N is the number of elements", .doc_flags = "deprecated", .replaced_by = "geosearch" },
-    .{ .name = "georadiusbymember_ro", .summary = "A read-only variant for GEORADIUSBYMEMBER", .since = "3.2.10", .group = "geo", .complexity = "O(N+log(M)) where M is the number of elements inside the bounding box and N is the number of elements", .doc_flags = "deprecated", .replaced_by = "geosearch" },
-    // Cluster commands (additional)
-    .{ .name = "asking", .summary = "Sent by cluster clients after an ASK redirect", .since = "3.0.0", .group = "cluster", .complexity = "O(1)" },
-    .{ .name = "migrate", .summary = "Atomically transfer a key from a Redis instance to another one", .since = "2.6.0", .group = "generic", .complexity = "O(N) serialization complexity per key transferred" },
-    .{ .name = "readonly", .summary = "Enables read queries for a connection to a cluster replica node", .since = "3.0.0", .group = "cluster", .complexity = "O(1)" },
-    .{ .name = "readwrite", .summary = "Resets the connection cluster node to default read/write mode", .since = "3.0.0", .group = "cluster", .complexity = "O(1)" },
-    // Generic key commands (Redis 8.x)
-    .{ .name = "delex", .summary = "Conditionally delete a key based on value or digest comparison", .since = "8.4.0", .group = "generic", .complexity = "O(1) for IFEQ/IFNE, O(N) for IFDEQ/IFDNE" },
-    .{ .name = "digest", .summary = "Get the hash digest for the value stored in a key", .since = "8.4.0", .group = "generic", .complexity = "O(N) where N is the size of the value" },
-    .{ .name = "msetex", .summary = "Set multiple keys with a shared expiration time", .since = "8.0.0", .group = "string", .complexity = "O(N) where N is the number of keys to set" },
-    // Stream commands (Redis 8.x)
-    .{ .name = "xackdel", .summary = "Acknowledge and delete entries from a stream consumer group", .since = "8.2.0", .group = "stream", .complexity = "O(M) where M is the number of IDs being acknowledged and deleted" },
-    .{ .name = "xcfgset", .summary = "Set configuration parameters for a stream", .since = "8.6.0", .group = "stream", .complexity = "O(1)" },
-    .{ .name = "xdelex", .summary = "Delete stream entries with consumer group reference handling", .since = "8.2.0", .group = "stream", .complexity = "O(M) where M is the number of IDs deleted" },
-    // JSON commands (RedisJSON module)
-    .{ .name = "json.set", .summary = "Sets the JSON value at path in each key", .since = "1.0.0", .group = "json", .complexity = "O(M+N) where M is the original size and N is the new size" },
-    .{ .name = "json.get", .summary = "Return the value at path in JSON serialized form", .since = "1.0.0", .group = "json", .complexity = "O(N) when path is evaluated to a single value, O(N) when path is evaluated to multiple values" },
-    .{ .name = "json.del", .summary = "Delete a value", .since = "1.0.0", .group = "json", .complexity = "O(N) where N is the size of the deleted value" },
-    .{ .name = "json.forget", .summary = "Delete a value (alias for JSON.DEL)", .since = "1.0.0", .group = "json", .complexity = "O(N) where N is the size of the deleted value", .doc_flags = "deprecated", .replaced_by = "json.del" },
-    .{ .name = "json.type", .summary = "Report the type of JSON value at path", .since = "1.0.0", .group = "json", .complexity = "O(1) when path is evaluated to a single value, O(N) when path is evaluated to multiple values" },
-    .{ .name = "json.mget", .summary = "Returns the values at path from multiple key arguments", .since = "1.0.0", .group = "json", .complexity = "O(M*N) where M is the number of keys and N is the size of the value" },
-    .{ .name = "json.mset", .summary = "Sets or updates the JSON value of one or more keys", .since = "2.6.0", .group = "json", .complexity = "O(M+N) where M is the original size and N is the new size" },
-    .{ .name = "json.numincrby", .summary = "Increment the number value stored at path by a value", .since = "1.0.0", .group = "json", .complexity = "O(1) when path is evaluated to a single value, O(N) when path is evaluated to multiple values" },
-    .{ .name = "json.nummultby", .summary = "Multiply the number value stored at path by a value", .since = "1.0.0", .group = "json", .complexity = "O(1) when path is evaluated to a single value, O(N) when path is evaluated to multiple values", .doc_flags = "deprecated", .replaced_by = "json.numincrby" },
-    .{ .name = "json.strappend", .summary = "Append a string to the string values at path", .since = "1.0.0", .group = "json", .complexity = "O(1) when path is evaluated to a single value, O(N) when path is evaluated to multiple values" },
-    .{ .name = "json.strlen", .summary = "Report the length of the JSON String at path in each path", .since = "1.0.0", .group = "json", .complexity = "O(1) when path is evaluated to a single value, O(N) when path is evaluated to multiple values" },
-    .{ .name = "json.toggle", .summary = "Toggle a Boolean value stored at path", .since = "2.0.0", .group = "json", .complexity = "O(1) when path is evaluated to a single value, O(N) when path is evaluated to multiple values" },
-    .{ .name = "json.clear", .summary = "Clear container values (arrays/objects) and set numeric values to 0", .since = "2.0.0", .group = "json", .complexity = "O(N) where N is the number of values in the key" },
-    .{ .name = "json.arrappend", .summary = "Append the json values into the array at path after the last element in it", .since = "1.0.0", .group = "json", .complexity = "O(1) when path is evaluated to a single value, O(N) when path is evaluated to multiple values" },
-    .{ .name = "json.arrindex", .summary = "Search for the first occurrence of a JSON scalar value in an array", .since = "1.0.0", .group = "json", .complexity = "O(N) where N is the size of the array" },
-    .{ .name = "json.arrinsert", .summary = "Insert the json-values into the array at path before the index", .since = "1.0.0", .group = "json", .complexity = "O(N) where N is the size of the array" },
-    .{ .name = "json.arrlen", .summary = "Report the length of the JSON Array at path in each path", .since = "1.0.0", .group = "json", .complexity = "O(1) when path is evaluated to a single value, O(N) when path is evaluated to multiple values" },
-    .{ .name = "json.arrpop", .summary = "Remove and return element from the index in the array", .since = "1.0.0", .group = "json", .complexity = "O(N) where N is the size of the array" },
-    .{ .name = "json.arrtrim", .summary = "Trim an array so that it contains only the specified inclusive range of elements", .since = "1.0.0", .group = "json", .complexity = "O(N) where N is the size of the array" },
-    .{ .name = "json.objkeys", .summary = "Return the keys in the object that's referenced by path", .since = "1.0.0", .group = "json", .complexity = "O(1) when path is evaluated to a single value, O(N) when path is evaluated to multiple values" },
-    .{ .name = "json.objlen", .summary = "Report the number of keys in the JSON Object at path in each path", .since = "1.0.0", .group = "json", .complexity = "O(1) when path is evaluated to a single value, O(N) when path is evaluated to multiple values" },
-    .{ .name = "json.resp", .summary = "Return the JSON in path in Redis Serialization Protocol (RESP)", .since = "1.0.0", .group = "json", .complexity = "O(N) where N is the size of the JSON value" },
-    .{ .name = "json.merge", .summary = "Merge a given JSON value into matching paths", .since = "2.6.0", .group = "json", .complexity = "O(M+N) where M is the size of the original value and N is the size of the value to merge" },
-    .{ .name = "json.debug", .summary = "A container for JSON DEBUG commands", .since = "1.0.0", .group = "json", .complexity = "O(1)" },
-};
-
-/// COMMAND DOCS [command-name [command-name ...]] — Return documentation for commands (Redis 7.0+)
-/// RESP2: flat array *N (name, doc_entry alternating).
-/// RESP3: map %N (name → doc_entry map).
-pub fn cmdCommandDocs(allocator: std.mem.Allocator, args: []const []const u8, protocol_version: RespProtocol) ![]const u8 {
-    const resp3 = protocol_version == .RESP3;
-    var buf = std.ArrayList(u8).empty;
-    errdefer buf.deinit(allocator);
-
-    if (args.len == 0) {
-        // Return docs for all commands
-        const count = COMMAND_DOCS.len;
-        if (resp3) {
-            try buf.print(allocator, "%{d}\r\n", .{count});
-        } else {
-            try buf.print(allocator, "*{d}\r\n", .{count * 2});
-        }
-        for (COMMAND_DOCS) |doc| {
-            try writeBulkString(allocator, &buf, doc.name);
-            try writeDocEntry(allocator, &buf, doc, resp3);
-        }
-    } else {
-        // Count found commands
-        var found_count: usize = 0;
-        for (args) |arg| {
-            for (COMMAND_DOCS) |doc| {
-                if (std.ascii.eqlIgnoreCase(doc.name, arg)) {
-                    found_count += 1;
-                    break;
-                }
-            }
-        }
-        if (resp3) {
-            try buf.print(allocator, "%{d}\r\n", .{found_count});
-        } else {
-            try buf.print(allocator, "*{d}\r\n", .{found_count * 2});
-        }
-        for (args) |arg| {
-            for (COMMAND_DOCS) |doc| {
-                if (std.ascii.eqlIgnoreCase(doc.name, arg)) {
-                    try writeBulkString(allocator, &buf, doc.name);
-                    try writeDocEntry(allocator, &buf, doc, resp3);
-                    break;
-                }
-            }
-        }
-    }
-
-    return buf.toOwnedSlice(allocator);
-}
-
-/// Write a single command doc entry.
-/// RESP2: flat array *N (2 elements per field-value pair).
-/// RESP3: map %M (M = number of field-value pairs).
-fn writeDocEntry(allocator: std.mem.Allocator, buf: *std.ArrayList(u8), doc: CommandDoc, resp3: bool) !void {
-    // Count pairs (summary, since, group, complexity always; doc_flags, replaced_by optional; arguments always)
-    var pair_count: usize = 5; // summary, since, group, complexity, arguments
-    if (doc.doc_flags.len > 0) pair_count += 1;
-    if (doc.replaced_by.len > 0) pair_count += 1;
-
-    if (resp3) {
-        try buf.print(allocator, "%{d}\r\n", .{pair_count});
-    } else {
-        try buf.print(allocator, "*{d}\r\n", .{pair_count * 2});
-    }
-
-    // summary
-    try writeBulkString(allocator, buf, "summary");
-    try writeBulkString(allocator, buf, doc.summary);
-    // since
-    try writeBulkString(allocator, buf, "since");
-    try writeBulkString(allocator, buf, doc.since);
-    // group
-    try writeBulkString(allocator, buf, "group");
-    try writeBulkString(allocator, buf, doc.group);
-    // complexity
-    try writeBulkString(allocator, buf, "complexity");
-    try writeBulkString(allocator, buf, doc.complexity);
-    // doc_flags (optional)
-    if (doc.doc_flags.len > 0) {
-        try writeBulkString(allocator, buf, "doc_flags");
-        try writeBulkString(allocator, buf, doc.doc_flags);
-    }
-    // replaced_by (optional)
-    if (doc.replaced_by.len > 0) {
-        try writeBulkString(allocator, buf, "replaced_by");
-        try writeBulkString(allocator, buf, doc.replaced_by);
-    }
-    // arguments (empty array — full argument spec is complex)
-    try writeBulkString(allocator, buf, "arguments");
-    try buf.appendSlice(allocator, "*0\r\n");
-}
-
-/// COMMAND HELP - Show help for COMMAND
-pub fn cmdCommandHelp(allocator: std.mem.Allocator) ![]const u8 {
-    var buf = std.ArrayList(u8).empty;
-    errdefer buf.deinit(allocator);
-
-    const help_lines = [_][]const u8{
-        "COMMAND - Return all commands",
-        "COMMAND COUNT - Return number of commands",
-        "COMMAND INFO <command> [<command> ...] - Return command details",
-        "COMMAND GETKEYS <command> [<arg> ...] - Extract keys from command",
-        "COMMAND GETKEYSANDFLAGS <command> [<arg> ...] - Extract keys and access flags (Redis 7.0+)",
-        "COMMAND LIST [FILTERBY (ACLCAT <cat> | PATTERN <pat> | MODULE <mod>)] - List command names (Redis 7.0+)",
-        "COMMAND DOCS [<command> ...] - Return documentation for commands (Redis 7.0+)",
-        "COMMAND HELP - This help message",
-    };
-
-    try buf.append(allocator, '*');
-    try buf.print(allocator, "{d}", .{help_lines.len});
-    try buf.appendSlice(allocator, "\r\n");
-
-    for (help_lines) |line| {
-        try writeBulkString(allocator, &buf, line);
-    }
-
-    return buf.toOwnedSlice(allocator);
-}
-
-/// The description that COMMAND INFO gives: name, arity, flags, places of the keys, categories, and
-/// then tips, key specifications and subcommands, which this server does not tell.
-fn writeCommandInfo(
-    gpa: std.mem.Allocator,
-    reply: *std.ArrayList(u8),
-    command: *const command_table.Command,
-    protocol: RespProtocol,
-) !void {
-    try reply.appendSlice(gpa, "*10\r\n");
-    try writeBulkString(gpa, reply, command.name);
-    try reply.print(gpa, ":{d}\r\n", .{command.arity});
-    try writeWords(gpa, reply, command.flags, protocol);
-    for ([_]i32{ command.first_key, command.last_key, command.step }) |place| {
-        try reply.print(gpa, ":{d}\r\n", .{place});
-    }
-    try writeWords(gpa, reply, command.categories, protocol);
-    for (0..3) |_| try writeWords(gpa, reply, &.{}, protocol);
-}
-
-fn writeWords(
-    gpa: std.mem.Allocator,
-    reply: *std.ArrayList(u8),
-    words: []const []const u8,
-    protocol: RespProtocol,
-) !void {
-    const kind: u8 = if (protocol == .RESP3) '~' else '*';
-    try reply.print(gpa, "{c}{d}\r\n", .{ kind, words.len });
-    for (words) |word| try reply.print(gpa, "+{s}\r\n", .{word});
-}
-
-/// Write a bulk string to buffer
-fn writeBulkString(allocator: std.mem.Allocator, buf: *std.ArrayList(u8), str: []const u8) !void {
-    try buf.append(allocator, '$');
-    try buf.print(allocator, "{d}", .{str.len});
-    try buf.appendSlice(allocator, "\r\n");
-    try buf.appendSlice(allocator, str);
-    try buf.appendSlice(allocator, "\r\n");
-}
-
-// Unit tests
-test "command metadata" {
-    const expect = std.testing.expect;
-
-    // Verify all commands have valid metadata
-    for (command_table.all) |cmd| {
-        try expect(cmd.name.len > 0);
-        try expect(cmd.arity != 0);
-    }
-}
-
-test "COMMAND INFO - returns 10-element format for Redis 7.0+" {
-    const allocator = std.testing.allocator;
-
-    const args = [_][]const u8{"get"};
-    const result = try cmdCommandInfo(allocator, &args, .RESP2);
-    defer allocator.free(result);
-
-    // Outer array: *1 (one command result)
-    try std.testing.expect(std.mem.startsWith(u8, result, "*1\r\n"));
-    // Inner: *10 (10 elements per command)
-    try std.testing.expect(std.mem.find(u8, result, "*10\r\n") != null);
-    // Element 1: name as bulk string
-    try std.testing.expect(std.mem.find(u8, result, "$3\r\nget\r\n") != null);
-    // Element 8-10: trailing empty arrays for tips/key_specs/subcommands
-    try std.testing.expect(std.mem.find(u8, result, "*0\r\n") != null);
-}
-
-test "COMMAND INFO - flags as simple strings with + prefix" {
-    const allocator = std.testing.allocator;
-
-    const args = [_][]const u8{"get"};
-    const result = try cmdCommandInfo(allocator, &args, .RESP2);
-    defer allocator.free(result);
-
-    // Flags should use simple string format (+readonly, +fast)
-    try std.testing.expect(std.mem.find(u8, result, "+readonly\r\n") != null);
-    try std.testing.expect(std.mem.find(u8, result, "+fast\r\n") != null);
-}
-
-test "COMMAND INFO - acl_categories populated" {
-    const allocator = std.testing.allocator;
-
-    // GET command should have @read and @string categories
-    const get_args = [_][]const u8{"get"};
-    const get_result = try cmdCommandInfo(allocator, &get_args, .RESP2);
-    defer allocator.free(get_result);
-    try std.testing.expect(std.mem.find(u8, get_result, "@read") != null);
-    try std.testing.expect(std.mem.find(u8, get_result, "@string") != null);
-
-    // SET command should have @write
-    const set_args = [_][]const u8{"set"};
-    const set_result = try cmdCommandInfo(allocator, &set_args, .RESP2);
-    defer allocator.free(set_result);
-    try std.testing.expect(std.mem.find(u8, set_result, "@write") != null);
-}
-
-test "COMMAND INFO - write command has @write category" {
-    const allocator = std.testing.allocator;
-
-    const args = [_][]const u8{"hset"};
-    const result = try cmdCommandInfo(allocator, &args, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "@write") != null);
-    try std.testing.expect(std.mem.find(u8, result, "@hash") != null);
-}
-
-test "COMMAND INFO - unknown command returns nil bulk string" {
-    const allocator = std.testing.allocator;
-
-    const args = [_][]const u8{"nonexistent_xyz_command"};
-    const result = try cmdCommandInfo(allocator, &args, .RESP2);
-    defer allocator.free(result);
-
-    // Should return *1\r\n$-1\r\n (nil bulk string for unknown command)
-    try std.testing.expect(std.mem.find(u8, result, "$-1\r\n") != null);
-}
-
-test "COMMAND INFO - list commands returns multiple 10-element entries" {
-    const allocator = std.testing.allocator;
-
-    const args = [_][]const u8{ "get", "set" };
-    const result = try cmdCommandInfo(allocator, &args, .RESP2);
-    defer allocator.free(result);
-
-    // Outer array: *2 (two command results)
-    try std.testing.expect(std.mem.startsWith(u8, result, "*2\r\n"));
-    // Both should have 10-element format
-    var count: usize = 0;
-    var remaining = result;
-    while (std.mem.find(u8, remaining, "*10\r\n")) |pos| {
-        count += 1;
-        remaining = remaining[pos + 5 ..];
-    }
-    try std.testing.expect(count == 2);
-}
-
-test "COMMAND DOCS - all docs have required fields" {
-    for (COMMAND_DOCS) |doc| {
-        try std.testing.expect(doc.name.len > 0);
-        try std.testing.expect(doc.summary.len > 0);
-        try std.testing.expect(doc.since.len > 0);
-        try std.testing.expect(doc.group.len > 0);
-        try std.testing.expect(doc.complexity.len > 0);
-    }
-}
-
-test "COMMAND DOCS - specific command lookup" {
-    const allocator = std.testing.allocator;
-
-    const args = [_][]const u8{"get"};
-    const result = try cmdCommandDocs(allocator, &args, .RESP2);
-    defer allocator.free(result);
-
-    // Should contain "get" and "summary"
-    try std.testing.expect(result.len > 0);
-    try std.testing.expect(std.mem.find(u8, result, "get") != null);
-    try std.testing.expect(std.mem.find(u8, result, "summary") != null);
-    try std.testing.expect(std.mem.find(u8, result, "string") != null);
-}
-
-test "COMMAND DOCS - unknown command returns empty" {
-    const allocator = std.testing.allocator;
-
-    const args = [_][]const u8{"nonexistent_command_xyz"};
-    const result = try cmdCommandDocs(allocator, &args, .RESP2);
-    defer allocator.free(result);
-
-    // Should return empty array *0\r\n
-    try std.testing.expect(std.mem.startsWith(u8, result, "*0\r\n"));
-}
-
-test "COMMAND DOCS - deprecated command has doc_flags" {
-    const allocator = std.testing.allocator;
-
-    const args = [_][]const u8{"getset"};
-    const result = try cmdCommandDocs(allocator, &args, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "deprecated") != null);
-    try std.testing.expect(std.mem.find(u8, result, "replaced_by") != null);
-}
-
-test "COMMAND DOCS - no args returns all commands" {
-    const allocator = std.testing.allocator;
-
-    const result = try cmdCommandDocs(allocator, &.{}, .RESP2);
-    defer allocator.free(result);
-
-    // Should be a large response covering many commands
-    try std.testing.expect(result.len > 1000);
-    try std.testing.expect(std.mem.find(u8, result, "summary") != null);
-}
-
-test "COMMAND DOCS - multiple commands" {
-    const allocator = std.testing.allocator;
-
-    const args = [_][]const u8{ "set", "get", "hset" };
-    const result = try cmdCommandDocs(allocator, &args, .RESP2);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "set") != null);
-    try std.testing.expect(std.mem.find(u8, result, "get") != null);
-    try std.testing.expect(std.mem.find(u8, result, "hash") != null);
-}
-
-test "COMMAND HELP - includes GETKEYSANDFLAGS" {
-    const allocator = std.testing.allocator;
-
-    const result = try cmdCommandHelp(allocator);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.find(u8, result, "GETKEYSANDFLAGS") != null);
-}
-
-test "COMMAND LIST - no filter returns all commands" {
-    const allocator = std.testing.allocator;
-    const result = try cmdCommandList(allocator, &.{});
-    defer allocator.free(result);
-    // Should start with a large array
-    try std.testing.expect(std.mem.startsWith(u8, result, "*"));
-    // Should include "get" and "set"
-    try std.testing.expect(std.mem.find(u8, result, "get") != null);
-    try std.testing.expect(std.mem.find(u8, result, "set") != null);
-}
-
-test "COMMAND LIST FILTERBY ACLCAT string - returns string commands" {
-    const allocator = std.testing.allocator;
-    const result = try cmdCommandList(allocator, &.{ "FILTERBY", "ACLCAT", "string" });
-    defer allocator.free(result);
-    // Should contain string commands like "get", "set"
-    try std.testing.expect(std.mem.find(u8, result, "get") != null);
-    try std.testing.expect(std.mem.find(u8, result, "set") != null);
-    // Should NOT contain list commands like "lpush"
-    try std.testing.expect(std.mem.find(u8, result, "$5\r\nlpush") == null);
-}
-
-test "COMMAND LIST FILTERBY ACLCAT list - returns list commands" {
-    const allocator = std.testing.allocator;
-    const result = try cmdCommandList(allocator, &.{ "FILTERBY", "ACLCAT", "list" });
-    defer allocator.free(result);
-    // Should contain list commands
-    try std.testing.expect(std.mem.find(u8, result, "lpush") != null);
-    try std.testing.expect(std.mem.find(u8, result, "lrange") != null);
-    // Should NOT contain string commands like "append"
-    try std.testing.expect(std.mem.find(u8, result, "$6\r\nappend") == null);
-}
-
-test "COMMAND LIST FILTERBY ACLCAT hash - returns hash commands" {
-    const allocator = std.testing.allocator;
-    const result = try cmdCommandList(allocator, &.{ "FILTERBY", "ACLCAT", "hash" });
-    defer allocator.free(result);
-    try std.testing.expect(std.mem.find(u8, result, "hset") != null);
-    try std.testing.expect(std.mem.find(u8, result, "hget") != null);
-}
-
-test "COMMAND LIST FILTERBY ACLCAT @sortedset - returns zset commands (with @ prefix)" {
-    const allocator = std.testing.allocator;
-    const result = try cmdCommandList(allocator, &.{ "FILTERBY", "ACLCAT", "@sortedset" });
-    defer allocator.free(result);
-    try std.testing.expect(std.mem.find(u8, result, "zadd") != null);
-    try std.testing.expect(std.mem.find(u8, result, "zrange") != null);
-}
-
-test "COMMAND LIST FILTERBY PATTERN z* - returns commands starting with z" {
-    const allocator = std.testing.allocator;
-    const result = try cmdCommandList(allocator, &.{ "FILTERBY", "PATTERN", "z*" });
-    defer allocator.free(result);
-    // Should contain zadd, zrange, etc.
-    try std.testing.expect(std.mem.find(u8, result, "zadd") != null);
-    // Should NOT contain "set" (no z prefix)
-    try std.testing.expect(std.mem.find(u8, result, "$3\r\nset") == null);
-}
-
-test "COMMAND LIST FILTERBY PATTERN *get* - returns commands with 'get' substring" {
-    const allocator = std.testing.allocator;
-    const result = try cmdCommandList(allocator, &.{ "FILTERBY", "PATTERN", "*get*" });
-    defer allocator.free(result);
-    // "get", "getset", "getdel", "getex" should all match
-    try std.testing.expect(std.mem.find(u8, result, "getset") != null or std.mem.find(u8, result, "get") != null);
-}
-
-test "COMMAND LIST FILTERBY MODULE - returns empty (built-in commands have no module)" {
-    const allocator = std.testing.allocator;
-    const result = try cmdCommandList(allocator, &.{ "FILTERBY", "MODULE", "any_module" });
-    defer allocator.free(result);
-    try std.testing.expectEqualStrings("*0\r\n", result);
+    try call.reply.array(names.items.len);
+    try call.reply.texts(names.items);
 }
