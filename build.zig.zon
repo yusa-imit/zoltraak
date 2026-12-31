@@ -20,9 +20,10 @@
         },
         .synod = .{
             // v0.6.0, and since then a new server that is a voter only when the group can go on with
-            // it, the tools of `zig build test-group`, and one sync for all that has come together
-            .url = "https://github.com/yusa-imit/synod/archive/0cb5e198e189c0e5693bf188254a6f31e9a974da.tar.gz",
-            .hash = "synod-0.6.0-yMxxP6K-IwB-29eMSGwk5b83c2IV0PmjP-LI8wsr7hv4",
+            // it, the tools of `zig build test-group`, one sync for all that has come together, and
+            // a server on macOS that goes on when another one closes a connection at once
+            .url = "https://github.com/yusa-imit/synod/archive/06078a2af3db5964941a59ae3802bb6c8ade8ad8.tar.gz",
+            .hash = "synod-0.6.0-yMxxPy_BIwBb3tXSYjZwOp1xzW39i09unhqx_-uJjRVE",
         },
         .zuda = .{
             .url = "https://github.com/yusa-imit/zuda/archive/refs/tags/v3.0.0.tar.gz",

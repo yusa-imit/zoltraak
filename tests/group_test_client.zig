@@ -17,6 +17,19 @@ pub const Reply = union(enum) {
     }
 };
 
+/// Whether an error says that the server has ended the connection or is not there. One that leads
+/// its group no more ends those of all clients that still wait for a reply.
+pub fn isGone(err: anyerror) bool {
+    return switch (err) {
+        error.Disconnected,
+        error.ConnectionResetByPeer,
+        error.ConnectionRefused,
+        error.WriteFailed,
+        => true,
+        else => false,
+    };
+}
+
 pub const Client = struct {
     io: Io,
     stream: Io.net.Stream,
