@@ -697,3 +697,52 @@ test "without a password only this machine gets in, unless protected-mode is no"
     try exchange(known, "PING\r\nAUTH secret\r\nPING\r\n", "-NOAUTH Authentication required.\r\n" ++
         "+OK\r\n+PONG\r\n");
 }
+
+test "a move that waited for nothing answers as Redis does" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    try exchange(client, "BLMOVE a b LEFT LEFT 0.01\r\nBRPOPLPUSH a b 0.01\r\n", "*-1\r\n*-1\r\n");
+    // In a transaction it does not wait
+    try exchange(client, "DEL a b\r\nMULTI\r\nBLMOVE a b LEFT LEFT 1\r\nBRPOPLPUSH a b 1\r\nEXEC\r\n", ":0\r\n+OK\r\n" ++
+        "+QUEUED\r\n+QUEUED\r\n*2\r\n$-1\r\n$-1\r\n");
+}
+
+test "an EXEC with too many words ends the transaction" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    try exchange(client, "MULTI\r\nSET a 1\r\nEXEC now\r\nGET a\r\nEXEC\r\n", "+OK\r\n+QUEUED\r\n" ++
+        "-EXECABORT Transaction discarded because of: wrong number of arguments for 'exec' " ++
+        "command\r\n$-1\r\n-ERR EXEC without MULTI\r\n");
+}
+
+test "a transaction does not run if any of its commands was refused, also one that is not queued" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    for ([_][2][]const u8{
+        .{ "WATCH", "watch" },
+        .{ "MULTI now", "multi" },
+        .{ "DISCARD now", "discard" },
+        .{ "RESET now", "reset" },
+    }) |case| {
+        var sent: [128]u8 = undefined;
+        var expected: [128]u8 = undefined;
+        try exchange(client, try std.fmt.bufPrint(&sent, "MULTI\r\nSET a 1\r\n{s}\r\n", .{case[0]}), //
+            try std.fmt.bufPrint(&expected, "+OK\r\n+QUEUED\r\n" ++
+                "-ERR wrong number of arguments for '{s}' command\r\n", .{case[1]}));
+        try exchange(client, "EXEC\r\nGET a\r\n", "-EXECABORT Transaction discarded because of " ++
+            "previous errors.\r\n$-1\r\n");
+    }
+    // These are not refused, they fail
+    try exchange(client, "MULTI\r\nMULTI\r\nWATCH a\r\nSET a 1\r\nEXEC\r\n", "+OK\r\n" ++
+        "-ERR MULTI calls can not be nested\r\n-ERR WATCH inside MULTI is not allowed\r\n" ++
+        "+QUEUED\r\n*1\r\n+OK\r\n");
+}

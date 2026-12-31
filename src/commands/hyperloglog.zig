@@ -42,7 +42,8 @@ fn pfmerge(call: *Call) !void {
 fn readAll(call: *Call) !HyperLogLog {
     var all = try HyperLogLog.init(call.arena);
     for (call.words[1..]) |key| {
-        const value = call.storage.read(key, .hyperloglog) catch return failType(call, key);
+        const value = call.storage.read(key, .hyperloglog) catch |err|
+            return if (err == error.WrongType) failType(call, key) else err;
         if (value) |found| all.merge(found.data);
     }
     return all;
@@ -50,7 +51,8 @@ fn readAll(call: *Call) !HyperLogLog {
 
 fn find(call: *Call) !?*HyperLogLog {
     const key = call.key();
-    const value = call.storage.find(key, .hyperloglog) catch return failType(call, key);
+    const value = call.storage.find(key, .hyperloglog) catch |err|
+        return if (err == error.WrongType) failType(call, key) else err;
     return if (value) |found| &found.data else null;
 }
 

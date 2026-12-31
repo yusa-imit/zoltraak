@@ -23,7 +23,7 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
 /// Where zoltraak is meant to differ. `forms.txt` leaves out the commands of HyperLogLog, whose
-/// values are strings in Redis.
+/// strings have the last count in Redis too.
 const Known = struct {
     command: []const u8,
     /// One of its words.

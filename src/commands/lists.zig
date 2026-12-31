@@ -367,7 +367,9 @@ fn waitToMove(call: *Call, from: End, to: End, timeout_ms: u64) !void {
     while (true) {
         const is_there = try findToPop(call, call.key(), wait.hasWaited()) != null;
         if (is_there and try move(call, from, to)) return;
-        if (!try call.waitAgain(&wait)) return call.reply.nothing();
+        if (try call.waitAgain(&wait)) continue;
+        // Redis answers with another null when it could not wait at all
+        return if (wait.hasWaited()) call.reply.noArray() else call.reply.nothing();
     }
 }
 

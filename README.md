@@ -31,7 +31,7 @@ tried once in December 2026.
   [from one to the other](#from-redis-and-back).
 - **It has fewer settings.** `CONFIG SET` refuses a change that would do nothing here. See
   [Settings](#settings).
-- A HyperLogLog is a type of its own, and not a string that `GET` can read.
+- A HyperLogLog that a version up to 0.3.0 made is no string that `GET` can read. New ones are.
 - `RESTORE-ASKING`, `PFDEBUG` and `PFSELFTEST` are missing.
 - It is slower. Commands run one at a time as in Redis, but each connection has a thread.
 

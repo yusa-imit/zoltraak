@@ -97,3 +97,35 @@ fn expectRightCount(version: u8) !void {
     for (0..count) |number| _ = data.add(std.mem.asBytes(&number));
     try testing.expectApproxEqRel(count, @as(f64, @floatFromInt(data.count())), 0.03);
 }
+
+test "it is a string too, as in Redis" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    try answers.expect(client, &.{
+        .{ "PFADD a x y z", "1" },
+        .{ "EXPIRE a 100", "1" },
+        .{ "GETRANGE a 0 3", "HYLL" },
+        .{ "TTL a", "100" },
+        // Reading it changes nothing
+        .{ "PFCOUNT a", "3" },
+        .{ "PFADD a x", "0" },
+        .{ "PFADD a v", "1" },
+        .{ "EVAL return(redis.call('SET','copy',redis.call('GET','a'))) 0", "OK" },
+        .{ "PFCOUNT copy", "4" },
+        .{ "PFADD copy w", "1" },
+        .{ "PFCOUNT copy a", "5" },
+        .{ "EVAL return(#redis.call('MGET','a')[1]==redis.call('STRLEN','a')) 0", "1" },
+        .{ "INCR a", "ERR value is not an integer or out of range" },
+        // One with something more at its end is none any more
+        .{ "EVAL return(redis.call('APPEND','copy','more')>16) 0", "1" },
+        .{ "PFCOUNT copy", invalid },
+        .{ "PFADD copy w", invalid },
+        .{ "SET short HYLL", "OK" },
+        .{ "PFCOUNT short", invalid },
+        .{ "EVAL return(redis.call('GETDEL','a'):sub(1,4)) 0", "HYLL" },
+        .{ "EXISTS a", "0" },
+    });
+}
