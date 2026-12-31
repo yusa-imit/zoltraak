@@ -269,6 +269,38 @@ test "damaged files stop the server and stay as they are" {
     try server.expectNoStart("could not load dump.rdb");
 }
 
+test "a server does not start with values of a type that was removed, and leaves them there" {
+    var server: Process = undefined;
+    try server.init();
+    defer server.deinit();
+    try server.stop(.kill);
+    // All that version 0.3.0 had, as SAVE writes it
+    try server.dir.dir.deleteTree(testing.io, log_dir_path);
+    const file = @embedFile("files/zoltraak-0.3.0.rdb");
+    try server.write(rdb_path, &.{file});
+    try server.expectNoStart("2 keys have a type that was removed after version 0.3.0.");
+    try server.expectNoStart("Start version 0.3.0 with this data, delete what has a type that");
+    try server.expectNoFile(log_path);
+    try server.expectFile(rdb_path, file);
+
+    // The same as a log, whose snapshot is empty
+    try server.dir.dir.deleteFile(testing.io, rdb_path);
+    try server.start();
+    try server.stop(.kill);
+    const log = @embedFile("files/zoltraak-0.3.0.wal");
+    try server.write(log_path, &.{log});
+    try server.expectNoStart("The log has TS.CREATE for the key 'series', whose type was removed");
+    try server.expectFile(log_path, log);
+    // It is no damage either, so there is nothing to repair
+    const checked = try server.runTool("--check-log", 0);
+    defer testing.allocator.free(checked);
+    try testing.expect(std.mem.find(u8, checked, "appendonlydir is whole.") != null);
+
+    try server.dir.dir.deleteTree(testing.io, log_dir_path);
+    try server.start();
+    try server.run("SET k v");
+}
+
 test "a server that ended before its new directory was done begins again" {
     var server: Process = undefined;
     try server.init();
@@ -611,13 +643,11 @@ test "a file has values of every type" {
         "SELECT 9",
         "JSON.SET json $ {\"a\":[1,2.5,null]}",
         "PEXPIREAT json 33177117420000",
-        "TS.ADD series 1 2.5",
         "BF.ADD bloom a",
         "CF.ADD cuckoo a",
         "CMS.INITBYDIM counts 20 3",
         "TOPK.RESERVE top 3",
         "TDIGEST.CREATE digest",
-        "VADD vectors VALUES 3 1 2 3 a",
         "SELECT 15",
         "SET short v PX 30",
         "FUNCTION LOAD #!lua^name=a|redis.register_function('f',function()end)",

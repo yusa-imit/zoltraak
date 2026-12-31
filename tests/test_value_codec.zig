@@ -30,13 +30,11 @@ const values = [_][]const []const u8{
     },
     &.{"PFADD k a b c"},
     &.{"JSON.SET k $ {\"a\":[1,2.5,null,\"x\"]}"},
-    &.{ "TS.CREATE k LABELS a b", "TS.ADD k 1 2.5", "TS.ADD k 2 3.5" },
     &.{ "BF.ADD k a", "BF.ADD k b" },
     &.{"CF.ADD k a"},
     &.{ "CMS.INITBYDIM k 20 3", "CMS.INCRBY k a 3" },
     &.{ "TOPK.RESERVE k 3", "TOPK.ADD k a a b" },
     &.{ "TDIGEST.CREATE k", "TDIGEST.ADD k 1 2 3" },
-    &.{"VADD k VALUES 3 1 2 3 a"},
 };
 
 /// What DUMP says in Redis 7.0 and Valkey 7.2, in hexadecimal digits, and what makes the same here.
@@ -148,11 +146,6 @@ const uses = [_][]const u8{
     "ZPOPMIN k 10",
     "PFCOUNT k",
     "JSON.GET k",
-    "TS.INFO k",
-    "TS.MGET FILTER a=b",
-    "TS.RANGE k - + AGGREGATION avg 1000",
-    "TS.INCRBY k 5 1",
-    "TS.DEL k 0 9",
     "BF.INFO k",
     "BF.SCANDUMP k 0",
     "BF.MADD k c d e",
@@ -174,10 +167,6 @@ const uses = [_][]const u8{
     "TDIGEST.TRIMMED_MEAN k 0.1 0.9",
     "TDIGEST.ADD k 4",
     "TDIGEST.MERGE k4 1 k",
-    "VINFO k",
-    "VSIM k VALUES 3 1 2 3 WITHSCORES",
-    "VADD k VALUES 3 1 1 1 b",
-    "VREM k a",
     "RENAME k2 k",
 };
 

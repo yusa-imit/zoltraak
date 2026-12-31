@@ -7,14 +7,11 @@ const slowlog_mod = @import("slowlog.zig");
 const latency_mod = @import("latency.zig");
 const heavykeeper_mod = @import("heavykeeper.zig");
 const json_value = @import("json_value.zig");
-const search_mod = @import("search.zig");
-const timeseries_mod = @import("timeseries.zig");
 const bloom_mod = @import("bloom.zig");
 const cuckoo_mod = @import("cuckoo.zig");
 const cms_mod = @import("cms.zig");
 const topk_mod = @import("topk.zig");
 const tdigest_mod = @import("tdigest.zig");
-const vector_mod = @import("vector.zig");
 const notifications_mod = @import("notifications.zig");
 const pubsub_mod = @import("pubsub.zig");
 const lazyfree_mod = @import("lazyfree.zig");
@@ -41,14 +38,11 @@ const ServerState = @import("server_state.zig").ServerState;
 pub const BlockedClient = blocking_mod.BlockedClient;
 pub const BlockedXreadgroupClient = blocking_mod.BlockedXreadgroupClient;
 pub const SlowLog = slowlog_mod.SlowLog;
-pub const SearchStore = search_mod.SearchStore;
-pub const TimeSeriesValue = timeseries_mod.TimeSeriesValue;
 pub const BloomFilterValue = bloom_mod.BloomFilterValue;
 pub const CuckooFilterValue = cuckoo_mod.CuckooFilterValue;
 pub const CountMinSketchValue = cms_mod.CountMinSketchValue;
 pub const TopKValue = topk_mod.TopKValue;
 pub const TDigestValue = tdigest_mod.TDigestValue;
-pub const VectorSetValue = vector_mod.VectorSetValue;
 pub const LazyFreeTask = lazyfree_mod.LazyFreeTask;
 pub const DefragTask = defrag_mod.DefragTask;
 
@@ -82,13 +76,11 @@ pub const ValueType = enum {
     stream,
     hyperloglog,
     json,
-    timeseries,
     bloom,
     cuckoo,
     count_min_sketch,
     top_k,
     t_digest,
-    vector_set,
 };
 
 /// Value stored in the key-value store with optional expiration
@@ -104,13 +96,11 @@ pub const Value = union(ValueType) {
     stream: StreamValue,
     hyperloglog: HyperLogLogValue,
     json: JsonValue,
-    timeseries: TimeSeriesValue,
     bloom: BloomFilterValue,
     cuckoo: CuckooFilterValue,
     count_min_sketch: CountMinSketchValue,
     top_k: TopKValue,
     t_digest: TDigestValue,
-    vector_set: VectorSetValue,
 
     pub const StringValue = struct {
         data: []u8,
@@ -208,13 +198,11 @@ pub const Value = union(ValueType) {
             .stream => |*st| st.deinit(allocator),
             .hyperloglog => |*hll| hll.deinit(allocator),
             .json => |*j| j.deinit(allocator),
-            .timeseries => |*ts| ts.deinit(),
             .bloom => |*b| b.deinit(),
             .cuckoo => |*c| c.deinit(),
             .count_min_sketch => |*cms| cms.deinit(),
             .top_k => |*tk| tk.deinit(),
             .t_digest => |*td| td.deinit(),
-            .vector_set => |*vs| vs.deinit(),
         }
     }
 
@@ -396,7 +384,6 @@ pub const Storage = struct {
     /// What all databases of a server share. `config` points into it.
     server: *ServerState,
     config: *Config,
-    search: SearchStore, // Search index storage
     cuckoo_load_contexts: std.StringHashMap(*cuckoo_mod.CuckooFilterValue.LoadContext), // Load contexts for CF.LOADCHUNK
     bloom_load_contexts: std.StringHashMap(*bloom_mod.BloomFilterValue.LoadContext), // Load contexts for BF.LOADCHUNK
     mutex: std.Io.Mutex,
@@ -428,7 +415,6 @@ pub const Storage = struct {
             .index = index,
             .server = server,
             .config = server.config,
-            .search = try SearchStore.init(allocator, io),
             .cuckoo_load_contexts = .init(allocator),
             .bloom_load_contexts = .init(allocator),
             .mutex = .init,
@@ -441,7 +427,6 @@ pub const Storage = struct {
     /// What belongs to the keys, and goes with them when two databases trade places.
     const swapped_fields = [_][]const u8{
         "data",
-        "search",
         "cuckoo_load_contexts",
         "bloom_load_contexts",
     };
@@ -640,7 +625,6 @@ pub const Storage = struct {
 
     /// Counterpart of `initInPlace`. Frees neither `self` nor what the databases share.
     pub fn deinitInPlace(self: *Storage) void {
-        self.search.deinit();
         self.freeLoadContexts();
         freeKeys(self.allocator, &self.data.map);
         self.blocking_queue.deinit();

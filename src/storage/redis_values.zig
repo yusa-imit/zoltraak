@@ -150,7 +150,7 @@ pub fn write(w: ListWriter, value: *const Value, now_ms: i64, scratch: Allocator
         },
         .hash => |*hash| try writeFields(w, &hash.data, now_ms),
         .stream => |*stream| try redis_streams.write(w, &stream.data, scratch),
-        .json, .vector_set, .t_digest, .top_k, .count_min_sketch, .cuckoo, .bloom, .timeseries => {
+        .json, .t_digest, .top_k, .count_min_sketch, .cuckoo, .bloom => {
             unreachable; // `Type.of` is null
         },
     }

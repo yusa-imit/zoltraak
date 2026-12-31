@@ -12,13 +12,6 @@ pub fn build(b: *std.Build) void {
     });
     const sailor_mod = sailor_dep.module("sailor");
 
-    // Import zuda dependency
-    const zuda_dep = b.dependency("zuda", .{
-        .target = target,
-        .optimize = optimize,
-    });
-    const zuda_mod = zuda_dep.module("zuda");
-
     const sigil_dep = b.dependency("sigil", .{
         .target = target,
         .optimize = optimize,
@@ -50,7 +43,6 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
-    zoltraak_mod.addImport("zuda", zuda_mod);
     zoltraak_mod.addImport("sigil", sigil_mod);
     zoltraak_mod.addImport("strata", strata_mod);
     zoltraak_mod.addImport("synod", synod_mod);
@@ -124,7 +116,6 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
         }),
     });
-    unit_tests.root_module.addImport("zuda", zuda_mod);
     unit_tests.root_module.addImport("sigil", sigil_mod);
     unit_tests.root_module.addImport("strata", strata_mod);
     unit_tests.root_module.addImport("synod", synod_mod);

@@ -87,8 +87,6 @@ const cases = [_]answers.Case{
     .{ "EXISTS missing", "0" },
     .{ "XGROUP CREATE x g", "ERR wrong number of arguments" },
     // A key whose value could not be made
-    .{ "TS.ADD z 1 1", "WRONGTYPE" },
-    .{ "TS.DEL t 0 9223372036854775807", "ERR" },
     .{ "PFADD z a", "WRONGTYPE" },
     .{ "BF.LOADCHUNK b 0 abc", "ERR" },
     .{ "CF.LOADCHUNK c 0 abc", "ERR" },
@@ -113,19 +111,6 @@ test "commands of modules go on where they ended the server or never answered" {
     const client = try running.connect();
     defer client.close(testing.io);
     try answers.expect(client, &.{
-        // The end of a range is the largest number there is, and it may be before the start
-        .{ "TS.ADD ts 5 1", "5" },
-        .{ "TS.RANGE ts - +", "[[5 1]]" },
-        .{ "TS.REVRANGE ts - +", "[[5 1]]" },
-        .{ "TS.RANGE ts 9 1", "ERR fromTimestamp must be <= toTimestamp" },
-        // An option among the labels ends them
-        .{ "TS.CREATE ts2 LABELS a b RETENTION 5", "OK" },
-        .{ "TS.CREATE ts3 LABELS RETENTION 5", "OK" },
-        .{ "TS.ADD ts4 5 1 LABELS RETENTION 5", "5" },
-        .{ "TS.INCRBY ts5 1 1 LABELS RETENTION 5", "1" },
-        .{ "TS.DECRBY ts6 1 1 LABELS RETENTION 5", "1" },
-        .{ "TS.ALTER ts2 LABELS RETENTION 5", "OK" },
-        .{ "TS.MRANGE - + FILTER a=b", "[" },
         // A count that is larger than an integer
         .{ "TOPK.RESERVE tk 2 8 2 0.9", "OK" },
         .{ "TOPK.INCRBY tk a 9223372036854775807 a 9223372036854775807 a 9", "[nil nil nil]" },
@@ -137,11 +122,6 @@ test "commands of modules go on where they ended the server or never answered" {
         .{ "TDIGEST.ADD td 1 2 3", "OK" },
         .{ "TDIGEST.MERGE td 1 td OVERRIDE", "OK" },
         .{ "TDIGEST.MAX td", "3" },
-        // A series without a sample, and a number with 300 digits
-        .{ "TS.CREATE ts7 LABELS c d", "OK" },
-        .{ "TS.MGET FILTER c=d", "[[ts7 [] []]]" },
-        .{ "TS.ADD ts7 5 1e300", "5" },
-        .{ "TS.GET ts7", "[5 1000000" },
         // Filters of many gigabytes
         .{ "BF.RESERVE bf 0.01 18446744073709551615", "ERR" },
         .{ "BF.RESERVE bf 0.01 4000000000", "ERR" },
@@ -151,7 +131,7 @@ test "commands of modules go on where they ended the server or never answered" {
         .{ "TOPK.RESERVE tk2 2 4294967295 100 0.9", "ERR" },
         .{ "TDIGEST.MERGE td2 4294967295 td", "ERR numkeys does not match" },
         .{ "TOPK.RESERVE tk2 4294967295 8 2 0.9", "OK" },
-        .{ "MEMORY USAGE tk2", "593" },
+        .{ "MEMORY USAGE tk2", "577" },
         .{ "TDIGEST.ADD td 1e300 1e300 1e300 1e300", "OK" },
         .{ "TDIGEST.QUANTILE td 0.9", "[1000000" },
     });
@@ -227,16 +207,15 @@ const left_out =
 ;
 
 const setup = [_][]const u8{
-    "FLUSHALL",              "SET s hello",          "SET n 9223372036854775807",
-    "RPUSH l a b c 1 2",     "SADD S a b c",         "SADD I 1 2 3",
-    "HSET h f 1 g 2 a x",    "ZADD z 1 a 2 b 3 c",   "XADD x 1-1 f v",
-    "XADD x 2-1 f v",        "XGROUP CREATE x g 0",  "PFADD p a b",
-    "JSON.SET j $ [1,2,3]",  "BF.ADD bf a",          "CF.ADD cf a",
-    "GEOADD geo 13 38 a",    "CMS.INITBYDIM cm 9 3", "TOPK.RESERVE tk 3",
-    "TDIGEST.CREATE td",     "TDIGEST.ADD td 1 2 3", "TS.ADD ts 100 1",
-    "VADD v VALUES 2 1 2 a",
+    "FLUSHALL",             "SET s hello",          "SET n 9223372036854775807",
+    "RPUSH l a b c 1 2",    "SADD S a b c",         "SADD I 1 2 3",
+    "HSET h f 1 g 2 a x",   "ZADD z 1 a 2 b 3 c",   "XADD x 1-1 f v",
+    "XADD x 2-1 f v",       "XGROUP CREATE x g 0",  "PFADD p a b",
+    "JSON.SET j $ [1,2,3]", "BF.ADD bf a",          "CF.ADD cf a",
+    "GEOADD geo 13 38 a",   "CMS.INITBYDIM cm 9 3", "TOPK.RESERVE tk 3",
+    "TDIGEST.CREATE td",    "TDIGEST.ADD td 1 2 3",
 };
-const key_names = "s n l S I h z x p j bf cf geo cm tk td ts v missing";
+const key_names = "s n l S I h z x p j bf cf geo cm tk td missing";
 const numbers = "0 1 -1 2 -2 3 100 4294967295 1099511627776 9223372036854775807 " ++
     "-9223372036854775808 9223372036854775806 18446744073709551615 99999999999999999999 1.5 -1.5 1e400 " ++
     "1e308 nan inf -inf 0-0 1-1 5-* 0x10";
@@ -246,7 +225,7 @@ const other_words = "a b f g . * $ > = ~ - + ( [ [a (1 { \\ \xff\xfe 한글 $.a 
     "NOMKSTREAM STREAMS GROUP CREATE DESTROY SETID CREATECONSUMER MKSTREAM ENTRIESREAD IDLE " ++
     "JUSTID FIELDS FNX PERSIST BIT BYTE AND OR XOR NOT u8 i64 SET INCRBY OVERFLOW SAT FAIL " ++
     "FROMMEMBER FROMLONLAT BYRADIUS BYBOX km WITHCOORD ANY REPLACE ABSTTL DB LEN IDX CAPACITY " ++
-    "ERROR EXPANSION BUCKETSIZE LABELS RETENTION TIMESTAMP VALUES ELE";
+    "ERROR EXPANSION BUCKETSIZE";
 
 test "random arguments never end the server" {
     var running: Running = undefined;

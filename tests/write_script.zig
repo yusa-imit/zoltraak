@@ -178,14 +178,6 @@ pub const script =
     \\JSON.MSET j:3 $ {"a":"b"} j:1 $ {"list":[1,2],"o":{"x":1}}
     \\JSON.CLEAR j:1 $.o
     \\JSON.DEL j:1 $.list
-    \\# Vector sets
-    \\VADD v:1 VALUES 2 1.0 0.5 one
-    \\VADD v:1 VALUES 2 0.5 1.0 two
-    \\VADD v:1 VALUES 2 0.1 0.2 one
-    \\VADD v:1 VALUES 2 0.3 0.3 three SETATTR {"a":1}
-    \\VSETATTR v:1 one {"b":2}
-    \\VSETATTR v:1 one {"b":3}
-    \\VREM v:1 two
     \\# Probabilistic types
     \\BF.RESERVE b:1 0.01 100
     \\BF.ADD b:1 a
@@ -214,38 +206,6 @@ pub const script =
     \\TDIGEST.MERGE d:2 1 d:1 OVERRIDE
     \\TDIGEST.MERGE d:3 1 d:1
     \\TDIGEST.RESET d:1
-    \\# Time series
-    \\TS.CREATE ts:1 LABELS area north kind temp
-    \\TS.ADD ts:1 1000 1.5
-    \\TS.ADD ts:2 1000 1.5 LABELS area south
-    \\TS.ALTER ts:1 LABELS area west
-    \\TS.CREATE ts:3
-    \\TS.CREATERULE ts:1 ts:3 AGGREGATION avg 1000
-    \\TS.ADD ts:1 5000 2.5
-    \\TS.MADD ts:1 6000 1 ts:2 6000 2
-    \\TS.INCRBY ts:4 10 1 LABELS a b
-    \\TS.DECRBY ts:4 20 1
-    \\TS.DELETERULE ts:1 ts:3
-    \\# Search
-    \\FT.CREATE idx ON HASH PREFIX 1 doc: SCHEMA title TEXT SORTABLE tag TAG AS label
-    \\HSET doc:1 title hello tag red
-    \\FT.ALTER idx SCHEMA ADD body TEXT
-    \\FT.ALIASADD alias idx
-    \\FT.CREATE idx2 ON HASH SCHEMA title TEXT
-    \\FT.ALIASUPDATE alias idx2
-    \\FT.ALIASDEL alias
-    \\FT.SYNUPDATE idx 1 boy child
-    \\FT.SYNUPDATE idx 1 girl
-    \\FT.DICTADD dict one two
-    \\FT.DICTADD dict three
-    \\FT.DICTDEL dict one
-    \\FT.SUGADD sug hello 1
-    \\FT.SUGADD sug help 2 PAYLOAD data
-    \\FT.SUGADD sug hello 3 PAYLOAD other
-    \\FT.SUGDEL sug help
-    \\FT.CONFIG SET TIMEOUT 100
-    \\FT.SEARCH idx *
-    \\FT.DROPINDEX idx2
     \\# Functions and scripts
     \\FUNCTION LOAD #!lua^name=lib1|redis.register_function('fn1',function(keys,args)return(1)end)
     \\FUNCTION LOAD REPLACE #!lua^name=lib1|redis.register_function('fn2',function(keys,args)return(2)end)
@@ -312,7 +272,7 @@ pub const DataLines = struct {
     pub fn next(self: *DataLines) ?[]const u8 {
         while (self.lines.next()) |line| {
             if (std.mem.eql(u8, line, "# Strings and keys")) self.started = true;
-            if (std.mem.eql(u8, line, "# Search")) return null;
+            if (std.mem.eql(u8, line, "# Functions and scripts")) return null;
             if (!self.started or line[0] == '#') continue;
             return line;
         }

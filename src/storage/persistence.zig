@@ -22,6 +22,7 @@
 const std = @import("std");
 const memory = @import("memory.zig");
 const redis_file = @import("redis_file.zig");
+const removed_types = @import("removed_types.zig");
 const value_codec = @import("value_codec.zig");
 const Problem = @import("../scripting/libraries.zig").Problem;
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
@@ -235,6 +236,7 @@ pub const Persistence = struct {
         const arena = arena_state.allocator();
         var codes: std.ArrayList([]const u8) = .empty;
         var keys_loaded: usize = 0;
+        var removed: removed_types.Found = .{};
         var storage = &databases[0];
         while (true) {
             const byte = try reader.int(u8);
@@ -247,6 +249,12 @@ pub const Persistence = struct {
                 const index = try readLengthEncoded(reader);
                 if (index >= databases.len) return error.InvalidDatabaseIndex;
                 storage = &databases[index];
+                continue;
+            }
+            if (removed_types.nameOf(byte)) |type_name| {
+                _ = try reader.expiry();
+                removed.add(storage.index, type_name, try reader.blob());
+                _ = try reader.blob();
                 continue;
             }
             const type_byte = std.enums.fromInt(value_codec.TypeByte, byte) orelse
@@ -266,6 +274,7 @@ pub const Persistence = struct {
             try storage.put(key, value);
             keys_loaded += 1;
         }
+        try removed.refuse();
         try loadLibraries(arena, storage, codes.items);
         return keys_loaded;
     }

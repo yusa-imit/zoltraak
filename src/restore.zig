@@ -18,6 +18,7 @@ const command_keys = @import("commands/command_keys.zig");
 const persistence = @import("storage/persistence.zig");
 const Map = @import("storage/key_map.zig").Map;
 const redis_file = @import("storage/redis_file.zig");
+const removed_types = @import("storage/removed_types.zig");
 const repair = @import("repair.zig");
 const RespValue = @import("protocol/parser.zig").RespValue;
 const Server = @import("server.zig").Server;
@@ -153,7 +154,8 @@ pub fn restoreLog(
     server.turn.clock.stopped_ms = start.time_ms;
     defer server.turn.clock.go();
     const key_count = Persistence.loadFromBytes(server.databases, snapshot) catch |err| {
-        try problem.writeAll(" has a damaged snapshot" ++ advice);
+        // Of what is not damaged the user has been told, and has nothing to repair
+        if (err != error.RemovedType) try problem.writeAll(" has a damaged snapshot" ++ advice);
         return err;
     };
     var replay: Replay = undefined;
@@ -401,6 +403,8 @@ pub const Replay = struct {
             // It left the other databases alone then
             words[0].bulk_string = "FLUSHDB";
         }
+        const key = if (words.len > 1) words[1].bulk_string else "";
+        if (removed_types.hasCommand(name)) return removed_types.refuseCommand(name, key);
         const command: RespValue = .{ .array = words };
         const server = self.server;
         const time: Server.RunTime = if (self.time_ms) |time_ms| .{ .ms = time_ms } else .now;
@@ -409,6 +413,9 @@ pub const Replay = struct {
             try server.applyInTurn(arena, command, &self.tx, self.client_id, time)
         else
             try server.applyCommand(arena, command, &self.tx, self.client_id, time);
+        if (std.mem.startsWith(u8, reply, "-" ++ removed_types.refusal)) {
+            return removed_types.refuseCommand(name, key);
+        }
         if (std.mem.startsWith(u8, reply, "-")) {
             if (self.failed_count == 0) std.log.warn("a restored {s} failed: {s}", .{
                 name, std.mem.trimEnd(u8, reply, "\r\n"),

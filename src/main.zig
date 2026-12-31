@@ -56,7 +56,6 @@ pub const json_value = @import("storage/json_value.zig");
 pub const json_commands = @import("commands/json.zig");
 pub const version = @import("version.zig");
 pub const bloom_commands = @import("commands/bloom.zig");
-pub const timeseries_storage = @import("storage/timeseries.zig");
 pub const cuckoo_storage = @import("storage/cuckoo.zig");
 
 // Re-export common types
@@ -291,7 +290,6 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("storage/cms.zig");
     _ = @import("scripting/scripts.zig");
     _ = @import("storage/json_value.zig");
-    _ = @import("storage/vector.zig");
     _ = @import("storage/defrag.zig");
     _ = @import("storage/json_path.zig");
     _ = @import("utils/regex.zig");

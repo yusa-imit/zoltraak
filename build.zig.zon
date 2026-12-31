@@ -25,10 +25,6 @@
             .url = "https://github.com/yusa-imit/synod/archive/06078a2af3db5964941a59ae3802bb6c8ade8ad8.tar.gz",
             .hash = "synod-0.6.0-yMxxPy_BIwBb3tXSYjZwOp1xzW39i09unhqx_-uJjRVE",
         },
-        .zuda = .{
-            .url = "https://github.com/yusa-imit/zuda/archive/refs/tags/v3.0.0.tar.gz",
-            .hash = "zuda-3.0.0-ih6_-IH_7gA5ftCT_qUbUANpGG2cwK_KBx2S-FXg4Hao",
-        },
     },
     .paths = .{
         "build.zig",
