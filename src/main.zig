@@ -15,14 +15,14 @@ pub const std_options: std.Options = .{
 };
 
 // Re-export modules for testing
-pub const protocol = @import("protocol/parser.zig");
-pub const writer = @import("protocol/writer.zig");
+/// Reads what a server replies
+pub const Reply = @import("client/reply.zig").Reply;
 pub const server = server_mod;
 pub const restore = @import("restore.zig");
 pub const group = @import("group.zig");
 pub const storage = @import("storage/memory.zig");
 pub const server_state = @import("storage/server_state.zig");
-pub const commands = @import("commands/strings.zig");
+pub const dispatch = @import("commands/dispatch.zig");
 pub const sorted_sets = @import("commands/sorted_sets.zig");
 pub const persistence = @import("storage/persistence.zig");
 pub const redis_file = @import("storage/redis_file.zig");
@@ -41,9 +41,10 @@ pub const expiry = @import("storage/expiry.zig");
 pub const key_map = @import("storage/key_map.zig");
 pub const producers = @import("storage/producers.zig");
 pub const stream_id = @import("storage/stream_id.zig");
-pub const scripting_storage = @import("scripting/scripts.zig");
 pub const transactions_commands = @import("commands/transactions.zig");
 pub const write_commands = @import("commands/write_commands.zig");
+pub const command_table = @import("commands/command_table.zig");
+pub const request = @import("network/request.zig");
 pub const json_value = @import("storage/json_value.zig");
 pub const json_commands = @import("commands/json.zig");
 pub const version = @import("version.zig");
@@ -296,7 +297,6 @@ test "main - storage modules are reachable from the test root" {
     _ = @import("network/outbox.zig");
     _ = @import("network/reply_batch.zig");
     _ = @import("network/request.zig");
-    _ = @import("network/resp3_nulls.zig");
     _ = @import("scripting/library_dump.zig");
     _ = @import("scripting/lua_cjson.zig");
     _ = @import("storage/hash_fields.zig");

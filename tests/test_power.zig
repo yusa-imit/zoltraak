@@ -15,7 +15,6 @@ const Aof = zoltraak.aof.Aof;
 const Rewrite = zoltraak.aof.Rewrite;
 const Directory = zoltraak.aof_directory.Directory;
 const Io = std.Io;
-const RespValue = zoltraak.protocol.RespValue;
 const Server = zoltraak.server.Server;
 const fault_io = strata.testing.fault_io;
 const power_cut = strata.testing.power_cut;
@@ -346,7 +345,7 @@ fn start(server: *Server, io: Io, dir: Io.Dir, policy: strata.file.file.SyncPoli
 const Client = struct {
     server: *Server,
     id: u64,
-    tx: zoltraak.commands.TxState,
+    tx: zoltraak.transactions_commands.TxState,
 
     fn init(server: *Server) !Client {
         const id = try server.client_registry.registerPrimaryLink("127.0.0.1", 0, "");
@@ -359,10 +358,7 @@ const Client = struct {
     }
 
     fn run(self: *Client, arena: std.mem.Allocator, words: []const []const u8) ![]const u8 {
-        const values = try arena.alloc(RespValue, words.len);
-        for (values, words) |*value, word| value.* = .{ .bulk_string = word };
-        const command: RespValue = .{ .array = values };
-        return self.server.applyCommand(arena, command, &self.tx, self.id, .now);
+        return self.server.applyCommand(arena, words, &self.tx, self.id, .now);
     }
 };
 

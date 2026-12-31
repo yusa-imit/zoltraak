@@ -25,7 +25,7 @@ pub const Statistics = struct {
     /// How many commands have answered with an error since the start, also in transactions and
     /// scripts.
     failed_count: u64 = 0,
-    /// How many errors clients have got, of each kind: the first word of an error is its name.
+    /// How many errors there were of each kind: the first word of an error is its name.
     errors: std.StringHashMapUnmanaged(u64) = .empty,
     /// By their names.
     commands: std.StringHashMapUnmanaged(CommandUse) = .empty,
@@ -70,11 +70,8 @@ pub const Statistics = struct {
         count.* += 1;
     }
 
-    /// A client gets this reply to a command.
-    pub fn countReply(self: *Statistics, reply: []const u8) void {
-        self.commands_count += 1;
-        if (reply.len < 2 or reply[0] != '-') return;
-        const text = reply[1..];
+    /// A command has answered with that text as an error.
+    pub fn countError(self: *Statistics, text: []const u8) void {
         const name = text[0 .. std.mem.findAny(u8, text, " \r\n") orelse text.len];
         const count = placeOf(self.gpa, u64, &self.errors, name, 0) catch return;
         count.* += 1;
@@ -89,6 +86,7 @@ pub const Statistics = struct {
 
     /// A command has run.
     pub fn countCommand(self: *Statistics, name: []const u8, usec: u64, has_failed: bool) void {
+        self.commands_count += 1;
         self.failed_count += @intFromBool(has_failed);
         const use = placeOf(self.gpa, CommandUse, &self.commands, name, .{}) catch return;
         use.calls += 1;
@@ -122,15 +120,15 @@ pub const Statistics = struct {
 test "what comes up is counted by its name until a reset" {
     var statistics: Statistics = .{ .gpa = std.testing.allocator };
     defer statistics.deinit();
-    for ([_][]const u8{ "+OK\r\n", "-ERR a b\r\n", "-ERR\r\n", "-WRONGTYPE c\r\n", "" }) |reply| {
-        statistics.countReply(reply);
+    for ([_][]const u8{ "ERR a b\r\n", "ERR\r\n", "WRONGTYPE c\r\n" }) |text| {
+        statistics.countError(text);
     }
-    try std.testing.expectEqual(5, statistics.commands_count);
     try std.testing.expectEqual(3, statistics.countErrors());
     try std.testing.expectEqual(2, statistics.errors.get("ERR").?);
     statistics.countCommand("get", 10, false);
     statistics.countCommand("get", 20, true);
     statistics.countRefused("get");
+    try std.testing.expectEqual(2, statistics.commands_count);
     const use = statistics.commands.get("get").?;
     try std.testing.expectEqual(2, use.calls);
     try std.testing.expectEqual(30, use.usec);

@@ -20,10 +20,9 @@ const Map = @import("storage/key_map.zig").Map;
 const redis_file = @import("storage/redis_file.zig");
 const removed_types = @import("storage/removed_types.zig");
 const repair = @import("repair.zig");
-const RespValue = @import("protocol/parser.zig").RespValue;
 const Server = @import("server.zig").Server;
 const Storage = @import("storage/memory.zig").Storage;
-const TxState = @import("commands/strings.zig").TxState;
+const TxState = @import("commands/transactions.zig").TxState;
 const wal = @import("strata").wal;
 
 const Aof = aof.Aof;
@@ -388,31 +387,30 @@ pub const Replay = struct {
                 .command => |word_count| word_count,
             };
             defer _ = self.arena_state.reset(.retain_capacity);
-            const words = try arena.alloc(RespValue, word_count);
-            for (words) |*word| word.* = .{ .bulk_string = try reader.word() };
-            const name = words[0].bulk_string;
+            const words = try arena.alloc([]const u8, word_count);
+            for (words) |*word| word.* = try reader.word();
+            const name = words[0];
             // `extent` has checked that each transaction is there as a whole
             if (std.mem.eql(u8, name, "MULTI") or std.mem.eql(u8, name, "EXEC")) continue;
             try self.runCommand(arena, words);
         }
     }
 
-    fn runCommand(self: *Replay, arena: std.mem.Allocator, words: []RespValue) !void {
-        const name = words[0].bulk_string;
+    fn runCommand(self: *Replay, arena: std.mem.Allocator, words: [][]const u8) !void {
+        const name = words[0];
         if (self.old_keys != null and std.ascii.eqlIgnoreCase(name, "FLUSHALL")) {
             // It left the other databases alone then
-            words[0].bulk_string = "FLUSHDB";
+            words[0] = "FLUSHDB";
         }
-        const key = if (words.len > 1) words[1].bulk_string else "";
+        const key = if (words.len > 1) words[1] else "";
         if (removed_types.hasCommand(name)) return removed_types.refuseCommand(name, key);
-        const command: RespValue = .{ .array = words };
         const server = self.server;
         const time: Server.RunTime = if (self.time_ms) |time_ms| .{ .ms = time_ms } else .now;
         // A group has the turn already
         const reply = if (server.repl.group != null)
-            try server.applyInTurn(arena, command, &self.tx, self.client_id, time)
+            try server.applyInTurn(arena, words, &self.tx, self.client_id, time)
         else
-            try server.applyCommand(arena, command, &self.tx, self.client_id, time);
+            try server.applyCommand(arena, words, &self.tx, self.client_id, time);
         if (std.mem.startsWith(u8, reply, "-" ++ removed_types.refusal)) {
             return removed_types.refuseCommand(name, key);
         }
@@ -488,9 +486,9 @@ const OldKeys = struct {
     data: Map,
 
     /// Drop the keys that `command`, which has just run, has made or deleted.
-    fn drop(self: *OldKeys, arena: std.mem.Allocator, command: []const RespValue) !void {
+    fn drop(self: *OldKeys, arena: std.mem.Allocator, command: []const []const u8) !void {
         const deletes = for ([_][]const u8{ "DEL", "UNLINK", "GETDEL" }) |name| {
-            if (std.ascii.eqlIgnoreCase(command[0].bulk_string, name)) break true;
+            if (std.ascii.eqlIgnoreCase(command[0], name)) break true;
         } else false;
         for (try namedKeys(arena, command)) |key| {
             if (!deletes and !self.storage.data.contains(key)) continue;
@@ -498,7 +496,7 @@ const OldKeys = struct {
             self.free(entry.key, &entry.value);
         }
         for ([_][]const u8{ "FLUSHALL", "FLUSHDB" }) |name| {
-            if (!std.ascii.eqlIgnoreCase(command[0].bulk_string, name)) continue;
+            if (!std.ascii.eqlIgnoreCase(command[0], name)) continue;
             var it = self.data.iterator();
             while (it.next()) |entry| self.free(entry.key_ptr.*, entry.value_ptr);
             const gpa = self.data.gpa;
@@ -524,11 +522,9 @@ const OldKeys = struct {
     }
 };
 
-fn namedKeys(arena: std.mem.Allocator, command: []const RespValue) ![]const []const u8 {
-    const words = try arena.alloc([]const u8, command.len);
-    for (words, command) |*word, value| word.* = value.bulk_string;
-    const places = try command_keys.find(arena, words);
+fn namedKeys(arena: std.mem.Allocator, command: []const []const u8) ![]const []const u8 {
+    const places = try command_keys.find(arena, command);
     const keys = try arena.alloc([]const u8, places.len);
-    for (keys, places) |*key, place| key.* = words[place.index];
+    for (keys, places) |*key, place| key.* = command[place.index];
     return keys;
 }

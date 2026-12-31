@@ -14,7 +14,7 @@ const notifications = @import("../storage/notifications.zig");
 const numbers = @import("../utils/numbers.zig");
 const PubSub = @import("../storage/pubsub.zig").PubSub;
 const Reply = @import("../protocol/reply.zig").Reply;
-const Session = @import("strings.zig").Session;
+const Session = @import("dispatch.zig").Session;
 
 const Allocator = std.mem.Allocator;
 const Storage = memory.Storage;

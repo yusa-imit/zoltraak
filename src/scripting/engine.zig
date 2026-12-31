@@ -228,8 +228,9 @@ pub const Engine = struct {
         arguments: []const []const u8,
     };
 
-    /// Run a script and write its result into `reply`.
-    pub fn run(self: *Engine, script: Script, host: Host, reply: *Reply) Allocator.Error!void {
+    /// Run a script and write its result into `reply`. Returns whether that is the error of a
+    /// command that it has called.
+    pub fn run(self: *Engine, script: Script, host: Host, reply: *Reply) Allocator.Error!bool {
         const state = self.state;
         std.debug.assert(self.host == null); // no script runs another
         std.debug.assert(lua.lua_gettop(state) == 0);
@@ -253,10 +254,22 @@ pub const Engine = struct {
         // lack of memory. Then the prelude has not cleared up.
         if (lua.lua_pcall(state, 4, 2, 0) != lua.LUA_OK) {
             _ = lua.lua_sethook(state, null, 0, 0);
-            return self.writeError(reply, script);
+            try self.writeError(reply, script);
+            return false;
         }
-        if (lua.lua_toboolean(state, -2) != 0) return self.writeValue(reply, 0);
-        try self.writeError(reply, script);
+        const is_from_command = self.isFromCommand();
+        const is_answer = lua.lua_toboolean(state, -2) != 0;
+        try if (is_answer) self.writeValue(reply, 0) else self.writeError(reply, script);
+        return is_from_command;
+    }
+
+    /// Whether the value on top of the stack is an error that the server has answered with.
+    fn isFromCommand(self: *Engine) bool {
+        const state = self.state;
+        if (!lua.lua_istable(state, -1)) return false;
+        if (!self.pushField("ignore_error_stats_update", lua.LUA_TBOOLEAN)) return false;
+        defer lua.lua_pop(state, 1);
+        return lua.lua_toboolean(state, -1) != 0;
     }
 
     fn pushTexts(state: *lua.lua_State, texts: []const []const u8) void {

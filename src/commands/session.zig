@@ -28,7 +28,7 @@ fn reset(call: *Call) !void {
     const id = session.client_id;
     session.tx.reset();
     registry.updateTxCounts(id, -1, 0);
-    session.ps.remove(id);
+    session.pubsub.remove(id);
     try registry.setClientName(id, "");
     registry.setProtocol(id, .RESP2);
     registry.setSelectedDb(id, 0);

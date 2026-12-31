@@ -56,7 +56,7 @@ test "every write tells the clients that have read the key" {
         for (change[0]) |line| _ = try stored_data.send(writer, arena, line);
         try running_server.run_unread(reader, change[1]);
         const reply = try stored_data.send(writer, arena, change[2]);
-        try testing.expect(reply != .error_string);
+        try testing.expect(reply != .failure);
         const push = ">2\r\n$10\r\ninvalidate\r\n*1\r\n$1\r\nk\r\n";
         try exchange(reader, "PING\r\n", push ++ "+PONG\r\n");
         // It has to read the key again to hear of the next change

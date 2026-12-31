@@ -391,7 +391,7 @@ fn expectAnswers(text: []const u8) !void {
         var written: Io.Writer.Allocating = .init(arena);
         try answers.write(&written.writer, reply);
         var answer: []const u8 = written.written();
-        if (reply == .error_string) {
+        if (reply == .failure) {
             answer = answer[0 .. std.mem.find(u8, answer, " script: ") orelse answer.len];
         }
         if (std.mem.eql(u8, expected, answer)) continue;
@@ -571,7 +571,7 @@ fn connectWhileBusy(running: *Running) !Io.net.Stream {
     defer arena_state.deinit();
     for (0..poll_count_max) |_| {
         const reply = try stored_data.send(client, arena_state.allocator(), "PING");
-        if (reply == .error_string) return client;
+        if (reply == .failure) return client;
         try testing.io.sleep(.fromMilliseconds(5), .awake);
     }
     return error.ScriptNotBusy;

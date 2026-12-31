@@ -228,7 +228,7 @@ pub const Process = struct {
         const command = std.mem.trimStart(u8, line, "!");
         const reply = try stored_data.send(self.client, arena_state.allocator(), command);
         errdefer std.debug.print("unexpected reply to `{s}`\n", .{line});
-        try testing.expectEqual(command.len != line.len, reply == .error_string);
+        try testing.expectEqual(command.len != line.len, reply == .failure);
     }
 
     pub fn expectUsers(self: *Process, names: []const []const u8) !void {
@@ -237,7 +237,7 @@ pub const Process = struct {
         const reply = try stored_data.send(self.client, arena_state.allocator(), "ACL USERS");
         try testing.expectEqual(names.len, reply.array.len);
         for (names, reply.array) |name, user| {
-            try testing.expectEqualStrings(name, user.bulk_string);
+            try testing.expectEqualStrings(name, user.text);
         }
     }
 

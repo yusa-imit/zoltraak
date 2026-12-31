@@ -461,6 +461,31 @@ MULTI  +OK
 SET s  -ERR wrong number of arguments for 'set' command
 GET s  +QUEUED
 EXEC  -EXECABORT Transaction discarded because of previous errors.
+MULTI  +OK
+SAVE  -ERR Command not allowed inside a transaction
+EXEC  -EXECABORT Transaction discarded because of previous errors.
+MULTI  +OK
+SHUTDOWN none  -ERR Command not allowed inside a transaction
+PSYNC ? -1  -ERR Command not allowed inside a transaction
+DISCARD  +OK
+MULTI  +OK
+WATCH s  -ERR WATCH inside MULTI is not allowed
+UNWATCH  +QUEUED
+SELECT 1  +QUEUED
+SET s one  +QUEUED
+SELECT 0  +QUEUED
+GET s  +QUEUED
+MULTI none  -ERR wrong number of arguments for 'multi' command
+DISCARD  +OK
+MULTI  +OK
+SELECT 1  +QUEUED
+SET s one  +QUEUED
+SELECT 99  +QUEUED
+GET s  +QUEUED
+EXEC  *[+OK +OK -ERR DB index is out of range $one]
+GET s  $one
+FLUSHDB  +OK
+SELECT 0  +OK
 
 # Channels
 PUBLISH news hello  :0

@@ -1,7 +1,6 @@
 const std = @import("std");
 const assert = std.debug.assert;
-const protocol = @import("protocol/parser.zig");
-const commands = @import("commands/strings.zig");
+const dispatch = @import("commands/dispatch.zig");
 const storage_mod = @import("storage/memory.zig");
 const aof_mod = @import("storage/aof.zig");
 const pubsub_mod = @import("storage/pubsub.zig");
@@ -13,7 +12,6 @@ const timing = @import("commands/timing.zig");
 const write_commands = @import("commands/write_commands.zig");
 const failover = @import("failover.zig");
 const replica_link = @import("replica_link.zig");
-const resp3_nulls = @import("network/resp3_nulls.zig");
 const listener_mod = @import("network/listener.zig");
 const stream_io = @import("network/stream_io.zig");
 const clock = @import("utils/clock.zig");
@@ -36,6 +34,7 @@ const GroupUse = @import("commands/group_rules.zig").Use;
 const PubSub = pubsub_mod.PubSub;
 const ReplicationState = repl_mod.ReplicationState;
 const ClientRegistry = client_mod.ClientRegistry;
+const TxState = @import("commands/transactions.zig").TxState;
 
 /// Server configuration
 pub const Config = struct {
@@ -117,7 +116,6 @@ pub const Server = struct {
     /// What the databases share.
     state: *ServerState,
     databases: []Storage,
-    num_databases: u16,
     aof: ?*Aof,
     pubsub: PubSub,
     /// Replication state (always initialised; role depends on config)
@@ -172,7 +170,6 @@ pub const Server = struct {
             .config = config,
             .state = state,
             .databases = databases,
-            .num_databases = num_databases,
             .aof = null,
             .pubsub = PubSub.init(allocator),
             .repl = repl,
@@ -191,15 +188,12 @@ pub const Server = struct {
         server.client_registry.turn = &server.turn;
         server.repl.turn = &server.turn;
 
-        assert(server.num_databases == num_databases);
-        assert(server.databases.len == server.num_databases);
         state.start_bytes = state.memory.used();
         return server;
     }
 
     /// Deinitialize the server and free resources
     pub fn deinit(self: *Server) void {
-        assert(self.databases.len == self.num_databases);
         assert(self.connections.count() == 0);
         self.connections.deinit(self.allocator);
 
@@ -363,7 +357,7 @@ pub const Server = struct {
         /// CLIENT KILL has ended it, so nothing that the client has sent runs any more.
         killed: bool = false,
         /// Transaction state (MULTI/EXEC/DISCARD/WATCH)
-        tx: commands.TxState,
+        tx: TxState,
         /// What the client has sent and the server has not run yet
         requests: RequestReader,
         /// When the client has sent something last, or a command of it has ended. In milliseconds
@@ -683,7 +677,7 @@ pub const Server = struct {
         connection.unsent_len += batch.bytes.items.len;
     }
 
-    const aof_failing_reply = "-" ++ commands.aof_failing_message ++ "\r\n";
+    const aof_failing_reply = "-" ++ dispatch.aof_failing_message ++ "\r\n";
 
     /// Send what is ready for the client. This does not wait for a client that reads slowly.
     /// Whoever calls this must not have the turn.
@@ -868,9 +862,8 @@ pub const Server = struct {
     fn hearReplica(
         self: *Server,
         connection: *Connection,
-        words: []const protocol.RespValue,
+        texts: []const []const u8,
     ) !void {
-        const texts = try protocol.texts(connection.arena.allocator(), words);
         if (texts.len < 3 or !std.ascii.eqlIgnoreCase(texts[1], "ACK")) return;
         const offset = std.fmt.parseInt(i64, texts[2], 10) catch return;
         const has_synced = texts.len >= 5 and std.ascii.eqlIgnoreCase(texts[3], "FACK");
@@ -902,12 +895,11 @@ pub const Server = struct {
     fn runRequest(
         self: *Server,
         connection: *Connection,
-        words: []const protocol.RespValue,
+        texts: []const []const u8,
     ) !Next {
         const io = self.io;
         const arena = connection.arena.allocator();
         const outbox = connection.outbox;
-        const texts = try protocol.texts(arena, words);
         const info = command_table.findCalled(texts);
         const rule: TurnRule = .of(texts, info);
         // A group has to have room for each command
@@ -954,7 +946,7 @@ pub const Server = struct {
         // What a group has to say of a change comes with each command, see `holdReplies`
         const is_batched = rule == .shared and self.repl.group == null;
         var is_logged = true;
-        var reply = self.runCommand(arena, storage, .{ .array = words }, .{
+        var reply = self.runCommand(arena, storage, texts, .{
             .tx = &connection.tx,
             .stream = outbox.stream,
             .replica_index = replica_index,
@@ -983,9 +975,8 @@ pub const Server = struct {
             .registry = &self.client_registry,
             .client_id = connection.id,
         };
-        const outcome: timing.Outcome = .init(connection.tx.has_run, reply, @intCast(elapsed_us));
+        const outcome: timing.Outcome = .init(&connection.tx, reply, @intCast(elapsed_us));
         timing.note(storage, source, texts, outcome);
-        self.state.statistics.countReply(reply);
         const has_to_stop = self.shutdown_state.isRequested() and self.running.load(.monotonic);
         if (has_to_stop) {
             // That the connection ends without a reply is how a client knows that it has worked
@@ -993,10 +984,6 @@ pub const Server = struct {
             self.performShutdown() catch {
                 reply = "-ERR Errors trying to SHUTDOWN. Check logs.\r\n";
             };
-        }
-        // HELLO has changed it before its own reply
-        if (self.client_registry.getProtocol(connection.id) == .RESP3) {
-            reply = try resp3_nulls.convert(arena, reply);
         }
         // What a client listens to is told with a message and not with a reply
         const is_message = std.ascii.endsWithIgnoreCase(name, "subscribe") and reply[0] != '-';
@@ -1166,7 +1153,7 @@ pub const Server = struct {
 
     /// The connection that a command came from.
     const CommandSource = struct {
-        tx: *commands.TxState,
+        tx: *TxState,
         stream: std.Io.net.Stream,
         replica_index: ?usize,
         id: u64,
@@ -1179,7 +1166,7 @@ pub const Server = struct {
         self: *Server,
         arena: std.mem.Allocator,
         storage: *Storage,
-        cmd: protocol.RespValue,
+        words: []const []const u8,
         source: CommandSource,
         is_logged: ?*bool,
     ) ![]const u8 {
@@ -1197,25 +1184,18 @@ pub const Server = struct {
             self.turn.keeps_expired = is_replica or self.client_registry.isPaused(true);
         }
         const change_count = if (self.aof) |aof| aof.change_count else 0;
-        const result = commands.executeCommand(
-            arena,
-            storage,
-            cmd,
-            self.aof,
-            &self.pubsub,
-            source.id,
-            source.tx,
-            &self.repl,
-            self.config.port,
-            source.stream,
-            source.replica_index,
-            &self.client_registry,
-            source.id,
-            &self.state.scripts,
-            &self.shutdown_state,
-            self.databases,
-            self.num_databases,
-        );
+        const session: dispatch.Session = .{
+            .databases = self.databases,
+            .client_registry = &self.client_registry,
+            .pubsub = &self.pubsub,
+            .client_id = source.id,
+            .tx = source.tx,
+            .aof = self.aof,
+            .repl = &self.repl,
+            .shutdown_state = &self.shutdown_state,
+            .replica_index = source.replica_index,
+        };
+        const result = session.run(arena, storage, words);
         // SHUTDOWN NOSAVE has ended a script halfway, which must not count
         if (is_lent or !self.running.load(.monotonic)) return result;
         // Also after an error: a script may have changed data before it failed
@@ -1342,22 +1322,19 @@ pub const Server = struct {
         self.repl.propagateTime(self.turn.clock.stopped_ms.?);
     }
 
-    /// Subscriber ID of the link to the primary, which never subscribes. Clients count from 1.
-    const primary_subscriber_id = 0;
-
     /// Run a command that has already run once, on the primary or before a restart. The link has a
     /// client ID from `registerPrimaryLink`.
     pub fn applyCommand(
         self: *Server,
         arena: std.mem.Allocator,
-        cmd: protocol.RespValue,
-        tx: *commands.TxState,
+        words: []const []const u8,
+        tx: *TxState,
         client_id: u64,
         time: RunTime,
     ) ![]const u8 {
         try self.turn.take();
         defer self.turn.pass();
-        return self.applyInTurn(arena, cmd, tx, client_id, time);
+        return self.applyInTurn(arena, words, tx, client_id, time);
     }
 
     /// When a command ran that is applied.
@@ -1372,13 +1349,13 @@ pub const Server = struct {
     pub fn applyInTurn(
         self: *Server,
         arena: std.mem.Allocator,
-        cmd: protocol.RespValue,
-        tx: *commands.TxState,
+        words: []const []const u8,
+        tx: *TxState,
         client_id: u64,
         time: RunTime,
     ) ![]const u8 {
         defer self.endApplied();
-        return self.applyOne(arena, cmd, tx, client_id, time);
+        return self.applyOne(arena, words, tx, client_id, time);
     }
 
     /// Bring what `applyOne` has done to the log and to whoever listens.
@@ -1395,8 +1372,8 @@ pub const Server = struct {
     pub fn applyOne(
         self: *Server,
         arena: std.mem.Allocator,
-        cmd: protocol.RespValue,
-        tx: *commands.TxState,
+        words: []const []const u8,
+        tx: *TxState,
         client_id: u64,
         time: RunTime,
     ) ![]const u8 {
@@ -1413,25 +1390,16 @@ pub const Server = struct {
             .ms => |time_ms| self.turn.clock.stopped_ms = time_ms,
             .unknown => self.turn.clock.keeps_expired = true,
         }
-        return commands.executeCommand(
-            arena,
-            &self.databases[self.client_registry.getSelectedDb(client_id)],
-            cmd,
-            aof,
-            &self.pubsub,
-            primary_subscriber_id,
-            tx,
-            null, // Neither read-only nor passed on
-            self.config.port,
-            null,
-            null,
-            &self.client_registry,
-            client_id,
-            &self.state.scripts,
-            null,
-            self.databases,
-            self.num_databases,
-        );
+        const session: dispatch.Session = .{
+            .databases = self.databases,
+            .client_registry = &self.client_registry,
+            .pubsub = &self.pubsub,
+            .client_id = client_id,
+            .tx = tx,
+            .aof = aof,
+        };
+        const storage = &self.databases[self.client_registry.getSelectedDb(client_id)];
+        return session.run(arena, storage, words);
     }
 };
 
@@ -1439,7 +1407,6 @@ test "Server.init allocates the configured database count and deinit frees it" {
     const server = try Server.init(std.testing.allocator, std.testing.io, .{});
     defer server.deinit();
 
-    try std.testing.expectEqual(@as(u16, 16), server.num_databases);
     try std.testing.expectEqual(@as(usize, 16), server.databases.len);
 }
 

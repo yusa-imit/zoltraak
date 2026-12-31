@@ -19,13 +19,12 @@ const poll_interval_ms = 2;
 /// SAVE
 ///
 /// The reply comes when the file is on the disk. In Redis everyone waits for that, and here only
-/// the client that has asked, unless the command is part of a transaction.
+/// the client that has asked.
 fn save(call: *Call) !void {
     const storage = call.storage;
     const saving = &storage.server.saving;
     if (saving.under_way != null) return failBusy(call);
-    const may_wait = if (storage.turn) |turn| turn.may_wait else false;
-    if (!may_wait or !saving.has_task) {
+    if (!saving.has_task) {
         try saveNow(call);
         return call.reply.ok();
     }

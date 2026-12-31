@@ -293,10 +293,15 @@ pub const Aof = struct {
             .files => return true,
             .group => |*sink| sink.record_len_max,
         };
-        // The time, the database, and words that are a little longer in the record
-        var len: u64 = self.pending.items.len + queued_len + 1024;
+        // With the time and the database
+        return self.pending.items.len + queued_len + roomFor(words) + 1024 <= len_max;
+    }
+
+    /// The most that a command takes up in a record.
+    pub fn roomFor(words: []const []const u8) u64 {
+        var len: u64 = 0;
         for (words) |word| len += word.len + 16;
-        return len <= len_max;
+        return len;
     }
 
     fn appendCommand(

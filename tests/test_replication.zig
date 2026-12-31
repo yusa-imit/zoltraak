@@ -106,7 +106,7 @@ test "every write command has the same result on a replica" {
         var lines: write_script.DataLines = .{};
         while (lines.next()) |line| {
             const reply = try stored_data.send(client, arena_state.allocator(), line);
-            try testing.expect(reply != .error_string);
+            try testing.expect(reply != .failure);
             _ = arena_state.reset(.retain_capacity);
         }
     }

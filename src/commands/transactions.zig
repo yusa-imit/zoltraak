@@ -1,56 +1,65 @@
+//! MULTI, EXEC, DISCARD, WATCH and UNWATCH.
+//!
+//! Allocation: a `TxState` keeps the commands that wait for EXEC, and the names of the keys that a
+//! client watches.
+
 const std = @import("std");
-const protocol = @import("../protocol/parser.zig");
-const writer_mod = @import("../protocol/writer.zig");
-const storage_mod = @import("../storage/memory.zig");
-
-const RespValue = protocol.RespValue;
-const Writer = writer_mod.Writer;
-const Storage = storage_mod.Storage;
+const call_mod = @import("call.zig");
+const clock = @import("../utils/clock.zig");
+const timing = @import("timing.zig");
+const write_commands = @import("write_commands.zig");
+const Aof = @import("../storage/aof.zig").Aof;
+const Call = call_mod.Call;
 const CommandTurn = @import("../storage/command_turn.zig").CommandTurn;
+const Info = @import("command_table.zig").Command;
+const Session = @import("dispatch.zig").Session;
 const Slots = @import("../cluster/cluster.zig").Slots;
+const Storage = @import("../storage/memory.zig").Storage;
 
-/// A queued command for transaction execution.
-/// Stores the raw RESP-encoded bytes to replay during EXEC.
-pub const QueuedCommand = struct {
-    /// Raw RESP bytes of the command (owned, allocated with the TxState allocator)
-    data: []const u8,
+const Allocator = std.mem.Allocator;
 
-    pub fn deinit(self: *QueuedCommand, allocator: std.mem.Allocator) void {
-        allocator.free(self.data);
-    }
+pub const commands = [_]struct { []const u8, call_mod.Command }{
+    .{ "DISCARD", discard },
+    .{ "EXEC", exec },
+    .{ "MULTI", multi },
+    .{ "UNWATCH", unwatch },
+    .{ "WATCH", watch },
 };
 
 /// A key that has to stay as it is until EXEC.
-pub const WatchedKey = struct {
+const WatchedKey = struct {
     storage: *Storage,
-    /// Owned copy, allocated with the TxState allocator
     key: []const u8,
     /// Whether there was such a key when the client asked to watch it
     existed: bool,
 };
 
-/// Per-connection transaction state.
-/// Lives for the lifetime of a single client connection, and must not move while it watches keys.
-/// In a server, whoever calls these functions has the turn.
+/// Memory that a connection keeps for the commands of the next transaction.
+const kept_max = 16 * 1024;
+
+/// What a connection knows of its transaction. It must not move while it watches keys. In a server,
+/// whoever calls these functions has the turn.
 pub const TxState = struct {
-    allocator: std.mem.Allocator,
-    /// Whether we are inside a MULTI block
-    active: bool,
-    /// Queued command RESP bytes
-    queue: std.ArrayList(QueuedCommand),
-    /// How many bytes the commands in it have.
-    queued_len: usize = 0,
-    /// Keys being watched
-    watched_keys: std.ArrayList(WatchedKey),
+    gpa: Allocator,
+    /// Whether the client has sent MULTI, so that its commands wait for EXEC.
+    active: bool = false,
+    /// These commands. They are in `kept`, and so is the list.
+    queue: std.ArrayList([]const []const u8) = .empty,
+    kept: std.heap.ArenaAllocator,
+    /// How much room they need in a log.
+    queued_len: u64 = 0,
+    watched_keys: std.ArrayList(WatchedKey) = .empty,
     /// Where other clients find this to say that they have changed keys, if it watches any
     turn: ?*CommandTurn = null,
     node: std.DoublyLinkedList.Node = .{},
-    /// Whether a watched key was modified — causes EXEC to return null array
-    dirty: bool,
+    /// Whether a watched key has changed, so that EXEC does nothing.
+    dirty: bool = false,
     /// Whether a command of the block could not be queued, so that EXEC must run none of them.
     has_refused: bool = false,
     /// Whether the last command ran, and was neither refused nor queued.
     has_run: bool = false,
+    /// Whether it was a script, and has answered with the error of one of its commands.
+    has_counted_error: bool = false,
     /// Whether this is for the commands that EXEC runs, and not for those of a client.
     is_in_exec: bool = false,
     /// Whether CLIENT PAUSE WRITE holds back one of the commands in `queue`.
@@ -64,34 +73,21 @@ pub const TxState = struct {
     /// In a cluster: where the keys are of the commands in `queue`, or that the script has used.
     slots: Slots = .none,
 
-    pub fn init(allocator: std.mem.Allocator) TxState {
-        return TxState{
-            .allocator = allocator,
-            .active = false,
-            .queue = std.ArrayList(QueuedCommand).empty,
-            .watched_keys = std.ArrayList(WatchedKey).empty,
-            .dirty = false,
-        };
+    pub fn init(gpa: Allocator) TxState {
+        return .{ .gpa = gpa, .kept = .init(gpa) };
     }
 
     pub fn deinit(self: *TxState) void {
-        for (self.queue.items) |*qc| {
-            qc.deinit(self.allocator);
-        }
-        self.queue.deinit(self.allocator);
-
         self.unwatchAll();
-        self.watched_keys.deinit(self.allocator);
+        self.watched_keys.deinit(self.gpa);
+        self.kept.deinit();
     }
 
-    /// Reset the transaction state (after EXEC or DISCARD)
+    /// The transaction is over, or was given up.
     pub fn reset(self: *TxState) void {
-        for (self.queue.items) |*qc| {
-            qc.deinit(self.allocator);
-        }
-        self.queue.clearRetainingCapacity();
+        self.queue = .empty;
+        _ = self.kept.reset(.{ .retain_with_limit = kept_max });
         self.queued_len = 0;
-
         self.unwatchAll();
         self.active = false;
         self.has_refused = false;
@@ -101,18 +97,24 @@ pub const TxState = struct {
         self.slots = .none;
     }
 
-    /// Queue a raw command (takes ownership of `data`)
-    pub fn enqueue(self: *TxState, data: []const u8) !void {
-        try self.queue.append(self.allocator, QueuedCommand{ .data = data });
-        self.queued_len += data.len;
+    /// Keep a command until EXEC.
+    pub fn enqueue(self: *TxState, words: []const []const u8, info: *const Info) !void {
+        const arena = self.kept.allocator();
+        const kept = try arena.alloc([]const u8, words.len);
+        for (kept, words) |*copy, word| copy.* = try arena.dupe(u8, word);
+        try self.queue.append(arena, kept);
+        self.queued_len += Aof.roomFor(words);
+        self.may_write = self.may_write or write_commands.mayReplicate(words);
+        self.may_need_memory = self.may_need_memory or info.hasFlag("denyoom");
+        self.has_write = self.has_write or info.hasFlag("write");
     }
 
     /// Watch a key of the database `storage`
     pub fn watch(self: *TxState, storage: *Storage, key: []const u8) !void {
         if (self.isWatched(storage, key)) return;
-        const owned = try self.allocator.dupe(u8, key);
-        errdefer self.allocator.free(owned);
-        try self.watched_keys.append(self.allocator, .{
+        const owned = try self.gpa.dupe(u8, key);
+        errdefer self.gpa.free(owned);
+        try self.watched_keys.append(self.gpa, .{
             .storage = storage,
             .key = owned,
             .existed = storage.data.contains(key),
@@ -124,7 +126,7 @@ pub const TxState = struct {
     }
 
     pub fn unwatchAll(self: *TxState) void {
-        for (self.watched_keys.items) |watched| self.allocator.free(watched.key);
+        for (self.watched_keys.items) |watched| self.gpa.free(watched.key);
         self.watched_keys.clearRetainingCapacity();
         self.dirty = false;
         if (self.turn) |turn| turn.watching.remove(&self.node);
@@ -169,185 +171,107 @@ pub const TxState = struct {
     }
 };
 
-/// Handle MULTI command — begin a transaction block
-/// Returns +OK or error if already in transaction
-pub fn cmdMulti(allocator: std.mem.Allocator, tx: *TxState, args: []const RespValue) ![]const u8 {
-    _ = args;
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (tx.active) {
-        return w.writeError("ERR MULTI calls can not be nested");
-    }
-
+/// MULTI: the next commands wait until EXEC runs them together.
+fn multi(call: *Call) !void {
+    const tx = call.client.session.tx;
+    if (tx.active) return call.fail("ERR MULTI calls can not be nested", .{});
     tx.active = true;
-    return w.writeOK();
+    noteCounts(call);
+    try call.reply.ok();
 }
 
-/// Handle DISCARD command — abort a transaction block
-pub fn cmdDiscard(allocator: std.mem.Allocator, tx: *TxState, args: []const RespValue) ![]const u8 {
-    _ = args;
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    if (!tx.active) {
-        return w.writeError("ERR DISCARD without MULTI");
-    }
-
+/// DISCARD: none of them runs.
+fn discard(call: *Call) !void {
+    const tx = call.client.session.tx;
+    if (!tx.active) return call.fail("ERR DISCARD without MULTI", .{});
     tx.reset();
-    return w.writeOK();
+    noteCounts(call);
+    try call.reply.ok();
 }
 
-/// Handle WATCH key [key ...] — watch keys for modification
-pub fn cmdWatch(
-    allocator: std.mem.Allocator,
-    tx: *TxState,
-    storage: *Storage,
-    args: []const RespValue,
-) ![]const u8 {
-    var w = Writer.init(allocator);
-    defer w.deinit();
+/// WATCH key [key ...]: the next EXEC does nothing if one of them has changed.
+fn watch(call: *Call) !void {
+    const tx = call.client.session.tx;
+    if (tx.active) return call.fail("ERR WATCH inside MULTI is not allowed", .{});
+    for (call.words[1..]) |key| try tx.watch(call.storage, key);
+    noteCounts(call);
+    try call.reply.ok();
+}
 
-    if (tx.active) {
-        return w.writeError("ERR WATCH inside MULTI is not allowed");
+/// UNWATCH. In a transaction it waits like any command, and EXEC still minds the keys.
+fn unwatch(call: *Call) !void {
+    call.client.session.tx.unwatchAll();
+    noteCounts(call);
+    try call.reply.ok();
+}
+
+/// For CLIENT LIST.
+fn noteCounts(call: *const Call) void {
+    const session = call.client.session;
+    const tx = session.tx;
+    session.client_registry.updateTxCounts(
+        session.client_id,
+        if (tx.active) @intCast(tx.queue.items.len) else -1,
+        @intCast(tx.watched_keys.items.len),
+    );
+}
+
+/// EXEC: the replies of all commands since MULTI, which no other command comes between.
+fn exec(call: *Call) !void {
+    const session = call.client.session;
+    const tx = session.tx;
+    if (!tx.active) return call.fail("ERR EXEC without MULTI", .{});
+    defer {
+        tx.reset();
+        noteCounts(call);
     }
-
-    if (args.len < 2) {
-        return w.writeError("ERR wrong number of arguments for 'watch' command");
+    if (tx.has_refused) {
+        return call.fail("EXECABORT Transaction discarded because of previous errors.", .{});
     }
+    if (tx.mustAbort()) return call.reply.noArray();
 
-    for (args[1..]) |arg| {
-        const key = switch (arg) {
-            .bulk_string => |s| s,
-            else => return w.writeError("ERR wrong type of argument"),
-        };
-        try tx.watch(storage, key);
-    }
-
-    return w.writeOK();
+    if (call.storage.turn) |turn| turn.may_wait = false;
+    var inner_tx: TxState = .init(call.arena);
+    defer inner_tx.deinit();
+    inner_tx.is_in_exec = true;
+    const inner = session.within(&inner_tx);
+    try call.reply.array(tx.queue.items.len);
+    for (tx.queue.items) |words| try call.reply.raw(try runQueued(call, &inner, words));
 }
 
-/// Handle UNWATCH command — unwatch all keys
-pub fn cmdUnwatch(allocator: std.mem.Allocator, tx: *TxState, args: []const RespValue) ![]const u8 {
-    _ = args;
-    var w = Writer.init(allocator);
-    defer w.deinit();
-
-    tx.unwatchAll();
-    return w.writeOK();
-}
-
-// ─── Unit Tests ───────────────────────────────────────────────────────────────
-
-test "TxState init and deinit" {
-    const allocator = std.testing.allocator;
-    var tx = TxState.init(allocator);
-    defer tx.deinit();
-
-    try std.testing.expect(!tx.active);
-    try std.testing.expect(!tx.dirty);
-    try std.testing.expectEqual(@as(usize, 0), tx.queue.items.len);
-    try std.testing.expectEqual(@as(usize, 0), tx.watched_keys.items.len);
-}
-
-test "TxState enqueue and reset" {
-    const allocator = std.testing.allocator;
-    var tx = TxState.init(allocator);
-    defer tx.deinit();
-
-    const data = try allocator.dupe(u8, "*1\r\n$4\r\nPING\r\n");
-    try tx.enqueue(data);
-    try std.testing.expectEqual(@as(usize, 1), tx.queue.items.len);
-
-    tx.reset();
-    try std.testing.expectEqual(@as(usize, 0), tx.queue.items.len);
-    try std.testing.expect(!tx.active);
-}
-
-test "cmdMulti returns OK" {
-    const allocator = std.testing.allocator;
-    var tx = TxState.init(allocator);
-    defer tx.deinit();
-
-    const args = [_]RespValue{RespValue{ .bulk_string = "MULTI" }};
-    const result = try cmdMulti(allocator, &tx, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("+OK\r\n", result);
-    try std.testing.expect(tx.active);
-}
-
-test "cmdMulti nested returns error" {
-    const allocator = std.testing.allocator;
-    var tx = TxState.init(allocator);
-    defer tx.deinit();
-
-    tx.active = true;
-    const args = [_]RespValue{RespValue{ .bulk_string = "MULTI" }};
-    const result = try cmdMulti(allocator, &tx, &args);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.startsWith(u8, result, "-"));
-}
-
-test "cmdDiscard without MULTI returns error" {
-    const allocator = std.testing.allocator;
-    var tx = TxState.init(allocator);
-    defer tx.deinit();
-
-    const args = [_]RespValue{RespValue{ .bulk_string = "DISCARD" }};
-    const result = try cmdDiscard(allocator, &tx, &args);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.startsWith(u8, result, "-"));
-}
-
-test "cmdDiscard with MULTI resets state" {
-    const allocator = std.testing.allocator;
-    var tx = TxState.init(allocator);
-    defer tx.deinit();
-
-    tx.active = true;
-    const args = [_]RespValue{RespValue{ .bulk_string = "DISCARD" }};
-    const result = try cmdDiscard(allocator, &tx, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("+OK\r\n", result);
-    try std.testing.expect(!tx.active);
-}
-
-test "cmdWatch outside MULTI" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-    var tx = TxState.init(allocator);
-    defer tx.deinit();
-
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "WATCH" },
-        RespValue{ .bulk_string = "key1" },
+fn runQueued(call: *Call, inner: *const Session, words: []const []const u8) ![]const u8 {
+    // A SELECT among the commands counts for those after it
+    const number = inner.client_registry.getSelectedDb(inner.client_id);
+    const storage = &call.databases[number];
+    const start_us = clock.awake_us(storage.io);
+    const reply = inner.run(call.arena, storage, words) catch |err| failed: {
+        std.log.warn("A command of a transaction failed: {t}", .{err});
+        break :failed "-ERR Internal server error\r\n";
     };
-    const result = try cmdWatch(allocator, &tx, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expectEqualStrings("+OK\r\n", result);
-    try std.testing.expect(tx.isWatched(storage, "key1"));
+    const elapsed_us = clock.awake_us(storage.io) - start_us;
+    const source: timing.Source = .{
+        .registry = inner.client_registry,
+        .client_id = inner.client_id,
+    };
+    timing.note(storage, source, words, .init(inner.tx, reply, elapsed_us));
+    return reply;
 }
 
-test "cmdWatch inside MULTI returns error" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-    var tx = TxState.init(allocator);
+test "a transaction keeps its own copy of the commands until it is over" {
+    var tx: TxState = .init(std.testing.allocator);
     defer tx.deinit();
-
-    tx.active = true;
-    const args = [_]RespValue{
-        RespValue{ .bulk_string = "WATCH" },
-        RespValue{ .bulk_string = "key1" },
-    };
-    const result = try cmdWatch(allocator, &tx, storage, &args);
-    defer allocator.free(result);
-
-    try std.testing.expect(std.mem.startsWith(u8, result, "-"));
+    var key = "k1".*;
+    const info = @import("command_table.zig").find("set").?;
+    for (0..2) |_| {
+        for (0..100) |number| {
+            key[1] = '0' + @as(u8, @intCast(number % 10));
+            try tx.enqueue(&.{ "SET", &key, "value" }, info);
+        }
+        try std.testing.expectEqual(100, tx.queue.items.len);
+        try std.testing.expectEqualStrings("k7", tx.queue.items[17][1]);
+        try std.testing.expect(tx.has_write and tx.may_need_memory and tx.queued_len > 1000);
+        tx.reset();
+        try std.testing.expectEqual(0, tx.queue.items.len);
+        try std.testing.expect(!tx.has_write and tx.queued_len == 0);
+    }
 }

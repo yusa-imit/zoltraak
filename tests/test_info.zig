@@ -120,7 +120,7 @@ const Info = struct {
 
     fn ask(client: Io.net.Stream, arena: std.mem.Allocator, section: []const u8) !Info {
         const line = try std.fmt.allocPrint(arena, "INFO {s}", .{section});
-        return .{ .text = (try stored_data.send(client, arena, line)).bulk_string };
+        return .{ .text = (try stored_data.send(client, arena, line)).text };
     }
 
     /// Fails if there is no such line.
@@ -220,7 +220,8 @@ test "CONFIG RESETSTAT begins anew to count" {
     const before: Info = try .ask(client, arena, "stats commandstats errorstats");
     try before.expectLines(&.{
         .{ "total_connections_received", "1" },
-        .{ "total_commands_processed", "7" },
+        // One was no command
+        .{ "total_commands_processed", "6" },
         .{ "expired_keys", "1" },
         .{ "keyspace_hits", "1" },
         .{ "keyspace_misses", "2" },
@@ -242,6 +243,45 @@ test "CONFIG RESETSTAT begins anew to count" {
     try testing.expect(std.mem.find(u8, after.text, "cmdstat_get") == null);
     try testing.expect(std.mem.find(u8, after.text, "cmdstat_config|resetstat:calls=1") != null);
     try testing.expect(std.mem.endsWith(u8, after.text, "# Errorstats\r\n"));
+}
+
+test "INFO counts each error once, also in a transaction or a script" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(io);
+    const steps = [_]struct { []const []const u8, []const u8, []const u8 }{
+        .{ &.{ "SET", "text", "value" }, "total_error_replies", "0" },
+        .{ &.{"MULTI"}, "total_commands_processed", "3" },
+        .{ &.{ "INCR", "text" }, "total_commands_processed", "4" },
+        .{ &.{ "GET", "text" }, "total_commands_processed", "5" },
+        .{ &.{"EXEC"}, "total_commands_processed", "9" },
+        .{ &.{"PING"}, "errorstat_ERR", "count=1" },
+        .{ &.{ "EVAL", "return redis.call('incr', 'text')", "0" }, "errorstat_ERR", "count=2" },
+        .{ &.{ "EVAL", "return redis.pcall('incr', 'text')", "0" }, "errorstat_ERR", "count=3" },
+        .{ &.{ "EVAL", "redis.pcall('incr', 'text')", "0" }, "errorstat_ERR", "count=4" },
+        .{ &.{ "EVAL", "redis.pcall('multi')", "0" }, "errorstat_ERR", "count=5" },
+        .{ &.{ "EVAL", "redis.pcall('nope')", "0" }, "errorstat_ERR", "count=6" },
+        .{ &.{ "EVAL", "return {err = 'MINE a'}", "0" }, "errorstat_MINE", "count=1" },
+        .{ &.{"PING"}, "total_error_replies", "7" },
+    };
+    const other = try running.connect();
+    defer other.close(io);
+    for (steps) |step| {
+        _ = try stored_data.sendWords(client, arena, step[0]);
+        const info: Info = try .ask(other, arena, "stats errorstats");
+        errdefer std.debug.print("after {s}\n", .{step[0][0]});
+        try info.expectLines(&.{.{ step[1], step[2] }});
+    }
+    const info: Info = try .ask(other, arena, "commandstats");
+    const refused = "cmdstat_multi:calls=1,usec=";
+    const place = std.mem.find(u8, info.text, refused) orelse return error.NoSuchLine;
+    const line = info.text[place..][0..std.mem.findScalar(u8, info.text[place..], '\r').?];
+    try testing.expect(std.mem.endsWith(u8, line, ",rejected_calls=1,failed_calls=0"));
 }
 
 test "INFO says of every command that changes something that it has" {

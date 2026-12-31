@@ -64,7 +64,7 @@ fn own(call: *Call) !replies.Server {
     return .{
         .id = call.storage.server.run_id,
         .host = std.mem.trim(u8, address[0..host_end], "[]"),
-        .port = session.my_port,
+        .port = @intCast(call.storage.config.count("port")),
         .is_primary = true,
     };
 }

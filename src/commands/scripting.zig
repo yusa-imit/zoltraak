@@ -10,7 +10,7 @@ const command_table = @import("command_table.zig");
 const engine_mod = @import("../scripting/engine.zig");
 const memory_limit = @import("memory_limit.zig");
 const scripts_mod = @import("../scripting/scripts.zig");
-const strings = @import("strings.zig");
+const dispatch = @import("dispatch.zig");
 const write_commands = @import("write_commands.zig");
 const timing = @import("timing.zig");
 const Call = @import("call.zig").Call;
@@ -63,7 +63,7 @@ fn evaluate(call: *Call, is_by_digest: bool, is_read_only: bool) !void {
     }
     if (keys_count < 0) return call.fail("ERR Number of keys can't be negative", .{});
     const chosen = if (is_by_digest)
-        call.client.session.script_store.find(call.words[1]) orelse
+        call.storage.server.scripts.find(call.words[1]) orelse
             return call.fail("NOSCRIPT No matching script. Please use EVAL.", .{})
     else
         try load(call, call.words[1]);
@@ -92,9 +92,9 @@ pub fn checkServer(call: *Call, flags: Flags, is_read_only: bool) !void {
         return call.fail("READONLY You can't write against a read only replica.", .{});
     };
     if (session.aof) |aof| if (aof.failing) {
-        return call.fail("{s}", .{strings.aof_failing_message});
+        return call.fail("{s}", .{dispatch.aof_failing_message});
     };
-    if (lacksReplicas(call)) return call.fail("{s}", .{strings.too_few_replicas_message});
+    if (lacksReplicas(call)) return call.fail("{s}", .{dispatch.too_few_replicas_message});
     const turn = call.storage.turn;
     if (turn != null and turn.?.has_no_room and !flags.contains(.@"allow-oom")) {
         return call.fail(memory_limit.message, .{});
@@ -112,7 +112,7 @@ fn lacksReplicas(call: *const Call) bool {
 
 /// The script with that text, which is compiled if it is new.
 fn load(call: *Call, text: []const u8) !Script {
-    const store = call.client.session.script_store;
+    const store = &call.storage.server.scripts;
     const digest = engine_mod.digest(text);
     if (store.find(&digest)) |known| return known;
 
@@ -198,14 +198,14 @@ pub fn run(call: *Call, script_run: Engine.Script, limits: Limits) !void {
     defer runner.tx.deinit();
     defer runner.scratch.deinit();
 
-    const store = session.script_store;
+    const store = &call.storage.server.scripts;
     std.debug.assert(store.running == null); // no script runs another
     store.running = &runner.running;
     defer store.running = null;
     if (call.storage.turn) |turn| turn.may_wait = false;
     defer if (call.storage.turn) |turn| turn.stopLending();
     const engine = try store.getEngine();
-    try engine.run(script_run, runner.host(), &call.reply);
+    session.tx.has_counted_error = try engine.run(script_run, runner.host(), &call.reply);
 }
 
 /// Runs the commands of a script.
@@ -235,7 +235,8 @@ const Runner = struct {
         };
     }
 
-    fn tryCall(self: *Runner, words: []const []const u8, is_resp3: bool) ![]const u8 {
+    /// What a script gets instead of the reply if it may not run a command, or null.
+    fn refusal(self: *Runner, words: []const []const u8) !?[]const u8 {
         const info = command_table.findCalled(words) orelse
             return "-ERR Unknown Redis command called from script\r\n";
         if (!info.takes(words.len)) {
@@ -244,7 +245,7 @@ const Runner = struct {
         if (info.hasFlag("noscript")) {
             return "-ERR This Redis command is not allowed from script\r\n";
         }
-        if (waitsForData(info, words)) return std.fmt.allocPrint(
+        if (waitsForData(info, words)) return try std.fmt.allocPrint(
             self.scratch.allocator(),
             "-ERR {s} command is not allowed with BLOCK option from scripts\r\n",
             .{words[0]},
@@ -259,19 +260,31 @@ const Runner = struct {
         }
         if (info.hasFlag("write")) {
             if (!self.running.has_written and lacksReplicas(self.call)) {
-                return "-" ++ strings.too_few_replicas_message ++ "\r\n";
+                return "-" ++ dispatch.too_few_replicas_message ++ "\r\n";
             }
             self.running.has_written = true;
         }
+        return null;
+    }
 
+    fn tryCall(self: *Runner, words: []const []const u8, is_resp3: bool) ![]const u8 {
+        if (try self.refusal(words)) |reply| {
+            timing.note(self.call.storage, null, words, .{
+                .has_run = false,
+                .error_text = reply[1..],
+                .elapsed_us = 0,
+            });
+            return reply;
+        }
         const session = self.call.client.session;
         const registry = session.client_registry;
         registry.setProtocol(session.client_id, if (is_resp3) .RESP3 else .RESP2);
         const start_us = clock.awake_us(self.call.storage.io);
         const storage = self.selected();
-        const reply = try session.run(self.scratch.allocator(), storage, words, &self.tx);
+        const inner = session.within(&self.tx);
+        const reply = try inner.run(self.scratch.allocator(), storage, words);
         const elapsed_us = clock.awake_us(self.call.storage.io) - start_us;
-        timing.note(storage, null, words, .init(self.tx.has_run, reply, elapsed_us));
+        timing.note(storage, null, words, .init(&self.tx, reply, elapsed_us));
         return reply;
     }
 
@@ -388,7 +401,7 @@ fn scriptLoad(call: *Call) !void {
 fn scriptExists(call: *Call) !void {
     try call.reply.array(call.words.len - 2);
     for (call.words[2..]) |digest| {
-        try call.reply.yes(call.client.session.script_store.find(digest) != null);
+        try call.reply.yes(call.storage.server.scripts.find(digest) != null);
     }
 }
 
@@ -397,7 +410,7 @@ fn scriptFlush(call: *Call) !void {
     const is_known = call.words.len == 2 or
         call.words.len == 3 and (call.is(2, "SYNC") or call.is(2, "ASYNC"));
     if (!is_known) return call.fail("ERR SCRIPT FLUSH only support SYNC|ASYNC option", .{});
-    call.client.session.script_store.flush();
+    call.storage.server.scripts.flush();
     try call.reply.ok();
 }
 
@@ -418,7 +431,7 @@ pub fn busyMessage(is_function: bool) []const u8 {
 /// End the function or the script that runs. This can only come while it lends the turn, or there
 /// is none.
 pub fn kill(call: *Call, is_function: bool) !void {
-    const running = call.client.session.script_store.running orelse
+    const running = call.storage.server.scripts.running orelse
         return call.fail("NOTBUSY No scripts in execution right now.", .{});
     if (is_function != (running.called != null)) {
         return call.fail("{s}", .{busyMessage(running.called != null)});

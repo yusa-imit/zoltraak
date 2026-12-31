@@ -5,7 +5,7 @@ const testing = std.testing;
 const zoltraak = @import("zoltraak");
 
 const aof_file = zoltraak.aof_file;
-const RespValue = zoltraak.protocol.RespValue;
+const command_table = zoltraak.command_table;
 
 test "a cut file ends after its last whole command or transaction" {
     const del = "*2\r\n$3\r\nDEL\r\n$1\r\na\r\n";
@@ -77,14 +77,15 @@ test "the record of a command has what changed data and nothing else" {
         },
     };
     for (cases) |case| {
-        var values = std.ArrayList(RespValue).empty;
+        var list = std.ArrayList([]const u8).empty;
         var it = std.mem.splitScalar(u8, case.command, ' ');
-        while (it.next()) |word| try values.append(arena, .{ .bulk_string = word });
-        const name = values.items[0].bulk_string;
-        try testing.expect(zoltraak.write_commands.isWrite(name, values.items));
-        const words =
-            try zoltraak.write_commands.record(arena, storage, name, values.items, case.reply);
-        const text = if (words) |list| try std.mem.join(arena, " ", list) else null;
+        while (it.next()) |word| try list.append(arena, word);
+        const words = list.items;
+        const info = command_table.findCalled(words).?;
+        try testing.expect(zoltraak.write_commands.isWrite(info, words));
+        const recorded =
+            try zoltraak.write_commands.record(arena, storage, words[0], words, case.reply);
+        const text = if (recorded) |some| try std.mem.join(arena, " ", some) else null;
         try testing.expectEqualDeep(case.recorded, text);
     }
 }
@@ -98,11 +99,11 @@ test "SORT and GEORADIUS change data only if they store the result" {
         "GEORADIUSBYMEMBER k store 3 km WITHCOORD",
     };
     for (lines) |line| {
-        var values: [8]RespValue = undefined;
+        var words: [8][]const u8 = undefined;
         var count: usize = 0;
         var it = std.mem.splitScalar(u8, line, ' ');
-        while (it.next()) |word| : (count += 1) values[count] = .{ .bulk_string = word };
-        const name = values[0].bulk_string;
-        try testing.expect(!zoltraak.write_commands.isWrite(name, values[0..count]));
+        while (it.next()) |word| : (count += 1) words[count] = word;
+        const info = command_table.findCalled(words[0..count]).?;
+        try testing.expect(!zoltraak.write_commands.isWrite(info, words[0..count]));
     }
 }
