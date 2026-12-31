@@ -319,9 +319,8 @@ of `user` lines go into a file of their own, see [Users](#users), and there is n
 The server is started with these, and they stay as they are: `port`, `bind`, `dir`, `aclfile`, `replicaof`,
 `tcp-backlog`, and for [three servers](#three-servers) `raft-nodes`, `raft-id`, `raft-timeout`,
 `raft-log-size`, `raft-name`, which has to differ between groups that can reach each other, and
-`cluster-enabled`. So do
-`enable-debug-command` and `enable-module-command`: `DEBUG` and `MODULE LOAD` run only with `yes`, or
-with `local` for clients of the same machine. `CONFIG SET` changes these as well:
+`cluster-enabled`. So does `enable-debug-command`: `DEBUG` runs only with `yes`, or with `local` for
+clients of the same machine. `CONFIG SET` changes these as well:
 
 - memory: `maxmemory`, `maxmemory-policy`, `maxmemory-samples`, `maxmemory-eviction-tenacity`,
   `lfu-log-factor`, `lfu-decay-time`, `replica-ignore-maxmemory`, `proto-max-bulk-len`,

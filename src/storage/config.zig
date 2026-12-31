@@ -59,9 +59,8 @@ pub const Config = struct {
     /// What `proto-max-bulk-len` says. Connections read it while others run commands.
     word_len_max: std.atomic.Value(u64) = .init(512 << 20),
     frees_later: FreesLater = .{},
-    /// What `enable-debug-command` and `enable-module-command` say.
+    /// What `enable-debug-command` says.
     debug_permission: settings.Permission = .no,
-    module_permission: settings.Permission = .no,
 
     pub fn init(gpa: Allocator, io: std.Io, port: u16, bind: []const u8) !*Config {
         const config = try gpa.create(Config);
@@ -188,7 +187,6 @@ pub const Config = struct {
         @"auto-aof-rewrite-percentage",
         @"client-output-buffer-limit",
         @"enable-debug-command",
-        @"enable-module-command",
         @"latency-monitor-threshold",
         @"lazyfree-lazy-eviction",
         @"lazyfree-lazy-expire",
@@ -220,7 +218,6 @@ pub const Config = struct {
             .@"client-output-buffer-limit" => self.output_limits.change(value.text) catch
                 unreachable, // it comes from such limits
             .@"enable-debug-command" => self.debug_permission = permission(value),
-            .@"enable-module-command" => self.module_permission = permission(value),
             .@"latency-monitor-threshold" => times.latency_ms = small(value),
             .@"lazyfree-lazy-eviction" => self.frees_later.evicted = value.flag,
             .@"lazyfree-lazy-expire" => self.frees_later.expired = value.flag,

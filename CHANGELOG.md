@@ -56,9 +56,8 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   them is merged with a new one, elements that are in both count twice.
 - Nobody waits any more while the table of the keys grows. With 840,000 keys that took 90 ms, and with
   3.4 million 430 ms. Now some 1,600 keys move at once, which takes less than a millisecond.
-- `DEBUG`, `MODULE LOAD` and `MODULE UNLOAD` are errors, as in Redis 7.0, unless the server is started
-  with `--enable-debug-command yes` or `--enable-module-command yes`. With `local`, only clients of the
-  same machine may use them.
+- `DEBUG` is an error, as in Redis 7.0, unless the server is started with `--enable-debug-command yes`.
+  With `local`, only clients of the same machine may use it.
 - `CLUSTER MEET`, `CLUSTER ADDSLOTS` and others that would change a cluster are errors on a server
   without `cluster-enabled`. They said `OK` and did nothing.
 - `proto-max-bulk-len` can be 512 MB at most. A larger one was taken, but longer values were not. And a
@@ -79,6 +78,7 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - `zoltraak-cli --tui --advanced`. Its charts showed made-up numbers. `--tui` still shows the keys.
 - `SENTINEL` on a server that is not one of a [group](README.md#three-servers). It kept a list of masters
   and never looked after one. Such a server does not know the command now, as a Redis that is no Sentinel.
+- Modules. `MODULE LOAD` took files of a form of its own, and none that were made for Redis.
 
 ### Fixed
 

@@ -19,7 +19,6 @@ const notifications_mod = @import("notifications.zig");
 const pubsub_mod = @import("pubsub.zig");
 const lazyfree_mod = @import("lazyfree.zig");
 const defrag_mod = @import("defrag.zig");
-const modules_mod = @import("modules.zig");
 const ListElements = @import("list_elements.zig").ListElements;
 const ListEnd = @import("list_elements.zig").End;
 const SetMembers = @import("set_members.zig").SetMembers;
@@ -52,7 +51,6 @@ pub const TDigestValue = tdigest_mod.TDigestValue;
 pub const VectorSetValue = vector_mod.VectorSetValue;
 pub const LazyFreeTask = lazyfree_mod.LazyFreeTask;
 pub const DefragTask = defrag_mod.DefragTask;
-pub const ModuleStore = modules_mod.ModuleStore;
 
 /// Per-command call statistics tracked for INFO commandstats
 pub const CommandStatEntry = struct {
