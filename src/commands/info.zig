@@ -469,8 +469,8 @@ fn writeReplicas(call: *Call, w: *Writer, repl: *const ReplicationState) !void {
         var ip_buffer: [64]u8 = undefined;
         try w.print("slave{d}:ip={s},port={d},state={s},offset={d},lag={d}\r\n", .{
             number,
-            replica.ip(&ip_buffer),
-            replica.port,
+            replica.host(&ip_buffer),
+            replica.introduction.port,
             switch (replica.state) {
                 .handshake => "wait_bgsave",
                 .rdb_transfer => "send_bulk",

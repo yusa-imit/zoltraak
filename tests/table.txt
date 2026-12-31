@@ -564,6 +564,8 @@ REPLCONF none 1  -ERR Unrecognized REPLCONF option: none
 REPLCONF none  -ERR syntax error
 REPLCONF listening-port text  -ERR value is not an integer or out of range
 REPLCONF listening-port 6380 ip-address 1.2.3.4 capa eof  +OK
+REPLCONF ip-address aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  +OK
+REPLCONF ip-address aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  -ERR REPLCONF ip-address provided by replica instance is too long: 256 bytes
 REPLCONF rdb-only 2  -ERR value is out of range, value must between 0 and 1
 REPLCONF rdb-only 0  +OK
 WAIT 0 0  :0

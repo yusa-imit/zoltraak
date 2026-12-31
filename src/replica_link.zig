@@ -265,9 +265,14 @@ const Primary = struct {
             std.log.warn("Replication: the primary answers PING with: {s}", .{pong});
             return error.HandshakeFailed;
         }
-        const port = try std.fmt.allocPrint(arena, "{d}", .{self.server.config.port});
+        const config = self.server.state.config;
+        const told_port = config.count("replica-announce-port");
+        const port = if (told_port > 0) told_port else self.server.config.port;
+        const port_text = try std.fmt.allocPrint(arena, "{d}", .{port});
         // An old Redis does not know all of this, and goes on without it
-        _ = try self.peer.ask(arena, &.{ "REPLCONF", "listening-port", port });
+        _ = try self.peer.ask(arena, &.{ "REPLCONF", "listening-port", port_text });
+        const host = try config.text(arena, "replica-announce-ip") orelse "";
+        if (host.len > 0) _ = try self.peer.ask(arena, &.{ "REPLCONF", "ip-address", host });
         const capabilities = .{ "capa", "eof", "capa", "psync2", "capa", "zoltraak" };
         _ = try self.peer.ask(arena, &(.{"REPLCONF"} ++ capabilities));
     }

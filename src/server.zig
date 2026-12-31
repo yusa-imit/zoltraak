@@ -350,10 +350,8 @@ pub const Server = struct {
         outbox: *Outbox,
         /// PSYNC has made a replica of it. It gets what others write, and no reply to anything.
         is_replica: bool = false,
-        /// Where a replica listens for clients. It says so before PSYNC.
-        replica_port: u16 = 0,
-        /// Whether it has said that it is a Zoltraak, with REPLCONF as well.
-        is_zoltraak: bool = false,
+        /// What it has said of itself in case that it becomes one
+        introduction: repl_mod.Introduction = .{},
         /// CLIENT KILL has ended it, so nothing that the client has sent runs any more.
         killed: bool = false,
         /// Transaction state (MULTI/EXEC/DISCARD/WATCH)
@@ -386,6 +384,7 @@ pub const Server = struct {
             self.arena.deinit();
             // The server may be stopping. What can go without waiting still goes.
             self.outbox.flush();
+            self.outbox.gpa.free(self.introduction.host);
             self.outbox.destroy();
         }
     };
@@ -879,18 +878,25 @@ pub const Server = struct {
         failover.tend(self);
     }
 
-    /// Before PSYNC a replica says where it listens and what it is: REPLCONF listening-port <port>
-    /// and REPLCONF capa zoltraak.
-    fn noteReplica(connection: *Connection, words: []const []const u8) void {
+    /// Before PSYNC a replica says where it listens and what it is: REPLCONF listening-port <port>,
+    /// REPLCONF ip-address <host> and REPLCONF capa zoltraak.
+    fn noteReplica(self: *Server, connection: *Connection, words: []const []const u8) !void {
         const eql = std.ascii.eqlIgnoreCase;
         if (!eql(words[0], "REPLCONF")) return;
+        const introduction = &connection.introduction;
         var index: usize = 1;
         while (index + 1 < words.len) : (index += 2) {
             const value = words[index + 1];
             if (eql(words[index], "listening-port")) {
-                connection.replica_port = std.fmt.parseInt(u16, value, 10) catch 0;
+                introduction.port = std.fmt.parseInt(u16, value, 10) catch 0;
+            } else if (eql(words[index], "ip-address")) {
+                // The reply is an error then
+                if (value.len > repl_mod.Introduction.host_len_max) return;
+                const host = try self.allocator.dupe(u8, value);
+                self.allocator.free(introduction.host);
+                introduction.host = host;
             } else if (eql(words[index], "capa") and eql(value, "zoltraak")) {
-                connection.is_zoltraak = true;
+                introduction.is_zoltraak = true;
             }
         }
     }
@@ -938,11 +944,10 @@ pub const Server = struct {
         var replica_index: ?usize = null;
         if (is_psync) {
             const limit = self.state.config.output_limits.slave;
-            const port = connection.replica_port;
-            try self.repl.addReplica(outbox, port, connection.is_zoltraak, limit);
+            try self.repl.addReplica(outbox, connection.introduction, limit);
             replica_index = self.repl.replicas.items.len - 1;
         }
-        noteReplica(connection, texts);
+        try self.noteReplica(connection, texts);
 
         const database = self.client_registry.getSelectedDb(connection.id);
         const storage = &self.databases[database];

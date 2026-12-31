@@ -22,8 +22,8 @@ pub fn tend(server: *Server) void {
     if (repl.findCaughtUp(failover.target)) |replica| {
         if (failover.target == null) {
             var buffer: [64]u8 = undefined;
-            const host = server.allocator.dupe(u8, replica.ip(&buffer)) catch return;
-            failover.target = .{ .host = host, .port = replica.port };
+            const host = server.allocator.dupe(u8, replica.host(&buffer)) catch return;
+            failover.target = .{ .host = host, .port = replica.introduction.port };
         }
     } else if (!is_late) {
         return;
