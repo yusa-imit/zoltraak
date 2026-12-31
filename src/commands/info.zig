@@ -499,7 +499,12 @@ fn buildReplicationSection(
         if (!needed.isNone()) {
             try bw.print("min_slaves_good_slaves:{d}\r\n", .{repl.countGoodReplicas(needed)});
         }
-        try bw.writeAll("master_failover_state:no-failover\r\n");
+        const stage = if (repl.failover) |failover| failover.stage else .failed;
+        try bw.print("master_failover_state:{s}\r\n", .{switch (stage) {
+            .waiting => "waiting-for-sync",
+            .handing_over => "failover-in-progress",
+            .failed => "no-failover",
+        }});
     } else {
         // Replica-specific fields
         const link_status = if (repl.link == .up) "up" else "down";
@@ -514,10 +519,11 @@ fn buildReplicationSection(
 
     // Common fields (both master and replica)
     try bw.print("master_replid:{s}\r\n", .{repl.replid});
-    // master_replid2: secondary replication ID (all zeros when not set, Redis 7.x field)
-    try bw.writeAll("master_replid2:0000000000000000000000000000000000000000\r\n");
+    const none: ReplicationState.Previous = .{ .replid = @splat('0'), .offset = -2 };
+    const previous = repl.previous orelse none;
+    try bw.print("master_replid2:{s}\r\n", .{previous.replid});
     try bw.print("master_repl_offset:{d}\r\n", .{repl.repl_offset});
-    try bw.writeAll("second_repl_offset:-1\r\n");
+    try bw.print("second_repl_offset:{d}\r\n", .{previous.offset + 1});
     try bw.print("repl_backlog_active:{d}\r\n", .{@intFromBool(repl.backlog != null)});
     const size = storage.config.integer("repl-backlog-size");
     try bw.print("repl_backlog_size:{d}\r\n", .{size});

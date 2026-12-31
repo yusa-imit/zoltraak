@@ -45,6 +45,10 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - `zoltraak-cli` has a history, in `~/.zoltraak_history` without the lines that have a password, the usual
   keys to edit a line, and Tab for the names of commands.
 
+- `FAILOVER` lets a primary and its replica change places, and loses no write: those that come meanwhile
+  wait. It said `OK`, and nothing ever came of it. A replica that is told to follow the new primary with
+  `REPLICAOF` need not get all data again. See [Replicas](README.md#replicas).
+
 ### Changed
 
 - Commands for JSON answer as RedisJSON does. A path that starts with `$` finds any number of places, so
@@ -83,7 +87,6 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   its end, and `COMMAND INFO` has sets in RESP3 where Redis has them.
 - `SHUTDOWN` ends the connection without a reply if it works, as in Redis. Clients such as redis-py take
   any reply for a failure, also the `OK` that came until now.
-- `FAILOVER` is an error. It said `OK`, and nothing ever came of it.
 - `DEBUG POPULATE` makes the keys and values that Redis makes, and `DEBUG SET-ACTIVE-EXPIRE` answers `OK`.
 
 ### Removed

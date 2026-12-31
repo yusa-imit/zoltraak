@@ -61,10 +61,18 @@ pub const ReplicaInfo = struct {
     repl_offset: i64,
     /// Bytes whose changes are on its disk, or -1 if it has not said that yet
     synced_offset: i64 = -1,
+    /// Whether it can go on as the replica of a Zoltraak that takes over from this server. A Redis
+    /// could not read all data of one.
+    is_zoltraak: bool = false,
     /// When it has done so last. Null until then: replicas of older versions never do.
     heard_ms: ?i64 = null,
     /// Current handshake / sync state
     state: ReplicaState,
+
+    pub fn isAt(self: *const ReplicaInfo, host: []const u8, port: u16) bool {
+        var buffer: [64]u8 = undefined;
+        return self.port == port and std.ascii.eqlIgnoreCase(self.ip(&buffer), host);
+    }
 
     /// Where the replica is, without its port.
     pub fn ip(self: *const ReplicaInfo, buffer: *[64]u8) []const u8 {
@@ -152,6 +160,27 @@ pub const Syncs = struct {
     refused: u64 = 0,
 };
 
+/// This server is to change places with one of its replicas, see `failover.zig`.
+pub const Failover = struct {
+    stage: enum {
+        /// Until the replica has everything.
+        waiting,
+        /// The replica is asked to lead.
+        handing_over,
+        /// It does not, so this server goes on.
+        failed,
+    } = .waiting,
+    /// Null if any replica will do, until one is chosen.
+    target: ?Address = null,
+    /// When to give up waiting. Null for never.
+    end_ms: ?i64 = null,
+    /// Whether to go on then instead.
+    is_forced: bool = false,
+
+    /// As the replica has told it. The state of the replication owns the host.
+    pub const Address = struct { host: []u8, port: u16 };
+};
+
 /// Central replication state shared across all connections.
 ///
 /// On the primary: tracks connected replicas and the current offset.
@@ -186,6 +215,18 @@ pub const ReplicationState = struct {
 
     /// Task that links to the primary and applies what it sends (replica-side only)
     follower: ?std.Io.Future(void) = null,
+
+    /// Whether the data is that of the primary up to `repl_offset`, and no command more or less.
+    /// Only the follower changes this (replica-side only)
+    is_exact: bool = false,
+
+    /// Whether that is in the middle of a transaction (replica-side only)
+    is_in_transaction: bool = false,
+
+    /// Another primary, up to where this one has the same data (primary-side only)
+    previous: ?Previous = null,
+
+    failover: ?Failover = null,
 
     /// What replicas have got last, for those that come back. Everything that changes goes in as
     /// long as it is there, also while no replica is (primary-side only)
@@ -224,6 +265,8 @@ pub const ReplicationState = struct {
 
     /// Where WAIT lets other clients run their commands. Null outside a server.
     turn: ?*CommandTurn = null,
+
+    pub const Previous = struct { replid: [REPLID_LEN]u8, offset: i64 };
 
     // ── Initialisation ────────────────────────────────────────────────────
 
@@ -272,6 +315,7 @@ pub const ReplicationState = struct {
         self.dropBacklog();
 
         self.stopFollowing();
+        self.endFailover();
 
         // Free heap strings
         if (self.primary_host) |h| {
@@ -287,6 +331,7 @@ pub const ReplicationState = struct {
         self: *ReplicationState,
         outbox: *Outbox,
         port: u16,
+        is_zoltraak: bool,
         limit: Limit,
     ) !void {
         try self.replicas.append(self.allocator, ReplicaInfo{
@@ -294,6 +339,7 @@ pub const ReplicationState = struct {
             .outbox = outbox,
             .limit = limit,
             .port = port,
+            .is_zoltraak = is_zoltraak,
             .repl_offset = 0,
             .state = .handshake,
         });
@@ -337,6 +383,8 @@ pub const ReplicationState = struct {
         if (self.backlog) |*backlog| backlog.deinit(self.allocator);
         self.backlog = null;
         self.alone_since_ms = null;
+        // What changes now is not noted
+        self.previous = null;
     }
 
     /// Make sure that there is a backlog of `size` bytes. A new one begins a new history: what has
@@ -406,7 +454,7 @@ pub const ReplicationState = struct {
 
     /// Ask all replicas how much they have, for those who wait for it.
     pub fn askReplicas(self: *ReplicationState, kept: Kept) void {
-        if (self.replicas.items.len == 0) return;
+        if (self.replicas.items.len == 0 or self.isHandingOver()) return;
         // Redis has `*` there and does not look at it. A Zoltraak brings to its disk what it has
         // when it is asked for that, instead of waiting for the next time it would do so
         self.sendToReplicas(switch (kept) {
@@ -445,7 +493,8 @@ pub const ReplicationState = struct {
     /// Show the replicas that the link is there. They give it up when nothing comes for long.
     pub fn pingReplicas(self: *ReplicationState, now_ms: i64, period_ms: u64) void {
         if (self.role != .primary or self.replicas.items.len == 0) return;
-        if (now_ms - self.pinged_ms < period_ms) return;
+        // One that has everything has to keep it
+        if (now_ms - self.pinged_ms < period_ms or self.failover != null) return;
         self.pinged_ms = now_ms;
         self.sendToReplicas("*1\r\n$4\r\nPING\r\n");
     }
@@ -551,7 +600,7 @@ pub const ReplicationState = struct {
         index: usize,
         position: Position,
     ) !?[]const u8 {
-        const is_known = std.mem.eql(u8, position.replid, &self.replid);
+        const is_known = self.knows(position);
         const missed = if (self.backlog) |*backlog|
             if (is_known) backlog.since(position.next_offset - 1) else null
         else
@@ -570,6 +619,13 @@ pub const ReplicationState = struct {
         self.alone_since_ms = null;
         self.syncs.partial += 1;
         return reply;
+    }
+
+    fn knows(self: *const ReplicationState, position: Position) bool {
+        if (std.mem.eql(u8, position.replid, &self.replid)) return true;
+        const previous = if (self.previous) |*previous| previous else return false;
+        const is_same = std.mem.eql(u8, position.replid, &previous.replid);
+        return is_same and position.next_offset - 1 <= previous.offset;
     }
 
     /// Begin to send all data to a replica. The commands that `propagate` gets from now on follow
@@ -606,6 +662,69 @@ pub const ReplicationState = struct {
         if (self.primary_host) |old| self.allocator.free(old);
         self.primary_host = copy;
         self.primary_port = port;
+    }
+
+    /// Make a replica of this server. Whoever calls this has the turn, and there is no follower but
+    /// the caller. `host` belongs to this state from now on.
+    pub fn becomeReplica(self: *ReplicationState, host: []u8, port: u16) void {
+        if (self.role == .primary) if (self.turn) |turn| turn.becomeReplica();
+        // What the replicas of this server get from it would end here without a word
+        self.dropReplicas();
+        self.dropBacklog();
+        if (self.primary_host) |old| self.allocator.free(old);
+        self.primary_host = host;
+        self.primary_port = port;
+        self.role = .replica;
+    }
+
+    /// Make a primary of this server, if it is none. Others that have followed the same one can go
+    /// on from where they are. Whoever calls this has the turn.
+    pub fn becomePrimary(self: *ReplicationState, backlog_size: usize) void {
+        self.stopFollowing();
+        if (self.primary_host) |host| self.allocator.free(host);
+        self.primary_host = null;
+        self.primary_port = 0;
+        if (self.role == .primary) return;
+        self.role = .primary;
+        self.repl_offset = @max(0, self.repl_offset);
+        self.dropBacklog();
+        // Nobody will ever get the rest of a transaction
+        if (self.is_exact and !self.is_in_transaction) {
+            if (Backlog.init(self.allocator, backlog_size, self.repl_offset)) |backlog| {
+                self.backlog = backlog;
+                self.previous = .{ .replid = self.replid, .offset = self.repl_offset };
+            } else |_| {}
+        }
+        self.is_exact = false;
+        // What clients write from now on is not what the old primary has under its ID
+        self.regenerateReplid();
+        // And whoever goes on from here has to be told all of this
+        self.propagated_db = null;
+        self.propagated_time_ms = null;
+    }
+
+    pub fn endFailover(self: *ReplicationState) void {
+        const failover = self.failover orelse return;
+        if (failover.target) |target| self.allocator.free(target.host);
+        self.failover = null;
+    }
+
+    fn isHandingOver(self: *const ReplicationState) bool {
+        const failover = self.failover orelse return false;
+        return failover.stage == .handing_over;
+    }
+
+    /// The replica that shall lead, or any one, if it has everything.
+    pub fn findCaughtUp(
+        self: *const ReplicationState,
+        target: ?Failover.Address,
+    ) ?*const ReplicaInfo {
+        for (self.replicas.items) |*replica| {
+            if (replica.state != .online or replica.repl_offset != self.repl_offset) continue;
+            if (target) |address| if (!replica.isAt(address.host, address.port)) continue;
+            return replica;
+        }
+        return null;
     }
 
     /// End the task that links to the primary. It has to be gone before anyone changes which

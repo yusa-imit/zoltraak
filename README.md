@@ -185,7 +185,15 @@ replica of Zoltraak.
 
 A replica that loses its primary keeps its data, links again by itself and gets what it has missed. If
 that is more than `repl-backlog-size` (1 MB), it takes all data anew. Nobody takes the place of a
-primary that is gone: send `REPLICAOF NO ONE` to the replica that shall do so.
+primary that is gone: send `REPLICAOF NO ONE` to the replica that shall do so, and `REPLICAOF` with its
+address to the others. Those that had as much go on from there, and need not take all data anew.
+
+To let a replica lead while both run, send `FAILOVER` to the primary. It holds writes back until the
+replica has everything, which takes a moment, and is its replica from then on. Clients that have waited to
+write get a `READONLY` error and have to go to the other one. `FAILOVER TO host port TIMEOUT 1000` names
+the replica and gives up after a second, and `FAILOVER ABORT` at any time. If there is a password, both
+need `masterauth`. Other replicas have to be told with `REPLICAOF` here too, and `replicaof` has to be right
+when a server is started again.
 
 A client that must not lose what it has written can wait: `WAIT 1 100` until a replica has it, or 100 ms,
 and `WAITAOF 1 1 100` until it is on the disk of this server and of a replica.

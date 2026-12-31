@@ -39,6 +39,7 @@ test {
     _ = @import("test_pubsub.zig");
     _ = @import("test_redis_file.zig");
     _ = @import("test_repair.zig");
+    _ = @import("test_failover.zig");
     _ = @import("test_replication.zig");
     _ = @import("test_replies.zig");
     _ = @import("test_requests.zig");
