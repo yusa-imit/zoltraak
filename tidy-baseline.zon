@@ -132,17 +132,6 @@
         .header_missing = true,
     },
     .{
-        .file = "storage/jsonpath.zig",
-        .long_lines = 1,
-        .debug_print = 0,
-        .time_calls = 0,
-        .catch_unreachable = 0,
-        .else_unreachable = 0,
-        .io_constructed = 0,
-        .usize_wire = 0,
-        .header_missing = true,
-    },
-    .{
         .file = "storage/vector.zig",
         .long_lines = 1,
         .debug_print = 0,
@@ -657,11 +646,6 @@
         .lines = 333,
     },
     .{
-        .file = "storage/jsonpath.zig",
-        .name = "parse",
-        .lines = 91,
-    },
-    .{
         .file = "storage/cluster.zig",
         .name = "collectShards",
         .lines = 92,
@@ -775,11 +759,6 @@
         .file = "commands/tdigest.zig",
         .name = "cmdTdigestByrevrank",
         .lines = 82,
-    },
-    .{
-        .file = "commands/json.zig",
-        .name = "nodeToResp",
-        .lines = 95,
     },
     .{
         .file = "commands/vectors.zig",
