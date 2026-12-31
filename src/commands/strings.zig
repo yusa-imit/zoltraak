@@ -64,7 +64,7 @@ const group_sentinel = @import("group_sentinel.zig");
 const memory_limit = @import("memory_limit.zig");
 const write_cmds = @import("write_commands.zig");
 const hotkeys_cmds = @import("hotkeys.zig");
-const modules_cmds = @import("modules.zig");
+const modules = @import("modules.zig");
 const monitor = @import("monitor.zig");
 const tracking = @import("../storage/tracking.zig");
 const command_registry = @import("command_registry.zig");
@@ -102,7 +102,8 @@ const calls: std.StaticStringMap(call_mod.Command) = .initComptime(
         pubsub_cmds.commands ++ scripting_cmds.commands ++ function_cmds.commands ++
         auth_cmds.commands ++ acl_cmds.commands ++ client_cmds.commands ++ monitor.commands ++
         memory_cmds.commands ++ timing.commands ++ config_cmds.commands ++ group_raft.commands ++
-        saves.commands ++ json_cmds.commands ++ lone_cluster.commands ++ migrate.commands,
+        saves.commands ++ json_cmds.commands ++ lone_cluster.commands ++ migrate.commands ++
+        modules.commands,
 );
 
 /// Get the RESP protocol version for a client (defaults to RESP2 if not found)
@@ -263,7 +264,7 @@ pub fn executeCommand(
     };
 
     const is_in_group = if (repl) |r| r.group != null else false;
-    if (try refuseForm(allocator, storage, words, is_in_group)) |reply| {
+    if (try refuseForm(allocator, words, is_in_group)) |reply| {
         if (tx.active) tx.has_refused = true;
         if (!std.mem.eql(u8, cmd_upper, "EXEC")) return reply;
         defer allocator.free(reply);
@@ -438,13 +439,6 @@ pub fn executeCommand(
     // Execute command
     var has_changed: ?bool = null;
     const response = blk: {
-        // ── MODULE COMMAND DISPATCH ────────────────────────────────────────────
-        // Check for dynamically loaded module commands BEFORE built-in commands
-        // This allows modules to override built-in commands (Redis behavior)
-        if (storage.server.modules.getCommand(cmd_upper)) |module_cmd| {
-            // Module command found - execute via module handler
-            break :blk try module_cmd.cmdfunc(allocator, storage, array);
-        }
         if (commandOfGroup(repl, cmd_upper) orelse calls.get(cmd_upper)) |command| {
             const session: Session = .{
                 .aof = aof,
@@ -637,50 +631,6 @@ pub fn executeCommand(
             }
         } else if (std.mem.eql(u8, cmd_upper, "HOTKEYS")) {
             break :blk try hotkeys_cmds.cmdHotkeys(allocator, storage, array[1..]);
-        }
-        // MODULE commands
-        else if (std.mem.eql(u8, cmd_upper, "MODULE")) {
-            if (array.len < 2) {
-                var w = Writer.init(allocator);
-                defer w.deinit();
-                break :blk try w.writeError("ERR wrong number of arguments for 'module' command");
-            }
-            const subcmd = switch (array[1]) {
-                .bulk_string => |s| s,
-                else => {
-                    var w = Writer.init(allocator);
-                    defer w.deinit();
-                    break :blk try w.writeError("ERR invalid subcommand format");
-                },
-            };
-            const subcmd_upper = try std.ascii.allocUpperString(allocator, subcmd);
-            defer allocator.free(subcmd_upper);
-
-            // Convert RespValue array to string args (same as CLUSTER/SENTINEL)
-            var args = try allocator.alloc([]const u8, array.len);
-            defer allocator.free(args);
-            for (array, 0..) |val, i| {
-                args[i] = switch (val) {
-                    .bulk_string => |s| s,
-                    else => "",
-                };
-            }
-
-            if (std.mem.eql(u8, subcmd_upper, "HELP")) {
-                break :blk try modules_cmds.cmdModuleHelp(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "LOAD")) {
-                break :blk try modules_cmds.cmdModuleLoad(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "UNLOAD")) {
-                break :blk try modules_cmds.cmdModuleUnload(allocator, args, storage, null, 0);
-            } else if (std.mem.eql(u8, subcmd_upper, "LIST")) {
-                break :blk try modules_cmds.cmdModuleList(allocator, args, storage, null, 0);
-            } else {
-                var w = Writer.init(allocator);
-                defer w.deinit();
-                var buf: [256]u8 = undefined;
-                const err_msg = try std.fmt.bufPrint(&buf, "ERR unknown MODULE subcommand '{s}'", .{subcmd});
-                break :blk try w.writeError(err_msg);
-            }
         }
         // Search (FT.*) commands
         else if (std.mem.startsWith(u8, cmd_upper, "FT.")) {
@@ -1640,19 +1590,14 @@ fn commandOfGroup(repl: ?*const ReplicationState, name: []const u8) ?call_mod.Co
 /// What to answer if the words are no command, or null.
 fn refuseForm(
     gpa: std.mem.Allocator,
-    storage: *Storage,
     words: []const []const u8,
     is_in_group: bool,
 ) !?[]const u8 {
     // A Redis that is no Sentinel does not know this one, and a server alone is not even like one
     const is_sentinel = std.ascii.eqlIgnoreCase(words[0], "SENTINEL");
     if (is_sentinel and !is_in_group) return try replyUnknownCommand(gpa, words);
-    const parent = command_table.find(words[0]) orelse {
-        const name = try std.ascii.allocUpperString(gpa, words[0]);
-        defer gpa.free(name);
-        if (storage.server.modules.getCommand(name) != null) return null;
+    const parent = command_table.find(words[0]) orelse
         return try replyUnknownCommand(gpa, words);
-    };
     const command = command_table.findCalled(words) orelse {
         const name = try std.ascii.allocUpperString(gpa, parent.name);
         defer gpa.free(name);

@@ -275,17 +275,6 @@
         .header_missing = true,
     },
     .{
-        .file = "storage/modules.zig",
-        .long_lines = 36,
-        .debug_print = 0,
-        .time_calls = 0,
-        .catch_unreachable = 0,
-        .else_unreachable = 0,
-        .io_constructed = 0,
-        .usize_wire = 0,
-        .header_missing = true,
-    },
-    .{
         .file = "storage/replication.zig",
         .long_lines = 7,
         .debug_print = 0,

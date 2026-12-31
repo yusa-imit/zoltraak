@@ -4,8 +4,7 @@
 //! A database (`Storage`) only points to it, so that a setting holds for all of them, and so that
 //! SWAPDB exchanges keys and nothing else.
 //!
-//! Allocation: it lives where `create` puts it until `destroy`. Threads and modules keep its
-//! address.
+//! Allocation: it lives where `create` puts it until `destroy`. Threads keep its address.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -40,7 +39,6 @@ pub const ServerState = struct {
     settings_path: ?[]const u8 = null,
     /// The scripts of EVAL and the libraries of FUNCTION LOAD.
     scripts: ScriptStore,
-    modules: memory.ModuleStore,
     slowlog: memory.SlowLog,
     latency_monitor: latency.Monitor = .{},
     /// Null until HOTKEYS START.
@@ -108,7 +106,6 @@ pub const ServerState = struct {
             .acl_log = .{ .gpa = gpa },
             .tracking = .init(gpa),
             .scripts = .init(gpa),
-            .modules = try .init(gpa, io),
             .slowlog = .init(gpa),
             .lazyfree_task = lazyfree_task,
             .defrag_task = defrag_task,
@@ -116,7 +113,6 @@ pub const ServerState = struct {
             .run_id = randomId(io),
             .start_time_s = clock.unix_s(io),
         };
-        self.modules.server = self;
         // From here on, the threads have the addresses of the tasks
         try self.lazyfree_task.start();
         return self;
@@ -133,7 +129,6 @@ pub const ServerState = struct {
         self.acl_log.deinit();
         self.tracking.deinit();
         self.scripts.deinit();
-        self.modules.deinit();
         self.slowlog.deinit();
         if (self.hotkey_tracker) |tracker| tracker.deinit();
         freeCounters(gpa, &self.command_stats);

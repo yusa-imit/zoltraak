@@ -36,13 +36,11 @@ test "CONFIG GET shows each setting once, under the names that fit" {
     });
 }
 
-test "DEBUG and MODULE LOAD run only where the server was started for them" {
+test "DEBUG runs only where the server was started for it, and no server loads modules" {
     const refusal = "ERR DEBUG command not allowed. If the enable-debug-command option is set to " ++
         "\"local\", you can run it from a local connection, otherwise you need to set this " ++
         "option in the configuration file, and then restart the server.";
-    const no_module = "ERR MODULE command not allowed. If the enable-module-command option is " ++
-        "set to \"local\", you can run it from a local connection, otherwise you need to set " ++
-        "this option in the configuration file, and then restart the server.";
+    const no_module = "ERR This server loads no modules";
     try expect(&.{
         .{ "CONFIG GET enable-debug-command", "[enable-debug-command no]" },
         .{ "DEBUG SLEEP 0", refusal },
@@ -50,8 +48,11 @@ test "DEBUG and MODULE LOAD run only where the server was started for them" {
         .{ "CONFIG SET enable-debug-command yes", failed ++
             "'enable-debug-command') - can't set immutable config" },
         .{ "MODULE LOAD /nowhere", no_module },
+        .{ "MODULE LOADEX /nowhere", no_module },
         .{ "MODULE UNLOAD nothing", no_module },
         .{ "MODULE LIST", "[]" },
+        .{ "MODULE HELP", "[MODULE <subcommand>. Subcommands are: LIST" },
+        .{ "CONFIG GET enable-module-command", "[enable-module-command no]" },
         .{ "MULTI", "OK" },
         .{ "DEBUG SLEEP 0", refusal },
         .{ "EXEC", "EXECABORT Transaction discarded because of previous errors." },
@@ -61,13 +62,9 @@ test "DEBUG and MODULE LOAD run only where the server was started for them" {
         try running.start();
         defer running.deinit();
         try running.server.state.config.setAtStart("enable-debug-command", choice);
-        try running.server.state.config.setAtStart("enable-module-command", choice);
         const client = try running.connect();
         defer client.close(testing.io);
-        try answers.expect(client, &.{
-            .{ "DEBUG SLEEP 0", "OK" },
-            .{ "MODULE UNLOAD nothing", "ERR No such module with that name" },
-        });
+        try answers.expect(client, &.{.{ "DEBUG SLEEP 0", "OK" }});
     }
 }
 

@@ -369,14 +369,3 @@ test "the settings about memory take what Redis takes" {
     try testing.expectEqual(1000, limits.log_factor);
     try testing.expectEqual(0, limits.decay_minutes);
 }
-
-test "modules hear how much of maxmemory is in use" {
-    const storage = try Storage.init(testing.allocator, testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-    const modules = &storage.server.modules;
-    try testing.expectEqual(0, modules.getUsedMemoryRatio());
-    const used = storage.server.memory.used();
-    try testing.expect(used > 0);
-    storage.server.config.limits.bytes_max = used * 2;
-    try testing.expectApproxEqAbs(@as(f32, 0.5), modules.getUsedMemoryRatio(), 0.001);
-}

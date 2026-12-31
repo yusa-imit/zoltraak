@@ -35,7 +35,6 @@ pub const pubsub_commands = @import("commands/pubsub.zig");
 pub const replication = @import("storage/replication.zig");
 pub const replication_commands = @import("commands/replication.zig");
 pub const client = @import("commands/client.zig");
-pub const modules = @import("storage/modules.zig");
 pub const keys_commands = @import("commands/keys.zig");
 pub const lists_commands = @import("commands/lists.zig");
 pub const sets_commands = @import("commands/sets.zig");

@@ -415,9 +415,9 @@ test "what counts only at the start comes from the file or the command line" {
 
     server.settings_path = "my.toml";
     const values = [_][2][]const u8{
-        .{ "enable-debug-command", "yes" }, .{ "enable-module-command", "local" },
-        .{ "tcp-backlog", "77" },           .{ "raft-timeout", "700" },
-        .{ "raft-log-size", "33554432" },   .{ "raft-name", "mine" },
+        .{ "enable-debug-command", "yes" }, .{ "tcp-backlog", "77" },
+        .{ "raft-timeout", "700" },         .{ "raft-log-size", "33554432" },
+        .{ "raft-name", "mine" },
     };
     var file_buf: [512]u8 = undefined;
     var file: Io.Writer = .fixed(&file_buf);
