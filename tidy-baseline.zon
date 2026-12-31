@@ -1,16 +1,5 @@
 .{ .files = .{
     .{
-        .file = "cli.zig",
-        .long_lines = 28,
-        .debug_print = 0,
-        .time_calls = 0,
-        .catch_unreachable = 0,
-        .else_unreachable = 0,
-        .io_constructed = 0,
-        .usize_wire = 0,
-        .header_missing = true,
-    },
-    .{
         .file = "scripting/lua_ffi.zig",
         .long_lines = 3,
         .debug_print = 0,
@@ -253,16 +242,6 @@
         .header_missing = true,
     },
 }, .functions = .{
-    .{
-        .file = "cli.zig",
-        .name = "parseRespValue",
-        .lines = 92,
-    },
-    .{
-        .file = "cli.zig",
-        .name = "runTuiMode",
-        .lines = 96,
-    },
     .{
         .file = "protocol/writer.zig",
         .name = "writeValue",

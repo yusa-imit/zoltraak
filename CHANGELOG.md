@@ -73,6 +73,10 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   that has come to a server goes to its disk at once, the leader sends while its own disk is busy, and
   commands that come together run together.
 
+- `zoltraak-cli` writes to a pipe or a file only what the server says, as `redis-cli` does, and what it is
+  as well with `--no-raw`. `--raw` was the text of the protocol, and is this form now. `--json` and `--csv`
+  write one line for each reply, and none for each element. They have no short forms any more.
+
 ### Removed
 
 - `zoltraak-cli --tui --advanced`. Its charts showed made-up numbers. `--tui` still shows the keys.
@@ -88,6 +92,12 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 
 ### Fixed
 
+- **`zoltraak-cli` sends the whole command.** Version 0.3.0 and older ones cut a line after 1,024 bytes,
+  stored a value without its end, said `OK`, and ran the rest as the next command. Use `redis-cli` with
+  them if values can be that long. It also ended at a reply of more than 4,096 bytes.
+- `zoltraak-cli` takes a command as its arguments, and it ends with 1 if that is an error. It ignored them.
+  Quotes, names of servers and not only addresses, RESP3, passwords (`--user`, `-a`, `REDISCLI_AUTH`) and
+  `-n` for the database work too. It connects again when the server was away.
 - On macOS, a dump, the settings and the ACL file survive a power failure right after they are written. A
   plain sync leaves them in the memory of the disk there. The log had this already.
 - A HyperLogLog is a string for all commands that take one, as in Redis: `GET` and `SET` copy it.

@@ -29,6 +29,16 @@ pub const WriteTimeoutError = Io.OperateTimeoutError || Io.Operation.NetWrite.Er
 /// 2 KiB is the send low-water mark of the BSDs, the smallest free space reported as writable.
 const write_timeout_chunk_max: u32 = 2048;
 
+/// `host` is an address, or a name.
+pub fn connect(io: Io, host: []const u8, port: u16) !Stream {
+    if (Io.net.IpAddress.parse(host, port)) |address| {
+        return address.connect(io, .{ .mode = .stream });
+    } else |_| {
+        const name = try Io.net.HostName.init(host);
+        return name.connect(io, port, .{ .mode = .stream });
+    }
+}
+
 /// Whether whoever has this address reaches this machine from itself. An address of a network card
 /// does not count, though it may be our own.
 pub fn is_this_machine(address: Io.net.IpAddress) bool {

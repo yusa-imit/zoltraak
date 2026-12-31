@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const Config = @import("../storage/config.zig").Config;
+const plain_words = @import("plain_words.zig");
 const reply_line = @import("reply_line.zig");
 const stream_io = @import("stream_io.zig");
 
@@ -39,19 +40,10 @@ pub const Peer = struct {
         is_done: Io.Event = .unset,
 
         fn run(self: *Opening, io: Io, host: []const u8, port: u16) void {
-            self.outcome = open(io, host, port);
+            self.outcome = stream_io.connect(io, host, port);
             self.is_done.set(io);
         }
     };
-
-    fn open(io: Io, host: []const u8, port: u16) !Stream {
-        if (Io.net.IpAddress.parse(host, port)) |address| {
-            return address.connect(io, .{ .mode = .stream });
-        } else |_| {
-            const name = try Io.net.HostName.init(host);
-            return name.connect(io, port, .{ .mode = .stream });
-        }
-    }
 
     pub fn close(self: *const Peer) void {
         self.stream.close(self.io);
@@ -59,10 +51,9 @@ pub const Peer = struct {
 
     /// Send a command and return the line that answers it, without its end.
     pub fn ask(self: *const Peer, arena: Allocator, words: []const []const u8) ![]const u8 {
-        var request: std.ArrayList(u8) = .empty;
-        try request.print(arena, "*{d}\r\n", .{words.len});
-        for (words) |word| try request.print(arena, "${d}\r\n{s}\r\n", .{ word.len, word });
-        return self.askRaw(arena, request.items);
+        var request: Io.Writer.Allocating = .init(arena);
+        plain_words.writeRequest(&request.writer, words) catch return error.OutOfMemory;
+        return self.askRaw(arena, request.written());
     }
 
     /// As `ask`, with a command that is in the words of the protocol already.

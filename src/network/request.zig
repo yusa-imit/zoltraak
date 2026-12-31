@@ -13,6 +13,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
+const plain_words = @import("plain_words.zig");
 const Parser = @import("../protocol/parser.zig").Parser;
 const RespValue = @import("../protocol/parser.zig").RespValue;
 
@@ -34,7 +35,7 @@ const idle_len_max = 64 * 1024;
 pub const Error = error{ ProtocolError, OutOfMemory };
 
 /// A word of the request that arrives, counted from the start of the request.
-const Word = struct { start: usize, len: usize };
+const Word = plain_words.Word;
 
 pub const RequestReader = struct {
     gpa: Allocator,
@@ -189,11 +190,9 @@ pub const RequestReader = struct {
         const line_len = (try self.takeLine("too big inline request") orelse return false).len;
         const line = self.received.items[self.start..][0..line_len];
         var pos: usize = 0;
-        while (true) {
-            while (pos < line.len and std.ascii.isWhitespace(line[pos])) pos += 1;
-            if (pos == line.len) return true;
-            const word = takePlainWord(line, &pos) orelse
-                return self.fail("unbalanced quotes in request");
+        while (plain_words.next(line, &pos) catch |err| switch (err) {
+            error.UnbalancedQuotes => return self.fail("unbalanced quotes in request"),
+        }) |word| {
             // A web page can have a browser send requests to any port. The lines of such a request
             // must not run as commands.
             if (self.words.items.len == 0) for ([_][]const u8{ "POST", "Host:" }) |name| {
@@ -203,6 +202,7 @@ pub const RequestReader = struct {
             };
             try self.words.append(self.gpa, word);
         }
+        return true;
     }
 
     fn fail(self: *RequestReader, problem: []const u8) error{ProtocolError} {
@@ -218,62 +218,6 @@ pub const RequestReader = struct {
         });
     }
 };
-
-/// Take the word at `pos.*`, which may be in quotes, out of `line`. What it stands for is not
-/// longer than how it is written, so that is where it goes. Returns null if the quotes are wrong.
-fn takePlainWord(line: []u8, pos: *usize) ?Word {
-    const start = pos.*;
-    var len: usize = 0;
-    var quote: ?u8 = null;
-    while (pos.* < line.len) {
-        const byte = line[pos.*];
-        var value = byte;
-        pos.* += 1;
-        if (quote) |end| {
-            if (byte == end) {
-                // The next word needs a space before it
-                if (pos.* < line.len and !std.ascii.isWhitespace(line[pos.*])) return null;
-                return .{ .start = start, .len = len };
-            }
-            if (byte == '\\') value = takeEscape(line, pos, end);
-        } else {
-            if (std.ascii.isWhitespace(byte)) return .{ .start = start, .len = len };
-            if (byte == '"' or byte == '\'') {
-                quote = byte;
-                continue;
-            }
-        }
-        line[start + len] = value;
-        len += 1;
-    }
-    return if (quote == null) .{ .start = start, .len = len } else null;
-}
-
-/// What the characters after a backslash stand for. In single quotes only `\'` is special.
-fn takeEscape(line: []const u8, pos: *usize, quote: u8) u8 {
-    if (pos.* == line.len) return '\\';
-    const byte = line[pos.*];
-    if (quote == '\'') {
-        if (byte != '\'') return '\\';
-        pos.* += 1;
-        return byte;
-    }
-    pos.* += 1;
-    if (byte == 'x' and pos.* + 2 <= line.len) {
-        if (std.fmt.parseInt(u8, line[pos.*..][0..2], 16)) |value| {
-            pos.* += 2;
-            return value;
-        } else |_| {}
-    }
-    return switch (byte) {
-        'n' => '\n',
-        'r' => '\r',
-        't' => '\t',
-        'b' => 0x08,
-        'a' => 0x07,
-        else => byte,
-    };
-}
 
 /// A decimal number, without the plus sign and underscores that `std.fmt.parseInt` would take.
 fn parseLength(text: []const u8) ?i64 {
@@ -416,11 +360,4 @@ test "a line without an end is refused once it is too long" {
         try testing.expect(request == null);
     } else "";
     try testing.expectEqualStrings("too big inline request", problem);
-}
-
-test "plain words may have quotes and escapes" {
-    const line = "SET k \"a \\\"b\\\" \\x41\\n\"\n";
-    try expectRequests(line, 100, &.{&.{ "SET", "k", "a \"b\" A\n" }});
-    try expectRequests("SET k 'it\\'s \\n'\n", 100, &.{&.{ "SET", "k", "it's \\n" }});
-    try expectRequests("SET k ''\n", 100, &.{&.{ "SET", "k", "" }});
 }

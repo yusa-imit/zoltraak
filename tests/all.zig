@@ -9,6 +9,7 @@ test {
     _ = @import("test_bad_input.zig");
     _ = @import("test_bitfield.zig");
     _ = @import("test_bits.zig");
+    _ = @import("test_cli.zig");
     _ = @import("test_client.zig");
     _ = @import("test_cluster.zig");
     _ = @import("test_cluster_leave.zig");

@@ -184,6 +184,7 @@ pub fn build(b: *std.Build) void {
     // Everything in `tests/all.zig` is one program: to build one for each file takes ten minutes
     const exe_options = b.addOptions();
     exe_options.addOptionPath("zoltraak_path", exe.getEmittedBin());
+    exe_options.addOptionPath("cli_path", cli.getEmittedBin());
     const all_tests = b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("tests/all.zig"),
