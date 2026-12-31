@@ -365,21 +365,6 @@ const lines =
     \\hotkeys -2 0 0 0 admin loading stale @admin @dangerous
     \\msetex -4 0 0 0 write denyoom movablekeys @write @string
     \\
-    \\# Vector Set
-    \\vadd -6 1 1 1 write denyoom @write
-    \\vcard 2 1 1 1 readonly fast @read
-    \\vdim 2 1 1 1 readonly fast @read
-    \\vemb 3 1 1 1 readonly fast @read
-    \\vgetattr 3 1 1 1 readonly fast @read
-    \\vinfo 2 1 1 1 readonly fast @read
-    \\vismember 3 1 1 1 readonly fast @read
-    \\vlinks 3 1 1 1 readonly fast @read
-    \\vrandmember -2 1 1 1 readonly random @read
-    \\vrange -4 1 1 1 readonly @read
-    \\vrem -3 1 1 1 write fast @write
-    \\vsetattr 4 1 1 1 write fast @write
-    \\vsim -4 1 1 1 readonly @read
-    \\
     \\# Stream
     \\xackdel -5 1 1 1 write fast @write @stream
     \\xcfgset -3 1 1 1 write @write @stream
@@ -470,53 +455,6 @@ const lines =
     \\json.merge 4 1 1 1 write denyoom @write @json
     \\json.debug -2 2 2 1 readonly @read @json
     \\
-    \\# Search
-    \\ft.create -2 1 1 1 write denyoom @write @search
-    \\ft._list 1 0 0 0 readonly @read @search
-    \\ft.dropindex -2 1 1 1 write @write @search
-    \\ft.info 2 1 1 1 readonly @read @search
-    \\ft.alter -3 1 1 1 write denyoom @write @search
-    \\ft.search -3 1 1 1 readonly @read @search
-    \\ft.aggregate -3 1 1 1 readonly @read @search
-    \\ft.explain -3 1 1 1 readonly @read @search
-    \\ft.explaincli -3 1 1 1 readonly @read @search
-    \\ft.profile -4 1 1 1 readonly @read @search
-    \\ft.spellcheck -3 1 1 1 readonly @read @search
-    \\ft.cursor -3 0 0 0 readonly @read @search
-    \\ft.aliasadd 3 0 0 0 write denyoom @write @search
-    \\ft.aliasdel 2 0 0 0 write @write @search
-    \\ft.aliasupdate 3 0 0 0 write denyoom @write @search
-    \\ft.dictadd -3 0 0 0 write denyoom @write @search
-    \\ft.dictdel -3 0 0 0 write @write @search
-    \\ft.dictdump 2 0 0 0 readonly @read @search
-    \\ft.syndump 2 1 1 1 readonly @read @search
-    \\ft.synupdate -4 1 1 1 write denyoom @write @search
-    \\ft.sugadd -4 1 1 1 write denyoom fast @write @search
-    \\ft.sugget -3 1 1 1 readonly @read @search
-    \\ft.suglen 2 1 1 1 readonly fast @read @search
-    \\ft.sugdel 3 1 1 1 write fast @write @search
-    \\ft.tagvals 3 1 1 1 readonly @read @search
-    \\ft.config -2 0 0 0 admin loading stale @admin @dangerous @search
-    \\ft.hybrid -4 1 1 1 readonly @read @search
-    \\
-    \\# Time Series
-    \\ts.create -2 1 1 1 write denyoom @write @timeseries
-    \\ts.alter -2 1 1 1 write @write @timeseries
-    \\ts.add -4 1 1 1 write denyoom fast @write @timeseries
-    \\ts.madd -4 1 -1 3 write denyoom @write @timeseries
-    \\ts.incrby -3 1 1 1 write denyoom fast @write @timeseries
-    \\ts.decrby -3 1 1 1 write denyoom fast @write @timeseries
-    \\ts.del 4 1 1 1 write @write @timeseries
-    \\ts.get -2 1 1 1 readonly @read @timeseries
-    \\ts.info -2 1 1 1 readonly @read @timeseries
-    \\ts.mget -2 0 0 0 readonly @read @timeseries
-    \\ts.range -4 1 1 1 readonly @read @timeseries
-    \\ts.revrange -4 1 1 1 readonly @read @timeseries
-    \\ts.mrange -4 0 0 0 readonly @read @timeseries
-    \\ts.mrevrange -4 0 0 0 readonly @read @timeseries
-    \\ts.queryindex -2 0 0 0 readonly @read @timeseries
-    \\ts.createrule -4 1 2 1 write @write @timeseries
-    \\ts.deleterule 3 1 2 1 write @write @timeseries
 ;
 
 const subcommand_lines =

@@ -100,6 +100,7 @@ fn isRefusal(err: anyerror) bool {
         error.InvalidData,
         error.InvalidDatabaseIndex,
         error.InvalidRdbFile,
+        error.RemovedType,
         error.UnsupportedRdbVersion,
         error.UnsupportedValue,
         => true,

@@ -262,7 +262,6 @@ pub const Permissions = struct {
         if (!self.has_all_keys) for (called.keys) |key| {
             if (!self.allowsKey(called.words[key.index], key)) return .{ .key = key.index };
         };
-        if (readsUnnamedKeys(called.command) and !self.readsAllKeys()) return .{ .key = 0 };
         if (self.has_all_channels) return null;
         const channels = channelsOf(called) orelse return null;
         for (called.words[channels.start..channels.end], channels.start..) |channel, index| {
@@ -373,15 +372,6 @@ pub const Called = struct {
     words: []const []const u8,
     keys: []const command_keys.Key,
 };
-
-/// These answer with values of keys that the command does not name.
-fn readsUnnamedKeys(command: ?*const Command) bool {
-    const names = std.StaticStringMap(void).initComptime(.{
-        .{"ft.aggregate"},  .{"ft.cursor"},  .{"ft.hybrid"}, .{"ft.profile"}, .{"ft.search"},
-        .{"ft.spellcheck"}, .{"ft.tagvals"}, .{"ts.mget"},   .{"ts.mrange"},  .{"ts.mrevrange"},
-    });
-    return names.has((command orelse return false).name);
-}
 
 const Channels = struct { start: usize, end: usize, are_patterns: bool };
 

@@ -1,11 +1,11 @@
 // Iteration 442: AOF rewrite (BGREWRITEAOF) data loss for stream/HyperLogLog/JSON/
-// timeseries/bloom/cuckoo/count-min-sketch/top-k/t-digest/vector-set keys.
+// bloom/cuckoo/count-min-sketch/top-k/t-digest keys.
 //
 // Found via stub audit of src/storage/aof.zig: `Aof.rewrite()` (the routine behind
 // BGREWRITEAOF that compacts the current dataset into a fresh AOF file) had a switch
 // arm for `.stream` that did nothing but comment "Streams not yet implemented in AOF -
 // skip for now", and a completely empty arm for `.hyperloglog`. The remaining advanced
-// types (json/timeseries/bloom/cuckoo/count_min_sketch/top_k/vector_set) had comments
+// types (json/bloom/cuckoo/count_min_sketch/top_k) had comments
 // claiming they were "handled by X.* commands in AOF replay" — but that's only true for
 // the *incremental* AOF log; `rewrite()` throws away the old log and replaces it with a
 // freshly generated one, so any key of these types was silently dropped from the

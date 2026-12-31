@@ -91,13 +91,11 @@ pub fn encodingOf(storage: *Storage, value: *const Value) []const u8 {
             "skiplist",
         .stream => "stream",
         .json => "json",
-        .timeseries => "timeseries",
         .bloom => "bloom",
         .cuckoo => "cuckoo",
         .count_min_sketch => "countminsketch",
         .top_k => "topk",
         .t_digest => "tdigest",
-        .vector_set => "hnsw",
     };
 }
 

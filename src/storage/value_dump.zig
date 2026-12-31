@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const redis_values = @import("redis_values.zig");
+const removed_types = @import("removed_types.zig");
 const value_codec = @import("value_codec.zig");
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 const ReadOptions = value_codec.ReadOptions;
@@ -39,7 +40,8 @@ pub fn write(gpa: Allocator, value: *const Value, now_ms: i64) ![]u8 {
 }
 
 /// `error.InvalidDump` if the bytes have changed since they were made, or come from a version that
-/// is not known, and `error.InvalidData` if they mean nothing.
+/// is not known, `error.RemovedType` if this version has no such type any more, and
+/// `error.InvalidData` if they mean nothing.
 pub fn read(gpa: Allocator, bytes: []const u8, options: ReadOptions) !Value {
     if (bytes.len <= end_size) return error.InvalidDump;
     const checked = bytes[0 .. bytes.len - 8];
@@ -51,6 +53,7 @@ pub fn read(gpa: Allocator, bytes: []const u8, options: ReadOptions) !Value {
     const own_version: u8 = @truncate(version);
     if (version & 0xFF00 != own_version_base or own_version == 0 or
         own_version > value_codec.version_current) return error.InvalidDump;
+    if (removed_types.nameOf(data[0]) != null) return error.RemovedType;
     const type_byte = std.enums.fromInt(value_codec.TypeByte, data[0]) orelse
         return error.InvalidDump;
     var reader: value_codec.Reader = .{ .data = data, .pos = 1, .version = own_version };

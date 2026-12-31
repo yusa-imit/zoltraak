@@ -1,8 +1,7 @@
-// Iteration 364: Add 117 module commands to ALL_COMMANDS and COMMAND_DOCS
+// Iteration 364: Add module commands to ALL_COMMANDS and COMMAND_DOCS
 //
-// BF.*, CF.*, CMS.*, TOPK.*, TDIGEST.*, JSON.*, FT.*, TS.* commands are now
+// BF.*, CF.*, CMS.*, TOPK.*, TDIGEST.* and JSON.* commands are now
 // registered in ALL_COMMANDS so COMMAND INFO returns valid metadata instead of nil.
-// COMMAND COUNT is now 388 (was 270, +117 module commands and RAFT).
 
 const std = @import("std");
 const testing = std.testing;
@@ -67,18 +66,6 @@ fn setup(allocator: std.mem.Allocator) !struct {
     const client_id = try registry.registerClient("127.0.0.1:9200", 10, "127.0.0.1:6379");
     const ps = PubSub.init(allocator);
     return .{ .storage = storage, .registry = registry, .ps = ps, .client_id = client_id };
-}
-
-test "iter364 - COMMAND COUNT increased to 388" {
-    const allocator = testing.allocator;
-    var s = try setup(allocator);
-    defer s.storage.deinit();
-    defer s.registry.deinit();
-    defer s.ps.deinit();
-
-    const result = try execCmd(allocator, s.storage, &s.registry, s.client_id, &s.ps, &.{ "COMMAND", "COUNT" });
-    defer allocator.free(result);
-    try testing.expectEqualStrings(":388\r\n", result);
 }
 
 test "iter364 - COMMAND INFO for BF commands returns valid info" {
@@ -172,38 +159,6 @@ test "iter364 - COMMAND INFO for JSON commands returns valid info" {
 
     const json_commands = [_][]const u8{ "JSON.SET", "JSON.GET", "JSON.DEL", "JSON.FORGET", "JSON.TYPE", "JSON.MGET", "JSON.MSET", "JSON.NUMINCRBY", "JSON.NUMMULTBY", "JSON.STRAPPEND", "JSON.STRLEN", "JSON.TOGGLE", "JSON.CLEAR", "JSON.ARRAPPEND", "JSON.ARRINDEX", "JSON.ARRINSERT", "JSON.ARRLEN", "JSON.ARRPOP", "JSON.ARRTRIM", "JSON.OBJKEYS", "JSON.OBJLEN", "JSON.RESP", "JSON.MERGE", "JSON.DEBUG" };
     for (json_commands) |cmd| {
-        const result = try execCmd(allocator, s.storage, &s.registry, s.client_id, &s.ps, &.{ "COMMAND", "INFO", cmd });
-        defer allocator.free(result);
-        try testing.expect(!std.mem.eql(u8, result, "*1\r\n$-1\r\n"));
-        try testing.expect(result[0] == '*');
-    }
-}
-
-test "iter364 - COMMAND INFO for FT commands returns valid info" {
-    const allocator = testing.allocator;
-    var s = try setup(allocator);
-    defer s.storage.deinit();
-    defer s.registry.deinit();
-    defer s.ps.deinit();
-
-    const ft_commands = [_][]const u8{ "FT.CREATE", "FT._LIST", "FT.DROPINDEX", "FT.INFO", "FT.ALTER", "FT.SEARCH", "FT.AGGREGATE", "FT.EXPLAIN", "FT.EXPLAINCLI", "FT.PROFILE", "FT.SPELLCHECK", "FT.CURSOR", "FT.ALIASADD", "FT.ALIASDEL", "FT.ALIASUPDATE", "FT.DICTADD", "FT.DICTDEL", "FT.DICTDUMP", "FT.SYNDUMP", "FT.SYNUPDATE", "FT.SUGADD", "FT.SUGGET", "FT.SUGLEN", "FT.SUGDEL", "FT.TAGVALS", "FT.CONFIG", "FT.HYBRID" };
-    for (ft_commands) |cmd| {
-        const result = try execCmd(allocator, s.storage, &s.registry, s.client_id, &s.ps, &.{ "COMMAND", "INFO", cmd });
-        defer allocator.free(result);
-        try testing.expect(!std.mem.eql(u8, result, "*1\r\n$-1\r\n"));
-        try testing.expect(result[0] == '*');
-    }
-}
-
-test "iter364 - COMMAND INFO for TS commands returns valid info" {
-    const allocator = testing.allocator;
-    var s = try setup(allocator);
-    defer s.storage.deinit();
-    defer s.registry.deinit();
-    defer s.ps.deinit();
-
-    const ts_commands = [_][]const u8{ "TS.CREATE", "TS.ALTER", "TS.ADD", "TS.MADD", "TS.INCRBY", "TS.DECRBY", "TS.DEL", "TS.GET", "TS.INFO", "TS.MGET", "TS.RANGE", "TS.REVRANGE", "TS.MRANGE", "TS.MREVRANGE", "TS.QUERYINDEX", "TS.CREATERULE", "TS.DELETERULE" };
-    for (ts_commands) |cmd| {
         const result = try execCmd(allocator, s.storage, &s.registry, s.client_id, &s.ps, &.{ "COMMAND", "INFO", cmd });
         defer allocator.free(result);
         try testing.expect(!std.mem.eql(u8, result, "*1\r\n$-1\r\n"));

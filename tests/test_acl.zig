@@ -579,29 +579,6 @@ test "the rules of an ACL SETUSER count together or not at all" {
     );
 }
 
-test "a command that finds keys by itself needs a permission to read all of them" {
-    try expectAnswers(
-        \\1 ACL SETUSER u on nopass +@all ~a* %W~*
-        \\> OK
-        \\1 ACL DRYRUN u FT.SEARCH a *
-        \\> This user has no permissions to access the 'FT.SEARCH' key
-        \\1 TS.ADD t 1 2 LABELS kind x
-        \\> 1
-        \\2 AUTH u x
-        \\> OK
-        \\2 TS.GET t
-        \\> NOPERM this user has no permissions to access one of the keys used as arguments
-        \\2 TS.MRANGE 0 5 FILTER kind=x
-        \\> NOPERM this user has no permissions to access one of the keys used as arguments
-        \\1 ACL SETUSER u %R~*
-        \\> OK
-        \\2 TS.MRANGE 0 5 FILTER kind=x
-        \\> [[t [] [[1 2]]]]
-        \\1 ACL DRYRUN u FT.SEARCH a *
-        \\> OK
-    );
-}
-
 /// Every command follows the number of the client that sends it, with `^` for a space inside a
 /// word, and its answer comes in the line after it. An answer that ends with ` ...` starts like
 /// this. `closed` is not sent: it waits until the server has ended the connection.

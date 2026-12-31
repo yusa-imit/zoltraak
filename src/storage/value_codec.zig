@@ -37,7 +37,7 @@ const version_ranks: u8 = 3;
 /// First version that says which hash a HyperLogLog has.
 const version_hashes: u8 = 4;
 
-/// The byte that stands for each type.
+/// The byte that stands for each type. `removed_types.zig` has those of others.
 pub const TypeByte = enum(u8) {
     string = 0,
     list = 1,
@@ -47,13 +47,11 @@ pub const TypeByte = enum(u8) {
     stream = 5,
     hyperloglog = 6,
     json = 0x0F,
-    vector_set = 0xF7,
     t_digest = 0xF8,
     top_k = 0xF9,
     count_min_sketch = 0xFA,
     cuckoo = 0xFB,
     bloom = 0xFC,
-    timeseries = 0xFD,
 
     pub fn of(value: *const Value) TypeByte {
         return switch (std.meta.activeTag(value.*)) {
@@ -297,13 +295,13 @@ pub fn read(reader: *Reader, type_byte: TypeByte, gpa: Allocator, options: ReadO
             .root = try .parse(gpa, try reader.blob()),
             .expires_at = expires_at,
         } },
-        inline .count_min_sketch, .t_digest, .vector_set => |tag| blk: {
+        inline .count_min_sketch, .t_digest => |tag| blk: {
             const T = @FieldType(Value, @tagName(tag));
             var other = try T.rdbDeserialize(gpa, try reader.blob());
             other.expires_at = expires_at;
             break :blk @unionInit(Value, @tagName(tag), other);
         },
-        inline .bloom, .cuckoo, .top_k, .timeseries => |tag| blk: {
+        inline .bloom, .cuckoo, .top_k => |tag| blk: {
             const T = @FieldType(Value, @tagName(tag));
             const other = try T.rdbDeserialize(gpa, try reader.blob(), expires_at);
             break :blk @unionInit(Value, @tagName(tag), other);

@@ -79,6 +79,10 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - `SENTINEL` on a server that is not one of a [group](README.md#three-servers). It kept a list of masters
   and never looked after one. Such a server does not know the command now, as a Redis that is no Sentinel.
 - Modules. `MODULE LOAD` took files of a form of its own, and none that were made for Redis.
+- Search, time series and vector sets: all `FT.*` and `TS.*` commands, and those that begin with a `V`.
+  No other server has checked their answers, and an index for search was gone after each restart. **If you
+  have time series or vector sets**, this version does not start with that data and changes nothing. Start
+  0.3.0 with it, delete those keys, run `BGREWRITEAOF`, and start this version again.
 
 ### Fixed
 

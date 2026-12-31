@@ -36,7 +36,6 @@ fn sizeOfData(value: *const Value) u64 {
         .stream => |*stream| sizeOfStream(&stream.data),
         .hyperloglog => sizeOf(@sizeOf(memory.HyperLogLog.Registers)),
         .json => |*json| insideJson(json.root),
-        .timeseries => |*series| sizeOf(series.samples.capacity * 16),
         .bloom => |*bloom| sum: {
             var total: u64 = 0;
             for (bloom.filters.items) |*filter| total += sizeOf(filter.bits.len);
@@ -60,7 +59,6 @@ fn sizeOfData(value: *const Value) u64 {
             break :sum cells + top.heap.items.len * 64;
         },
         .t_digest => |*digest| sizeOf(digest.centroids.capacity * 16),
-        .vector_set => |*set| set.vectors.count() * (sizeOf(set.dimensionality * 4) + 256),
     };
 }
 

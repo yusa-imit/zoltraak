@@ -67,7 +67,6 @@ test {
     _ = @import("test_iter356.zig");
     _ = @import("test_iter359.zig");
     _ = @import("test_iter362.zig");
-    _ = @import("test_iter363.zig");
     _ = @import("test_iter364.zig");
     _ = @import("test_iter366.zig");
     _ = @import("test_iter374.zig");
@@ -85,7 +84,6 @@ test {
     _ = @import("test_iter401.zig");
     _ = @import("test_iter415.zig");
     _ = @import("test_iter432.zig");
-    _ = @import("test_iter437.zig");
     _ = @import("test_iter442.zig");
     _ = @import("test_iter443.zig");
 }

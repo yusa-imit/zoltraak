@@ -4,6 +4,7 @@ const std = @import("std");
 const glob = @import("../utils/glob.zig");
 const memory = @import("../storage/memory.zig");
 const numbers = @import("../utils/numbers.zig");
+const removed_types = @import("../storage/removed_types.zig");
 const system_heap = @import("../utils/system_heap.zig");
 const value_codec = @import("../storage/value_codec.zig");
 const value_dump = @import("../storage/value_dump.zig");
@@ -87,13 +88,11 @@ pub fn typeName(value: *const Value) []const u8 {
         .sorted_set => "zset",
         .stream => "stream",
         .json => "ReJSON-RL",
-        .timeseries => "TSDB-TYPE",
         .bloom => "BloomFilter",
         .cuckoo => "CuckooFilter",
         .count_min_sketch => "CMSSketch",
         .top_k => "TopK",
         .t_digest => "TDigest",
-        .vector_set => "VectorSet",
     };
 }
 
@@ -263,6 +262,7 @@ fn restore(call: *Call) !void {
         .integers_max = call.storage.setIntegersMax(),
     }) catch |err| switch (err) {
         error.OutOfMemory => return err,
+        error.RemovedType => return call.fail(removed_types.refusal, .{}),
         error.InvalidDump => {
             return call.fail("ERR DUMP payload version or checksum are wrong", .{});
         },

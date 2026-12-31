@@ -1,4 +1,4 @@
-// Iteration 362: Add 23 missing commands to ALL_COMMANDS
+// Iteration 362: Add missing commands to ALL_COMMANDS
 //
 // These dispatched commands were missing from ALL_COMMANDS in command.zig, causing
 // COMMAND INFO to return nil for them. This is critical for Redis client compatibility
@@ -7,11 +7,8 @@
 // Commands added:
 //   Cluster: asking, migrate, readonly, readwrite
 //   Generic (Redis 8.x): delex, digest, hotkeys, msetex
-//   Vector Set (Redis 8.0+): vadd, vcard, vdim, vemb, vgetattr, vinfo, vismember,
-//                            vlinks, vrandmember, vrange, vrem, vsim
 //   Stream (Redis 8.x): xackdel, xcfgset, xdelex
 //
-// COMMAND COUNT is now 269 (was 246).
 
 const std = @import("std");
 const testing = std.testing;
@@ -78,18 +75,6 @@ fn setup(allocator: std.mem.Allocator) !struct {
     return .{ .storage = storage, .registry = registry, .ps = ps, .client_id = client_id };
 }
 
-test "iter362 - COMMAND COUNT increased to 269" {
-    const allocator = testing.allocator;
-    var s = try setup(allocator);
-    defer s.storage.deinit();
-    defer s.registry.deinit();
-    defer s.ps.deinit();
-
-    const result = try execCmd(allocator, s.storage, &s.registry, s.client_id, &s.ps, &.{ "COMMAND", "COUNT" });
-    defer allocator.free(result);
-    try testing.expectEqualStrings(":388\r\n", result);
-}
-
 test "iter362 - COMMAND INFO for cluster commands returns valid info" {
     const allocator = testing.allocator;
     var s = try setup(allocator);
@@ -116,22 +101,6 @@ test "iter362 - COMMAND INFO for Redis 8.x generic commands returns valid info" 
 
     const generic_cmds = [_][]const u8{ "delex", "digest", "hotkeys", "msetex" };
     for (generic_cmds) |cmd| {
-        const result = try execCmd(allocator, s.storage, &s.registry, s.client_id, &s.ps, &.{ "COMMAND", "INFO", cmd });
-        defer allocator.free(result);
-        try testing.expect(!std.mem.eql(u8, result, "*1\r\n$-1\r\n"));
-        try testing.expect(result.len > 10);
-    }
-}
-
-test "iter362 - COMMAND INFO for Vector Set commands returns valid info" {
-    const allocator = testing.allocator;
-    var s = try setup(allocator);
-    defer s.storage.deinit();
-    defer s.registry.deinit();
-    defer s.ps.deinit();
-
-    const vsim_cmds = [_][]const u8{ "vadd", "vcard", "vdim", "vemb", "vgetattr", "vinfo", "vismember", "vlinks", "vrandmember", "vrange", "vrem", "vsim" };
-    for (vsim_cmds) |cmd| {
         const result = try execCmd(allocator, s.storage, &s.registry, s.client_id, &s.ps, &.{ "COMMAND", "INFO", cmd });
         defer allocator.free(result);
         try testing.expect(!std.mem.eql(u8, result, "*1\r\n$-1\r\n"));
@@ -168,18 +137,6 @@ test "iter362 - COMMAND INFO asking has correct arity 1" {
     try testing.expect(std.mem.indexOf(u8, result, ":1\r\n") != null);
 }
 
-test "iter362 - COMMAND INFO vadd has correct arity -6" {
-    const allocator = testing.allocator;
-    var s = try setup(allocator);
-    defer s.storage.deinit();
-    defer s.registry.deinit();
-    defer s.ps.deinit();
-
-    const result = try execCmd(allocator, s.storage, &s.registry, s.client_id, &s.ps, &.{ "COMMAND", "INFO", "vadd" });
-    defer allocator.free(result);
-    try testing.expect(std.mem.indexOf(u8, result, ":-6\r\n") != null);
-}
-
 test "iter362 - COMMAND INFO xackdel has correct arity -5" {
     const allocator = testing.allocator;
     var s = try setup(allocator);
@@ -205,14 +162,3 @@ test "iter362 - COMMAND DOCS returns info for asking" {
     try testing.expect(std.mem.indexOf(u8, result, "asking") != null);
 }
 
-test "iter362 - COMMAND DOCS returns info for vsim" {
-    const allocator = testing.allocator;
-    var s = try setup(allocator);
-    defer s.storage.deinit();
-    defer s.registry.deinit();
-    defer s.ps.deinit();
-
-    const result = try execCmd(allocator, s.storage, &s.registry, s.client_id, &s.ps, &.{ "COMMAND", "DOCS", "vsim" });
-    defer allocator.free(result);
-    try testing.expect(std.mem.indexOf(u8, result, "vsim") != null);
-}
