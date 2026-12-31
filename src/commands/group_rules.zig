@@ -8,7 +8,6 @@
 const std = @import("std");
 const command_table = @import("command_table.zig");
 const ReplicationState = @import("../storage/replication.zig").ReplicationState;
-const Storage = @import("../storage/memory.zig").Storage;
 
 /// What a command does, as far as that matters here.
 pub const Use = enum {
@@ -71,22 +70,21 @@ pub const too_long_message = "ERR That is more than the log of the group takes a
     "raft-log-size has to be ten times as much on all servers";
 
 /// Why the server must not run the command, or null if it may. `repl` is that of a server in a
-/// group. `is_write` is whether the command may change data.
+/// group. `is_write` is whether the command may change data, and `reads_old_data` whether the
+/// client has said READONLY.
 pub fn refusal(
     gpa: std.mem.Allocator,
     repl: *const ReplicationState,
-    storage: *const Storage,
     words: []const []const u8,
     is_write: bool,
-    client_id: u64,
+    reads_old_data: bool,
 ) !?[]const u8 {
     const use: Use = .of(words);
     if (use == .copies) return not_in_group_message;
     if (repl.role == .primary or use == .none) return null;
     // In a cluster every server hears all, and shard channels have been looked at with the keys
     if (use == .messages and repl.group.?.cluster != null) return null;
-    const is_old_enough = storage.cluster.hasReadonly(client_id);
-    if (use == .data and !is_write and is_old_enough) return null;
+    if (use == .data and !is_write and reads_old_data) return null;
     if (use == .messages and isAboutServers(words)) return null;
     const host = repl.primary_host orelse "";
     if (host.len == 0 or repl.link != .up) return "MASTERDOWN No server leads the group now";

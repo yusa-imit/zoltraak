@@ -187,17 +187,6 @@
         .header_missing = true,
     },
     .{
-        .file = "storage/cluster.zig",
-        .long_lines = 46,
-        .debug_print = 0,
-        .time_calls = 0,
-        .catch_unreachable = 0,
-        .else_unreachable = 0,
-        .io_constructed = 0,
-        .usize_wire = 0,
-        .header_missing = true,
-    },
-    .{
         .file = "storage/timeseries.zig",
         .long_lines = 12,
         .debug_print = 0,
@@ -418,17 +407,6 @@
         .header_missing = true,
     },
     .{
-        .file = "commands/cluster.zig",
-        .long_lines = 97,
-        .debug_print = 0,
-        .time_calls = 0,
-        .catch_unreachable = 0,
-        .else_unreachable = 0,
-        .io_constructed = 0,
-        .usize_wire = 0,
-        .header_missing = true,
-    },
-    .{
         .file = "commands/transactions.zig",
         .long_lines = 1,
         .debug_print = 0,
@@ -600,16 +578,6 @@
         .file = "storage/config.zig",
         .name = "init",
         .lines = 333,
-    },
-    .{
-        .file = "storage/cluster.zig",
-        .name = "collectShards",
-        .lines = 92,
-    },
-    .{
-        .file = "storage/cluster.zig",
-        .name = "saveConfig",
-        .lines = 114,
     },
     .{
         .file = "storage/listpack.zig",

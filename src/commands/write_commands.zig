@@ -122,8 +122,6 @@ pub fn isWrite(name: []const u8, command: []const RespValue) bool {
 
 /// Whether the reply to a write command says that it has changed something.
 pub fn repliesWithChange(name: []const u8, reply: []const u8) bool {
-    // Even if it failed, it may have moved some of the keys
-    if (std.mem.eql(u8, name, "MIGRATE")) return true;
     if (std.mem.startsWith(u8, reply, "-") or isNull(reply)) return false;
     return !std.mem.eql(u8, reply, ":0\r\n") or !zero_says_unchanged.has(name);
 }

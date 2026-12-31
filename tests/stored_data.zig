@@ -19,7 +19,7 @@ const Kind = enum { string, list, set, zset, hash, stream };
 /// Send a command, whose words are separated by spaces, and read the reply.
 pub fn send(client: Io.net.Stream, arena: Allocator, line: []const u8) !RespValue {
     var request_buf: [4096]u8 = undefined;
-    return exchange(client, arena, try write_script.encode(&request_buf, line, ""));
+    return exchange(client, arena, try write_script.encode(&request_buf, line));
 }
 
 /// The same for words with any bytes in them.

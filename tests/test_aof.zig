@@ -97,7 +97,6 @@ test "a reply says whether the command has changed data" {
     try testing.expect(!repliesWithChange("TS.DEL", "-WRONGTYPE\r\n"));
     try testing.expect(!repliesWithChange("XADD", "$-1\r\n"));
     try testing.expect(!repliesWithChange("XADD", "_\r\n"));
-    try testing.expect(repliesWithChange("MIGRATE", "-ERR\r\n"));
 }
 
 test "SORT and GEORADIUS change data only if they store the result" {

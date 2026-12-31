@@ -111,15 +111,9 @@ fn writeAnswer(call: *Call, kind: Kind, answer: []const u8, name: ?[]const u8) !
 fn publish(call: *Call) !void {
     const channel, const message = call.words[1..3].*;
     const listeners = call.client.pubsub;
-    if (isInCluster(call)) try listeners.publishAbroad(channel, message);
+    if (call.client.session.isForCluster()) try listeners.publishAbroad(channel, message);
     // Redis Cluster does not count those of other servers either
     try call.reply.integer(try listeners.publish(channel, message));
-}
-
-fn isInCluster(call: *const Call) bool {
-    const repl = call.client.session.repl orelse return false;
-    const group = repl.group orelse return false;
-    return group.cluster != null;
 }
 
 /// SPUBLISH shardchannel message

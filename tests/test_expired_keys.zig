@@ -595,7 +595,7 @@ test "a field of a hash that gets a new value keeps its expiry only where Redis 
         },
     }) |step| {
         var request_buf: [256]u8 = undefined;
-        const request = try write_script.encode(&request_buf, step[0], "");
+        const request = try write_script.encode(&request_buf, step[0]);
         try running_server.exchange(client, request, step[1]);
     }
 }

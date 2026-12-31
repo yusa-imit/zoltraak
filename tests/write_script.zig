@@ -4,8 +4,8 @@ const std = @import("std");
 
 /// Commands that store something, each with the steps before it that lead to a different path:
 /// the key is new, the key exists, the field exists. One command per line, words separated by one
-/// space; inside a word `^` stands for a space, `|` for a newline and `@` for the ID of the other
-/// node of the cluster. A line that starts with `!` has to be answered with an error.
+/// space; inside a word `^` stands for a space and `|` for a newline. A line that starts with `!` has
+/// to be answered with an error.
 pub const script =
     \\# Record every command in the slow log and the latency monitor
     \\CONFIG SET slowlog-log-slower-than 0
@@ -281,17 +281,9 @@ pub const script =
     \\SET s:1 hot
     \\HOTKEYS STOP
     \\# Cluster
-    \\CLUSTER MEET 127.0.0.1 7001
-    \\CLUSTER DELSLOTS 1 2
-    \\CLUSTER ADDSLOTS 1 2
-    \\CLUSTER SETSLOT 1 MIGRATING @
-    \\CLUSTER SETSLOT 1 STABLE
-    \\CLUSTER MIGRATION IMPORT 1 2
-    \\CLUSTER MIGRATION CANCEL ALL
-    \\CLUSTER FORGET @
-    \\CLUSTER MEET 127.0.0.1 7001
-    \\CLUSTER REPLICATE @
-    \\CLUSTER FAILOVER FORCE
+    \\READONLY
+    \\CLUSTER NODES
+    \\CLUSTER SHARDS
     \\# Transactions and pub/sub
     \\PUBLISH news nobody
     \\WATCH s:1
@@ -310,7 +302,6 @@ pub const script =
     \\SELECT 0
     \\DEBUG POPULATE 3 generated 10
     \\FLUSHDB
-    \\CLUSTER RESET SOFT
 ;
 
 /// The lines of `script` that do no more than change data under a key.
@@ -330,20 +321,17 @@ pub const DataLines = struct {
 };
 
 /// Encode the words of `line` as a RESP array in `buffer`.
-pub fn encode(buffer: []u8, line: []const u8, node_id: []const u8) ![]const u8 {
+pub fn encode(buffer: []u8, line: []const u8) ![]const u8 {
     var writer = std.Io.Writer.fixed(buffer);
     try writer.print("*{d}\r\n", .{std.mem.countScalar(u8, line, ' ') + 1});
     var words = std.mem.splitScalar(u8, line, ' ');
     while (words.next()) |word| {
-        const is_node = std.mem.eql(u8, word, "@");
-        try writer.print("${d}\r\n", .{if (is_node) node_id.len else word.len});
-        if (is_node) try writer.writeAll(node_id) else for (word) |byte| {
-            try writer.writeByte(switch (byte) {
-                '^' => ' ',
-                '|' => '\n',
-                else => byte,
-            });
-        }
+        try writer.print("${d}\r\n", .{word.len});
+        for (word) |byte| try writer.writeByte(switch (byte) {
+            '^' => ' ',
+            '|' => '\n',
+            else => byte,
+        });
         try writer.writeAll("\r\n");
     }
     return writer.buffered();
