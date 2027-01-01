@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
+const byte_lanes = @import("byte_lanes.zig");
 
 pub fn at(bytes: []const u8, index: usize) u1 {
     return @truncate(bytes[index / 8] >> shift(index));
@@ -39,7 +40,7 @@ pub fn find(bytes: []const u8, start: usize, end: usize, bit: u1) ?usize {
     while (index < end) : (index += 1) {
         if (index % 8 == 0) {
             const rest = bytes[index / 8 .. end / 8];
-            index += 8 * (std.mem.findNone(u8, rest, &.{byte_without}) orelse rest.len);
+            index += 8 * (byte_lanes.findOther(rest, byte_without) orelse rest.len);
             if (index == end) return null;
         }
         if (at(bytes, index) == bit) return index;
