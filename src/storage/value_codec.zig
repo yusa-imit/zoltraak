@@ -268,7 +268,7 @@ pub fn read(reader: *Reader, type_byte: TypeByte, gpa: Allocator, options: ReadO
         .set => .{
             .set = try .init(gpa, try readSet(reader, gpa, options.integers_max), expires_at),
         },
-        .hash => .{ .hash = try .init(gpa, try readFields(reader, gpa), expires_at) },
+        .hash => .{ .hash = .{ .data = try readFields(reader, gpa), .expires_at = expires_at } },
         .sorted_set => .{
             .sorted_set = try .init(gpa, try readSortedSet(reader, gpa), expires_at),
         },
@@ -328,14 +328,14 @@ fn readRegisters(reader: *Reader, gpa: Allocator) !HyperLogLog {
 }
 
 fn readFields(reader: *Reader, gpa: Allocator) !HashFields {
-    var fields = HashFields.init(gpa);
+    var fields: HashFields = .empty;
     errdefer fields.deinit(gpa);
     for (0..try reader.int(u32)) |_| {
         const name = try reader.blob();
         const data = try reader.blob();
         const expires_at = if (reader.version < version_groups) null else try reader.expiry();
         // A field that has expired since goes when someone looks for the hash
-        _ = try fields.put(name, data, .{ .at_ms = expires_at }, 0);
+        _ = try fields.put(gpa, name, data, .{ .at_ms = expires_at }, 0);
     }
     return fields;
 }

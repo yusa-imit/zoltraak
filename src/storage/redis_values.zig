@@ -62,7 +62,7 @@ pub const Type = enum(u8) {
             .list => .list,
             .set => .set,
             .sorted_set => .zset_2,
-            .hash => |*hash| if (firstExpiry(hash.data, now_ms) == null) .hash else .hash_expiring,
+            .hash => |*hash| if (firstExpiry(&hash.data, now_ms) == null) .hash else .hash_expiring,
             .stream => .stream_2,
             else => null,
         };
@@ -78,7 +78,7 @@ pub const Type = enum(u8) {
 };
 
 fn firstExpiry(fields: *const HashFields, now_ms: i64) ?i64 {
-    if (fields.expires_from_ms == null) return null;
+    if (fields.expiresFrom() == null) return null;
     var first: ?i64 = null;
     var it = fields.iterator(now_ms);
     while (it.next()) |entry| {
@@ -148,7 +148,7 @@ pub fn write(w: ListWriter, value: *const Value, now_ms: i64, scratch: Allocator
                 try w.writeInt(u64, @bitCast(entry.score), .little);
             }
         },
-        .hash => |*hash| try writeFields(w, hash.data, now_ms),
+        .hash => |*hash| try writeFields(w, &hash.data, now_ms),
         .stream => |*stream| try redis_streams.write(w, stream.data, scratch),
         .json => {
             unreachable; // `Type.of` is null
@@ -275,7 +275,10 @@ pub fn read(source: *Source, value_type: Type, gpa: Allocator, options: ReadOpti
         .hash_listpack,
         .hash_expiring,
         .hash_listpack_expiring,
-        => .{ .hash = try .init(gpa, try readFields(source, value_type, gpa), expires_at) },
+        => .{ .hash = .{
+            .data = try readFields(source, value_type, gpa),
+            .expires_at = expires_at,
+        } },
         .stream, .stream_2, .stream_3, .stream_4, .stream_5 => .{
             .stream = try .init(gpa, try redis_streams.read(source, value_type, gpa), expires_at),
         },
@@ -424,12 +427,12 @@ fn readScore(source: *Source) !f64 {
 }
 
 fn readFields(source: *Source, value_type: Type, gpa: Allocator) !HashFields {
-    var fields: HashFields = .init(gpa);
+    var fields: HashFields = .empty;
     errdefer fields.deinit(gpa);
     switch (value_type) {
         .hash => for (0..try source.count()) |_| {
             const name = try source.string();
-            try putField(&fields, name, try source.string(), null);
+            try putField(gpa, &fields, name, try source.string(), null);
         },
         .hash_expiring => {
             const first_ms = try source.time();
@@ -440,7 +443,7 @@ fn readFields(source: *Source, value_type: Type, gpa: Allocator) !HashFields {
                 else
                     first_ms +| @as(i64, @intCast(distance - 1));
                 const name = try source.string();
-                try putField(&fields, name, try source.string(), expires_at);
+                try putField(gpa, &fields, name, try source.string(), expires_at);
             }
         },
         .hash_ziplist, .hash_listpack, .hash_listpack_expiring => {
@@ -456,7 +459,7 @@ fn readFields(source: *Source, value_type: Type, gpa: Allocator) !HashFields {
                 else
                     0;
                 const expires_at = if (time == 0) null else std.math.clamp(time, 0, 1 << 62);
-                try putField(&fields, name, data.asText(&digits[1]), expires_at);
+                try putField(gpa, &fields, name, data.asText(&digits[1]), expires_at);
             }
         },
         else => return error.InvalidData, // `read` asks for none of them
@@ -465,7 +468,13 @@ fn readFields(source: *Source, value_type: Type, gpa: Allocator) !HashFields {
 }
 
 /// A field that has expired since goes when someone looks for the hash.
-fn putField(fields: *HashFields, name: []const u8, data: []const u8, expires_at: ?i64) !void {
-    const is_new = try fields.put(name, data, .{ .at_ms = expires_at }, 0);
+fn putField(
+    gpa: Allocator,
+    fields: *HashFields,
+    name: []const u8,
+    data: []const u8,
+    expires_at: ?i64,
+) !void {
+    const is_new = try fields.put(gpa, name, data, .{ .at_ms = expires_at }, 0);
     if (!is_new) return error.InvalidData;
 }

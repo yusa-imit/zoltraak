@@ -98,7 +98,8 @@ test "persistence: a snapshot keeps field expiries, consumer groups and idempote
     const storage = &saved.databases[1];
     const later = storage.nowMs() + 60_000;
     try session.fill(storage, &.{"HSET hash field 1"});
-    try std.testing.expect(storage.data.getPtr("hash").?.hash.data.expire("field", later, 0));
+    const fields = &storage.data.getPtr("hash").?.hash.data;
+    try std.testing.expect(try fields.expire(storage.allocator, "field", later, 0));
     const id: StreamId = .{ .ms = 5, .seq = 1 };
     const filled = (try storage.makeStream("stream")).data;
     try filled.add(storage.allocator, id, &.{ "name", "value" });
