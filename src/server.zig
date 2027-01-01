@@ -187,6 +187,7 @@ pub const Server = struct {
         }
         server.client_registry.turn = &server.turn;
         server.repl.turn = &server.turn;
+        state.replication = &server.repl;
 
         state.start_bytes = state.memory.used();
         return server;

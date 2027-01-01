@@ -1,6 +1,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const Backlog = @import("backlog.zig").Backlog;
+const aof_file = @import("aof_file.zig");
 const clock = @import("../utils/clock.zig");
 const DataCopy = @import("data_copy.zig").DataCopy;
 const memory_mod = @import("memory.zig");
@@ -51,8 +52,7 @@ pub const Introduction = struct {
     host: []const u8 = "",
     /// Where it listens for clients.
     port: u16 = 0,
-    /// Whether it can go on as the replica of a Zoltraak that takes over from this server. A Redis
-    /// could not read all data of one.
+    /// Whether it reads everything that a Zoltraak passes on. A Redis gets it in other words.
     is_zoltraak: bool = false,
 
     /// As in Redis.
@@ -247,6 +247,10 @@ pub const ReplicationState = struct {
     /// long as it is there, also while no replica is (primary-side only)
     backlog: ?Backlog = null,
 
+    /// Whether a Redis has followed this server since there is a backlog. Everybody gets the same
+    /// stream, so it has only what a Redis understands then (primary-side only)
+    has_redis: bool = false,
+
     /// Since when there is a backlog and no replica (primary-side only)
     alone_since_ms: ?i64 = null,
 
@@ -326,8 +330,8 @@ pub const ReplicationState = struct {
 
     /// Free all owned memory.
     pub fn deinit(self: *ReplicationState) void {
-        self.replicas.deinit(self.allocator);
         self.dropBacklog();
+        self.replicas.deinit(self.allocator);
 
         self.stopFollowing();
         self.endFailover();
@@ -398,6 +402,9 @@ pub const ReplicationState = struct {
         self.alone_since_ms = null;
         // What changes now is not noted
         self.previous = null;
+        self.has_redis = for (self.replicas.items) |*replica| {
+            if (!replica.introduction.is_zoltraak) break true;
+        } else false;
     }
 
     /// Make sure that there is a backlog of `size` bytes. A new one begins a new history: what has
@@ -551,15 +558,33 @@ pub const ReplicationState = struct {
         self.sendToReplicas(data);
     }
 
+    /// Something has expired. A Zoltraak goes by the time, but a Redis keeps it until it is told,
+    /// and would go on with it when a command comes that makes a new one.
+    pub fn tellGone(
+        self: *ReplicationState,
+        storage: *const Storage,
+        words: []const []const u8,
+    ) void {
+        var bytes: std.ArrayList(u8) = .empty;
+        defer bytes.deinit(self.allocator);
+        aof_file.writeCommand(.init(&bytes, self.allocator), words) catch {
+            // Nobody may go on without it
+            self.dropReplicas();
+            return self.dropBacklog();
+        };
+        self.propagate(storage.index, storage.expiryMs(), bytes.items);
+    }
+
     /// Tell the replicas what time it is for the commands that follow. They have had all commands
-    /// before that time then, so what has expired by it is of no use to them any more.
+    /// before that time then, so what has expired by it is of no use to them any more. To a Redis
+    /// it says only that this server is there.
     pub fn propagateTime(self: *ReplicationState, time_ms: i64) void {
         assert(self.role == .primary);
         if (self.propagated_time_ms != time_ms) {
             var time_buf: [96]u8 = undefined;
             const time = std.fmt.bufPrint(
                 &time_buf,
-                "*3\r\n$8\r\nREPLCONF\r\n$4\r\nTIME\r\n${d}\r\n{d}\r\n",
+                "*2\r\n$4\r\nPING\r\n${d}\r\n{d}\r\n",
                 .{ std.fmt.count("{d}", .{time_ms}), time_ms },
             ) catch |err| switch (err) {
                 error.NoSpaceLeft => @panic("time_buf holds any time"),
@@ -613,7 +638,10 @@ pub const ReplicationState = struct {
         index: usize,
         position: Position,
     ) !?[]const u8 {
-        const is_known = self.knows(position);
+        // What a Redis does not understand may be among the rest
+        const is_readable =
+            self.has_redis or self.replicas.items[index].introduction.is_zoltraak;
+        const is_known = is_readable and self.knows(position);
         const missed = if (self.backlog) |*backlog|
             if (is_known) backlog.since(position.next_offset - 1) else null
         else
@@ -655,7 +683,9 @@ pub const ReplicationState = struct {
             self.dropBacklog();
         };
         const outbox = self.replicas.items[index].outbox.?;
-        const copy: DataCopy = try .take(databases, .snapshot);
+        const is_zoltraak = self.replicas.items[index].introduction.is_zoltraak;
+        if (!is_zoltraak) self.has_redis = true;
+        const copy: DataCopy = try .take(databases, if (is_zoltraak) .snapshot else .redis_file);
         self.first_data = .init(outbox, copy, &self.replid, self.repl_offset);
         self.setReplicaOnline(index);
         self.syncs.full += 1;

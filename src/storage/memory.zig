@@ -259,6 +259,13 @@ pub const Storage = struct {
     pub fn expireFields(self: *Storage, pair: *Pair) void {
         const fields = &pair.value.data.hash;
         if (fields.expiresFrom() == null) return;
+        if (self.server.replication) |replication| if (replication.has_redis) {
+            for (0..fields.storedCount()) |index| {
+                const entry = fields.at(index);
+                if (!entry.field.hasExpired(self.expiryMs())) continue;
+                replication.tellGone(self, &.{ "HDEL", pair.key(), entry.name });
+            }
+        };
         if (fields.dropExpired(self.allocator, self.expiryMs()) == 0) return;
         assert(fields.storedCount() > 0); // Else the key has expired.
     }
@@ -270,6 +277,9 @@ pub const Storage = struct {
         self.server.tracking.keyChanged(key, tracking.nobody);
         if (self.turn) |turn| turn.keyChanged(self, key);
         self.server.statistics.expired_count += 1;
+        if (self.server.replication) |replication| {
+            if (replication.has_redis) replication.tellGone(self, &.{ "DEL", key });
+        }
         const is_lazy = self.config.frees_later.expired;
         if (is_lazy) self.destroyKeyLater(key) else self.destroyKey(key);
     }

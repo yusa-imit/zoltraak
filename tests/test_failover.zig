@@ -285,7 +285,7 @@ test "FAILOVER says what is wrong" {
     try pair.new.run(&.{.{ "FAILOVER", replica_message }});
 }
 
-test "a replica leads only if a Zoltraak asks for it that has the same data" {
+test "a replica leads only if its primary asks for it" {
     var pair: Pair = undefined;
     try pair.start();
     defer pair.stop();
@@ -295,8 +295,6 @@ test "a replica leads only if a Zoltraak asks for it that has the same data" {
     const asks = try std.fmt.bufPrint(&buffer, format, .{&pair.old.server.repl.replid});
     const others: [40]u8 = @splat('a');
     try pair.new.run(&.{
-        // A Redis could not follow this server
-        .{ asks, "-ERR PSYNC FAILOVER is only possible between two Zoltraaks.\r\n" },
         .{ "REPLCONF capa eof capa zoltraak", "+OK\r\n" },
         .{ "PSYNC " ++ others ++ " 1 FAILOVER", not_same },
         .{ "SET a 1", read_only },

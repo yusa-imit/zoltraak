@@ -14,6 +14,7 @@ const AclLog = @import("acl_log.zig").Log;
 const Config = @import("config.zig").Config;
 const CountedMemory = @import("counted_memory.zig").CountedMemory;
 const LazyFreeTask = @import("lazyfree.zig").LazyFreeTask;
+const ReplicationState = @import("replication.zig").ReplicationState;
 const Saving = @import("saving.zig").Saving;
 const ScriptStore = @import("../scripting/scripts.zig").ScriptStore;
 const SlowLog = @import("slowlog.zig").SlowLog;
@@ -68,6 +69,8 @@ pub const ServerState = struct {
     last_fork_us: u64 = 0,
     statistics: Statistics,
     traffic: Traffic = .{},
+    /// Null outside a server.
+    replication: ?*ReplicationState = null,
 
     /// `port` and `bind` are where the server listens.
     pub fn create(parent: Allocator, io: std.Io, port: u16, bind: []const u8) !*ServerState {
