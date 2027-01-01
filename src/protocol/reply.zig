@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const numbers = @import("../utils/numbers.zig");
+const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
 const Allocator = std.mem.Allocator;
 
@@ -15,6 +16,10 @@ pub const Reply = struct {
     /// Whether the client speaks RESP3, which knows more kinds of values.
     is_resp3: bool,
     bytes: std.ArrayList(u8) = .empty,
+
+    fn writer(self: *Reply) ListWriter {
+        return .init(&self.bytes, self.gpa);
+    }
 
     pub fn deinit(self: *Reply) void {
         self.bytes.deinit(self.gpa);
@@ -39,12 +44,12 @@ pub const Reply = struct {
 
     /// A word that the server itself has chosen.
     pub fn word(self: *Reply, value: []const u8) Allocator.Error!void {
-        try self.bytes.print(self.gpa, "+{s}\r\n", .{value});
+        for ([_][]const u8{ "+", value, "\r\n" }) |part| try self.raw(part);
     }
 
     /// An integer of any type that fits into 64 bits.
     pub fn integer(self: *Reply, value: anytype) Allocator.Error!void {
-        try self.bytes.print(self.gpa, ":{d}\r\n", .{value});
+        try self.writer().writeNumber(':', value);
     }
 
     /// 1 or 0.
@@ -59,9 +64,7 @@ pub const Reply = struct {
     }
 
     pub fn text(self: *Reply, value: []const u8) Allocator.Error!void {
-        try self.bytes.print(self.gpa, "${d}\r\n", .{value.len});
-        try self.bytes.appendSlice(self.gpa, value);
-        try self.bytes.appendSlice(self.gpa, "\r\n");
+        try self.writer().writeText(value);
     }
 
     /// A text for people to read as it is.
@@ -96,23 +99,21 @@ pub const Reply = struct {
     }
 
     pub fn array(self: *Reply, len: u64) Allocator.Error!void {
-        try self.bytes.print(self.gpa, "*{d}\r\n", .{len});
+        try self.writer().writeNumber('*', len);
     }
 
     /// An array that the client has not asked for with a command, or that says it listens now.
     pub fn push(self: *Reply, len: u64) Allocator.Error!void {
-        const kind: u8 = if (self.is_resp3) '>' else '*';
-        try self.bytes.print(self.gpa, "{c}{d}\r\n", .{ kind, len });
+        try self.writer().writeNumber(if (self.is_resp3) '>' else '*', len);
     }
 
     pub fn set(self: *Reply, len: u64) Allocator.Error!void {
-        const kind: u8 = if (self.is_resp3) '~' else '*';
-        try self.bytes.print(self.gpa, "{c}{d}\r\n", .{ kind, len });
+        try self.writer().writeNumber(if (self.is_resp3) '~' else '*', len);
     }
 
     /// Twice as many values follow: a name and its value in turn.
     pub fn map(self: *Reply, len: u64) Allocator.Error!void {
-        if (self.is_resp3) return self.bytes.print(self.gpa, "%{d}\r\n", .{len});
+        if (self.is_resp3) return self.writer().writeNumber('%', len);
         try self.array(2 * len);
     }
 
