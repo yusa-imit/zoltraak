@@ -108,7 +108,7 @@ pub const Value = union(ValueType) {
     }
 
     // One of these that is a value of a database has at least one element, but for a stream.
-    pub const ListValue = Boxed(ListElements);
+    pub const ListValue = Small(ListElements);
     pub const SetValue = Small(SetMembers);
     pub const HashValue = Small(HashFields);
     pub const SortedSetValue = Small(SortedMembers);
@@ -401,7 +401,7 @@ pub const Storage = struct {
     /// the caller has to put an element into it, or to remove the key again.
     pub fn findOrMakeList(self: *Storage, key: []const u8) !*Value.ListValue {
         if (try self.find(key, .list)) |list| return list;
-        try self.put(key, .{ .list = try .init(self.allocator, .empty, null) });
+        try self.put(key, .{ .list = .{ .data = .empty, .expires_at = null } });
         return (try self.find(key, .list)).?;
     }
 

@@ -27,24 +27,22 @@ fn sizeOfData(value: *const Value) u64 {
     return switch (value.*) {
         .string => |*string| sizeOf(string.data.len),
         .hyperloglog => sizeOf(@sizeOf(memory.HyperLogLog.Registers)),
-        .hash => |*hash| sizeOfHash(hash),
-        .sorted_set => |*set| sizeOfSortedSet(set),
+        .list => |*list| sizeOfList(list),
         .set => |*set| switch (set.data) {
             .integers => |*integers| sizeOf(integers.block.capacity()),
             .few => |*few| sizeOf(few.block.capacity()),
-            .many => sizeOfTexts(set),
+            .many => |many| sizeOf(@sizeOf(@TypeOf(many.*))) + sizeOfTexts(set),
         },
-        inline else => |*collection| sizeOf(@sizeOf(@TypeOf(collection.data.*))) +
-            sizeOfElements(value),
-    };
-}
-
-fn sizeOfElements(value: *const Value) u64 {
-    return switch (value.*) {
-        .string, .hyperloglog, .hash, .set, .sorted_set => 0, // `sizeOfData` knows
-        .list => |*list| sizeOfList(list),
-        .stream => |*stream| sizeOfStream(stream.data),
-        .json => |*json| insideJson(json.data.*),
+        .hash => |*hash| switch (hash.data) {
+            .few => |*few| sizeOf(few.block.capacity()),
+            .many => |many| sizeOf(@sizeOf(@TypeOf(many.*))) + sizeOfFields(hash),
+        },
+        .sorted_set => |*set| switch (set.data) {
+            .few => |*few| sizeOf(few.block.capacity()),
+            .many => |many| sizeOf(@sizeOf(@TypeOf(many.*))) + sizeOfEntries(set),
+        },
+        .stream => |*stream| sizeOf(@sizeOf(Stream)) + sizeOfStream(stream.data),
+        .json => |*json| sizeOf(@sizeOf(json_value.Value)) + insideJson(json.data.*),
     };
 }
 
@@ -68,12 +66,20 @@ const Sample = struct {
 };
 
 fn sizeOfList(list: *const Value.ListValue) u64 {
-    const count = list.data.count();
+    const many = switch (list.data) {
+        .few => |*few| return sizeOf(few.block.capacity()),
+        .many => |many| many,
+    };
+    const chunks = &many.chunks;
     var sample: Sample = .{};
-    while (sample.count < count and !sample.isFull()) {
-        sample.add(sizeOf(list.data.at(sample.count).len) + 32);
+    while (sample.count < chunks.len and !sample.isFull()) {
+        sample.add(switch (chunks.at(sample.count).elements) {
+            .short => |few| sizeOf(few.block.capacity()),
+            .long => |element| sizeOf(element.len),
+        });
     }
-    return sample.of(count);
+    const places = chunks.buffer.len * @sizeOf(@TypeOf(chunks.at(0)));
+    return sizeOf(@sizeOf(@TypeOf(many.*))) + sizeOf(places) + sample.of(chunks.len);
 }
 
 fn sizeOfTexts(set: *const Value.SetValue) u64 {
@@ -83,8 +89,7 @@ fn sizeOfTexts(set: *const Value.SetValue) u64 {
     return sample.of(set.data.count());
 }
 
-fn sizeOfHash(hash: *const Value.HashValue) u64 {
-    if (hash.data == .few) return sizeOf(hash.data.few.block.capacity());
+fn sizeOfFields(hash: *const Value.HashValue) u64 {
     var sample: Sample = .{};
     // Fields that have expired take memory until somebody comes across them
     var it = hash.data.iterator(std.math.minInt(i64));
@@ -95,8 +100,7 @@ fn sizeOfHash(hash: *const Value.HashValue) u64 {
     return sample.of(hash.data.storedCount());
 }
 
-fn sizeOfSortedSet(set: *const Value.SortedSetValue) u64 {
-    if (set.data == .few) return sizeOf(set.data.few.block.capacity());
+fn sizeOfEntries(set: *const Value.SortedSetValue) u64 {
     var sample: Sample = .{};
     var it = set.data.iterator(.{ .start = 0, .end = set.data.count() });
     while (!sample.isFull()) sample.add(sizeOf((it.next() orelse break).member.len) + 80);
