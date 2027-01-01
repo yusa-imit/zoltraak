@@ -14,6 +14,7 @@
 //! Allocation: none.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const assert = std.debug.assert;
 const posix = std.posix;
 const Io = std.Io;
@@ -24,10 +25,11 @@ pub const WriteError = Stream.Writer.Error;
 pub const ReadTimeoutError = Io.OperateTimeoutError || Io.Operation.NetRead.Error;
 pub const WriteTimeoutError = Io.OperateTimeoutError || Io.Operation.NetWrite.Error;
 
-/// Largest write issued after one "socket is writable" event when a timeout applies. The socket
-/// is blocking, so a longer write could block past the deadline on a peer that stopped reading.
-/// 2 KiB is the send low-water mark of the BSDs, the smallest free space reported as writable.
-const write_timeout_chunk_max: u32 = 2048;
+/// Largest write issued after one "socket is writable" event, when a timeout applies or when the
+/// system has no other way not to wait. The socket is blocking, so a longer write could block past
+/// the deadline on a peer that stopped reading. 2 KiB is the send low-water mark of the BSDs, the
+/// smallest free space reported as writable.
+const write_chunk_max: u32 = 2048;
 
 /// `host` is an address, or a name.
 pub fn connect(io: Io, host: []const u8, port: u16) !Stream {
@@ -111,7 +113,7 @@ pub fn write_all_timeout(
     if (timeout == .none) return write_all(io, stream, bytes);
     var written: usize = 0;
     while (written < bytes.len) {
-        const chunk_len = @min(bytes.len - written, write_timeout_chunk_max);
+        const chunk_len = @min(bytes.len - written, write_chunk_max);
         const data = [_][]const u8{bytes[written..][0..chunk_len]};
         const operation: Io.Operation = .{ .net_write = .{
             .socket_handle = stream.socket.handle,
@@ -124,12 +126,17 @@ pub fn write_all_timeout(
     assert(written == bytes.len);
 }
 
+/// macOS knows `MSG.DONTWAIT`, but only for what is read.
+const send_always_waits = builtin.os.tag.isDarwin();
+
 /// Write as much of `bytes` as the socket takes at once, and return how much that was.
 pub fn write_ready(stream: Stream, bytes: []const u8) error{Disconnected}!usize {
     const flags = std.posix.MSG.DONTWAIT | std.posix.MSG.NOSIGNAL;
     var written: usize = 0;
     while (written < bytes.len) {
-        const rest = bytes[written..];
+        const len_max = if (send_always_waits) write_chunk_max else bytes.len;
+        const rest = bytes[written..][0..@min(len_max, bytes.len - written)];
+        if (send_always_waits and !is_writable(stream)) break;
         const handle = stream.socket.handle;
         const result = std.posix.system.sendto(handle, rest.ptr, rest.len, flags, null, 0);
         switch (std.posix.errno(result)) {
@@ -142,6 +149,14 @@ pub fn write_ready(stream: Stream, bytes: []const u8) error{Disconnected}!usize 
     }
     assert(written <= bytes.len);
     return written;
+}
+
+/// Whether there is room for `write_chunk_max` bytes, or a write would say what is wrong.
+fn is_writable(stream: Stream) bool {
+    const handle = stream.socket.handle;
+    var polled = [_]posix.pollfd{.{ .fd = handle, .events = posix.POLL.OUT, .revents = 0 }};
+    const ready_count = posix.poll(&polled, 0) catch return false;
+    return ready_count > 0;
 }
 
 /// Whether the peer has closed its side and nothing that it sent before is left to read.

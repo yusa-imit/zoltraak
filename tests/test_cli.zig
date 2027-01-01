@@ -232,8 +232,14 @@ const Terminal = struct {
         terminal.shown.shrinkRetainingCapacity(shown.len - pos);
     }
 
+    /// On macOS a program does not end before somebody has read what it has written.
     fn expectEnd(terminal: *Terminal, keys: Text) !void {
         try terminal.file.writeStreamingAll(testing.io, keys);
+        while (terminal.receive()) |_| {} else |err| switch (err) {
+            // Nobody has the other end any more. Each system says so in its own way.
+            error.EndOfStream, error.InputOutput => {},
+            else => return err,
+        }
         const term = try terminal.child.wait(testing.io);
         try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, term);
     }
