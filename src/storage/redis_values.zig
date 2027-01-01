@@ -262,11 +262,10 @@ pub fn read(source: *Source, value_type: Type, gpa: Allocator, options: ReadOpti
         .list, .list_ziplist, .list_ziplists, .list_listpacks => .{
             .list = try .init(gpa, try readList(source, value_type, gpa), expires_at),
         },
-        .set, .set_intset, .set_listpack => .{ .set = try .init(
-            gpa,
-            try readSet(source, value_type, gpa, options.integers_max),
-            expires_at,
-        ) },
+        .set, .set_intset, .set_listpack => .{ .set = .{
+            .data = try readSet(source, value_type, gpa, options.integers_max),
+            .expires_at = expires_at,
+        } },
         .zset, .zset_2, .zset_ziplist, .zset_listpack => .{
             .sorted_set = try .init(gpa, try readSortedSet(source, value_type, gpa), expires_at),
         },
@@ -337,7 +336,7 @@ fn readSet(
     gpa: Allocator,
     integers_max: usize,
 ) !SetMembers {
-    var set: SetMembers = .init(gpa);
+    var set: SetMembers = .empty;
     errdefer set.deinit(gpa);
     var digits: Item.Digits = undefined;
     switch (value_type) {
