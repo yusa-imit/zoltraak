@@ -110,7 +110,8 @@ fn readElements(call: *Call, options: *Options) ![][]const u8 {
     switch (value.*) {
         .list => |*list| {
             const elements = try call.arena.alloc([]const u8, list.data.count());
-            for (elements, 0..) |*element, index| element.* = list.data.at(index);
+            var it = list.data.iterator(.head, 0);
+            for (elements) |*element| element.* = it.next().?;
             return elements;
         },
         .set => |*set| {
@@ -210,7 +211,7 @@ fn store(call: *Call, destination: []const u8, found: []const ?[]const u8) !void
         return call.reply.integer(0);
     }
     const gpa = call.storage.allocator;
-    var value: Value = .{ .list = try .init(gpa, .empty, null) };
+    var value: Value = .{ .list = .{ .data = .empty, .expires_at = null } };
     {
         errdefer value.deinit(gpa);
         for (found) |text| try value.list.data.push(gpa, .tail, text orelse "");

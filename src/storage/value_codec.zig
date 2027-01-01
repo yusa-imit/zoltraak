@@ -135,9 +135,10 @@ pub fn copy(gpa: Allocator, value: *const Value, now_ms: i64, options: ReadOptio
 pub fn write(w: ListWriter, value: *const Value, now: i64, allocator: Allocator) !void {
     switch (value.*) {
         .string => |s| try writeBlob(w, s.data),
-        .list => |l| {
-            try w.writeInt(u32, @intCast(l.data.count()), .little);
-            for (0..l.data.count()) |index| try writeBlob(w, l.data.at(index));
+        .list => |*list| {
+            try w.writeInt(u32, @intCast(list.data.count()), .little);
+            var it = list.data.iterator(.head, 0);
+            while (it.next()) |element| try writeBlob(w, element);
         },
         .set => |*s| try writeSet(w, s),
         .hash => |h| {
@@ -264,7 +265,7 @@ pub fn read(reader: *Reader, type_byte: TypeByte, gpa: Allocator, options: ReadO
             .data = try gpa.dupe(u8, try reader.blob()),
             .expires_at = expires_at,
         } },
-        .list => .{ .list = try .init(gpa, try readList(reader, gpa), expires_at) },
+        .list => .{ .list = .{ .data = try readList(reader, gpa), .expires_at = expires_at } },
         .set => .{
             .set = .{
                 .data = try readSet(reader, gpa, options.integers_max),

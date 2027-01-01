@@ -83,8 +83,10 @@ fn linsert(call: *Call) !void {
     if (!is_after and !call.is(2, "BEFORE")) return call.failSyntax();
     const list = try call.storage.find(call.key(), .list) orelse return call.reply.integer(0);
     const pivot, const element = call.words[3..5].*;
-    const place = for (0..list.data.count()) |index| {
-        if (std.mem.eql(u8, list.data.at(index), pivot)) break index;
+    var it = list.data.iterator(.head, 0);
+    var place: usize = 0;
+    while (it.next()) |candidate| : (place += 1) {
+        if (std.mem.eql(u8, candidate, pivot)) break;
     } else return call.reply.integer(-1);
     try list.data.insert(call.storage.allocator, place + @intFromBool(is_after), element);
     call.noteChange(.list, "linsert", call.key());
@@ -122,7 +124,8 @@ fn lrange(call: *Call) !void {
     const list = try call.storage.read(call.key(), .list) orelse return call.reply.array(0);
     const range = numbers.indexRange(first, last, list.data.count());
     try call.reply.array(range.end - range.start);
-    for (range.start..range.end) |index| try call.reply.text(list.data.at(index));
+    var it = list.data.iterator(.head, range.start);
+    for (range.start..range.end) |_| try call.reply.text(it.next().?);
 }
 
 /// LTRIM key start stop
@@ -185,14 +188,14 @@ fn lpos(call: *Call) !void {
     const steps = if (compared_max == 0) len else @min(len, compared_max);
     var skipped = @abs(rank) - 1;
     var places: std.ArrayList(usize) = .empty;
+    var it = list.data.iterator(if (rank > 0) .head else .tail, 0);
     for (0..steps) |step| {
-        const place = if (rank > 0) step else len - 1 - step;
-        if (!std.mem.eql(u8, list.data.at(place), call.words[2])) continue;
+        if (!std.mem.eql(u8, it.next().?, call.words[2])) continue;
         if (skipped > 0) {
             skipped -= 1;
             continue;
         }
-        try places.append(call.arena, place);
+        try places.append(call.arena, if (rank > 0) step else len - 1 - step);
         if (places.items.len == count_max) break;
     }
     if (count != null) {
@@ -237,12 +240,10 @@ fn pop(
     end: End,
     count: usize,
 ) !void {
-    const gpa = call.storage.allocator;
-    for (0..@min(count, list.data.count())) |_| {
-        const element = list.data.pop(end).?;
-        defer gpa.free(element);
-        try call.reply.text(element);
-    }
+    const popped = @min(count, list.data.count());
+    var it = list.data.iterator(end, 0);
+    for (0..popped) |_| try call.reply.text(it.next().?);
+    list.data.drop(call.storage.allocator, end, popped);
     notePop(call, key, list, end);
 }
 
@@ -280,20 +281,13 @@ fn move(call: *Call, from: End, to: End) !bool {
     try call.reply.text(element);
 
     // First into the other list, because without memory for that the element has to stay
-    if (std.mem.eql(u8, source_key, target_key)) {
-        call.storage.allocator.free(source.data.pop(from).?);
-        try source.data.push(call.storage.allocator, to, element);
-        notePush(call, target_key, to);
-        notePop(call, source_key, source, from);
-        return true;
-    }
     const target = try call.storage.findOrMakeList(target_key);
     errdefer if (target.data.count() == 0) call.storage.destroyKey(target_key);
     try target.data.push(call.storage.allocator, to, element);
     notePush(call, target_key, to);
     // A new key may have moved the other values
     const source_now = (try call.storage.find(source_key, .list)).?;
-    call.storage.allocator.free(source_now.data.pop(from).?);
+    source_now.data.drop(call.storage.allocator, from, 1);
     notePop(call, source_key, source_now, from);
     return true;
 }

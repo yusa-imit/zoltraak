@@ -131,7 +131,8 @@ pub fn write(w: ListWriter, value: *const Value, now_ms: i64, scratch: Allocator
         },
         .list => |list| {
             try writeLen(w, list.data.count());
-            for (0..list.data.count()) |index| try writeString(w, list.data.at(index));
+            var it = list.data.iterator(.head, 0);
+            while (it.next()) |element| try writeString(w, element);
         },
         .set => |*set| {
             try writeLen(w, set.data.count());
@@ -260,7 +261,10 @@ pub fn read(source: *Source, value_type: Type, gpa: Allocator, options: ReadOpti
     var value: Value = switch (value_type) {
         .string => try readString(source, gpa, expires_at),
         .list, .list_ziplist, .list_ziplists, .list_listpacks => .{
-            .list = try .init(gpa, try readList(source, value_type, gpa), expires_at),
+            .list = .{
+                .data = try readList(source, value_type, gpa),
+                .expires_at = expires_at,
+            },
         },
         .set, .set_intset, .set_listpack => .{ .set = .{
             .data = try readSet(source, value_type, gpa, options.integers_max),
