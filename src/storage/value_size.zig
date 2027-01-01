@@ -20,8 +20,7 @@ const Value = memory.Value;
 const samples_max = 16;
 
 pub fn estimate(key: []const u8, value: *const Value) u64 {
-    const place = @sizeOf(Map.Places.KV) + 1;
-    return place + sizeOf(@sizeOf(Pair) + key.len) + sizeOfData(value);
+    return Map.Places.place_size + sizeOf(@sizeOf(Pair) + key.len) + sizeOfData(value);
 }
 
 fn sizeOf(len: usize) u64 {

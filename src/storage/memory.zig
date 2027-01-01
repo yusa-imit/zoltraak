@@ -345,7 +345,7 @@ pub const Storage = struct {
         if (self.data.getPair(key)) |pair| {
             var old_value = pair.value;
             pair.value = value;
-            self.data.map.noteExpiration(self.data.map.places.getEntry(key).?);
+            self.data.map.noteExpiration(pair);
             if (self.config.frees_later.replaced) {
                 self.server.lazyfree_task.submit(.{ .value = old_value });
             } else {

@@ -9,6 +9,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const Lane = @import("../utils/parted_map.zig").Lane;
+const never = @import("../utils/parted_map.zig").never;
 const Map = @import("key_map.zig").Map;
 const Storage = @import("memory.zig").Storage;
 
@@ -45,24 +46,29 @@ pub const Cleaner = struct {
         return result;
     }
 
-    /// Look at one part, which takes some microseconds.
+    /// Look at one part, if there is something in it that may have expired.
     fn look(storage: *Storage, lane: Lane) u32 {
         const map = &storage.data.map;
         const now_ms = storage.nowMs();
+        const part = map.places.partAt(lane) orelse return 0;
+        if (part.due_ms > now_ms) return 0;
+        part.due_ms = never;
         var removed_count: u32 = 0;
         var it = map.places.iteratorAt(lane);
-        while (it.next()) |found| {
-            if (found.value_ptr.* > now_ms) continue;
-            const pair = found.key_ptr.*;
-            if (pair.value.isExpired(now_ms)) {
+        while (it.next()) |place| {
+            const pair = place.key_ptr.*;
+            const expires_at_ms = pair.value.firstExpiration() orelse continue;
+            if (expires_at_ms > now_ms) {
+                part.due_ms = @min(part.due_ms, expires_at_ms);
+            } else if (pair.value.isExpired(now_ms)) {
                 storage.expireKey(pair);
                 removed_count += 1;
             } else {
-                if (pair.value.data == .hash) storage.expireFields(pair);
-                map.noteExpiration(found);
-                assert(found.value_ptr.* > now_ms);
+                storage.expireFields(pair);
+                map.noteExpiration(pair);
             }
         }
+        assert(part.due_ms > now_ms);
         return removed_count;
     }
 };

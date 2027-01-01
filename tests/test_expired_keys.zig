@@ -438,13 +438,12 @@ fn waitFor(
 }
 
 test "the places of keys that have expired are given back, and others keep theirs" {
-    const Map = zoltraak.key_map.Map;
     const storage = try Storage.init(testing.allocator, testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     var name_buf: [16]u8 = undefined;
     for (0..10_000) |index| {
         const name = try std.fmt.bufPrint(&name_buf, "{d}", .{index});
-        const later_ms: ?i64 = if (index % 20 == 0) Map.never - 1 else null;
+        const later_ms: ?i64 = if (index % 20 == 0) std.math.maxInt(i64) - 1 else null;
         try storage.putText(name, "value", if (index % 10 == 0) later_ms else 1);
     }
     const map = &storage.data.map;
@@ -465,6 +464,50 @@ test "the places of keys that have expired are given back, and others keep their
     for (0..1000) |index| {
         const name = try std.fmt.bufPrint(&name_buf, "{d}", .{index * 10});
         try testing.expectEqualStrings("value", (try session.textOf(storage, name)).?);
+    }
+}
+
+test "the cleaner removes whatever has expired and nothing else, however its time has changed" {
+    const gpa = testing.allocator;
+    const storage = try Storage.init(gpa, testing.io, 6379, "127.0.0.1");
+    defer storage.deinit();
+    const map = &storage.data.map;
+    var random_state: std.Random.DefaultPrng = .init(testing.random_seed);
+    const random = random_state.random();
+    // What each key has: no time, one that is over, or one that is far away
+    const times = [_]?i64{ null, 1, std.math.maxInt(i64) - 1 };
+    var expected: [3000]??i64 = @splat(null);
+    var cleaner: zoltraak.expiry.Cleaner = .{};
+    var name_buf: [16]u8 = undefined;
+    for (0..20) |_| {
+        for (0..2000) |_| {
+            const index = random.uintLessThan(usize, expected.len);
+            const name = try std.fmt.bufPrint(&name_buf, "{d}", .{index});
+            const time_ms = times[random.uintLessThan(usize, times.len)];
+            if (map.getPtr(name)) |value| {
+                if (value.data == .hash and value.isExpired(2)) continue;
+                value.setExpiration(time_ms);
+                map.noteChange(name);
+            } else if (index % 2 == 0) {
+                try storage.putText(name, "value", time_ms);
+            } else {
+                // As a whole it does not expire, but its only field does
+                const fields = try storage.findOrMake(name, .hash);
+                _ = try fields.put(gpa, "field", "value", .{ .at_ms = time_ms }, 0);
+                map.noteChange(name);
+            }
+            expected[index] = time_ms;
+        }
+        while (!cleaner.step(storage[0..1]).is_end) {}
+        var expiring_count: usize = 0;
+        for (&expected, 0..) |*time_ms, index| {
+            if (time_ms.* != null and time_ms.*.? == 1) time_ms.* = null;
+            const name = try std.fmt.bufPrint(&name_buf, "{d}", .{index});
+            try testing.expectEqual(time_ms.* != null, map.contains(name));
+            const pair = map.get(name) orelse continue;
+            expiring_count += @intFromBool(pair.value.firstExpiration() != null);
+        }
+        try testing.expectEqual(expiring_count, map.expiring_count);
     }
 }
 

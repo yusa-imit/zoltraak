@@ -53,8 +53,7 @@ test "a database with many keys moves only a few of them when it grows" {
         try storage.putText(try std.fmt.bufPrint(&name_buf, "{d}", .{index}), "value", null);
     }
     // Everybody waits while keys move, and all that move together go into one new block
-    const key_size = @sizeOf(zoltraak.key_map.Map.Places.KV);
-    try testing.expect(largest.len < 4096 * key_size);
+    try testing.expect(largest.len < 4096 * zoltraak.key_map.Map.Places.place_size);
     try testing.expectEqual(count, storage.data.count());
     for (0..count) |index| {
         const name = try std.fmt.bufPrint(&name_buf, "{d}", .{index});

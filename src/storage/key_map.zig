@@ -18,7 +18,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const memory = @import("memory.zig");
 const Allocator = std.mem.Allocator;
-const PartedMap = @import("../utils/parted_map.zig").PartedMap;
+const parted_map = @import("../utils/parted_map.zig");
 const Storage = memory.Storage;
 const Use = @import("eviction.zig").Use;
 const Value = memory.Value;
@@ -31,17 +31,21 @@ pub const Pair = struct {
     /// How often the key has changed since it is there. The change that made it may not have been
     /// counted yet, or not at all if it was loaded from a file.
     version: u32 = 0,
-    key_len: u32,
+    facts: packed struct(u32) {
+        key_len: u31,
+        /// Whether `Map.expiring_count` counts it.
+        is_expiring: bool = false,
+    },
 
     comptime {
         assert(@sizeOf(Pair) <= 48); // With a key of 8 bytes it takes 64 with the allocator's own
     }
 
     pub fn create(gpa: Allocator, name: []const u8, value: Value, use: Use) !*Pair {
-        const len = std.math.cast(u32, name.len) orelse return error.OutOfMemory;
+        const len = std.math.cast(u31, name.len) orelse return error.OutOfMemory;
         const block = try gpa.alignedAlloc(u8, .of(Pair), @sizeOf(Pair) + name.len);
         const pair: *Pair = @ptrCast(block);
-        pair.* = .{ .value = value, .use = use, .key_len = len };
+        pair.* = .{ .value = value, .use = use, .facts = .{ .key_len = len } };
         @memcpy(block[@sizeOf(Pair)..], name);
         return pair;
     }
@@ -53,12 +57,12 @@ pub const Pair = struct {
     }
 
     pub fn size(self: *const Pair) usize {
-        return @sizeOf(Pair) + self.key_len;
+        return @sizeOf(Pair) + self.facts.key_len;
     }
 
     pub fn key(self: *const Pair) []const u8 {
         const block: [*]const u8 = @ptrCast(self);
-        return block[@sizeOf(Pair)..][0..self.key_len];
+        return block[@sizeOf(Pair)..][0..self.facts.key_len];
     }
 };
 
@@ -71,16 +75,13 @@ pub const Map = struct {
     /// Where the next search for a key that may go starts.
     search_place: Places.Place = .{},
 
-    /// Each pair has the time here at which the first thing in its value expires, or `never`, as it
-    /// was when the key changed last. Whoever looks for what has expired need not look at each
-    /// value then.
-    pub const Places = PartedMap(*Pair, i64, textOf);
+    /// A part is due when the first thing in it expires, or before that. So whoever looks for what
+    /// has expired need not look at each value.
+    pub const Places = parted_map.PartedMap(*Pair, textOf);
 
     fn textOf(pair: *Pair) []const u8 {
         return pair.key();
     }
-
-    pub const never = std.math.maxInt(i64);
 
     pub fn init(gpa: Allocator) Map {
         return .{ .gpa = gpa };
@@ -110,8 +111,7 @@ pub const Map = struct {
     }
 
     pub fn get(self: *Map, key: []const u8) ?*Pair {
-        const place = self.places.getEntry(key) orelse return null;
-        return place.key_ptr.*;
+        return self.places.get(key);
     }
 
     pub fn getPtr(self: *Map, key: []const u8) ?*Value {
@@ -127,16 +127,16 @@ pub const Map = struct {
     }
 
     fn addPair(self: *Map, room: Places.Room, pair: *Pair) void {
-        const expires_at_ms = pair.value.firstExpiration() orelse never;
-        room.fill(pair, expires_at_ms);
-        self.expiring_count += @intFromBool(expires_at_ms != never);
+        room.fill(pair);
+        pair.facts.is_expiring = false;
+        self.noteExpiration(pair);
     }
 
     /// Take a key out of the map. Its pair is for the caller to destroy.
     pub fn fetchRemove(self: *Map, key: []const u8) ?*Pair {
-        const place = self.places.fetchRemove(key) orelse return null;
-        self.expiring_count -= @intFromBool(place.value != never);
-        return place.key;
+        const pair = self.places.fetchRemove(key) orelse return null;
+        self.expiring_count -= @intFromBool(pair.facts.is_expiring);
+        return pair;
     }
 
     /// Give the value of a key to `target_key` of `target`, where that is not. After an error
@@ -166,17 +166,18 @@ pub const Map = struct {
 
     /// A key has changed.
     pub fn noteChange(self: *Map, key: []const u8) void {
-        const place = self.places.getEntry(key) orelse return;
-        place.key_ptr.*.version +%= 1;
-        self.noteExpiration(place);
+        const pair = self.get(key) orelse return;
+        pair.version +%= 1;
+        self.noteExpiration(pair);
     }
 
     /// The value may expire now, or at another time, or not any more.
-    pub fn noteExpiration(self: *Map, place: Places.Entry) void {
-        const expires_at_ms = place.key_ptr.*.value.firstExpiration() orelse never;
-        self.expiring_count -= @intFromBool(place.value_ptr.* != never);
-        self.expiring_count += @intFromBool(expires_at_ms != never);
-        place.value_ptr.* = expires_at_ms;
+    pub fn noteExpiration(self: *Map, pair: *Pair) void {
+        const expires_at = pair.value.firstExpiration();
+        self.expiring_count -= @intFromBool(pair.facts.is_expiring);
+        self.expiring_count += @intFromBool(expires_at != null);
+        pair.facts.is_expiring = expires_at != null;
+        if (expires_at) |time_ms| self.places.noteDue(pair.key(), time_ms);
     }
 
     pub fn versionOf(self: *Map, key: []const u8) ?u32 {
@@ -193,8 +194,7 @@ pub const Map = struct {
         places: Places.Iterator,
 
         pub fn next(self: *Iterator) ?*Pair {
-            const place = self.places.next() orelse return null;
-            return place.key_ptr.*;
+            return self.places.next();
         }
     };
 };

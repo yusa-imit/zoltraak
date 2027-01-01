@@ -120,16 +120,14 @@ fn chooseKey(call: *Call) !?[]const u8 {
     const random = source.interface();
     // Look at any place until one has a key, so that all are as likely
     for (0..100) |_| {
-        const found = places.randomEntry(random) orelse continue;
-        const pair = found.key_ptr.*;
+        const pair = places.randomKey(random) orelse continue;
         if (!pair.value.isExpired(now_ms)) return pair.key();
     }
     // There are few. Take the next one behind any place
     var place = places.randomPlace(random);
     var places_left = places.capacity();
     while (places_left > 0) {
-        const found = places.nextFrom(&place, &places_left) orelse continue;
-        const pair = found.key_ptr.*;
+        const pair = places.nextFrom(&place, &places_left) orelse continue;
         if (!pair.value.isExpired(now_ms)) return pair.key();
     }
     return null;
