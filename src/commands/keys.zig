@@ -81,7 +81,7 @@ fn typeOf(call: *Call) !void {
 }
 
 pub fn typeName(value: *const Value) []const u8 {
-    return switch (value.*) {
+    return switch (value.data) {
         .string, .hyperloglog => "string",
         .list => "list",
         .set => "set",

@@ -120,12 +120,10 @@ test "what waits in the queue is freed, by the thread or at the end" {
         var task = try LazyFreeTask.init(gpa, std.testing.io);
         defer task.deinit();
         if (has_thread) try task.start();
-        const text = try gpa.dupe(u8, "text");
-        task.submit(.{ .value = .{ .string = .{ .data = text, .expires_at = null } } });
+        task.submit(.{ .value = .{ .data = .{ .string = try .init(gpa, "text") } } });
         var keys: Map = .init(gpa);
         for ([_][]const u8{ "a", "b" }) |name| {
-            const data = try gpa.dupe(u8, "text");
-            _ = try keys.put(name, .{ .string = .{ .data = data, .expires_at = null } }, .{});
+            _ = try keys.put(name, .{ .data = .{ .string = try .init(gpa, "text") } }, .{});
         }
         task.submit(.{ .keys = keys });
         if (!has_thread) try std.testing.expectEqual(3, task.getPendingCount());

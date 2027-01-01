@@ -34,7 +34,7 @@ pub const Pair = struct {
     key_len: u32,
 
     comptime {
-        assert(@sizeOf(Pair) <= 56); // With a key of 16 bytes it takes 80 with the allocator's own
+        assert(@sizeOf(Pair) <= 48); // With a key of 8 bytes it takes 64 with the allocator's own
     }
 
     pub fn create(gpa: Allocator, name: []const u8, value: Value, use: Use) !*Pair {
@@ -213,7 +213,7 @@ pub const KeyMap = struct {
         const storage = self.owner();
         const is_kept = keepsExpired(storage);
         if (!hasExpired(storage, pair)) {
-            if (pair.value == .hash and !is_kept) storage.expireFields(pair);
+            if (pair.value.data == .hash and !is_kept) storage.expireFields(pair);
             storage.noteUse(pair);
             return pair;
         }
@@ -227,7 +227,7 @@ pub const KeyMap = struct {
 
     fn hasExpired(storage: *const Storage, pair: *const Pair) bool {
         // Most keys never expire, and need no look at the clock
-        if (pair.value.getExpiration() == null and pair.value != .hash) return false;
+        if (pair.value.getExpiration() == null and pair.value.data != .hash) return false;
         return pair.value.isExpired(storage.expiryMs());
     }
 

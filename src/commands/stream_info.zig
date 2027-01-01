@@ -66,9 +66,8 @@ fn help(call: *Call) !void {
 }
 
 fn findStream(call: *Call) !*Stream {
-    const value = try call.storage.read(call.words[2], .stream) orelse
-        return call.fail("ERR no such key", .{});
-    return value.data;
+    return try call.storage.read(call.words[2], .stream) orelse
+        call.fail("ERR no such key", .{});
 }
 
 fn writeIdOf(call: *Call, name: []const u8, id: StreamId) !void {

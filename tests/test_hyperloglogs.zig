@@ -76,7 +76,7 @@ fn expectRightCount(version: u8) !void {
     if (version == 2) for (set.registers) |*rank| if (rank.* > 0) {
         rank.* = 37;
     };
-    try storage.put("h", .{ .hyperloglog = .{ .data = set, .expires_at = null } });
+    try storage.put("h", .{ .data = .{ .hyperloglog = set } });
     const bytes = try Persistence.saveToBytes(storage[0..1], gpa);
     defer gpa.free(bytes);
     const version_place = "ZOLTRAAK".len;
@@ -92,7 +92,7 @@ fn expectRightCount(version: u8) !void {
     const loaded = try Storage.init(gpa, testing.io, 6379, "127.0.0.1");
     defer loaded.deinit();
     try testing.expectEqual(1, try Persistence.loadFromBytes(loaded[0..1], bytes[0 .. bytes.len - 1]));
-    const data = (try loaded.find("h", .hyperloglog)).?.data;
+    const data = (try loaded.find("h", .hyperloglog)).?;
     try testing.expectApproxEqRel(count, @as(f64, @floatFromInt(data.count())), 0.03);
     for (0..count) |number| _ = data.add(std.mem.asBytes(&number));
     try testing.expectApproxEqRel(count, @as(f64, @floatFromInt(data.count())), 0.03);

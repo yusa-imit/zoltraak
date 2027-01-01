@@ -266,12 +266,12 @@ fn takePart(call: *Call, group: *Group, coming: *const Import) !void {
         log.append(imports.database, storage.nowMs(), &.{ "SET", key, bytes });
         return call.reply.ok();
     }
-    const value = storage.data.getPtr(key);
-    if (value == null or value.?.* != .string or value.?.string.data.len != start) {
-        return call.fail("ERR The part before that is not here", .{});
-    }
-    try value.?.string.resize(storage.allocator, start + bytes.len);
-    @memcpy(value.?.string.data[start..], bytes);
+    const message = "ERR The part before that is not here";
+    const value = storage.data.getPtr(key) orelse return call.fail(message, .{});
+    const parts = value.as(.string) orelse return call.fail(message, .{});
+    if (parts.bytes().len != start) return call.fail(message, .{});
+    try parts.resize(storage.allocator, start + bytes.len);
+    @memcpy(parts.bytesToChange()[start..], bytes);
     log.append(imports.database, storage.nowMs(), &.{ "APPEND", key, bytes });
     try call.reply.ok();
 }
@@ -283,9 +283,9 @@ fn takeWhole(call: *Call, group: *Group, coming: *const Import) !void {
     const expires_at = try parseExpiry(call, call.words[7]);
     // The other servers cannot refuse it any more, so it has to be right
     const storage = &call.databases[imports.database];
-    const parts = storage.data.getPtr(key);
-    if (parts == null or parts.?.* != .string) return call.fail(invalid_value_message, .{});
-    var value = imports.read(storage, parts.?.string.data, expires_at) catch |err| {
+    const found = storage.data.getPtr(key) orelse return call.fail(invalid_value_message, .{});
+    const parts = found.as(.string) orelse return call.fail(invalid_value_message, .{});
+    var value = imports.read(storage, parts.bytes(), expires_at) catch |err| {
         if (err == error.OutOfMemory) return error.OutOfMemory;
         return call.fail(invalid_value_message, .{});
     };

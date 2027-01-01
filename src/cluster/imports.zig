@@ -36,8 +36,8 @@ pub fn read(storage: *Storage, bytes: []const u8, expires_at: i64) Error!Value {
 /// The value of a key has come in parts, which are a string up to now.
 pub fn join(storage: *Storage, whole: *const Cluster.Whole) Error!void {
     const parts = storage.data.map.getPtr(whole.key) orelse return error.InvalidFacts;
-    if (parts.* != .string) return error.InvalidFacts;
-    const value = try read(storage, parts.string.data, whole.expires_at);
+    const text = parts.as(.string) orelse return error.InvalidFacts;
+    const value = try read(storage, text.bytes(), whole.expires_at);
     storage.destroyKey(whole.key);
     try storage.put(whole.key, value);
 }

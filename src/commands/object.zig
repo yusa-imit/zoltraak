@@ -5,6 +5,8 @@ const memory = @import("../storage/memory.zig");
 const numbers = @import("../utils/numbers.zig");
 const Call = @import("call.zig").Call;
 const Command = @import("call.zig").Command;
+const HashFields = @import("../storage/hash_fields.zig").HashFields;
+const ListElements = @import("../storage/list_elements.zig").ListElements;
 
 const Storage = memory.Storage;
 const Value = memory.Value;
@@ -73,19 +75,19 @@ fn encoding(call: *Call) !void {
 /// The word that Redis has for the way in which it keeps such a value. It is a promise to clients
 /// about the memory that a value takes, more than about how this server keeps it.
 pub fn encodingOf(storage: *Storage, value: *const Value) []const u8 {
-    return switch (value.*) {
-        .string => |*string| encodingOfText(string.data),
+    return switch (value.data) {
+        .string => |*text| encodingOfText(text.bytes()),
         .hyperloglog => "raw",
         .list => |*list| encodingOfList(storage, list),
-        .set => |*set| switch (set.data) {
+        .set => |*set| switch (set.*) {
             .integers => "intset",
-            .few, .many => if (isSmall(storage, "set", set.data.count(), set.data.longest()))
+            .few, .many => if (isSmall(storage, "set", set.count(), set.longest()))
                 "listpack"
             else
                 "hashtable",
         },
         .hash => |*hash| if (isSmallHash(storage, hash)) "listpack" else "hashtable",
-        .sorted_set => |*set| if (isSmall(storage, "zset", set.data.count(), set.data.longest()))
+        .sorted_set => |*set| if (isSmall(storage, "zset", set.count(), set.longest()))
             "listpack"
         else
             "skiplist",
@@ -106,20 +108,20 @@ fn isSmall(storage: *Storage, comptime kind: []const u8, count: usize, longest: 
     return count <= count_max and longest <= length_max;
 }
 
-fn isSmallHash(storage: *Storage, hash: *const Value.HashValue) bool {
+fn isSmallHash(storage: *Storage, hash: *const HashFields) bool {
     var longest: usize = 0;
-    var it = hash.data.iterator(storage.nowMs());
+    var it = hash.iterator(storage.nowMs());
     while (it.next()) |entry| longest = @max(longest, entry.name.len, entry.field.data.len);
-    return isSmall(storage, "hash", hash.data.storedCount(), longest);
+    return isSmall(storage, "hash", hash.storedCount(), longest);
 }
 
-fn encodingOfList(storage: *Storage, list: *const Value.ListValue) []const u8 {
-    const sizes = list.data.sizes();
+fn encodingOfList(storage: *Storage, list: *const ListElements) []const u8 {
+    const sizes = list.sizes();
     if (sizes.longest > storage.server.packed_node_len_max) {
         return "quicklist";
     }
     const limit = storage.config.integer("list-max-listpack-size");
-    if (limit > 0) return if (list.data.count() <= limit) "listpack" else "quicklist";
+    if (limit > 0) return if (list.count() <= limit) "listpack" else "quicklist";
     // -1 stands for 4 KiB, and each one below for twice as much
     const doublings: u3 = @intCast(if (limit == 0) 1 else @min(-(limit +| 1), 4));
     return if (sizes.total <= @as(usize, 4096) << doublings) "listpack" else "quicklist";

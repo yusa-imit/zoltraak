@@ -298,6 +298,7 @@ test {
     _ = @import("storage/sorted_tree.zig");
     _ = @import("storage/statistics.zig");
     _ = @import("storage/stream_id.zig");
+    _ = @import("storage/text.zig");
     _ = @import("storage/tracking.zig");
     _ = @import("utils/bits.zig");
     _ = @import("utils/clock.zig");
