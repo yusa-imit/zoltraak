@@ -126,19 +126,21 @@ const Value = struct {
     fn linesOf(arena: Allocator, kind: Kind, reply: Reply) ![]const tui.Line {
         var lines: std.ArrayList(tui.Line) = .empty;
         if (reply == .failure) {
-            try addLine(arena, &lines, &.{.styled(reply.failure, problem_style)});
+            try addLine(arena, &lines, &.{.{ .content = reply.failure, .style = problem_style }});
             return lines.items;
         }
         if (kind.form == .text) {
             var rest = std.mem.splitScalar(u8, textOf(reply), '\n');
-            while (rest.next()) |line| try addLine(arena, &lines, &.{.raw(line)});
+            while (rest.next()) |line| try addLine(arena, &lines, &.{.{ .content = line }});
             return lines.items;
         }
         const all = itemsOf(reply);
         const items = if (!kind.is_scan) all else if (all.len == 2) itemsOf(all[1]) else &.{};
         switch (kind.form) {
             .text => {},
-            .elements => for (items) |item| try addLine(arena, &lines, &.{.raw(textOf(item))}),
+            .elements => for (items) |item| {
+                try addLine(arena, &lines, &.{.{ .content = textOf(item) }});
+            },
             .labeled => for (0..items.len / 2) |index| {
                 const label = textOf(items[index * 2]);
                 try addPair(arena, &lines, label, textOf(items[index * 2 + 1]));
@@ -166,7 +168,9 @@ const Value = struct {
         label: Text,
         text: Text,
     ) !void {
-        try addLine(arena, lines, &.{ .styled(label, label_style), .raw("  "), .raw(text) });
+        try addLine(arena, lines, &.{
+            .{ .content = label, .style = label_style }, .{ .content = "  " }, .{ .content = text },
+        });
     }
 
     fn addLine(
@@ -393,7 +397,7 @@ const Browser = struct {
     fn fit(self: *Browser, area: tui.Rect) void {
         const parts = divide(area);
         self.height = @max(1, parts.keys.height -| 2);
-        const row_count = self.paragraph().rowCount(parts.value);
+        const row_count = self.paragraph().rowCount(parts.value.width);
         self.scroll = @min(self.scroll, row_count -| self.height);
     }
 
@@ -447,8 +451,8 @@ const Browser = struct {
         else
             try std.fmt.allocPrint(arena, " with {s}", .{self.pattern.items});
         const bar: tui.widgets.StatusBar = .{
-            .left = &.{ .raw(self.problem orelse count), .raw(found) },
-            .right = &.{.raw("/ find  r read again  Space b scroll  q quit")},
+            .left = &.{ .{ .content = self.problem orelse count }, .{ .content = found } },
+            .right = &.{.{ .content = "/ find  r read again  Space b scroll  q quit" }},
             .style = bar_style,
         };
         bar.render(frame.buffer, area);
@@ -473,13 +477,12 @@ pub fn run(gpa: Allocator, io: std.Io, connection: *Connection) !void {
     }
     var terminal = try tui.Terminal.init(gpa);
     defer terminal.deinit();
-    var loop: tui.AsyncEventLoop = .init(gpa, io);
-    defer loop.deinit();
+    var events: tui.Events = .{ .io = io };
     while (!browser.is_done) {
         try terminal.fit(out);
         browser.fit(terminal.size());
         try terminal.draw(out, &browser, Browser.draw);
-        const event = try loop.pollEvent(.timeout, 250) orelse continue;
+        const event = try events.next(null) orelse continue;
         try browser.handle(event);
         try browser.update(connection);
     }
