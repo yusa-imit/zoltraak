@@ -1,18 +1,20 @@
 //! The members of a sorted set: texts, no two of them equal, each with a score that is a number.
 //!
 //! They have an order: by their score, and by their bytes where the scores are the same. A place
-//! is an index in this order. To look for a member by its name, there is a map to its score too.
+//! is an index in this order.
 //!
 //! A few members are in one block of memory, which takes the least of it. Many are in a tree, as a
-//! block would have to move half of them for each one that comes or goes.
+//! block would have to move half of them for each one that comes or goes. There is a map too then,
+//! to look for a member by its name. Both grow a little at a time.
 //!
 //! Allocation: the allocator is the same in all calls. Members are copied into it.
 
 const std = @import("std");
-const Marks = @import("../utils/map_marks.zig").Marks;
 const PackedEntries = @import("packed_entries.zig").PackedEntries;
-const Tree = @import("sorted_tree.zig").Tree;
+const PartedMap = @import("../utils/parted_map.zig").PartedMap;
+const TreeOf = @import("sorted_tree.zig").TreeOf;
 const assert = std.debug.assert;
+const text_behind = @import("../utils/text_behind.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -21,8 +23,11 @@ pub const Entry = struct {
     member: []const u8,
 
     pub fn isBefore(_: void, a: Entry, b: Entry) bool {
-        if (a.score != b.score) return a.score < b.score;
-        return std.mem.lessThan(u8, a.member, b.member);
+        return isOneBefore(a, b);
+    }
+
+    fn name(self: Entry) []const u8 {
+        return self.member;
     }
 };
 
@@ -112,7 +117,7 @@ pub const SortedMembers = union(enum) {
     pub fn at(self: *const SortedMembers, place: usize) Entry {
         return switch (self.*) {
             .few => |*few| entryOf(few, place),
-            .many => |many| many.tree.at(place),
+            .many => |many| many.tree.at(place).entry(),
         };
     }
 
@@ -145,7 +150,7 @@ pub const SortedMembers = union(enum) {
             /// The place of the next one, or in reverse the one behind it.
             few: struct { entries: *const Few, place: usize },
             /// The next of them, and where those after them are.
-            many: struct { part: []const Entry = &.{}, parts: Tree.Parts },
+            many: struct { part: []const Item = &.{}, parts: Tree.Parts },
         },
 
         pub fn next(self: *Iterator) ?Entry {
@@ -167,10 +172,10 @@ pub const SortedMembers = union(enum) {
                     const len = it.part.len;
                     if (self.is_reverse) {
                         defer it.part = it.part[0 .. len - 1];
-                        return it.part[len - 1];
+                        return it.part[len - 1].entry();
                     }
                     defer it.part = it.part[1..];
-                    return it.part[0];
+                    return it.part[0].entry();
                 },
             }
         }
@@ -187,23 +192,24 @@ pub const SortedMembers = union(enum) {
     pub fn scoreOf(self: *const SortedMembers, member: []const u8) ?f64 {
         return switch (self.*) {
             .few => |*few| entryOf(few, few.find(member) orelse return null).score,
-            .many => |many| many.scores.get(member),
+            .many => |many| (many.by_name.get(member) orelse return null).score,
         };
     }
 
     pub fn placeOf(self: *const SortedMembers, member: []const u8) ?usize {
         if (self.* == .few) return self.few.find(member);
-        const score = self.many.scores.get(member) orelse return null;
-        const place = self.countBelow(Entry{ .score = score, .member = member }, isBeforeEntry);
+        const found = self.many.by_name.get(member) orelse return null;
+        const place = self.countBelow(Item.of(found), isBeforeEntry);
         assert(std.mem.eql(u8, self.at(place).member, member));
         return place;
     }
 
-    /// The number of entries that are below `limit`. All of them come before the others.
+    /// The number of entries that are below `limit`, of which all come before the others.
+    /// `isBelowLimit` gets the limit and something that has a score and a name.
     fn countBelow(
         self: *const SortedMembers,
         limit: anytype,
-        comptime isBelowLimit: fn (@TypeOf(limit), Entry) bool,
+        comptime isBelowLimit: anytype,
     ) usize {
         if (self.* == .many) return self.many.tree.countBelow(limit, isBelowLimit);
         var start: usize = 0;
@@ -215,8 +221,8 @@ pub const SortedMembers = union(enum) {
         return start;
     }
 
-    fn isBeforeEntry(entry: Entry, candidate: Entry) bool {
-        return Entry.isBefore({}, candidate, entry);
+    fn isBeforeEntry(entry: anytype, candidate: anytype) bool {
+        return isOneBefore(candidate, entry);
     }
 
     /// Give a member a score, whether it is there already or not. The member may not be a text of
@@ -299,7 +305,7 @@ pub const SortedMembers = union(enum) {
     }
 
     /// Whether an entry comes before a range that begins with `limit`.
-    fn isBelowScore(limit: ScoreLimit, entry: Entry) bool {
+    fn isBelowScore(limit: ScoreLimit, entry: anytype) bool {
         return entry.score < limit.score or
             (entry.score == limit.score and !limit.is_included);
     }
@@ -341,22 +347,22 @@ pub const SortedMembers = union(enum) {
     }
 
     /// Whether an entry comes before a range that begins with `least`.
-    fn isBelow(least: MemberLimit, entry: Entry) bool {
+    fn isBelow(least: MemberLimit, entry: anytype) bool {
         return switch (least) {
             .least => false,
             .most => true,
-            .included => |member| std.mem.order(u8, entry.member, member) == .lt,
-            .excluded => |member| std.mem.order(u8, entry.member, member) != .gt,
+            .included => |member| std.mem.order(u8, entry.name(), member) == .lt,
+            .excluded => |member| std.mem.order(u8, entry.name(), member) != .gt,
         };
     }
 
     /// Whether an entry does not come after a range that ends with `most`.
-    fn isNotAbove(most: MemberLimit, entry: Entry) bool {
+    fn isNotAbove(most: MemberLimit, entry: anytype) bool {
         return switch (most) {
             .least => false,
             .most => true,
-            .included => |member| std.mem.order(u8, entry.member, member) != .gt,
-            .excluded => |member| std.mem.order(u8, entry.member, member) == .lt,
+            .included => |member| std.mem.order(u8, entry.name(), member) != .gt,
+            .excluded => |member| std.mem.order(u8, entry.name(), member) == .lt,
         };
     }
 
@@ -366,74 +372,118 @@ pub const SortedMembers = union(enum) {
     }
 };
 
-const Many = struct {
-    /// Of each member, which belongs to this.
-    scores: std.StringHashMapUnmanaged(f64) = .empty,
-    marks: Marks = .{},
+/// A member of a large set, with its text behind it.
+pub const Member = extern struct {
+    score: f64 align(4),
+    len: u32 = undefined,
+
+    pub fn name(self: *Member) []const u8 {
+        return text_behind.of(self);
+    }
+};
+
+/// What the tree has of a member. The score is here too, so that it can find a place without a
+/// look at many of them.
+const Item = struct {
+    score: f64,
+    member: *Member,
+
+    fn of(member: *Member) Item {
+        return .{ .score = member.score, .member = member };
+    }
+
+    fn entry(self: Item) Entry {
+        return .{ .score = self.score, .member = self.member.name() };
+    }
+
+    fn name(self: Item) []const u8 {
+        return self.member.name();
+    }
+
+    pub fn isBefore(self: Item, other: Item) bool {
+        return isOneBefore(self, other);
+    }
+};
+
+/// Both have a score and a name.
+fn isOneBefore(one: anytype, other: anytype) bool {
+    if (one.score != other.score) return one.score < other.score;
+    return std.mem.lessThan(u8, one.name(), other.name());
+}
+
+/// 2 KB, of which half is moved to insert one.
+const Tree = TreeOf(Item, 128, 64);
+
+pub const Many = struct {
+    /// The members belong to this.
+    by_name: Map = .{},
     tree: Tree,
+
+    const Map = PartedMap(*Member, Member.name);
+
+    /// What each member takes here, if about two of three places have one.
+    pub const places_size = (Map.place_size + @sizeOf(Item)) * 3 / 2;
 
     fn create(gpa: Allocator, entries: []const Entry) Allocator.Error!*Many {
         const many = try gpa.create(Many);
         errdefer gpa.destroy(many);
-        var scores: std.StringHashMapUnmanaged(f64) = .empty;
-        errdefer freeMembers(&scores, gpa);
-        try scores.ensureTotalCapacity(gpa, @intCast(entries.len + 1));
-        const owned = try gpa.dupe(Entry, entries);
-        defer gpa.free(owned);
-        for (owned) |*entry| {
-            entry.member = try gpa.dupe(u8, entry.member);
-            scores.putAssumeCapacityNoClobber(entry.member, entry.score);
+        var members: Map = .{};
+        errdefer freeMembers(&members, gpa);
+        const items = try gpa.alloc(Item, entries.len);
+        defer gpa.free(items);
+        for (items, entries) |*item, entry| {
+            const room = try members.makeRoom(gpa, entry.member);
+            item.* = .of(try text_behind.create(gpa, Member{ .score = entry.score }, entry.member));
+            room.fill(item.member);
         }
-        many.* = .{ .scores = scores, .tree = try .fromSorted(gpa, owned) };
+        many.* = .{ .by_name = members, .tree = try .fromSorted(gpa, items) };
         return many;
     }
 
-    fn freeMembers(scores: *std.StringHashMapUnmanaged(f64), gpa: Allocator) void {
-        var it = scores.keyIterator();
-        while (it.next()) |member| gpa.free(member.*);
-        scores.deinit(gpa);
+    fn freeMembers(members: *Map, gpa: Allocator) void {
+        var it = members.iterator();
+        while (it.next()) |member| text_behind.destroy(gpa, member);
+        members.deinit(gpa);
     }
 
     fn destroy(self: *Many, gpa: Allocator) void {
         self.tree.deinit(gpa);
-        freeMembers(&self.scores, gpa);
+        freeMembers(&self.by_name, gpa);
         gpa.destroy(self);
     }
 
     fn count(self: *const Many) usize {
-        assert(self.tree.count() == self.scores.count());
+        assert(self.tree.count() == self.by_name.count());
         return self.tree.count();
     }
 
-    fn put(self: *Many, gpa: Allocator, member: []const u8, score: f64) Allocator.Error!void {
-        if (self.scores.getEntry(member)) |found| {
-            const old: Entry = .{ .score = found.value_ptr.*, .member = found.key_ptr.* };
-            if (old.score == score) return;
-            try self.move(gpa, old, score);
-            found.value_ptr.* = score;
+    fn put(self: *Many, gpa: Allocator, name: []const u8, score: f64) Allocator.Error!void {
+        if (self.by_name.get(name)) |member| {
+            if (member.score == score) return;
+            try self.move(gpa, member, score);
+            member.score = score;
             return;
         }
-        try self.marks.prepareToAdd(gpa, &self.scores);
-        const entry: Entry = .{ .score = score, .member = try gpa.dupe(u8, member) };
-        errdefer gpa.free(entry.member);
-        try self.tree.insert(gpa, entry);
-        self.scores.putAssumeCapacityNoClobber(entry.member, score);
+        const room = try self.by_name.makeRoom(gpa, name);
+        const member = try text_behind.create(gpa, Member{ .score = score }, name);
+        errdefer text_behind.destroy(gpa, member);
+        try self.tree.insert(gpa, .of(member));
+        room.fill(member);
     }
 
-    /// Move an entry to the place for another score.
-    fn move(self: *Many, gpa: Allocator, old: Entry, score: f64) Allocator.Error!void {
+    /// Move a member in the tree to the place for another score.
+    fn move(self: *Many, gpa: Allocator, member: *Member, score: f64) Allocator.Error!void {
+        const old: Item = .of(member);
         if (self.tree.changeScore(old, score)) return;
         // Only this can fail, so it comes first
-        try self.tree.insert(gpa, .{ .score = score, .member = old.member });
+        try self.tree.insert(gpa, .{ .score = score, .member = member });
         const place = self.tree.countBelow(old, SortedMembers.isBeforeEntry);
         self.tree.remove(gpa, place, place + 1);
     }
 
     /// Free a member. The tree has still to remove its entry.
-    fn forget(self: *Many, gpa: Allocator, member: []const u8) void {
-        const removed = self.scores.fetchRemove(member).?;
-        self.marks.noteRemoval(&self.scores, member);
-        gpa.free(removed.key);
+    fn forget(self: *Many, gpa: Allocator, name: []const u8) void {
+        text_behind.destroy(gpa, self.by_name.fetchRemoveAndShrink(gpa, name).?);
     }
 };
 
