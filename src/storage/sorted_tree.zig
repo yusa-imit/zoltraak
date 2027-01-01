@@ -15,19 +15,20 @@
 //! belong to the caller: this never looks at the member of one that is being removed.
 
 const std = @import("std");
-const Entry = @import("sorted_members.zig").Entry;
 
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
 const testing = std.testing;
 
-/// 3 KB, of which half is moved to insert one.
-pub const Tree = TreeOf(128, 64);
-
 /// More levels than there can be, as a node has at least two children on average.
 const height_max = 64;
 
-fn TreeOf(comptime leaf_len_max: usize, comptime branch_len_max: usize) type {
+/// An entry has a field `score` and a method `isBefore`, which says whether it is before another.
+pub fn TreeOf(
+    comptime Entry: type,
+    comptime leaf_len_max: usize,
+    comptime branch_len_max: usize,
+) type {
     return struct {
         const Self = @This();
 
@@ -107,18 +108,6 @@ fn TreeOf(comptime leaf_len_max: usize, comptime branch_len_max: usize) type {
             return self.root.count;
         }
 
-        /// The bytes of all nodes.
-        pub fn size(self: *const Self) usize {
-            return sizeOf(self.root.node, self.height);
-        }
-
-        fn sizeOf(node: Node, height: usize) usize {
-            if (height == 0) return @sizeOf(Leaf);
-            var sum: usize = @sizeOf(Branch);
-            for (node.branch.all()) |child| sum += sizeOf(child.node, height - 1);
-            return sum;
-        }
-
         pub fn at(self: *const Self, place: usize) Entry {
             const spot = self.spotOf(place);
             return spot.leaf.entries[spot.index];
@@ -144,12 +133,9 @@ fn TreeOf(comptime leaf_len_max: usize, comptime branch_len_max: usize) type {
             unreachable; // proof: the counts of the children add up to more than the place
         }
 
-        /// The number of entries that are below `limit`. All of them come before the others.
-        pub fn countBelow(
-            self: *const Self,
-            limit: anytype,
-            comptime isBelow: fn (@TypeOf(limit), Entry) bool,
-        ) usize {
+        /// The number of entries that are below `limit`, of which all come before the others.
+        /// `isBelow` gets the limit and an entry.
+        pub fn countBelow(self: *const Self, limit: anytype, comptime isBelow: anytype) usize {
             var place: usize = 0;
             var node = self.root.node;
             for (0..self.height) |_| {
@@ -158,26 +144,31 @@ fn TreeOf(comptime leaf_len_max: usize, comptime branch_len_max: usize) type {
                 for (children[0..index]) |*child| place += child.count;
                 node = children[index].node;
             }
-            return place + std.sort.partitionPoint(Entry, node.leaf.all(), limit, isBelow);
+            return place + firstNotBelow(Entry, node.leaf.all(), limit, isBelow);
+        }
+
+        /// A binary search, which `std.sort.partitionPoint` does for functions of one type only.
+        fn firstNotBelow(
+            comptime T: type,
+            items: []const T,
+            limit: anytype,
+            comptime isBelow: anytype,
+        ) usize {
+            const Wrapped = struct {
+                fn isItemBelow(wanted: @TypeOf(limit), item: T) bool {
+                    return isBelow(wanted, if (T == Child) item.first else item);
+                }
+            };
+            return std.sort.partitionPoint(T, items, limit, Wrapped.isItemBelow);
         }
 
         /// The last child that begins below `limit`, or the first one if none does.
-        fn lastBelow(
-            children: []const Child,
-            limit: anytype,
-            comptime isBelow: fn (@TypeOf(limit), Entry) bool,
-        ) usize {
-            const Beginning = struct {
-                fn isChildBelow(wanted: @TypeOf(limit), child: Child) bool {
-                    return isBelow(wanted, child.first);
-                }
-            };
-            const beginning = Beginning.isChildBelow;
-            return std.sort.partitionPoint(Child, children, limit, beginning) -| 1;
+        fn lastBelow(children: []const Child, limit: anytype, comptime isBelow: anytype) usize {
+            return firstNotBelow(Child, children, limit, isBelow) -| 1;
         }
 
         fn isBeforeEntry(entry: Entry, candidate: Entry) bool {
-            return Entry.isBefore({}, candidate, entry);
+            return candidate.isBefore(entry);
         }
 
         /// Put an entry into its place. No other one is equal to it.
@@ -199,7 +190,7 @@ fn TreeOf(comptime leaf_len_max: usize, comptime branch_len_max: usize) type {
                 child = &branch.children[index];
             }
             const leaf = child.node.leaf;
-            const index = std.sort.partitionPoint(Entry, leaf.all(), entry, isBeforeEntry);
+            const index = firstNotBelow(Entry, leaf.all(), entry, isBeforeEntry);
             leaf.len += 1;
             const entries = leaf.all();
             @memmove(entries[index + 1 ..], entries[index .. entries.len - 1]);
@@ -207,7 +198,7 @@ fn TreeOf(comptime leaf_len_max: usize, comptime branch_len_max: usize) type {
             path[self.height] = child;
             for (path[0 .. self.height + 1]) |above| {
                 above.count += 1;
-                if (Entry.isBefore({}, entry, above.first)) above.first = entry;
+                if (entry.isBefore(above.first)) above.first = entry;
             }
         }
 
@@ -274,23 +265,24 @@ fn TreeOf(comptime leaf_len_max: usize, comptime branch_len_max: usize) type {
             for (0..self.height) |_| {
                 const children = node.branch.all();
                 // Its own beginning is not below it
-                const index = std.sort.partitionPoint(Child, children, entry, isNotAfter) -| 1;
+                const index = lastBelow(children, entry, isNotAfter);
                 node = children[index].node;
             }
             const entries = node.leaf.all();
-            const index = std.sort.partitionPoint(Entry, entries, entry, isBeforeEntry);
-            assert(entries[index].member.ptr == entry.member.ptr);
+            const index = firstNotBelow(Entry, entries, entry, isBeforeEntry);
+            assert(std.meta.eql(entries[index], entry));
             // The branches know the first one, and what follows the last one is in another leaf
             if (index == 0 or index + 1 == entries.len) return false;
-            const changed: Entry = .{ .score = score, .member = entry.member };
-            if (!Entry.isBefore({}, entries[index - 1], changed)) return false;
-            if (!Entry.isBefore({}, changed, entries[index + 1])) return false;
+            var changed = entry;
+            changed.score = score;
+            if (!entries[index - 1].isBefore(changed)) return false;
+            if (!changed.isBefore(entries[index + 1])) return false;
             entries[index] = changed;
             return true;
         }
 
-        fn isNotAfter(entry: Entry, child: Child) bool {
-            return !Entry.isBefore({}, entry, child.first);
+        fn isNotAfter(entry: Entry, candidate: Entry) bool {
+            return !entry.isBefore(candidate);
         }
 
         /// Remove the entries from one place to another, without that one. Some have to stay.
@@ -434,8 +426,7 @@ fn TreeOf(comptime leaf_len_max: usize, comptime branch_len_max: usize) type {
 
         fn checkNode(child: *const Child, height: usize, previous: *?*Leaf) !usize {
             const first = firstOf(child.node, height);
-            try testing.expectEqual(first.score, child.first.score);
-            try testing.expectEqual(first.member.ptr, child.first.member.ptr);
+            try testing.expectEqual(first, child.first);
             const len = lenOf(child.node, height);
             try testing.expect(len > 0);
             if (height == 0) {
@@ -465,8 +456,18 @@ fn TreeOf(comptime leaf_len_max: usize, comptime branch_len_max: usize) type {
     };
 }
 
+const Numbered = struct {
+    score: f64,
+    member: *const [3]u8,
+
+    fn isBefore(self: Numbered, other: Numbered) bool {
+        if (self.score != other.score) return self.score < other.score;
+        return std.mem.lessThan(u8, self.member, other.member);
+    }
+};
+
 /// Compares a tree with a list of the same entries.
-fn expectEntries(tree: anytype, expected: []const Entry) !void {
+fn expectEntries(tree: anytype, expected: []const Numbered) !void {
     try tree.check();
     try testing.expectEqual(expected.len, tree.count());
     var parts = tree.partsFrom(0);
@@ -486,11 +487,11 @@ fn expectEntries(tree: anytype, expected: []const Entry) !void {
     try testing.expectEqual(0, place);
 }
 
-fn isScoreBelow(score: f64, entry: Entry) bool {
+fn isScoreBelow(score: f64, entry: Numbered) bool {
     return entry.score < score;
 }
 
-fn numbered(number: usize) Entry {
+fn numbered(number: usize) Numbered {
     // The members only have to differ from each other
     const names = comptime names: {
         @setEvalBranchQuota(100_000);
@@ -506,10 +507,10 @@ test "it is what a list says, whatever comes and goes" {
     for (0..8) |seed| {
         var prng: std.Random.DefaultPrng = .init(seed);
         const random = prng.random();
-        var expected: std.ArrayList(Entry) = .empty;
+        var expected: std.ArrayList(Numbered) = .empty;
         defer expected.deinit(gpa);
         try expected.append(gpa, numbered(500));
-        var tree: TreeOf(4, 4) = try .fromSorted(gpa, expected.items);
+        var tree: TreeOf(Numbered, 4, 4) = try .fromSorted(gpa, expected.items);
         defer tree.deinit(gpa);
         for (0..1500) |round| {
             // It grows and shrinks in turn
@@ -517,12 +518,12 @@ test "it is what a list says, whatever comes and goes" {
             const grows = random.uintLessThan(usize, 10) < chance;
             const entry = numbered(random.uintLessThan(usize, 1000));
             const items = expected.items;
-            const place = std.sort.partitionPoint(Entry, items, entry, struct {
-                fn isBelow(wanted: Entry, candidate: Entry) bool {
-                    return Entry.isBefore({}, candidate, wanted);
+            const place = std.sort.partitionPoint(Numbered, items, entry, struct {
+                fn isBelow(wanted: Numbered, candidate: Numbered) bool {
+                    return candidate.isBefore(wanted);
                 }
             }.isBelow);
-            const is_there = place < items.len and items[place].member.ptr == entry.member.ptr;
+            const is_there = place < items.len and items[place].member == entry.member;
             if (grows and !is_there) {
                 try tree.insert(gpa, entry);
                 try expected.insert(gpa, place, entry);
@@ -533,7 +534,7 @@ test "it is what a list says, whatever comes and goes" {
                 expected.replaceRangeAssumeCapacity(start, len, &.{});
             }
             const score: f64 = @floatFromInt(random.uintLessThan(usize, 340));
-            const below = std.sort.partitionPoint(Entry, expected.items, score, isScoreBelow);
+            const below = std.sort.partitionPoint(Numbered, expected.items, score, isScoreBelow);
             try testing.expectEqual(below, tree.countBelow(score, isScoreBelow));
             const some = random.uintLessThan(usize, expected.items.len);
             try testing.expectEqual(expected.items[some], tree.at(some));
@@ -545,9 +546,9 @@ test "it is what a list says, whatever comes and goes" {
 
 test "a score changes in place if the entry stays there" {
     const gpa = testing.allocator;
-    var entries: [40]Entry = undefined;
+    var entries: [40]Numbered = undefined;
     for (&entries, 0..) |*entry, i| entry.* = numbered(i * 3);
-    var tree: TreeOf(4, 4) = try .fromSorted(gpa, &entries);
+    var tree: TreeOf(Numbered, 4, 4) = try .fromSorted(gpa, &entries);
     defer tree.deinit(gpa);
     var changed_count: usize = 0;
     for (&entries) |*entry| {
@@ -564,9 +565,9 @@ test "a score changes in place if the entry stays there" {
 
 test "entries in order fill the leaves" {
     const gpa = testing.allocator;
-    var entries: [400]Entry = undefined;
+    var entries: [400]Numbered = undefined;
     for (&entries, 0..) |*entry, i| entry.* = numbered(i);
-    var tree: TreeOf(8, 8) = try .fromSorted(gpa, &entries);
+    var tree: TreeOf(Numbered, 8, 8) = try .fromSorted(gpa, &entries);
     defer tree.deinit(gpa);
     try expectEntries(&tree, &entries);
     var leaf_count: usize = 0;
@@ -576,12 +577,12 @@ test "entries in order fill the leaves" {
 }
 
 test "when there is no memory for a node, nothing has changed" {
-    var entries: [200]Entry = undefined;
+    var entries: [200]Numbered = undefined;
     for (&entries, 0..) |*entry, i| entry.* = numbered(i * 2);
     for (0..60) |fail_index| {
         var failing: testing.FailingAllocator = .init(testing.allocator, .{});
         const gpa = failing.allocator();
-        var tree: TreeOf(4, 4) = try .fromSorted(gpa, &entries);
+        var tree: TreeOf(Numbered, 4, 4) = try .fromSorted(gpa, &entries);
         defer tree.deinit(gpa);
         failing.fail_index = failing.alloc_index;
         const entry = numbered(fail_index * 6 + 1);

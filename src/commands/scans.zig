@@ -5,14 +5,16 @@
 
 const std = @import("std");
 const glob = @import("../utils/glob.zig");
-const map_scan = @import("../utils/map_scan.zig");
 const memory = @import("../storage/memory.zig");
 const numbers = @import("../utils/numbers.zig");
+const sorted_members = @import("../storage/sorted_members.zig");
 const encodingOf = @import("object.zig").encodingOf;
 const typeName = @import("keys.zig").typeName;
 const Call = @import("call.zig").Call;
 const Command = @import("call.zig").Command;
 
+const Entry = sorted_members.Entry;
+const Member = sorted_members.Member;
 const Pair = @import("../storage/key_map.zig").Pair;
 const Value = memory.Value;
 
@@ -184,14 +186,13 @@ fn zscan(call: *Call) !void {
     var visitor: MemberVisitor = .{ .arena = call.arena, .options = &options };
     if (isSmall(call) or set.* == .few) {
         var it = set.iterator(.{ .start = 0, .end = set.count() });
-        while (it.next()) |entry| try visitor.visit(entry.member, &entry.score);
+        while (it.next()) |entry| try visitor.add(entry);
         return reply(call, 0, visitor.found.items);
     }
     var cursor = start;
     for (0..options.count *| 10) |_| {
         // They are no array whose order says what is new
-        const context: std.hash_map.StringContext = .{};
-        cursor = try map_scan.step(set.many.scores, context, cursor, &visitor);
+        cursor = try set.many.by_name.scan(cursor, &visitor);
         if (cursor == 0 or visitor.count >= options.count) break;
     }
     try reply(call, cursor, visitor.found.items);
@@ -203,11 +204,15 @@ const MemberVisitor = struct {
     count: usize = 0,
     found: std.ArrayList([]const u8) = .empty,
 
-    pub fn visit(self: *MemberVisitor, member: []const u8, score: *const f64) !void {
+    pub fn visit(self: *MemberVisitor, member: *Member, _: *const void) !void {
+        try self.add(.{ .score = member.score, .member = member.name() });
+    }
+
+    fn add(self: *MemberVisitor, entry: Entry) !void {
         self.count += 1;
-        if (!self.options.matches(member)) return;
-        try self.found.append(self.arena, member);
-        try self.found.append(self.arena, try numbers.allocDouble(self.arena, score.*));
+        if (!self.options.matches(entry.member)) return;
+        try self.found.append(self.arena, entry.member);
+        try self.found.append(self.arena, try numbers.allocDouble(self.arena, entry.score));
     }
 };
 

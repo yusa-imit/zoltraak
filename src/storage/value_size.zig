@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const json_value = @import("json_value.zig");
+const sorted_members = @import("sorted_members.zig");
 const memory = @import("memory.zig");
 
 const HashFields = @import("hash_fields.zig").HashFields;
@@ -15,7 +16,7 @@ const ListElements = @import("list_elements.zig").ListElements;
 const Map = @import("key_map.zig").Map;
 const Pair = @import("key_map.zig").Pair;
 const SetMembers = @import("set_members.zig").SetMembers;
-const SortedMembers = @import("sorted_members.zig").SortedMembers;
+const SortedMembers = sorted_members.SortedMembers;
 const Stream = @import("stream.zig").Stream;
 const Value = memory.Value;
 
@@ -120,7 +121,10 @@ fn sizeOfFields(hash: *const HashFields) u64 {
 fn sizeOfEntries(set: *const SortedMembers) u64 {
     var sample: Sample = .{};
     var it = set.iterator(.{ .start = 0, .end = set.count() });
-    while (!sample.isFull()) sample.add(sizeOf((it.next() orelse break).member.len) + 80);
+    while (!sample.isFull()) {
+        const len = (it.next() orelse break).member.len;
+        sample.add(sizeOf(@sizeOf(sorted_members.Member) + len) + sorted_members.Many.places_size);
+    }
     return sample.of(set.count());
 }
 
