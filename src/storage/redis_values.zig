@@ -115,8 +115,14 @@ pub fn writeLen(w: ListWriter, len: u64) Allocator.Error!void {
 }
 
 pub fn writeString(w: ListWriter, bytes: []const u8) Allocator.Error!void {
-    try writeLen(w, bytes.len);
-    try w.writeAll(bytes);
+    if (bytes.len >= 1 << 6) {
+        try writeLen(w, bytes.len);
+        return w.writeAll(bytes);
+    }
+    // Nearly all are so short, and make room only once
+    try w.list.ensureUnusedCapacity(w.gpa, 1 + bytes.len);
+    w.list.appendAssumeCapacity(@intCast(bytes.len));
+    w.list.appendSliceAssumeCapacity(bytes);
 }
 
 /// Write a value, whose type `Type.of` has told. Fields that have expired are left out.

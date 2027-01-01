@@ -10,10 +10,10 @@
 //! A payload of Zoltraak 0.2.14 or older is read too, see `readOld`.
 
 const std = @import("std");
+const Crc64 = @import("../utils/checksums.zig").Crc64;
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 
 const Allocator = std.mem.Allocator;
-const Crc64 = std.hash.crc.@"CRC-64/REDIS";
 
 const library_marker = 0xF5;
 const compressed_marker = 0xC3;

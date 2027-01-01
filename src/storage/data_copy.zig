@@ -17,6 +17,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const checksums = @import("../utils/checksums.zig");
 const clock = @import("../utils/clock.zig");
 const memory = @import("memory.zig");
 const persistence = @import("persistence.zig");
@@ -175,8 +176,8 @@ const Child = struct {
         if (pipe != pipe_of_child and c.dup2(pipe, pipe_of_child) < 0) c._exit(1);
         closeFrom(pipe_of_child + 1);
         const result = switch (form) {
-            .snapshot => writeAll(std.hash.Crc32, databases),
-            .redis_file => writeAll(redis_file.Checksum, databases),
+            .snapshot => writeAll(checksums.Crc32, databases),
+            .redis_file => writeAll(checksums.Crc64, databases),
         };
         result catch c._exit(1);
         c._exit(0);
@@ -190,7 +191,7 @@ const Child = struct {
         var parts: Parts(Checksum) = .{ .arena = &arena };
         var list: std.ArrayList(u8) = .empty;
         try list.ensureTotalCapacity(gpa, 2 * part_len);
-        if (Checksum == redis_file.Checksum) {
+        if (Checksum == checksums.Crc64) {
             const counts = try redis_file.write(databases, &list, gpa, scratch, &parts);
             tell(counts);
         } else try Persistence.write(databases, &list, gpa, scratch, &parts);
