@@ -115,6 +115,8 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   fast.
 - `BITOP` of long strings is nearly twice as fast, and `BITPOS` ten times.
 - A short script with `EVAL` or `EVALSHA` is about 1.6 times as fast.
+- `SINTER`, `SINTERCARD`, `SDIFF`, `SUNIONSTORE`, `ZINTER` and the like take less than half of the time
+  for large sets. `SINTERCARD` and `ZINTERCARD` with a `LIMIT` stop as soon as they have found so many.
 
 ### Removed
 

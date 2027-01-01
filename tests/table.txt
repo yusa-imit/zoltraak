@@ -690,6 +690,14 @@ SINTER m n  *[$2 $3]  ~[$2 $3]
 SDIFF m n  *[$1]  ~[$1]
 SINTERCARD 2 m n  :2
 SINTERCARD 2 m n LIMIT 1  :1
+SINTERCARD 2 m n LIMIT 0  :2
+SINTERCARD 3 m m m LIMIT 9  :3
+SINTERCARD 2 m nothing  :0
+SINTER m m  *[$1 $2 $3]  ~[$1 $2 $3]
+SINTER nothing m  *[]  ~[]
+SDIFF m m  *[]  ~[]
+SDIFF m nothing nothing  *[$1 $2 $3]  ~[$1 $2 $3]
+SDIFF nothing m  *[]  ~[]
 SRANDMEMBER m 0  *[]
 SPOP m 0  *[]  ~[]
 SPOP none 2  *[]  ~[]

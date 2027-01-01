@@ -693,6 +693,16 @@ const Combination = struct {
     with_scores: bool = false,
     /// Of ZINTERCARD. Zero stands for no limit.
     limit: usize = 0,
+
+    /// What becomes of the score of an entry of the first source if all others have it too.
+    fn scoreInAll(self: *const Combination, entry: Entry) ?f64 {
+        var score = weigh(entry.score, self.sources[0].weight);
+        for (self.sources[1..]) |source| {
+            const other = source.scoreOf(entry.member) orelse return null;
+            score = self.aggregate.of(score, other * source.weight);
+        }
+        return score;
+    }
 };
 
 /// ZUNION numkeys key [key ...] [WEIGHTS weight [weight ...]] [AGGREGATE SUM|MIN|MAX] [WITHSCORES]
@@ -740,9 +750,14 @@ fn zdiffstore(call: *Call) !void {
 /// ZINTERCARD numkeys key [key ...] [LIMIT limit]
 fn zintercard(call: *Call) !void {
     const combination = try parseCombination(call, 1, .inter, .count);
-    const count = (try calculate(call, combination)).len;
-    const limit = combination.limit;
-    try call.reply.integer(if (limit == 0) count else @min(limit, count));
+    std.mem.sort(Source, combination.sources, {}, Source.isSmaller);
+    var count: usize = 0;
+    for (try combination.sources[0].entries(call.arena)) |entry| {
+        if (combination.scoreInAll(entry) == null) continue;
+        count += 1;
+        if (count == combination.limit) break;
+    }
+    try call.reply.integer(count);
 }
 
 /// `start` is the index of the number of keys. `purpose` says which options there are.
@@ -799,43 +814,40 @@ fn findSource(call: *Call, key: []const u8) !Source {
 /// The entries of the result in their order.
 fn calculate(call: *Call, combination: Combination) ![]const Entry {
     const sources = combination.sources;
-    var scores: std.StringArrayHashMapUnmanaged(f64) = .empty;
+    var entries: std.ArrayList(Entry) = .empty;
     // The smallest first: that is the least work, and the order in which Redis adds the scores
     if (combination.operation != .diff) {
         std.mem.sort(Source, sources, {}, Source.isSmaller);
     }
     switch (combination.operation) {
-        .@"union" => for (sources) |source| {
-            for (try source.entries(call.arena)) |entry| {
+        .@"union" => {
+            var scores: std.StringArrayHashMapUnmanaged(f64) = .empty;
+            for (sources) |source| for (try source.entries(call.arena)) |entry| {
                 const score = weigh(entry.score, source.weight);
                 const found = try scores.getOrPut(call.arena, entry.member);
                 found.value_ptr.* = if (found.found_existing)
                     combination.aggregate.of(found.value_ptr.*, score)
                 else
                     score;
+            };
+            try entries.ensureTotalCapacityPrecise(call.arena, scores.count());
+            for (scores.keys(), scores.values()) |member, score| {
+                entries.appendAssumeCapacity(.{ .score = score, .member = member });
             }
         },
         .inter => for (try sources[0].entries(call.arena)) |entry| {
-            var score = weigh(entry.score, sources[0].weight);
-            const is_in_all = for (sources[1..]) |source| {
-                const other = source.scoreOf(entry.member) orelse break false;
-                score = combination.aggregate.of(score, other * source.weight);
-            } else true;
-            if (is_in_all) try scores.putNoClobber(call.arena, entry.member, score);
+            const score = combination.scoreInAll(entry) orelse continue;
+            try entries.append(call.arena, .{ .score = score, .member = entry.member });
         },
         .diff => for (try sources[0].entries(call.arena)) |entry| {
             const is_elsewhere = for (sources[1..]) |source| {
                 if (source.scoreOf(entry.member) != null) break true;
             } else false;
-            if (!is_elsewhere) try scores.putNoClobber(call.arena, entry.member, entry.score);
+            if (!is_elsewhere) try entries.append(call.arena, entry);
         },
     }
-    const entries = try call.arena.alloc(Entry, scores.count());
-    for (entries, scores.keys(), scores.values()) |*entry, member, score| {
-        entry.* = .{ .score = score, .member = member };
-    }
-    SortedMembers.sort(entries);
-    return entries;
+    SortedMembers.sort(entries.items);
+    return entries.items;
 }
 
 fn weigh(score: f64, weight: f64) f64 {

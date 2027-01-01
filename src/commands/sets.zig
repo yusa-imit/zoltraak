@@ -6,6 +6,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const memory = @import("../storage/memory.zig");
+const Allocator = std.mem.Allocator;
 const Call = @import("call.zig").Call;
 const Command = @import("call.zig").Command;
 const SetMembers = @import("../storage/set_members.zig").SetMembers;
@@ -117,6 +118,11 @@ fn replyMembers(call: *Call, members: *const SetMembers) !void {
     while (it.next()) |member| try call.reply.text(member);
 }
 
+fn replyTexts(call: *Call, members: []const []const u8) !void {
+    try call.reply.set(members.len);
+    for (members) |member| try call.reply.text(member);
+}
+
 /// SPOP key [count]
 fn spop(call: *Call) !void {
     if (call.words.len > 3) return call.failSyntax();
@@ -173,17 +179,20 @@ const Operation = enum { inter, @"union", diff };
 
 /// SINTER key [key ...]
 fn sinter(call: *Call) !void {
-    try replyMembers(call, &(try combine(call, .inter, call.words[1..])));
+    const sets = try readSets(call, call.words[1..]);
+    try replyTexts(call, try collect(call, .ofInter(sets)));
 }
 
 /// SUNION key [key ...]
 fn sunion(call: *Call) !void {
-    try replyMembers(call, &(try combine(call, .@"union", call.words[1..])));
+    const sets = try readSets(call, call.words[1..]);
+    try replyMembers(call, &(try unite(call, call.arena, sets)));
 }
 
 /// SDIFF key [key ...]
 fn sdiff(call: *Call) !void {
-    try replyMembers(call, &(try combine(call, .diff, call.words[1..])));
+    const sets = try readSets(call, call.words[1..]);
+    try replyTexts(call, try collect(call, .ofDiff(sets)));
 }
 
 /// SINTERSTORE destination key [key ...]
@@ -203,71 +212,111 @@ fn sdiffstore(call: *Call) !void {
 
 /// The result takes the place of whatever the destination was, also if it is empty.
 fn store(call: *Call, operation: Operation, event: []const u8) !void {
-    const result = try combine(call, operation, call.words[2..]);
-    if (result.count() > 0) {
-        const gpa = call.storage.allocator;
-        const members = try result.clone(gpa);
-        try call.storage.put(call.key(), .{ .data = .{ .set = members } });
+    const gpa = call.storage.allocator;
+    const sets = try readSets(call, call.words[2..]);
+    var result = switch (operation) {
+        .inter => try keep(call, gpa, .ofInter(sets)),
+        .@"union" => try unite(call, gpa, sets),
+        .diff => try keep(call, gpa, .ofDiff(sets)),
+    };
+    const count = result.count();
+    if (count > 0) {
+        // The destination may be one of the sets, so this comes last
+        try call.storage.put(call.key(), .{ .data = .{ .set = result } });
         call.noteChange(.set, event, call.key());
-    } else if (call.storage.data.contains(call.key())) {
-        call.removeKey(call.key());
+    } else {
+        result.deinit(gpa);
+        if (call.storage.data.contains(call.key())) call.removeKey(call.key());
     }
-    try call.reply.integer(result.count());
+    try call.reply.integer(count);
 }
 
 /// SINTERCARD numkeys key [key ...] [LIMIT limit]
 fn sintercard(call: *Call) !void {
-    const count = try call.integerFrom(1, 1, "numkeys should be greater than 0");
+    const keys_count = try call.integerFrom(1, 1, "numkeys should be greater than 0");
     const rest = call.words[2..];
-    if (count > rest.len) {
+    if (keys_count > rest.len) {
         return call.fail("ERR Number of keys can't be greater than number of args", .{});
     }
     var limit: usize = 0;
-    var index = 2 + count;
+    var index = 2 + keys_count;
     while (index < call.words.len) : (index += 2) {
         if (!call.is(index, "LIMIT") or index + 1 == call.words.len) return call.failSyntax();
         limit = try call.count(index + 1, "LIMIT can't be negative");
     }
-    const result = try combine(call, .inter, rest[0..count]);
-    try call.reply.integer(if (limit == 0) result.count() else @min(limit, result.count()));
+    var selection: Selection = .ofInter(try readSets(call, rest[0..keys_count]));
+    var count: usize = 0;
+    while (selection.next() != null) {
+        count += 1;
+        if (count == limit) break;
+    }
+    try call.reply.integer(count);
 }
 
-/// The result of an operation on sets, allocated with the arena. A key that is not there is a set
-/// without members.
-fn combine(call: *Call, operation: Operation, keys: []const []const u8) !SetMembers {
-    const sets = try call.arena.alloc(?*const SetMembers, keys.len);
-    for (sets, keys) |*set, key| set.* = try call.storage.read(key, .set);
-    // Looking for a key can have removed one that had expired, and moved nothing
-    const integers_max = call.storage.setIntegersMax();
+/// A key that is not there is a set without members.
+fn readSets(call: *Call, keys: []const []const u8) ![]const *const SetMembers {
+    const sets = try call.arena.alloc(*const SetMembers, keys.len);
+    // Looking for a key can remove one that has expired, and moves nothing
+    for (sets, keys) |*set, key| set.* = try call.storage.read(key, .set) orelse &.empty;
+    return sets;
+}
+
+/// Those members of a set that are in all sets of a group, or in none of them.
+const Selection = struct {
+    members: SetMembers.Iterator,
+    others: []const *const SetMembers,
+    is_in_others: bool,
+
+    fn ofInter(sets: []const *const SetMembers) Selection {
+        var smallest = sets[0];
+        for (sets[1..]) |set| if (set.count() < smallest.count()) {
+            smallest = set;
+        };
+        return .{ .members = smallest.iterator(), .others = sets, .is_in_others = true };
+    }
+
+    fn ofDiff(sets: []const *const SetMembers) Selection {
+        return .{ .members = sets[0].iterator(), .others = sets[1..], .is_in_others = false };
+    }
+
+    /// Each of them comes once, and is good until the next one.
+    fn next(self: *Selection) ?[]const u8 {
+        next_member: while (self.members.next()) |member| {
+            for (self.others) |set| {
+                if (self.is_in_others and set == self.members.members) continue;
+                if (set.contains(member) != self.is_in_others) continue :next_member;
+            }
+            return member;
+        }
+        return null;
+    }
+};
+
+fn collect(call: *Call, selection_all: Selection) ![]const []const u8 {
+    var selection = selection_all;
+    var texts: std.ArrayList([]const u8) = .empty;
+    while (selection.next()) |member| {
+        try texts.append(call.arena, try call.arena.dupe(u8, member));
+    }
+    return texts.items;
+}
+
+fn keep(call: *Call, gpa: Allocator, selection_all: Selection) !SetMembers {
+    var selection = selection_all;
     var result: SetMembers = .empty;
-    switch (operation) {
-        .@"union" => for (sets) |set| {
-            var it = (set orelse continue).iterator();
-            while (it.next()) |member| _ = try result.add(call.arena, member, integers_max);
-        },
-        .diff => {
-            var it = (sets[0] orelse return result).iterator();
-            while (it.next()) |member| {
-                const is_elsewhere = for (sets[1..]) |set| {
-                    if (set) |other| if (other.contains(member)) break true;
-                } else false;
-                if (!is_elsewhere) _ = try result.add(call.arena, member, integers_max);
-            }
-        },
-        .inter => {
-            var smallest = sets[0] orelse return result;
-            for (sets[1..]) |set| {
-                const other = set orelse return result;
-                if (other.count() < smallest.count()) smallest = other;
-            }
-            var it = smallest.iterator();
-            while (it.next()) |member| {
-                const is_in_all = for (sets) |set| {
-                    if (!set.?.contains(member)) break false;
-                } else true;
-                if (is_in_all) _ = try result.add(call.arena, member, integers_max);
-            }
-        },
+    errdefer result.deinit(gpa);
+    const integers_max = call.storage.setIntegersMax();
+    while (selection.next()) |member| _ = try result.add(gpa, member, integers_max);
+    return result;
+}
+
+fn unite(call: *Call, gpa: Allocator, sets: []const *const SetMembers) !SetMembers {
+    var result: SetMembers = .empty;
+    errdefer result.deinit(gpa);
+    const integers_max = call.storage.setIntegersMax();
+    for (sets) |set| {
+        var it = set.iterator();
+        while (it.next()) |member| _ = try result.add(gpa, member, integers_max);
     }
     return result;
 }
