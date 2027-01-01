@@ -42,8 +42,8 @@ to 128 bytes is in it too (`storage/text.zig`), and only a longer one has a bloc
 that nobody waits until a million keys have moved.
 
 A small hash, set or sorted set is one block with its elements one after the other
-(`storage/packed_entries.zig`), and becomes a map or a tree when that gets larger than 4 KB. A list is a row of such
-blocks.
+(`storage/packed_entries.zig`), and becomes a map or a tree when that gets larger than 4 KB. Each field of a large
+hash is one block with its name and its value (`storage/field_map.zig`). A list is a row of such blocks of 4 KB.
 
 ## Data on disk
 
