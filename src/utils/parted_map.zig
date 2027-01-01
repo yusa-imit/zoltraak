@@ -47,6 +47,9 @@ fn PartedMapOf(comptime V: type, comptime part_places_max: u32) type {
         deepest_count: u32 = 0,
         len: usize = 0,
         places_count: usize = 0,
+        /// What was found last, until something may move or go. Most commands look for their key
+        /// more than once.
+        found: ?Entry = null,
 
         const Map = std.StringHashMapUnmanaged(V);
         pub const Entry = Map.Entry;
@@ -105,28 +108,29 @@ fn PartedMapOf(comptime V: type, comptime part_places_max: u32) type {
             return self.places_count;
         }
 
-        pub fn getEntry(self: *const Self, key: []const u8) ?Entry {
+        pub fn getEntry(self: *Self, key: []const u8) ?Entry {
+            if (self.found) |entry| if (std.mem.eql(u8, entry.key_ptr.*, key)) return entry;
             const known: Known = .of(key);
             const part = self.partAt(known.lane()) orelse return null;
-            return part.map.getEntryAdapted(key, known);
+            self.found = part.map.getEntryAdapted(key, known) orelse return null;
+            return self.found;
         }
 
-        pub fn getPtr(self: *const Self, key: []const u8) ?*V {
-            const known: Known = .of(key);
-            const part = self.partAt(known.lane()) orelse return null;
-            return part.map.getPtrAdapted(key, known);
+        pub fn getPtr(self: *Self, key: []const u8) ?*V {
+            return (self.getEntry(key) orelse return null).value_ptr;
         }
 
-        pub fn get(self: *const Self, key: []const u8) ?V {
+        pub fn get(self: *Self, key: []const u8) ?V {
             return (self.getPtr(key) orelse return null).*;
         }
 
-        pub fn contains(self: *const Self, key: []const u8) bool {
-            return self.getPtr(key) != null;
+        pub fn contains(self: *Self, key: []const u8) bool {
+            return self.getEntry(key) != null;
         }
 
         /// Make room for a key that is not there.
         pub fn makeRoom(self: *Self, gpa: Allocator, key: []const u8) !Room {
+            self.found = null;
             const known: Known = .of(key);
             if (self.directory.len == 0) try self.addFirst(gpa);
             // All keys of a part may go to the same half
@@ -151,6 +155,7 @@ fn PartedMapOf(comptime V: type, comptime part_places_max: u32) type {
                 place.key_ptr.* = self.key;
                 place.value_ptr.* = value;
                 self.map.len += 1;
+                self.map.found = .{ .key_ptr = place.key_ptr, .value_ptr = place.value_ptr };
             }
         };
 
@@ -159,6 +164,7 @@ fn PartedMapOf(comptime V: type, comptime part_places_max: u32) type {
             const known: Known = .of(key);
             const part = self.partAt(known.lane()) orelse return null;
             const removed = part.map.fetchRemoveAdapted(key, known) orelse return null;
+            self.found = null;
             part.marks.noteRemoval(&part.map, removed.key);
             self.len -= 1;
             return removed;
@@ -230,6 +236,7 @@ fn PartedMapOf(comptime V: type, comptime part_places_max: u32) type {
         /// If most of the places of a part are empty, go on with fewer. After an error the map is
         /// as good as before.
         pub fn giveBack(self: *Self, gpa: Allocator, lane: Lane) !void {
+            self.found = null;
             while (try self.merge(gpa, lane)) {}
             const part = self.partAt(lane) orelse return;
             const places_before = part.map.capacity();
@@ -401,8 +408,17 @@ fn PartedMapOf(comptime V: type, comptime part_places_max: u32) type {
             return @bitCast(Cursor{ .lane = lane });
         }
 
+        /// For tests: what was found last is still there.
+        fn checkFound(self: *const Self) !void {
+            const entry = self.found orelse return;
+            const known: Known = .of(entry.key_ptr.*);
+            const part = self.partAt(known.lane()).?;
+            try testing.expectEqual(entry, part.map.getEntryAdapted(entry.key_ptr.*, known));
+        }
+
         /// For tests.
         fn check(self: *const Self) !void {
+            try self.checkFound();
             var len: usize = 0;
             var places: usize = 0;
             var deepest_count: u32 = 0;
@@ -458,6 +474,7 @@ test "does the same as a map of the standard library" {
         const comes = round % 3 != 2;
         for (0..500) |_| {
             const name = &names[random.uintLessThan(usize, names.len)];
+            _ = map.get(&names[random.uintLessThan(usize, names.len)]);
             if (random.uintLessThan(u8, 10) == 0) try map.giveBack(gpa, random.int(Lane));
             if ((random.uintLessThan(u8, 10) < 8) == comes) {
                 if (map.contains(name)) continue;
@@ -469,6 +486,7 @@ test "does the same as a map of the standard library" {
                 try testing.expectEqual(model.get(name), if (removed) |kv| kv.value else null);
                 _ = model.remove(name);
             }
+            try map.checkFound();
         }
         try map.check();
         try testing.expectEqual(model.count(), map.count());
@@ -618,13 +636,25 @@ fn addAndRemove(gpa: Allocator) !void {
     defer map.deinit(gpa);
     errdefer map.check() catch @panic("the map is not as it should be");
     for (&names) |*name| {
-        errdefer for (&names) |*other| {
-            if (other == name) break;
-            if (!map.contains(other)) @panic("a key has gone");
-        };
+        errdefer {
+            map.checkFound() catch @panic("what was found last has gone");
+            for (&names) |*other| {
+                if (other == name) break;
+                if (!map.contains(other)) @panic("a key has gone");
+            }
+        }
+        _ = map.get(&names[0]);
         (try map.makeRoom(gpa, name)).fill(1);
     }
-    for (names[1..]) |*name| _ = map.fetchRemove(name);
+    for (names[1..]) |*name| {
+        _ = map.get(name);
+        _ = map.fetchRemove(name);
+        try map.checkFound();
+    }
     var lane: ?Lane = 0;
-    while (lane) |start| : (lane = map.nextLane(start)) try map.giveBack(gpa, start);
+    while (lane) |start| : (lane = map.nextLane(start)) {
+        _ = map.get(&names[0]);
+        try map.giveBack(gpa, start);
+        try map.checkFound();
+    }
 }

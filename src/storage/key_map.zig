@@ -73,21 +73,21 @@ pub const Map = struct {
         return self.places.count();
     }
 
-    pub fn contains(self: *const Map, key: []const u8) bool {
+    pub fn contains(self: *Map, key: []const u8) bool {
         return self.places.contains(key);
     }
 
-    pub fn getEntry(self: *const Map, key: []const u8) ?Entry {
+    pub fn getEntry(self: *Map, key: []const u8) ?Entry {
         const place = self.places.getEntry(key) orelse return null;
         return .{ .key_ptr = place.key_ptr, .value_ptr = &place.value_ptr.slot.value };
     }
 
-    pub fn getPtr(self: *const Map, key: []const u8) ?*Value {
+    pub fn getPtr(self: *Map, key: []const u8) ?*Value {
         const place = self.places.get(key) orelse return null;
         return &place.slot.value;
     }
 
-    pub fn useOf(self: *const Map, key: []const u8) ?*Use {
+    pub fn useOf(self: *Map, key: []const u8) ?*Use {
         const place = self.places.get(key) orelse return null;
         return &place.slot.use;
     }
@@ -161,7 +161,7 @@ pub const Map = struct {
         self.expiring_count += @intFromBool(place.expires_at_ms != never);
     }
 
-    pub fn versionOf(self: *const Map, key: []const u8) ?u64 {
+    pub fn versionOf(self: *Map, key: []const u8) ?u64 {
         const place = self.places.get(key) orelse return null;
         return @max(1, place.slot.version);
     }
@@ -201,7 +201,7 @@ pub const KeyMap = struct {
     pub fn getEntry(self: *KeyMap, key: []const u8) ?Entry {
         const entry = self.map.getEntry(key) orelse return null;
         const storage = self.owner();
-        const is_kept = if (storage.turn) |turn| turn.keeps_expired else false;
+        const is_kept = keepsExpired(storage);
         if (!hasExpired(storage, entry)) {
             if (entry.value_ptr.* == .hash and !is_kept) storage.expireFields(entry);
             storage.noteUse(slotOf(entry));
@@ -229,6 +229,10 @@ pub const KeyMap = struct {
         // Most keys never expire, and need no look at the clock
         if (value.getExpiration() == null and value.* != .hash) return false;
         return value.isExpired(storage.expiryMs());
+    }
+
+    fn keepsExpired(storage: *const Storage) bool {
+        return if (storage.turn) |turn| turn.keeps_expired else false;
     }
 
     /// Make place for a key, also where one that has expired would stay.
@@ -262,9 +266,9 @@ pub const KeyMap = struct {
         return self.map.getPtr(key).?;
     }
 
-    /// Add a key that is not there. It belongs to the map from now on.
+    /// Add a key that `getEntry` has just not found. It belongs to the map from now on.
     pub fn put(self: *KeyMap, key: []const u8, value: Value) !void {
-        self.removeExpired(key);
+        if (keepsExpired(self.owner())) self.removeExpired(key);
         try self.map.put(key, value, self.firstUse());
         self.owner().notify(.new, "new", key);
     }

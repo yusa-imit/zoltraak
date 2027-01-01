@@ -151,7 +151,7 @@ fn idletime(call: *Call) !void {
 }
 
 /// For how long nobody has used a key, which has to be there.
-pub fn idleSeconds(storage: *const Storage, key: []const u8) i64 {
+pub fn idleSeconds(storage: *Storage, key: []const u8) i64 {
     const use = storage.data.map.useOf(key).?;
     return @divFloor(use.idleMs(storage.nowMs()), 1000);
 }
