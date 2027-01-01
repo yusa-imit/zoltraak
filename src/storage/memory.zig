@@ -111,7 +111,7 @@ pub const Value = union(ValueType) {
     pub const ListValue = Boxed(ListElements);
     pub const SetValue = Small(SetMembers);
     pub const HashValue = Small(HashFields);
-    pub const SortedSetValue = Boxed(SortedMembers);
+    pub const SortedSetValue = Small(SortedMembers);
     pub const StreamValue = Boxed(Stream);
     pub const JsonValue = Boxed(json_value.Value);
 
@@ -415,7 +415,7 @@ pub const Storage = struct {
     /// The same for a sorted set.
     pub fn findOrMakeSortedSet(self: *Storage, key: []const u8) !*Value.SortedSetValue {
         if (try self.find(key, .sorted_set)) |sorted_set| return sorted_set;
-        try self.put(key, .{ .sorted_set = try .init(self.allocator, .empty, null) });
+        try self.put(key, .{ .sorted_set = .{ .data = .empty, .expires_at = null } });
         return (try self.find(key, .sorted_set)).?;
     }
 

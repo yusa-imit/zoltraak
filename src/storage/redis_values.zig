@@ -267,7 +267,10 @@ pub fn read(source: *Source, value_type: Type, gpa: Allocator, options: ReadOpti
             .expires_at = expires_at,
         } },
         .zset, .zset_2, .zset_ziplist, .zset_listpack => .{
-            .sorted_set = try .init(gpa, try readSortedSet(source, value_type, gpa), expires_at),
+            .sorted_set = .{
+                .data = try readSortedSet(source, value_type, gpa),
+                .expires_at = expires_at,
+            },
         },
         .hash,
         .hash_ziplist,
