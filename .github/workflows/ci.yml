@@ -100,15 +100,25 @@ jobs:
         run: npm run killed
 
   three-servers:
-    name: Three Servers (${{ matrix.groups == 1 && 'one group' || 'two groups' }})
+    name: Three Servers (${{ matrix.part }})
     runs-on: ubuntu-latest
-    # With two groups it takes between 10 and 25, as six servers share the machine
-    timeout-minutes: 45
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        # With two groups, slots move between them all the time
-        groups: [1, 2]
+        include:
+          - part: one group
+            options: -Dgroups=1
+          # With two groups, slots move between them all the time. Six servers share the machine
+          # then, so that each part takes some minutes
+          - part: two groups, killed
+            options: -Dgroups=2 -Dfailure=kill
+          - part: two groups, frozen
+            options: -Dgroups=2 -Dfailure=freeze
+          - part: two groups, cut off
+            options: -Dgroups=2 -Dfailure=cut
+          - part: two groups, without power
+            options: -Dgroups=2 -Dfailure=power
     steps:
       - uses: actions/checkout@v4
 
@@ -119,7 +129,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libluajit-5.1-dev
 
       - name: Kill, freeze and cut off servers, and cut their power
-        run: zig build test-group -Dgroups=${{ matrix.groups }}
+        run: zig build test-group ${{ matrix.options }}
 
   shell-integration-tests:
     name: Shell Integration Tests
