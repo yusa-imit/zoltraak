@@ -138,11 +138,10 @@ fn store(
     keeps_expiry: bool,
 ) !void {
     const storage = call.storage;
-    const kept = if (storage.data.getPtr(key)) |value| value.getExpiration() else null;
-    const data = try storage.allocator.dupe(u8, text);
+    const old = if (keeps_expiry) storage.data.getPtr(key) else null;
     try storage.put(key, .{ .string = .{
-        .data = data,
-        .expires_at = if (keeps_expiry) kept else expires_at,
+        .data = try storage.allocator.dupe(u8, text),
+        .expires_at = if (old) |value| value.getExpiration() else expires_at,
     } });
     call.noteChange(.string, "set", key);
     if (expires_at != null) storage.notify(.generic, "expire", key);
