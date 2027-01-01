@@ -283,6 +283,7 @@ test {
     _ = @import("storage/lazyfree.zig");
     _ = @import("storage/list_elements.zig");
     _ = @import("storage/notifications.zig");
+    _ = @import("storage/packed_entries.zig");
     _ = @import("storage/producers.zig");
     _ = @import("storage/rates.zig");
     _ = @import("storage/redis_packs.zig");
@@ -292,6 +293,7 @@ test {
     _ = @import("storage/settings.zig");
     _ = @import("storage/settings_file.zig");
     _ = @import("storage/slowlog.zig");
+    _ = @import("storage/small_block.zig");
     _ = @import("storage/sorted_members.zig");
     _ = @import("storage/sorted_tree.zig");
     _ = @import("storage/statistics.zig");

@@ -27,6 +27,7 @@ fn sizeOfData(value: *const Value) u64 {
     return switch (value.*) {
         .string => |*string| sizeOf(string.data.len),
         .hyperloglog => sizeOf(@sizeOf(memory.HyperLogLog.Registers)),
+        .hash => |*hash| sizeOfHash(hash),
         inline else => |*collection| sizeOf(@sizeOf(@TypeOf(collection.data.*))) +
             sizeOfElements(value),
     };
@@ -34,13 +35,12 @@ fn sizeOfData(value: *const Value) u64 {
 
 fn sizeOfElements(value: *const Value) u64 {
     return switch (value.*) {
-        .string, .hyperloglog => 0,
+        .string, .hyperloglog, .hash => 0, // `sizeOfData` knows
         .list => |*list| sizeOfList(list),
         .set => |*set| switch (set.data.*) {
             .integers => |*integers| sizeOf(integers.data.capacity),
             .texts => sizeOfTexts(set),
         },
-        .hash => |*hash| sizeOfHash(hash),
         .sorted_set => |*set| sizeOfSortedSet(set),
         .stream => |*stream| sizeOfStream(stream.data),
         .json => |*json| insideJson(json.data.*),
@@ -83,6 +83,7 @@ fn sizeOfTexts(set: *const Value.SetValue) u64 {
 }
 
 fn sizeOfHash(hash: *const Value.HashValue) u64 {
+    if (hash.data == .few) return sizeOf(hash.data.few.block.capacity());
     var sample: Sample = .{};
     // Fields that have expired take memory until somebody comes across them
     var it = hash.data.iterator(std.math.minInt(i64));

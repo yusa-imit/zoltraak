@@ -47,13 +47,13 @@ const expires_at_max_ms: i64 = 0xffff_ffff_fffe >> 2;
 /// The fields of the key, for a command that reads them.
 fn read(call: *Call) !?*const HashFields {
     const hash = try call.storage.read(call.key(), .hash) orelse return null;
-    return hash.data;
+    return &hash.data;
 }
 
 /// The same for a command that may change some of them.
 fn find(call: *Call) !?*HashFields {
     const hash = try call.storage.find(call.key(), .hash) orelse return null;
-    return hash.data;
+    return &hash.data;
 }
 
 fn get(call: *Call, hash: ?*const HashFields, name: []const u8) ?HashFields.Field {
@@ -96,10 +96,11 @@ fn putPairs(call: *Call, pairs: []const []const u8, expiry: HashFields.Expiry) !
     }
     const hash = try call.storage.findOrMakeHash(call.key());
     errdefer if (hash.data.storedCount() == 0) call.storage.destroyKey(call.key());
+    const now_ms = call.storage.expiryMs();
     var added: usize = 0;
     for (0..pairs.len / 2) |index| {
         const name, const data = pairs[2 * index ..][0..2].*;
-        if (try hash.data.put(name, data, expiry, call.storage.expiryMs())) added += 1;
+        if (try hash.data.put(call.storage.allocator, name, data, expiry, now_ms)) added += 1;
     }
     return added;
 }
@@ -199,7 +200,7 @@ fn hdel(call: *Call) !void {
     const hash = try find(call) orelse return call.reply.integer(0);
     var removed: usize = 0;
     for (call.words[2..]) |name| {
-        if (hash.remove(name, call.storage.expiryMs())) removed += 1;
+        if (hash.remove(call.storage.allocator, name, call.storage.expiryMs())) removed += 1;
     }
     if (removed > 0) noteRemoval(call, hash);
     try call.reply.integer(removed);
@@ -284,11 +285,11 @@ fn expireFields(call: *Call, unit: Call.TimeUnit) !void {
         if (!Storage.mayExpireAt(field.expires_at, expires_at, @backingInt(condition))) {
             try call.reply.integer(0);
         } else if (expires_at <= now_ms) {
-            assert(hash.remove(name, now_ms));
+            assert(hash.remove(call.storage.allocator, name, now_ms));
             gone += 1;
             try call.reply.integer(2);
         } else {
-            assert(hash.expire(name, expires_at, now_ms));
+            assert(try hash.expire(call.storage.allocator, name, expires_at, now_ms));
             expiring += 1;
             try call.reply.integer(1);
         }
@@ -348,7 +349,7 @@ fn hpersist(call: *Call) !void {
     // A name may come twice, so each one counts before the next is looked at
     for (names) |name| {
         const is_there = get(call, hash, name) != null;
-        const is_persisted = persist(call, hash, name);
+        const is_persisted = try persist(call, hash, name);
         has_changed = has_changed or is_persisted;
         const answer: i64 = if (is_persisted) 1 else if (is_there) -1 else -2;
         try call.reply.integer(answer);
@@ -357,11 +358,10 @@ fn hpersist(call: *Call) !void {
 }
 
 /// Returns whether there is such a field that would have expired.
-fn persist(call: *Call, hash: *HashFields, name: []const u8) bool {
+fn persist(call: *Call, hash: *HashFields, name: []const u8) !bool {
     const field = get(call, hash, name) orelse return false;
     if (field.expires_at == null) return false;
-    assert(hash.expire(name, null, call.storage.expiryMs()));
-    return true;
+    return hash.expire(call.storage.allocator, name, null, call.storage.expiryMs());
 }
 
 /// HTTL key FIELDS numfields field [field ...]
@@ -419,7 +419,8 @@ fn hgetdel(call: *Call) !void {
     var removed: usize = 0;
     for (names) |name| {
         try replyWithValue(call, get(call, hash, name));
-        if (hash) |found| removed += @intFromBool(found.remove(name, call.storage.expiryMs()));
+        const fields = hash orelse continue;
+        if (fields.remove(call.storage.allocator, name, call.storage.expiryMs())) removed += 1;
     }
     if (removed > 0) noteRemoval(call, hash.?);
 }
@@ -477,7 +478,7 @@ fn hgetex(call: *Call) !void {
         .none, .keep => {},
         .persist => {
             var has_changed = false;
-            for (names) |name| has_changed = persist(call, hash, name) or has_changed;
+            for (names) |name| has_changed = try persist(call, hash, name) or has_changed;
             if (has_changed) noteChange(call, "hpersist");
         },
         .at_ms => |expires_at| {
@@ -485,9 +486,9 @@ fn hgetex(call: *Call) !void {
             const is_over = expires_at <= now_ms;
             var changed: usize = 0;
             for (names) |name| changed += @intFromBool(if (is_over)
-                hash.remove(name, now_ms)
+                hash.remove(call.storage.allocator, name, now_ms)
             else
-                hash.expire(name, expires_at, now_ms));
+                try hash.expire(call.storage.allocator, name, expires_at, now_ms));
             if (changed == 0) return;
             if (is_over) noteRemoval(call, hash) else noteChange(call, "hexpire");
         },
@@ -527,7 +528,8 @@ fn hsetex(call: *Call) !void {
 fn removeNames(call: *Call, hash: *HashFields, pairs: []const []const u8) void {
     var removed: usize = 0;
     for (0..pairs.len / 2) |index| {
-        removed += @intFromBool(hash.remove(pairs[2 * index], call.storage.expiryMs()));
+        const name = pairs[2 * index];
+        if (hash.remove(call.storage.allocator, name, call.storage.expiryMs())) removed += 1;
     }
     if (removed > 0) noteRemoval(call, hash);
 }
