@@ -496,8 +496,13 @@ const Primary = struct {
         defer if (has_turn) self.endTurn();
         while (try requests.next(arena_state.allocator())) |words| {
             defer _ = arena_state.reset(.{ .retain_with_limit = arena_kept_max });
+            if (words.len == 2 and isWord(words[0], "PING")) {
+                progress.time_ms = std.fmt.parseInt(i64, words[1], 10) catch null;
+                continue;
+            }
             if (words.len == 3 and isWord(words[0], "REPLCONF")) {
-                // Only `TIME <Unix ms>`, `GETACK *` and `GETACK AOF` ever come
+                // Only `GETACK *` and `GETACK AOF` ever come, and `TIME <Unix ms>` from a server of
+                // version 0.3.0
                 if (isWord(words[1], "GETACK")) {
                     link.is_asked = true;
                     if (isWord(words[2], "AOF")) link.is_asked_for_disk = true;

@@ -26,8 +26,8 @@ tried once in December 2026.
 - **The file with settings is TOML**, and not a `redis.conf`. See [Settings](#settings) for how to move one.
 - **After a power failure the last second of writes can be missing**, unless `appendfsync` is `always`.
   See [Data on disk](#data-on-disk).
-- **The log is not that of Redis.** `appendonlydir` has a format of its own. Zoltraak can be a replica of
-  a Redis, but not the other way. `dump.rdb` and single values go
+- **The log is not that of Redis.** `appendonlydir` has a format of its own. Each of the two can be a
+  replica of the other one, and `dump.rdb` and single values go
   [from one to the other](#from-redis-and-back).
 - **It has fewer settings.** `CONFIG SET` refuses a change that would do nothing here. See
   [Settings](#settings).
@@ -135,21 +135,32 @@ between, the server does not start until you move one of the two away.
 
 ### From Redis and back
 
-Zoltraak can take the place of a Redis or a Valkey while clients go on. It is a replica of it first:
+Zoltraak can take the place of a Redis or a Valkey while clients go on, and give it back. It is a replica
+of it first:
 
-1. Start Zoltraak with `--replicaof host:port`. If the Redis wants a password, `CONFIG SET masterauth`
-   says it, and `masteruser` the name that belongs to it.
+1. Start Zoltraak with `--replicaof host:port`. If there is a password, `CONFIG SET masterauth` says it on
+   both, and `masteruser` the name that belongs to it.
 2. Wait until `INFO replication` says `master_link_status:up` here. It has all databases and functions
    then, follows whatever changes, and clients can read here already.
 3. Look whether `unexpected_error_replies` in `INFO stats` is 0 here. It counts the commands of the Redis
    that are not possible here, and the log names them. Some data would be missing.
-4. Send the Redis `CLIENT PAUSE 5000 WRITE`, which lets clients wait that want to write. When `INFO
-   replication` has the same `master_repl_offset` on both, nothing is on its way any more.
-5. Send `REPLICAOF NO ONE` to Zoltraak, and let the clients go there. It can be the first one of
-   [three servers](#three-servers) after its next start.
+4. Send the Redis `FAILOVER TO host port`, with the address of Zoltraak. It lets clients wait that want to
+   write, until Zoltraak has everything, and is its replica from then on. Clients that have waited get a
+   `READONLY` error and have to go to Zoltraak.
 
-If the link is cut for a moment, it goes on where it was. The Redis needs memory for that as for any
-replica, and Zoltraak needs memory for a copy of the whole `dump.rdb` until the data is in its place.
+To go back, send Zoltraak `FAILOVER TO host port`, with the address of the Redis. No write that had a reply
+is lost either way, and for clients it takes a moment: in a test with 16 of them that write, none waited
+for more than 20 ms. A Redis that was not there before can follow too, with `REPLICAOF`. It has to be 7.0
+or a later one, and has nothing of what it has no type for, see below. It cannot follow a group of
+[three servers](#three-servers). Zoltraak can become the first one of a group after its next start.
+
+An older Redis leads only once. Instead of `FAILOVER` send it `CLIENT PAUSE 5000 WRITE`. When `INFO
+replication` has the same `master_repl_offset` on both, nothing is on its way any more, and `REPLICAOF NO
+ONE` lets Zoltraak lead.
+
+If the link is cut for a moment, it goes on where it was. The server that leads needs memory for that as
+for any replica, and Zoltraak needs memory for a copy of the whole `dump.rdb` until the data is in its
+place.
 
 With a file it goes without a link between the two. Let no client write to the Redis any more, send it
 `SAVE`, and start Zoltraak in an empty directory with a copy of its `dump.rdb`. That file stays there as
@@ -160,8 +171,7 @@ value it cannot read, such as those of modules, and names the key. An `appendonl
 The other way it is the same: `SAVE` here, and start a Redis 7.0 or later with the `dump.rdb`, and with
 `appendonly no`, which `CONFIG SET appendonly yes` can change once the data is there. If a field of a
 hash expires, it has to be 7.4 or later. Redis leaves out what it has no type for, such as the values
-that `JSON.SET` and `BF.ADD` make, and streams with `XADD ... IDMP`. The log of Zoltraak says how many
-keys these are.
+that `JSON.SET` makes, and streams with `XADD ... IDMP`. The log of Zoltraak says how many keys these are.
 
 Single keys go both ways with `MIGRATE`, or with `DUMP` and `RESTORE`, while clients go on. All of this
 is tested with Redis 7.0 and Valkey 7.2. What only later versions write is read as the source of Redis

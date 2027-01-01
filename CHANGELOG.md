@@ -20,8 +20,10 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   writes here. See [From Redis and back](README.md#from-redis-and-back). Files of older versions are read
   as before, but these cannot read the new ones.
 - Zoltraak can be a replica of a Redis or a Valkey, and so take its place while clients go on:
-  `REPLICAOF host port`, and `REPLICAOF NO ONE` once it has everything. `INFO stats` counts the commands
-  that were not possible here. See [From Redis and back](README.md#from-redis-and-back).
+  `REPLICAOF host port`, and `FAILOVER` of the Redis once it has everything. `INFO stats` counts the
+  commands that were not possible here. See [From Redis and back](README.md#from-redis-and-back).
+- The way back is the same: a Redis or a Valkey from 7.0 on can be a replica of Zoltraak, and `FAILOVER` lets
+  it lead. The two can change places as often as you like while clients write, and no write is lost.
 - `DUMP`, `RESTORE` and `MIGRATE` have the format of Redis, so values can go from a Redis or a Valkey to
   Zoltraak and back. It takes what any version from 2.6 on makes, and makes what 7.0 takes, or 7.4 for a
   hash with fields that expire. Dumps of Zoltraak 0.3.0 still work.

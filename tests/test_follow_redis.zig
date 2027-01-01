@@ -324,6 +324,37 @@ test "a link to a Redis that was cut goes on, also with the one that took its pl
     try redis.ask("LRANGE l 0 -1", "*3\r\n$1\r\n1\r\n$1\r\n2\r\n$1\r\n3\r\n");
 }
 
+test "a Redis can let its replica lead, and goes on from there" {
+    var redis: Redis = undefined;
+    try redis.start();
+    defer redis.deinit();
+    try redis.sendData();
+    try redis.pass(&.{ "SELECT 0", "SET b 1" });
+    try redis.awaitReplica();
+    const client = try redis.replica.connect();
+    defer client.close(io);
+    var ask_buf: [128]u8 = undefined;
+    const format = "PSYNC " ++ id ++ " {d} FAILOVER";
+    const ask = try std.fmt.bufPrint(&ask_buf, format, .{redis.offset + 1});
+    var request_buf: [256]u8 = undefined;
+    try streams.write_all(client, try write_script.encode(&request_buf, ask));
+    var reply_buf: [1024]u8 = undefined;
+    var len: usize = 0;
+    try awaitText(client, &reply_buf, &len, "+CONTINUE ");
+    try redis.ask("SET b 2 EX 100", "+OK\r\n");
+    // It gets nothing but what is new, as a Redis reads it
+    try awaitText(client, &reply_buf, &len, "$1\r\nb\r\n$1\r\n2\r\n$4\r\nPXAT\r\n");
+}
+
+/// Read on until this has come.
+fn awaitText(stream: Io.net.Stream, buffer: []u8, len: *usize, text: []const u8) !void {
+    while (std.mem.find(u8, buffer[0..len.*], text) == null) {
+        const read_len = try streams.read_some(stream, buffer[len.*..]);
+        if (read_len == 0) return error.ConnectionClosed;
+        len.* += read_len;
+    }
+}
+
 test "commands of a Redis that fail here are counted" {
     var redis: Redis = undefined;
     try redis.start();

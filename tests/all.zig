@@ -22,6 +22,7 @@ test {
     _ = @import("test_expired_keys.zig");
     _ = @import("test_functions.zig");
     _ = @import("test_follow_redis.zig");
+    _ = @import("test_followed_by_redis.zig");
     _ = @import("test_group.zig");
     _ = @import("test_hyperloglogs.zig");
     _ = @import("test_info.zig");

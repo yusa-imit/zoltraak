@@ -140,13 +140,12 @@ fn takeOver(call: *Call, repl: *ReplicationState, index: usize) !void {
     if (repl.role == .primary) {
         return call.fail("ERR PSYNC FAILOVER can't be sent to a master.", .{});
     }
-    if (!repl.replicas.items[index].introduction.is_zoltraak) {
-        return call.fail("ERR PSYNC FAILOVER is only possible between two Zoltraaks.", .{});
-    }
     if (!std.ascii.eqlIgnoreCase(call.words[1], &repl.replid)) {
         return call.fail("ERR PSYNC FAILOVER replid must match my replid.", .{});
     }
     repl.becomePrimary(backlogSize(call));
+    // Then it need not get all data: nothing has been passed on yet that it could not read
+    if (!repl.replicas.items[index].introduction.is_zoltraak) repl.has_redis = true;
     std.log.info("Failover: this server leads now", .{});
 }
 

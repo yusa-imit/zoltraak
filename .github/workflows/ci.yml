@@ -105,6 +105,9 @@ jobs:
       - name: Send some to Redis only, which Zoltraak follows
         run: zig build compare -- --follow --commands 20000 --seed 1
 
+      - name: Send some to Zoltraak only, which Redis follows
+        run: zig build compare -- --lead --commands 8000 --seed 1
+
       - name: Let three Sentinels replace a primary that is gone
         run: zig build compare -- --sentinels
 

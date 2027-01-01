@@ -617,6 +617,7 @@ fn xautoclaim(call: *Call) !void {
     }
     if (claimed.items.len > 0) consumer.active_at_ms = call.storage.nowMs();
     if (claimed.items.len + missing.items.len > 0) call.noteInnerChange(call.key());
+    try passOnClaimed(call, &.{ claimed.items, missing.items }, has_ids_only);
 
     // Where the next call goes on: at an entry that this one has not looked at
     var rest = group.pending.range(next orelse .max, .max, .ascending);
@@ -626,4 +627,28 @@ fn xautoclaim(call: *Call) !void {
     try writeClaimed(call, stream.?, claimed.items, has_ids_only);
     try call.reply.array(missing.items.len);
     for (missing.items) |id| try streams.writeId(&call.reply, id);
+}
+
+/// Let others claim these, and not look for them: what is idle for long enough is another question
+/// at another time.
+fn passOnClaimed(call: *Call, lists: []const []const StreamId, has_ids_only: bool) !void {
+    const group_words = call.words[1..3];
+    const consumer_name = call.words[3];
+    var words: std.ArrayList([]const u8) = .empty;
+    try words.append(call.arena, "XCLAIM");
+    try words.appendSlice(call.arena, group_words);
+    try words.appendSlice(call.arena, &.{ consumer_name, call.words[4] });
+    const start_len = words.items.len;
+    for (lists) |ids| for (ids) |id| {
+        var buffer: [StreamId.text_max]u8 = undefined;
+        try words.append(call.arena, try call.arena.dupe(u8, id.write(&buffer)));
+    };
+    if (words.items.len == start_len) {
+        // There can be a new consumer all the same
+        const parts: []const []const []const u8 =
+            &.{ &.{ "XGROUP", "CREATECONSUMER" }, group_words, &.{consumer_name} };
+        return call.passOn(try std.mem.concat(call.arena, []const u8, parts));
+    }
+    if (has_ids_only) try words.append(call.arena, "JUSTID");
+    call.passOn(words.items);
 }

@@ -7,6 +7,7 @@
 const std = @import("std");
 const aof_file = @import("../storage/aof_file.zig");
 const command_table = @import("command_table.zig");
+const redis_words = @import("redis_words.zig");
 const Aof = @import("../storage/aof.zig").Aof;
 const Info = command_table.Command;
 const ReplicationState = @import("../storage/replication.zig").ReplicationState;
@@ -23,7 +24,7 @@ const may_replicate = command_table.listed(void, .{
 /// Hand a command that has changed the data to the log and the replicas, for them to run it too.
 /// The log need not know of messages, which change nothing.
 pub fn passOn(
-    storage: *const Storage,
+    storage: *Storage,
     aof: ?*Aof,
     repl: ?*ReplicationState,
     words: []const []const u8,
@@ -32,9 +33,16 @@ pub fn passOn(
     if (aof) |log| log.append(storage.index, time_ms, words);
     const replicas = repl orelse return;
     if (!replicas.passesOn()) return;
+    var arena: std.heap.ArenaAllocator = .init(storage.allocator);
+    defer arena.deinit();
     var bytes: std.ArrayList(u8) = .empty;
-    defer bytes.deinit(storage.allocator);
-    try aof_file.writeCommand(.init(&bytes, storage.allocator), words);
+    const commands: []const []const []const u8 = if (replicas.has_redis)
+        try redis_words.of(arena.allocator(), storage, words)
+    else
+        &.{words};
+    for (commands) |command| {
+        try aof_file.writeCommand(.init(&bytes, arena.allocator()), command);
+    }
     replicas.propagate(storage.index, time_ms, bytes.items);
 }
 
