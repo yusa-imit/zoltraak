@@ -194,7 +194,7 @@ pub fn run(call: *Call, script_run: Engine.Script, limits: Limits) !void {
     };
     runner.tx.is_in_exec = true;
     runner.tx.is_in_script = true;
-    runner.tx.slots = try .of(call.arena, call.words);
+    if (session.isForCluster()) runner.tx.slots = try .of(call.arena, call.words);
     defer runner.tx.deinit();
     defer runner.scratch.deinit();
 

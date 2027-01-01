@@ -224,6 +224,14 @@ test "a script cannot change what the next one sees" {
         \\> 3
         \\return #KEYS
         \\> 2
+        \\table.insert(redis, 'x') table.insert(bit, 'y') return redis[1] .. bit[1]
+        \\> xy
+        \\return tostring(redis[1]) .. tostring(bit[1])
+        \\> nilnil
+        \\cjson.encode_number_precision(3) cjson.encode_sparse_array(true, 5, 6) return 1
+        \\> 1
+        \\return {cjson.encode_number_precision(), select(2, cjson.encode_sparse_array())}
+        \\> [14 2 10]
         \\KEYS = {'x'} return KEYS
         \\> ERR user_script:1: Attempt to modify a readonly table
         \\return KEYS
@@ -399,6 +407,18 @@ fn expectAnswers(text: []const u8) !void {
         std.debug.print("{s}\n  {s}\n  and not {s}\n", .{ script, answer, expected });
     }
     try testing.expectEqual(0, wrong_count);
+}
+
+test "what scripts leave behind is freed, also if they have stopped that" {
+    var running: Running = undefined;
+    try running.start();
+    defer running.deinit();
+    const client = try running.connect();
+    defer client.close(testing.io);
+    // Each time 50 KB and more
+    const request = "EVAL \"collectgarbage('stop') for i = 1, 1000 do local t = {i} end " ++
+        "return collectgarbage('count') < 20000 and 1 or 0\" 0\r\n";
+    for (0..1000) |_| try exchange(client, request, ":1\r\n");
 }
 
 test "scripts are kept by their digest" {

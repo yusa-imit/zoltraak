@@ -81,6 +81,8 @@ pub const Engine = struct {
     /// Whether the script that runs gets replies in RESP3.
     is_resp3: bool = false,
     random: Random = .{},
+    /// The least that Lua has had since the last step of `collect`.
+    memory_kept: u64 = 0,
 
     pub fn create(gpa: Allocator) !*Engine {
         const state = lua.luaL_newstate() orelse return error.OutOfMemory;
@@ -241,8 +243,7 @@ pub const Engine = struct {
         defer self.pauser = null;
         defer {
             lua.lua_settop(state, 0);
-            // A script may have stopped it
-            _ = lua.lua_gc(state, lua.LUA_GCSTEP, 0);
+            self.collect();
         }
 
         lua.lua_rawgeti(state, lua.LUA_REGISTRYINDEX, self.run_ref);
@@ -261,6 +262,17 @@ pub const Engine = struct {
         const is_answer = lua.lua_toboolean(state, -2) != 0;
         try if (is_answer) self.writeValue(reply, 0) else self.writeError(reply, script);
         return is_from_command;
+    }
+
+    /// Free what the scripts have left behind. Lua does that by itself, little by little, but not
+    /// after a script has stopped it. A step starts it again.
+    fn collect(self: *Engine) void {
+        const memory = self.memoryBytes();
+        self.memory_kept = @min(self.memory_kept, memory);
+        const kilobytes = (memory - self.memory_kept) / 1024;
+        if (kilobytes < 256) return;
+        _ = lua.lua_gc(self.state, lua.LUA_GCSTEP, @intCast(@min(kilobytes, 1024)));
+        self.memory_kept = self.memoryBytes();
     }
 
     /// Whether the value on top of the stack is an error that the server has answered with.

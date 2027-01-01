@@ -65,12 +65,14 @@ end
 
 local refusal = 'Attempt to modify a readonly table'
 local originals = {} -- by the table that scripts get instead
+local shown_tables = {} -- those that scripts get, one after the other
 
 local function refuse() error(refusal, 2) end
 
 local function protect(original)
     local shown = setmetatable({}, { __index = original, __newindex = refuse })
     originals[shown] = original
+    shown_tables[#shown_tables + 1] = shown
     return shown
 end
 
@@ -204,7 +206,10 @@ local int_max = 2147483647
 -- One instance of cjson, with settings of its own, and a function that resets them.
 local function make_cjson()
     local settings
+    local is_changed = true
     local function reset()
+        if not is_changed then return end
+        is_changed = false
         settings = {
             encode_sparse_array = { false, 2, 10 },
             encode_max_depth = 1000,
@@ -223,6 +228,7 @@ local function make_cjson()
     -- A function that changes a setting if there is an argument, and returns it.
     local function add_setting(name, choose, least, most)
         cjson[name] = function(...)
+            is_changed = true
             settings[name] = choose(1, name, limit(1, name, ...), settings[name], least, most)
             return settings[name]
         end
@@ -242,6 +248,7 @@ local function make_cjson()
         converts = choose_flag(1, name, converts, sparse[1])
         ratio = choose_integer(2, name, ratio, sparse[2], 0, int_max)
         safe = choose_integer(3, name, safe, sparse[3], 0, int_max)
+        is_changed = true
         settings.encode_sparse_array = { converts, ratio, safe }
         return converts, ratio, safe
     end
@@ -518,12 +525,9 @@ local function guard(message, f, ...)
     globals.KEYS, globals.ARGV = nil, nil
     reset_cjson()
     -- Functions of Lua that do not look at metatables, like table.insert, can write there
-    for shown in next, originals do
-        local key = next(shown)
-        while key ~= nil do
-            shown[key] = nil
-            key = next(shown)
-        end
+    for index = 1, #shown_tables do
+        local shown = shown_tables[index]
+        while next(shown) ~= nil do shown[next(shown)] = nil end
     end
     return is_good, result
 end
