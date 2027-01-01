@@ -81,16 +81,10 @@ pub fn encodingOf(storage: *Storage, value: *const Value) []const u8 {
         .list => |*list| encodingOfList(storage, list),
         .set => |*set| switch (set.*) {
             .integers => "intset",
-            .few, .many => if (isSmall(storage, "set", set.count(), set.longest()))
-                "listpack"
-            else
-                "hashtable",
+            .few, .many => if (isSmall(storage, "set", set)) "listpack" else "hashtable",
         },
         .hash => |*hash| if (isSmallHash(storage, hash)) "listpack" else "hashtable",
-        .sorted_set => |*set| if (isSmall(storage, "zset", set.count(), set.longest()))
-            "listpack"
-        else
-            "skiplist",
+        .sorted_set => |*set| if (isSmall(storage, "zset", set)) "listpack" else "skiplist",
         .stream => "stream",
         .json => "json",
     };
@@ -101,30 +95,55 @@ fn encodingOfText(text: []const u8) []const u8 {
     return if (text.len <= 44) "embstr" else "raw";
 }
 
-/// Whether a collection with so many elements, the longest of so many bytes, is a small one.
-fn isSmall(storage: *Storage, comptime kind: []const u8, count: usize, longest: usize) bool {
-    const count_max = storage.config.integer(kind ++ "-max-listpack-entries");
-    const length_max = storage.config.integer(kind ++ "-max-listpack-value");
-    return count <= count_max and longest <= length_max;
+/// What a small collection has at most.
+const Limits = struct {
+    count: i64,
+    len: i64,
+
+    fn of(storage: *Storage, comptime kind: []const u8) Limits {
+        return .{
+            .count = storage.config.integer(kind ++ "-max-listpack-entries"),
+            .len = storage.config.integer(kind ++ "-max-listpack-value"),
+        };
+    }
+};
+
+// Nothing here looks at each element of a large collection. Every HSCAN asks for it, for one
+
+/// Whether a set or a sorted set is a small one.
+fn isSmall(storage: *Storage, comptime kind: []const u8, set: anytype) bool {
+    const limits: Limits = .of(storage, kind);
+    return set.count() <= limits.count and set.longest() <= limits.len;
 }
 
 fn isSmallHash(storage: *Storage, hash: *const HashFields) bool {
-    var longest: usize = 0;
+    const limits: Limits = .of(storage, "hash");
+    if (hash.storedCount() > limits.count) return false;
     var it = hash.iterator(storage.nowMs());
-    while (it.next()) |entry| longest = @max(longest, entry.name.len, entry.field.data.len);
-    return isSmall(storage, "hash", hash.storedCount(), longest);
+    while (it.next()) |entry| {
+        if (@max(entry.name.len, entry.field.data.len) > limits.len) return false;
+    }
+    return true;
 }
 
 fn encodingOfList(storage: *Storage, list: *const ListElements) []const u8 {
-    const sizes = list.sizes();
-    if (sizes.longest > storage.server.packed_node_len_max) {
-        return "quicklist";
-    }
     const limit = storage.config.integer("list-max-listpack-size");
-    if (limit > 0) return if (list.count() <= limit) "listpack" else "quicklist";
-    // -1 stands for 4 KiB, and each one below for twice as much
-    const doublings: u3 = @intCast(if (limit == 0) 1 else @min(-(limit +| 1), 4));
-    return if (sizes.total <= @as(usize, 4096) << doublings) "listpack" else "quicklist";
+    if (limit > 0 and list.count() > limit) return "quicklist";
+    var total_max: usize = std.math.maxInt(usize);
+    if (limit <= 0) {
+        // -1 stands for 4 KiB, and each one below for twice as much
+        const doublings: u3 = @intCast(if (limit == 0) 1 else @min(-(limit +| 1), 4));
+        total_max = @as(usize, 4096) << doublings;
+    }
+    var total: usize = 0;
+    var it = list.iterator(.head, 0);
+    while (it.next()) |element| {
+        total += element.len;
+        if (total > total_max or element.len > storage.server.packed_node_len_max) {
+            return "quicklist";
+        }
+    }
+    return "listpack";
 }
 
 const policy_hint = "Please note that when switching between policies at runtime LRU and LFU " ++

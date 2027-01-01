@@ -55,18 +55,6 @@ pub const ListElements = union(enum) {
         }
     }
 
-    /// The length of the longest element, and of all of them together.
-    pub fn sizes(self: *const ListElements) struct { longest: usize, total: usize } {
-        var longest: usize = 0;
-        var total: usize = 0;
-        var it = self.iterator(.head, 0);
-        while (it.next()) |element| {
-            longest = @max(longest, element.len);
-            total += element.len;
-        }
-        return .{ .longest = longest, .total = total };
-    }
-
     /// Where a client means with an index that counts from the end if it is negative, or null if
     /// there is no element.
     pub fn place(self: *const ListElements, index: i64) ?usize {
@@ -626,8 +614,6 @@ test "a place counts from either end" {
     defer list.deinit(gpa);
     for ([_][]const u8{ "b", "cc", "d" }) |element| try list.push(gpa, .tail, element);
     try list.push(gpa, .head, "a");
-    try testing.expectEqual(2, list.sizes().longest);
-    try testing.expectEqual(5, list.sizes().total);
     try testing.expectEqual(3, list.place(-1));
     try testing.expectEqual(0, list.place(-4));
     try testing.expectEqual(null, list.place(-5));

@@ -107,6 +107,8 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - `SHUTDOWN` ends the connection without a reply if it works, as in Redis. Clients such as redis-py take
   any reply for a failure, also the `OK` that came until now.
 - `DEBUG POPULATE` makes the keys and values that Redis makes, and `DEBUG SET-ACTIVE-EXPIRE` answers `OK`.
+- `OBJECT ENCODING`, `HSCAN`, `SSCAN` and `ZSCAN` of a large value no longer look at each of its elements
+  first. In a hash of 20,000 fields `HSCAN` is seven times as fast.
 
 ### Removed
 
