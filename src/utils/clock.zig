@@ -12,32 +12,33 @@
 const std = @import("std");
 const Io = std.Io;
 
+/// Enough until the year 2262. To divide the wider number of `Io` takes ten times as long.
+fn nanoseconds(comptime which: Io.Clock, io: Io) i64 {
+    return @intCast(which.now(io).nanoseconds);
+}
+
 pub fn unix_s(io: Io) i64 {
-    return Io.Clock.real.now(io).toSeconds();
+    return @divFloor(nanoseconds(.real, io), 1_000_000_000);
 }
 
 pub fn unix_ms(io: Io) i64 {
-    return Io.Clock.real.now(io).toMilliseconds();
+    return @divFloor(nanoseconds(.real, io), 1_000_000);
 }
 
 pub fn unix_us(io: Io) i64 {
-    return Io.Clock.real.now(io).toMicroseconds();
-}
-
-pub fn unix_ns(io: Io) i128 {
-    return Io.Clock.real.now(io).toNanoseconds();
+    return @divFloor(nanoseconds(.real, io), 1000);
 }
 
 pub fn awake_ms(io: Io) i64 {
-    return Io.Clock.awake.now(io).toMilliseconds();
+    return @divFloor(nanoseconds(.awake, io), 1_000_000);
 }
 
 pub fn awake_us(io: Io) i64 {
-    return Io.Clock.awake.now(io).toMicroseconds();
+    return @divFloor(nanoseconds(.awake, io), 1000);
 }
 
 pub fn awake_ns(io: Io) i64 {
-    return @intCast(Io.Clock.awake.now(io).toNanoseconds());
+    return nanoseconds(.awake, io);
 }
 
 /// The wall clock as the commands of one server read it. It stands still while a command runs, so
@@ -124,12 +125,10 @@ test "unix readings agree with each other across units" {
     const seconds = unix_s(io);
     const milliseconds = unix_ms(io);
     const microseconds = unix_us(io);
-    const nanoseconds = unix_ns(io);
     // 2020-01-01 in seconds: a wall clock, not time since boot.
     try std.testing.expect(seconds > 1_577_836_800);
     try std.testing.expect(@divFloor(milliseconds, 1_000) - seconds <= 1);
     try std.testing.expect(@divFloor(microseconds, 1_000) - milliseconds <= 1_000);
-    try std.testing.expect(@divFloor(nanoseconds, 1_000) - microseconds <= 1_000_000);
 }
 
 test "awake readings never go backwards and advance over a sleep" {

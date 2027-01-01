@@ -26,7 +26,7 @@ pub const Use = enum {
     pub fn of(words: []const []const u8) Use {
         // An unknown command is refused as such
         const info = command_table.findCalled(words) orelse return .none;
-        if (special.get(info.name)) |use| return use;
+        if (special[info.number]) |use| return use;
         if (info.hasFlag("stale")) return .none;
         const has_data = info.first_key != 0 or info.hasFlag("readonly") or info.hasFlag("write");
         return if (has_data) .data else .none;
@@ -34,7 +34,7 @@ pub const Use = enum {
 };
 
 /// Those of which the table does not say it.
-const special = std.StaticStringMap(Use).initComptime(.{
+const special = command_table.listed(Use, .{
     .{ "debug", .data },
     .{ "eval", .data },
     .{ "eval_ro", .data },
@@ -60,7 +60,6 @@ const special = std.StaticStringMap(Use).initComptime(.{
     .{ "replconf", .copies },
     .{ "replicaof", .copies },
     .{ "slaveof", .copies },
-    .{ "sync", .copies },
 });
 
 pub const not_in_group_message =

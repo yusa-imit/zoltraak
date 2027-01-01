@@ -21,14 +21,14 @@ pub const TurnRule = enum {
     /// `info` is what the table says of the command, or null if it does not know it.
     pub fn of(words: []const []const u8, info: ?*const Command) TurnRule {
         const command = info orelse return .alone;
-        if (special.get(command.name)) |rule| return rule;
+        if (special[command.number]) |rule| return rule;
         if (command.mayWait()) return .alone;
         return if (Use.of(words) == .data) .shared else .alone;
     }
 };
 
 /// Those of which the table does not say it.
-const special = std.StaticStringMap(TurnRule).initComptime(.{
+const special = command_table.listed(TurnRule, .{
     .{ "debug", .alone },
     .{ "discard", .shared },
     .{ "echo", .shared },

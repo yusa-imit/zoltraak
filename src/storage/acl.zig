@@ -218,7 +218,7 @@ pub const Permissions = struct {
 
     /// With its subcommands.
     fn setCommand(self: *Permissions, command: *const Command, is_allowed: bool) void {
-        const number = command_table.numberOf(command);
+        const number = command.number;
         self.commands.setValue(number, is_allowed);
         for (command.subcommands) |*subcommand| self.setCommand(subcommand, is_allowed);
         var index = self.first_words.items.len;
@@ -235,7 +235,7 @@ pub const Permissions = struct {
         const command = command_table.find(rule[1..bar]) orelse return error.UnknownCommand;
         if (std.mem.findScalar(u8, command.name, '|') != null) return error.WordOfSubcommand;
         if (command.subcommands.len > 0) return error.UnknownCommand;
-        const number = command_table.numberOf(command);
+        const number = command.number;
         if (self.commands.isSet(number)) return;
         const word = try arena.dupe(u8, rule[bar + 1 ..]);
         for (self.first_words.items) |known| {
@@ -275,7 +275,7 @@ pub const Permissions = struct {
     fn allowsCommand(self: *const Permissions, called: *const Called) bool {
         const command = called.command orelse return self.has_all;
         if (isFree(command)) return true;
-        const number = command_table.numberOf(command);
+        const number = command.number;
         if (self.commands.isSet(number)) return true;
         if (called.words.len < 2) return false;
         for (self.first_words.items) |first| {
