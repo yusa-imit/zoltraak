@@ -297,6 +297,7 @@ test {
     _ = @import("storage/sorted_members.zig");
     _ = @import("storage/sorted_tree.zig");
     _ = @import("storage/statistics.zig");
+    _ = @import("storage/stream_entries.zig");
     _ = @import("storage/stream_id.zig");
     _ = @import("storage/text.zig");
     _ = @import("storage/tracking.zig");

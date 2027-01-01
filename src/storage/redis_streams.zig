@@ -24,7 +24,7 @@ const Stream = @import("stream.zig").Stream;
 const StreamId = @import("stream_id.zig").StreamId;
 
 const Allocator = std.mem.Allocator;
-const Fields = @import("stream.zig").Fields;
+const Fields = @import("stream_entries.zig").Fields;
 const Group = @import("stream.zig").Group;
 const writeLen = redis_values.writeLen;
 const writeString = redis_values.writeString;
@@ -71,16 +71,16 @@ fn writePacks(w: ListWriter, stream: *const Stream, scratch: Allocator) Allocato
         const entries_count = countForPack(stream, first.id);
         bytes.clearRetainingCapacity();
         var pack: redis_packs.Listpack = try .begin(.init(&bytes, scratch));
-        const fields_count = first.item.count() / 2;
+        const fields_count = first.fields.count / 2;
         try pack.integer(entries_count);
         try pack.integer(0);
         try pack.integer(fields_count);
-        var words = first.item.iterator();
+        var words = first.fields.iterator();
         while (words.next()) |name| : (_ = words.next()) try pack.text(name);
         try pack.integer(0);
         for (0..entries_count) |_| {
             const entry = next.?;
-            try writeEntry(&pack, first.id, first.item.*, entry.id, entry.item.*);
+            try writeEntry(&pack, first.id, first.fields, entry.id, entry.fields);
             next = entries.next();
         }
         try pack.end();
@@ -98,7 +98,8 @@ fn countForPack(stream: *const Stream, id: StreamId) u32 {
     var count: u32 = 0;
     var bytes: usize = 0;
     while (entries.next()) |entry| {
-        bytes += entry.item.bytes.len;
+        var words = entry.fields.iterator();
+        while (words.next()) |word| bytes += @sizeOf(u32) + word.len;
         if (count > 0 and bytes > pack_bytes_max) break;
         count += 1;
         if (count == pack_entries_max) break;
@@ -118,7 +119,7 @@ fn writeEntry(
     try pack.integer(@as(u8, @bitCast(Flags{ .has_first_fields = is_same })));
     try pack.integer(@bitCast(id.ms -% first_id.ms));
     try pack.integer(@bitCast(id.seq -% first_id.seq));
-    if (!is_same) try pack.integer(fields.count() / 2);
+    if (!is_same) try pack.integer(fields.count / 2);
     var words = fields.iterator();
     while (words.next()) |name| {
         if (!is_same) try pack.text(name);
@@ -128,7 +129,7 @@ fn writeEntry(
 }
 
 fn hasSameNames(one: Fields, other: Fields) bool {
-    if (one.count() != other.count()) return false;
+    if (one.count != other.count) return false;
     var words = one.iterator();
     var other_words = other.iterator();
     while (words.next()) |name| {
@@ -256,9 +257,8 @@ fn readPack(source: *Source, gpa: Allocator, stream: *Stream) !void {
             .ms = first_id.ms +% ms_distance,
             .seq = first_id.seq +% seq_distance,
         };
-        const is_first = stream.entries.count() == 0;
-        if (!is_first and !stream.last_id.isBefore(id)) return error.InvalidData;
-        try stream.insert(gpa, id, words.items);
+        if (!stream.takes(id)) return error.InvalidData;
+        try stream.add(gpa, id, words.items);
     }
     if (found_counts[0] != entries_count or found_counts[1] != deleted_count) {
         return error.InvalidData;

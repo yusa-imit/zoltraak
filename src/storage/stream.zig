@@ -9,57 +9,10 @@ const std = @import("std");
 const assert = std.debug.assert;
 const IdMap = @import("id_map.zig").IdMap;
 const Producers = @import("producers.zig").Producers;
+const StreamEntries = @import("stream_entries.zig").StreamEntries;
 const StreamId = @import("stream_id.zig").StreamId;
 
 const Allocator = std.mem.Allocator;
-
-/// The names and values of an entry in turn, in one piece: how many, and before each its length.
-pub const Fields = struct {
-    bytes: []const u8,
-
-    const count_size = 4;
-    const length_size = 4;
-
-    pub fn init(gpa: Allocator, words: []const []const u8) Allocator.Error!Fields {
-        var size: usize = count_size;
-        for (words) |word| size += length_size + word.len;
-        const bytes = try gpa.alloc(u8, size);
-        std.mem.writeInt(u32, bytes[0..count_size], @intCast(words.len), .little);
-        var end: usize = count_size;
-        for (words) |word| {
-            std.mem.writeInt(u32, bytes[end..][0..length_size], @intCast(word.len), .little);
-            end += length_size;
-            @memcpy(bytes[end..][0..word.len], word);
-            end += word.len;
-        }
-        assert(end == size);
-        return .{ .bytes = bytes };
-    }
-
-    pub fn deinit(self: Fields, gpa: Allocator) void {
-        gpa.free(self.bytes);
-    }
-
-    pub fn count(self: Fields) u32 {
-        return std.mem.readInt(u32, self.bytes[0..count_size], .little);
-    }
-
-    pub fn iterator(self: Fields) Iterator {
-        return .{ .rest = self.bytes[count_size..] };
-    }
-
-    pub const Iterator = struct {
-        rest: []const u8,
-
-        pub fn next(self: *Iterator) ?[]const u8 {
-            if (self.rest.len == 0) return null;
-            const length = std.mem.readInt(u32, self.rest[0..length_size], .little);
-            const word = self.rest[length_size..][0..length];
-            self.rest = self.rest[length_size + word.len ..];
-            return word;
-        }
-    };
-};
 
 pub const Consumer = struct {
     name: []const u8,
@@ -182,7 +135,7 @@ pub const Trim = struct {
 };
 
 pub const Stream = struct {
-    entries: IdMap(Fields) = .empty,
+    entries: StreamEntries = .empty,
     /// The highest ID that an entry has ever had. Every new one is higher.
     last_id: StreamId = .min,
     /// The highest ID of an entry that a client has deleted. Those that were trimmed do not count.
@@ -195,8 +148,6 @@ pub const Stream = struct {
     pub const empty: Stream = .{};
 
     pub fn deinit(self: *Stream, gpa: Allocator) void {
-        var it = self.entries.all();
-        while (it.next()) |entry| entry.item.deinit(gpa);
         self.entries.deinit(gpa);
         for (self.groups.items()) |group| group.destroy(gpa);
         self.groups.deinit(gpa);
@@ -210,25 +161,23 @@ pub const Stream = struct {
         return self.last_id.next();
     }
 
-    /// `id` has to be higher than `last_id`.
-    pub fn add(self: *Stream, gpa: Allocator, id: StreamId, words: []const []const u8) !void {
-        assert(self.last_id.isBefore(id));
-        try self.insert(gpa, id, words);
+    /// Whether an entry can have this ID, as it is higher than those of all before it.
+    pub fn takes(self: *const Stream, id: StreamId) bool {
+        // A file can have one with the lowest ID that there is
+        return self.last_id.isBefore(id) or self.added_count == 0;
     }
 
-    /// Add an entry with any ID that is not there yet, which only a snapshot may do.
-    pub fn insert(self: *Stream, gpa: Allocator, id: StreamId, words: []const []const u8) !void {
-        const fields: Fields = try .init(gpa, words);
-        errdefer fields.deinit(gpa);
-        try self.entries.put(gpa, id, fields);
-        if (self.last_id.isBefore(id)) self.last_id = id;
+    /// Add an entry. The stream has to take its ID.
+    pub fn add(self: *Stream, gpa: Allocator, id: StreamId, words: []const []const u8) !void {
+        assert(self.takes(id));
+        try self.entries.append(gpa, id, words);
+        self.last_id = id;
         self.added_count +|= 1;
     }
 
     /// Delete an entry for a client. Returns false if there is no such entry.
     pub fn delete(self: *Stream, gpa: Allocator, id: StreamId) bool {
-        const fields = self.entries.remove(gpa, id) orelse return false;
-        fields.deinit(gpa);
+        if (!self.entries.remove(gpa, id)) return false;
         if (self.deleted_id_max.isBefore(id)) self.deleted_id_max = id;
         return true;
     }
@@ -263,7 +212,8 @@ pub const Stream = struct {
                 start = entry.id.next() orelse break;
                 continue;
             }
-            self.entries.remove(gpa, entry.id).?.deinit(gpa);
+            const is_removed = self.entries.remove(gpa, entry.id);
+            assert(is_removed);
             if (options.references == .delref) self.removeReferences(gpa, entry.id);
             trimmed_count += 1;
         }
@@ -271,7 +221,7 @@ pub const Stream = struct {
     }
 
     /// The entries that came after `id`.
-    pub fn after(self: *const Stream, id: StreamId) IdMap(Fields).Range {
+    pub fn after(self: *const Stream, id: StreamId) StreamEntries.Range {
         // Nothing comes after the last ID that there can be: from it to the first one is nothing
         const start = id.next() orelse return self.entries.range(.max, .min, .ascending);
         return self.entries.range(start, .max, .ascending);

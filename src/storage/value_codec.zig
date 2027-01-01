@@ -194,8 +194,8 @@ fn writeStreamEntries(w: ListWriter, stream: *const Stream) !void {
     var entries = stream.entries.all();
     while (entries.next()) |entry| {
         try writeStreamId(w, entry.id);
-        try w.writeInt(u32, entry.item.count(), .little);
-        var words = entry.item.iterator();
+        try w.writeInt(u32, entry.fields.count, .little);
+        var words = entry.fields.iterator();
         while (words.next()) |word| try writeBlob(w, word);
     }
 }
@@ -334,7 +334,7 @@ fn readStream(reader: *Reader, gpa: Allocator) !Stream {
     const added_count = try reader.count();
     const deleted_id_max = try reader.streamId();
     const last_id: StreamId = if (try reader.flag()) try reader.streamId() else .min;
-    for (0..try reader.int(u32)) |_| try readStreamEntry(reader, gpa, &stream);
+    try readStreamEntries(reader, gpa, &stream);
     stream.added_count = added_count;
     stream.deleted_id_max = deleted_id_max;
     if (stream.last_id.isBefore(last_id)) stream.last_id = last_id;
@@ -345,15 +345,46 @@ fn readStream(reader: *Reader, gpa: Allocator) !Stream {
     return stream;
 }
 
-fn readStreamEntry(reader: *Reader, gpa: Allocator, stream: *Stream) !void {
-    const id = try reader.streamId();
+fn readStreamEntries(reader: *Reader, gpa: Allocator, stream: *Stream) !void {
     var words: std.ArrayList([]const u8) = .empty;
     defer words.deinit(gpa);
-    for (0..try reader.int(u32)) |_| try words.append(gpa, try reader.blob());
-    if (words.items.len % 2 != 0) return error.InvalidData;
+    const count = try reader.int(u32);
     // Up to version 0.2.14 XSETID could turn the IDs back, so entries may be out of order
-    if (stream.entries.get(id) != null) return error.InvalidData;
-    try stream.insert(gpa, id, words.items);
+    const is_old = reader.version < version_groups;
+    const places = if (is_old) try placesInOrder(reader, gpa, count) else null;
+    defer if (places) |list| gpa.free(list);
+    const end = reader.pos;
+    for (0..count) |index| {
+        if (places) |list| reader.pos = list[index].pos;
+        const id = try reader.streamId();
+        words.clearRetainingCapacity();
+        for (0..try reader.int(u32)) |_| try words.append(gpa, try reader.blob());
+        if (words.items.len % 2 != 0 or !stream.takes(id)) return error.InvalidData;
+        try stream.add(gpa, id, words.items);
+    }
+    if (places != null) reader.pos = end;
+}
+
+const Place = struct {
+    id: StreamId,
+    pos: usize,
+
+    fn isBefore(_: void, self: Place, other: Place) bool {
+        return self.id.isBefore(other.id);
+    }
+};
+
+/// Where each entry of a stream stands, in the order of their IDs.
+fn placesInOrder(reader: *Reader, gpa: Allocator, count: u32) ![]const Place {
+    var places: std.ArrayList(Place) = .empty;
+    errdefer places.deinit(gpa);
+    for (0..count) |_| {
+        const pos = reader.pos;
+        try places.append(gpa, .{ .id = try reader.streamId(), .pos = pos });
+        for (0..try reader.int(u32)) |_| _ = try reader.blob();
+    }
+    std.mem.sort(Place, places.items, {}, Place.isBefore);
+    return places.toOwnedSlice(gpa);
 }
 
 fn readStreamGroup(reader: *Reader, gpa: Allocator, stream: *Stream) !void {

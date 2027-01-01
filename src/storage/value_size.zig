@@ -116,9 +116,13 @@ fn sizeOfEntries(set: *const SortedMembers) u64 {
 
 fn sizeOfStream(stream: *const Stream) u64 {
     var sample: Sample = .{};
-    var it = stream.entries.all();
-    while (!sample.isFull()) sample.add(sizeOf((it.next() orelse break).item.bytes.len) + 48);
-    var total = sample.of(stream.entries.count());
+    const blocks = &stream.entries.blocks;
+    var it = blocks.all();
+    while (!sample.isFull()) {
+        // And its place among the blocks
+        sample.add(sizeOf((it.next() orelse break).item.bytes.len) + 100);
+    }
+    var total = sample.of(blocks.count());
     for (stream.groups.items()) |group| {
         total += 256 + group.consumers.items().len * 256 + group.pending.count() * 64;
     }
