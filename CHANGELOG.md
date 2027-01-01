@@ -87,7 +87,9 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   everything that it can tell of is in the log, also who only reads.
 - A key with a short value takes about 140 bytes less: 500,000 of them with values of 20 bytes take 99 MB
   instead of 168 MB.
-- A hash with a few fields takes a fourth of the memory: one with ten takes 380 bytes instead of 1,640.
+- Small hashes, sets and sorted sets take a third or a fourth of the memory. A hash with ten fields takes
+  380 bytes instead of 1,640, a set of ten texts 310 instead of 1,110, and a sorted set of ten 380 instead
+  of 1,370.
 - A group of [three servers](README.md#three-servers) gets much more done. On one machine 50 clients that send
   one `SET` each get 29,000 per second instead of 11,000, and with 16 at a time 140,000 instead of 38,000. All
   that has come to a server goes to its disk at once, the leader sends while its own disk is busy, and

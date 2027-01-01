@@ -228,6 +228,41 @@ pub fn PackedEntries(comptime width: usize, comptime kind: enum { named, unnamed
             self.giveBack(gpa);
         }
 
+        /// Put a text of the same length in place of the last one of an entry. It may be in here.
+        pub fn setLast(self: *Packed, index: usize, text: []const u8) void {
+            const old = @constCast(self.at(index, width - 1));
+            @memmove(old, text);
+        }
+
+        /// Move an entry to another index, which is the one that it has afterwards.
+        pub fn relocate(self: *Packed, from: usize, to: usize) void {
+            if (from == to) return;
+            // The entries between the two indexes go round by so many
+            const first = @min(from, to);
+            const end = @max(from, to) + 1;
+            const round = if (from < to) 1 else from - to;
+
+            const start = self.startOf(width * first);
+            const texts_moved = self.texts()[start..self.startOf(width * end)];
+            std.mem.rotate(u8, texts_moved, self.startOf(width * (first + round)) - start);
+            if (tag_len == 1) std.mem.rotate(u8, self.tags()[first..end], round);
+
+            // Lengths can go round too, and ends cannot
+            const ends_moved = self.ends()[width * first .. width * end];
+            var before: u16 = @intCast(start);
+            for (ends_moved) |*place| {
+                const len = place.* - before;
+                before = place.*;
+                place.* = len;
+            }
+            std.mem.rotate(u8, std.mem.sliceAsBytes(ends_moved), 2 * width * round);
+            before = @intCast(start);
+            for (ends_moved) |*place| {
+                place.* += before;
+                before = place.*;
+            }
+        }
+
         /// Take away the entries from `index` on, so many of them.
         pub fn remove(self: *Packed, gpa: Allocator, index: usize, removed: usize) void {
             if (removed == 0) return;
@@ -306,7 +341,13 @@ fn changeEntries(comptime width: usize, comptime is_found_by_name: bool) !void {
         // Now there are more and more, now fewer and fewer
         const is_more = random.uintLessThan(u8, 10) < @as(u8, if (step / 500 % 2 == 0) 8 else 2);
         const name = try std.fmt.allocPrint(arena, "{d}", .{step});
-        if (is_more) {
+        if (len > 0 and random.uintLessThan(u8, 5) == 0) {
+            const from = random.uintLessThan(usize, len);
+            const to = random.uintLessThan(usize, len);
+            entries.relocate(from, to);
+            const entry = expected.entries.orderedRemove(from);
+            try expected.entries.insert(arena, to, entry);
+        } else if (is_more) {
             var entry: Entries.Entry = undefined;
             entry[0] = name;
             for (entry[1..]) |*text| text.* = try randomText(arena, random);

@@ -179,13 +179,13 @@ fn removeIfEmpty(call: *Call, set: *const Value.SortedSetValue) void {
 
 fn findSet(call: *Call, key: []const u8) !?*SortedMembers {
     const value = try call.storage.find(key, .sorted_set) orelse return null;
-    return value.data;
+    return &value.data;
 }
 
 /// The same for a command that does not change it.
 fn readSet(call: *Call, key: []const u8) !?*const SortedMembers {
     const value = try call.storage.read(key, .sorted_set) orelse return null;
-    return value.data;
+    return &value.data;
 }
 
 /// Say that a command has taken members away, and remove the key with the last one.
@@ -471,7 +471,8 @@ pub fn store(
     if (entries.len > 0) {
         const gpa = call.storage.allocator;
         const members: SortedMembers = try .fromSorted(gpa, entries);
-        try call.storage.put(destination, .{ .sorted_set = try .init(gpa, members, null) });
+        const value: Value = .{ .sorted_set = .{ .data = members, .expires_at = null } };
+        try call.storage.put(destination, value);
         call.noteChange(.sorted_set, event, destination);
     } else if (call.storage.data.contains(destination)) {
         call.removeKey(destination);
@@ -793,7 +794,7 @@ fn parseCombination(
 fn findSource(call: *Call, key: []const u8) !Source {
     if (call.storage.read(key, .set)) |set| {
         const present = set orelse return .{ .members = .none };
-        return .{ .members = .{ .set = present.data } };
+        return .{ .members = .{ .set = &present.data } };
     } else |_| {}
     return .{ .members = .{ .sorted = (try findSet(call, key)).? } };
 }

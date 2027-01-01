@@ -165,12 +165,12 @@ fn hscan(call: *Call) !void {
 /// SSCAN key cursor [MATCH pattern] [COUNT count]
 fn sscan(call: *Call) !void {
     const cursor, const options, const set = try begin(call, .set) orelse return;
-    const members = set.data;
+    const members = &set.data;
     const is_small = isSmall(call);
     const count = if (is_small) members.count() else options.count;
     const places = nextPlaces(if (is_small) 0 else cursor, members.count(), count);
     var found: std.ArrayList([]const u8) = .empty;
-    var digits: @TypeOf(set.data.*).Digits = undefined;
+    var digits: @TypeOf(set.data).Digits = undefined;
     for (places.start..places.end) |place| {
         const member = members.at(place, &digits);
         if (!options.matches(member)) continue;
@@ -183,7 +183,7 @@ fn sscan(call: *Call) !void {
 fn zscan(call: *Call) !void {
     const start, const options, const set = try begin(call, .sorted_set) orelse return;
     var visitor: MemberVisitor = .{ .arena = call.arena, .options = &options };
-    if (isSmall(call)) {
+    if (isSmall(call) or set.data == .few) {
         var it = set.data.iterator(.{ .start = 0, .end = set.data.count() });
         while (it.next()) |entry| try visitor.visit(entry.member, &entry.score);
         return reply(call, 0, visitor.found.items);
@@ -192,7 +192,7 @@ fn zscan(call: *Call) !void {
     for (0..options.count *| 10) |_| {
         // They are no array whose order says what is new
         const context: std.hash_map.StringContext = .{};
-        cursor = try map_scan.step(set.data.scores, context, cursor, &visitor);
+        cursor = try map_scan.step(set.data.many.scores, context, cursor, &visitor);
         if (cursor == 0 or visitor.count >= options.count) break;
     }
     try reply(call, cursor, visitor.found.items);

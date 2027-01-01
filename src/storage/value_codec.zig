@@ -266,11 +266,17 @@ pub fn read(reader: *Reader, type_byte: TypeByte, gpa: Allocator, options: ReadO
         } },
         .list => .{ .list = try .init(gpa, try readList(reader, gpa), expires_at) },
         .set => .{
-            .set = try .init(gpa, try readSet(reader, gpa, options.integers_max), expires_at),
+            .set = .{
+                .data = try readSet(reader, gpa, options.integers_max),
+                .expires_at = expires_at,
+            },
         },
         .hash => .{ .hash = .{ .data = try readFields(reader, gpa), .expires_at = expires_at } },
         .sorted_set => .{
-            .sorted_set = try .init(gpa, try readSortedSet(reader, gpa), expires_at),
+            .sorted_set = .{
+                .data = try readSortedSet(reader, gpa),
+                .expires_at = expires_at,
+            },
         },
         .stream => .{ .stream = try .init(gpa, try readStream(reader, gpa), expires_at) },
         .hyperloglog => .{
@@ -298,7 +304,7 @@ fn readList(reader: *Reader, gpa: Allocator) !ListElements {
 }
 
 fn readSet(reader: *Reader, gpa: Allocator, integers_max: usize) !SetMembers {
-    var set: SetMembers = .init(gpa);
+    var set: SetMembers = .empty;
     errdefer set.deinit(gpa);
     for (0..try reader.int(u32)) |_| _ = try set.add(gpa, try reader.blob(), integers_max);
     return set;

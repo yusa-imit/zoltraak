@@ -28,6 +28,12 @@ fn sizeOfData(value: *const Value) u64 {
         .string => |*string| sizeOf(string.data.len),
         .hyperloglog => sizeOf(@sizeOf(memory.HyperLogLog.Registers)),
         .hash => |*hash| sizeOfHash(hash),
+        .sorted_set => |*set| sizeOfSortedSet(set),
+        .set => |*set| switch (set.data) {
+            .integers => |*integers| sizeOf(integers.block.capacity()),
+            .few => |*few| sizeOf(few.block.capacity()),
+            .many => sizeOfTexts(set),
+        },
         inline else => |*collection| sizeOf(@sizeOf(@TypeOf(collection.data.*))) +
             sizeOfElements(value),
     };
@@ -35,13 +41,8 @@ fn sizeOfData(value: *const Value) u64 {
 
 fn sizeOfElements(value: *const Value) u64 {
     return switch (value.*) {
-        .string, .hyperloglog, .hash => 0, // `sizeOfData` knows
+        .string, .hyperloglog, .hash, .set, .sorted_set => 0, // `sizeOfData` knows
         .list => |*list| sizeOfList(list),
-        .set => |*set| switch (set.data.*) {
-            .integers => |*integers| sizeOf(integers.data.capacity),
-            .texts => sizeOfTexts(set),
-        },
-        .sorted_set => |*set| sizeOfSortedSet(set),
         .stream => |*stream| sizeOfStream(stream.data),
         .json => |*json| insideJson(json.data.*),
     };
@@ -95,9 +96,10 @@ fn sizeOfHash(hash: *const Value.HashValue) u64 {
 }
 
 fn sizeOfSortedSet(set: *const Value.SortedSetValue) u64 {
+    if (set.data == .few) return sizeOf(set.data.few.block.capacity());
     var sample: Sample = .{};
     var it = set.data.iterator(.{ .start = 0, .end = set.data.count() });
-    while (!sample.isFull()) sample.add(sizeOf((it.next() orelse break).member.len) + 128);
+    while (!sample.isFull()) sample.add(sizeOf((it.next() orelse break).member.len) + 80);
     return sample.of(set.data.count());
 }
 

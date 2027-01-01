@@ -109,9 +109,9 @@ pub const Value = union(ValueType) {
 
     // One of these that is a value of a database has at least one element, but for a stream.
     pub const ListValue = Boxed(ListElements);
-    pub const SetValue = Boxed(SetMembers);
+    pub const SetValue = Small(SetMembers);
     pub const HashValue = Small(HashFields);
-    pub const SortedSetValue = Boxed(SortedMembers);
+    pub const SortedSetValue = Small(SortedMembers);
     pub const StreamValue = Boxed(Stream);
     pub const JsonValue = Boxed(json_value.Value);
 
@@ -408,14 +408,14 @@ pub const Storage = struct {
     /// The same for a set.
     pub fn findOrMakeSet(self: *Storage, key: []const u8) !*Value.SetValue {
         if (try self.find(key, .set)) |set_value| return set_value;
-        try self.put(key, .{ .set = try .init(self.allocator, .init(self.allocator), null) });
+        try self.put(key, .{ .set = .{ .data = .empty, .expires_at = null } });
         return (try self.find(key, .set)).?;
     }
 
     /// The same for a sorted set.
     pub fn findOrMakeSortedSet(self: *Storage, key: []const u8) !*Value.SortedSetValue {
         if (try self.find(key, .sorted_set)) |sorted_set| return sorted_set;
-        try self.put(key, .{ .sorted_set = try .init(self.allocator, .empty, null) });
+        try self.put(key, .{ .sorted_set = .{ .data = .empty, .expires_at = null } });
         return (try self.find(key, .sorted_set)).?;
     }
 
