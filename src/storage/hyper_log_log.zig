@@ -14,11 +14,18 @@ const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 
 pub const HyperLogLog = struct {
+    /// Those of a `Block`.
     registers: *Registers,
     hash: Hash = .redis,
 
     pub const Registers = [registers_count]u8;
     pub const registers_count = 1 << 14;
+
+    pub const Block = struct {
+        registers: Registers = @splat(0),
+        /// What `count` has said last, until something changes.
+        counted: ?u64 = null,
+    };
 
     /// What has chosen the registers. An element that came before is known again only by the same.
     pub const Hash = enum(u8) {
@@ -40,20 +47,24 @@ pub const HyperLogLog = struct {
     pub const rank_max = hash_bits_rest + 1;
 
     pub fn init(gpa: Allocator) !HyperLogLog {
-        const registers = try gpa.create(Registers);
-        registers.* = @splat(0);
-        return .{ .registers = registers };
+        const new = try gpa.create(Block);
+        new.* = .{};
+        return .{ .registers = &new.registers };
     }
 
     pub fn deinit(self: *HyperLogLog, gpa: Allocator) void {
-        gpa.destroy(self.registers);
+        gpa.destroy(self.block());
         self.* = undefined;
     }
 
+    fn block(self: HyperLogLog) *Block {
+        return @alignCast(@fieldParentPtr("registers", self.registers));
+    }
+
     pub fn clone(self: HyperLogLog, gpa: Allocator) !HyperLogLog {
-        const registers = try gpa.create(Registers);
-        registers.* = self.registers.*;
-        return .{ .registers = registers, .hash = self.hash };
+        const new = try gpa.create(Block);
+        new.* = self.block().*;
+        return .{ .registers = &new.registers, .hash = self.hash };
     }
 
     /// Take over registers from a file.
@@ -61,12 +72,14 @@ pub const HyperLogLog = struct {
         if (bytes.len != registers_count) return error.InvalidRegisters;
         for (bytes) |rank| if (rank > rank_max) return error.InvalidRegisters;
         @memcpy(self.registers, bytes);
+        self.block().counted = null;
     }
 
     /// Versions up to 0.2.14 counted the zeros at the wrong end, where nearly every element has a
     /// rank of about 37. All that such registers say is whether they had an element.
     pub fn repair(self: HyperLogLog) void {
         for (self.registers) |*rank| rank.* = @min(rank.*, 1);
+        self.block().counted = null;
     }
 
     /// Returns whether that changed a register.
@@ -77,6 +90,7 @@ pub const HyperLogLog = struct {
         assert(rank <= rank_max);
         if (rank <= register.*) return false;
         register.* = rank;
+        self.block().counted = null;
         return true;
     }
 
@@ -86,9 +100,16 @@ pub const HyperLogLog = struct {
         const is_empty = std.mem.allEqual(u8, self.registers, 0);
         if (is_empty) self.hash = other.hash;
         for (self.registers, other.registers) |*rank, other_rank| rank.* = @max(rank.*, other_rank);
+        self.block().counted = null;
     }
 
     pub fn count(self: HyperLogLog) u64 {
+        const counted = self.block().counted orelse self.countRegisters();
+        self.block().counted = counted;
+        return counted;
+    }
+
+    fn countRegisters(self: HyperLogLog) u64 {
         var ranks_count: [rank_max + 1]f64 = @splat(0);
         for (self.registers) |rank| ranks_count[rank] += 1;
         const from_ranks = countFromRanks(&ranks_count);
@@ -193,6 +214,31 @@ test "the elements of two are counted once" {
     try expectAbout(100_000, one.count());
     one.merge(one);
     try expectAbout(100_000, one.count());
+}
+
+test "a count that was kept is right after each change" {
+    const gpa = testing.allocator;
+    var random_state: std.Random.DefaultPrng = .init(testing.random_seed);
+    const random = random_state.random();
+    var set = try HyperLogLog.init(gpa);
+    defer set.deinit(gpa);
+    var other = try HyperLogLog.init(gpa);
+    defer other.deinit(gpa);
+    for (0..300) |_| {
+        const start = random.uintLessThan(usize, 100_000);
+        switch (random.uintLessThan(u8, 4)) {
+            0 => addNumbers(set, start, start + random.uintLessThan(usize, 500)),
+            1 => addNumbers(other, start, start + random.uintLessThan(usize, 500)),
+            2 => set.merge(other),
+            else => try set.copyFrom(other.registers),
+        }
+        try testing.expectEqual(set.countRegisters(), set.count());
+        try testing.expectEqual(set.countRegisters(), set.count());
+        var copy = try set.clone(gpa);
+        defer copy.deinit(gpa);
+        _ = copy.add("something else");
+        try testing.expectEqual(copy.countRegisters(), copy.count());
+    }
 }
 
 test "after a repair the count is right, and stays right when the elements come again" {
