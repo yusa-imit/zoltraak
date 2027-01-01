@@ -73,6 +73,8 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   them is merged with a new one, elements that are in both count twice.
 - Nobody waits any more while the table of the keys grows. With 840,000 keys that took 90 ms, and with
   3.4 million 430 ms. Now some 1,600 keys move at once, which takes less than a millisecond.
+- Nor does anybody wait while a large hash or set grows. With a million elements that took 10 ms, and more the
+  longer it was.
 - `DEBUG` is an error, as in Redis 7.0, unless the server is started with `--enable-debug-command yes`.
   With `local`, only clients of the same machine may use it.
 - `CLUSTER MEET`, `CLUSTER ADDSLOTS` and others that would change a cluster are errors on a server

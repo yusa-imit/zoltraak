@@ -9,16 +9,29 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const numbers = @import("../utils/numbers.zig");
+const text_behind = @import("../utils/text_behind.zig");
 const IntSet = @import("intset.zig").IntSet;
+const OrderedMap = @import("../utils/ordered_map.zig").OrderedMap;
 const PackedEntries = @import("packed_entries.zig").PackedEntries;
 
 const Allocator = std.mem.Allocator;
 
+/// A member that is in a map, with its text behind it.
+pub const Member = struct {
+    len: u32 = undefined,
+    /// Which one it is in the map.
+    place: u32 = undefined,
+
+    pub fn name(self: *const Member) []const u8 {
+        return text_behind.of(self);
+    }
+};
+
 pub const SetMembers = union(enum) {
     integers: IntSet,
     few: PackedEntries(1, .named),
-    /// An array too, so that a random member is as quick to find as any.
-    many: *std.StringArrayHashMapUnmanaged(void),
+    /// Each has a place, so that a random member is as quick to find as any.
+    many: *OrderedMap(Member),
 
     pub const empty: SetMembers = .{ .integers = .empty };
 
@@ -30,7 +43,7 @@ pub const SetMembers = union(enum) {
             .integers => |*integers| integers.deinit(gpa),
             .few => |*few| few.deinit(gpa),
             .many => |many| {
-                for (many.keys()) |text| gpa.free(text);
+                for (0..many.count()) |place| text_behind.destroy(gpa, many.at(place));
                 many.deinit(gpa);
                 gpa.destroy(many);
             },
@@ -42,26 +55,26 @@ pub const SetMembers = union(enum) {
         return switch (self.*) {
             .integers => |*integers| .{ .integers = try integers.clone(gpa) },
             .few => |*few| .{ .few = try few.clone(gpa) },
-            .many => .{ .many = try self.makeMap(gpa, 0) },
+            .many => .{ .many = try self.makeMap(gpa) },
         };
     }
 
-    /// Copies of all members in a map that has room for some more.
-    fn makeMap(
-        self: *const SetMembers,
-        gpa: Allocator,
-        more: usize,
-    ) Allocator.Error!*std.StringArrayHashMapUnmanaged(void) {
-        const map = try gpa.create(std.StringArrayHashMapUnmanaged(void));
-        map.* = .empty;
+    /// Copies of all members in a map.
+    fn makeMap(self: *const SetMembers, gpa: Allocator) Allocator.Error!*OrderedMap(Member) {
+        const map = try gpa.create(OrderedMap(Member));
+        map.* = .{};
         var copy: SetMembers = .{ .many = map };
         errdefer copy.deinit(gpa);
-        try map.ensureTotalCapacity(gpa, self.count() + more);
         var it = self.iterator();
-        while (it.next()) |member| {
-            map.putAssumeCapacityNoClobber(try gpa.dupe(u8, member), {});
-        }
+        while (it.next()) |member| try copy.addToMap(gpa, member);
         return map;
+    }
+
+    /// The member must not be there.
+    fn addToMap(self: *SetMembers, gpa: Allocator, text: []const u8) Allocator.Error!void {
+        const member = try text_behind.create(gpa, Member{}, text);
+        errdefer text_behind.destroy(gpa, member);
+        try self.many.add(gpa, member);
     }
 
     pub fn count(self: *const SetMembers) usize {
@@ -87,7 +100,7 @@ pub const SetMembers = union(enum) {
                 return integers.contains(integer);
             },
             .few => |*few| return few.find(member) != null,
-            .many => |many| return many.contains(member),
+            .many => |many| return many.get(member) != null,
         }
     }
 
@@ -115,9 +128,7 @@ pub const SetMembers = union(enum) {
             }
             try self.makeMany(gpa);
         }
-        const owned = try gpa.dupe(u8, member);
-        errdefer gpa.free(owned);
-        try self.many.putNoClobber(gpa, owned, {});
+        try self.addToMap(gpa, member);
         return true;
     }
 
@@ -135,7 +146,7 @@ pub const SetMembers = union(enum) {
     }
 
     fn makeMany(self: *SetMembers, gpa: Allocator) Allocator.Error!void {
-        const map = try self.makeMap(gpa, 1);
+        const map = try self.makeMap(gpa);
         self.deinit(gpa);
         self.* = .{ .many = map };
     }
@@ -153,8 +164,9 @@ pub const SetMembers = union(enum) {
                 return true;
             },
             .many => |many| {
-                const removed = many.fetchSwapRemove(member) orelse return false;
-                gpa.free(removed.key);
+                const removed = many.get(member) orelse return false;
+                many.remove(gpa, removed, 0);
+                text_behind.destroy(gpa, removed);
                 return true;
             },
         }
@@ -170,7 +182,7 @@ pub const SetMembers = union(enum) {
                 return std.fmt.bufPrint(digits, "{d}", .{integer}) catch unreachable; // It fits
             },
             .few => |*few| return few.at(index, 0),
-            .many => |many| return many.keys()[index],
+            .many => |many| return many.at(index).name(),
         }
     }
 

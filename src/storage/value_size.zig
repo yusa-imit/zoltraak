@@ -8,6 +8,9 @@ const json_value = @import("json_value.zig");
 const memory = @import("memory.zig");
 
 const HashFields = @import("hash_fields.zig").HashFields;
+const Member = @import("set_members.zig").Member;
+const OrderedMap = @import("../utils/ordered_map.zig").OrderedMap;
+const StoredField = @import("field_map.zig").Field;
 const ListElements = @import("list_elements.zig").ListElements;
 const Map = @import("key_map.zig").Map;
 const Pair = @import("key_map.zig").Pair;
@@ -86,10 +89,18 @@ fn sizeOfList(list: *const ListElements) u64 {
     return sizeOf(@sizeOf(@TypeOf(many.*))) + sizeOf(places) + sample.of(chunks.len);
 }
 
+/// What something takes in an `OrderedMap`, where about two of three places in the map have one.
+fn placeSize(comptime T: type) u64 {
+    return @sizeOf(*T) + OrderedMap(T).name_size * 3 / 2;
+}
+
 fn sizeOfTexts(set: *const SetMembers) u64 {
     var sample: Sample = .{};
     var it = set.iterator();
-    while (!sample.isFull()) sample.add(sizeOf((it.next() orelse break).len) + 48);
+    while (!sample.isFull()) {
+        const member = it.next() orelse break;
+        sample.add(sizeOf(@sizeOf(Member) + member.len) + placeSize(Member));
+    }
     return sample.of(set.count());
 }
 
@@ -101,8 +112,7 @@ fn sizeOfFields(hash: *const HashFields) u64 {
         const entry = it.next() orelse break;
         const time_len: usize = if (entry.field.expires_at == null) 0 else @sizeOf(i64);
         const texts_len = entry.name.len + entry.field.data.len;
-        // And its place in the map
-        sample.add(sizeOf(@sizeOf(u64) + time_len + texts_len) + 32);
+        sample.add(sizeOf(@sizeOf(StoredField) + time_len + texts_len) + placeSize(StoredField));
     }
     return sample.of(hash.storedCount());
 }

@@ -181,6 +181,14 @@ fn PartedMapOf(
             }
         };
 
+        /// `key` takes the place of the one with the same string, which is there.
+        pub fn replace(self: *Self, key: K) void {
+            const known: Known = .of(textOf(key));
+            const part = self.partAt(known.lane()).?;
+            part.map.getKeyPtrAdapted(textOf(key), known).?.* = key;
+            self.found = .{ .key = key, .part = part };
+        }
+
         /// The other keys stay where they are.
         pub fn fetchRemove(self: *Self, key: []const u8) ?K {
             const known: Known = .of(key);
@@ -190,6 +198,14 @@ fn PartedMapOf(
             part.marks.noteRemovalOf(&part.map, known.code);
             self.len -= 1;
             return removed.key;
+        }
+
+        /// The same, but if most places are empty after that, some memory goes too. Without any for
+        /// a smaller copy, a part just stays.
+        pub fn fetchRemoveAndShrink(self: *Self, gpa: Allocator, key: []const u8) ?K {
+            const removed = self.fetchRemove(key) orelse return null;
+            if (self.isSparse()) self.giveBack(gpa, Known.of(key).lane()) catch {};
+            return removed;
         }
 
         fn addFirst(self: *Self, gpa: Allocator) !void {
