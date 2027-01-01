@@ -44,7 +44,7 @@ fn readAll(call: *Call) !HyperLogLog {
     for (call.words[1..]) |key| {
         const value = call.storage.read(key, .hyperloglog) catch |err|
             return if (err == error.WrongType) failType(call, key) else err;
-        if (value) |found| all.merge(found.data);
+        if (value) |found| all.merge(found.*);
     }
     return all;
 }
@@ -53,13 +53,13 @@ fn find(call: *Call) !?*HyperLogLog {
     const key = call.key();
     const value = call.storage.find(key, .hyperloglog) catch |err|
         return if (err == error.WrongType) failType(call, key) else err;
-    return if (value) |found| &found.data else null;
+    return value;
 }
 
 fn make(call: *Call) !*HyperLogLog {
     const gpa = call.storage.allocator;
     const set = try HyperLogLog.init(gpa);
-    try call.storage.put(call.key(), .{ .hyperloglog = .{ .data = set, .expires_at = null } });
+    try call.storage.put(call.key(), .{ .data = .{ .hyperloglog = set } });
     return (try find(call)).?;
 }
 

@@ -25,6 +25,7 @@ const ServerState = @import("server_state.zig").ServerState;
 const SetMembers = @import("set_members.zig").SetMembers;
 const SortedMembers = @import("sorted_members.zig").SortedMembers;
 const Stream = @import("stream.zig").Stream;
+const Text = @import("text.zig").Text;
 pub const HyperLogLog = @import("hyper_log_log.zig").HyperLogLog;
 
 pub const ValueType = enum {
@@ -40,108 +41,90 @@ pub const ValueType = enum {
 
 /// What a key has. The database keeps one for each key, so what is large in it has to be allocated
 /// on its own.
-pub const Value = union(ValueType) {
-    string: StringValue,
-    list: ListValue,
-    set: SetValue,
-    hash: HashValue,
-    sorted_set: SortedSetValue,
-    stream: StreamValue,
-    hyperloglog: HyperLogLogValue,
-    json: JsonValue,
+pub const Value = struct {
+    data: Data,
+    /// When the key expires, in Unix milliseconds. Ask `getExpiration`.
+    expires_at_ms: i64 = never,
 
-    pub const StringValue = struct {
-        data: []u8,
-        expires_at: ?i64,
+    /// No clock shows that, and what expires then is gone already.
+    const never = std.math.minInt(i64);
 
-        pub fn deinit(self: *StringValue, allocator: std.mem.Allocator) void {
-            allocator.free(self.data);
-        }
-
-        /// Make it longer, with zeros at the end, or shorter.
-        pub fn resize(self: *StringValue, allocator: std.mem.Allocator, len: usize) !void {
-            const len_before = self.data.len;
-            self.data = try allocator.realloc(self.data, len);
-            if (len > len_before) @memset(self.data[len_before..], 0);
-        }
+    // All but a stream and a text have at least one element when they are in a database.
+    pub const Data = union(ValueType) {
+        string: Text,
+        list: ListElements,
+        set: SetMembers,
+        hash: HashFields,
+        sorted_set: SortedMembers,
+        stream: *Stream,
+        hyperloglog: HyperLogLog,
+        json: *json_value.Value,
     };
 
-    /// Data that is hardly more than a pointer.
-    fn Small(comptime Data: type) type {
-        return struct {
-            data: Data,
-            /// That of the key. The fields of a hash have their own.
-            expires_at: ?i64,
-
-            pub fn deinit(self: *Small(Data), allocator: std.mem.Allocator) void {
-                self.data.deinit(allocator);
-            }
-        };
+    pub fn init(data: Data, expires_at: ?i64) Value {
+        var value: Value = .{ .data = data };
+        value.setExpiration(expires_at);
+        return value;
     }
 
-    /// Data that has a block of its own, because the database keeps a `Value` for each key, and
-    /// most keys have texts.
-    fn Boxed(comptime Data: type) type {
-        return struct {
-            data: *Data,
-            expires_at: ?i64,
-
-            /// Takes `data`, also if there is no memory for that: then it is freed.
-            pub fn init(
-                allocator: std.mem.Allocator,
-                data: Data,
-                expires_at: ?i64,
-            ) std.mem.Allocator.Error!Boxed(Data) {
-                const place = allocator.create(Data) catch |err| {
-                    var refused = data;
-                    refused.deinit(allocator);
-                    return err;
-                };
-                place.* = data;
-                return .{ .data = place, .expires_at = expires_at };
-            }
-
-            pub fn deinit(self: *Boxed(Data), allocator: std.mem.Allocator) void {
-                self.data.deinit(allocator);
-                allocator.destroy(self.data);
-            }
+    /// Takes what is too large to be in a `Value`, also if there is no memory for its block: then
+    /// it is freed.
+    pub fn box(allocator: std.mem.Allocator, large: anytype) std.mem.Allocator.Error!*@TypeOf(large) {
+        const place = allocator.create(@TypeOf(large)) catch |err| {
+            var refused = large;
+            refused.deinit(allocator);
+            return err;
         };
+        place.* = large;
+        return place;
     }
-
-    // One of these that is a value of a database has at least one element, but for a stream.
-    pub const ListValue = Small(ListElements);
-    pub const SetValue = Small(SetMembers);
-    pub const HashValue = Small(HashFields);
-    pub const SortedSetValue = Small(SortedMembers);
-    pub const StreamValue = Boxed(Stream);
-    pub const JsonValue = Boxed(json_value.Value);
-
-    pub const HyperLogLogValue = Small(HyperLogLog);
 
     /// Deinitialize value and free all associated memory
     pub fn deinit(self: *Value, allocator: std.mem.Allocator) void {
-        switch (self.*) {
-            inline else => |*value| value.deinit(allocator),
+        switch (self.data) {
+            inline .stream, .json => |large| {
+                large.deinit(allocator);
+                allocator.destroy(large);
+            },
+            inline else => |*data| data.deinit(allocator),
         }
+    }
+
+    /// What `as` and `Storage.find` point to.
+    pub fn Payload(comptime tag: ValueType) type {
+        const Kept = @FieldType(Data, @tagName(tag));
+        return if (@typeInfo(Kept) == .pointer) std.meta.Child(Kept) else Kept;
+    }
+
+    /// Its data, or null if it is of another type. It stays there as long as the key has it.
+    pub fn as(self: *Value, comptime tag: ValueType) ?*Payload(tag) {
+        if (self.data != tag) return null;
+        const data = &@field(self.data, @tagName(tag));
+        return if (@typeInfo(@TypeOf(data.*)) == .pointer) data.* else data;
+    }
+
+    /// Whether it is a collection that has lost, or never got, what makes a key of it.
+    pub fn isEmpty(self: *const Value) bool {
+        return switch (self.data) {
+            .hash => |*fields| fields.storedCount() == 0,
+            inline .list, .set, .sorted_set => |*elements| elements.count() == 0,
+            .string, .stream, .hyperloglog, .json => false,
+        };
     }
 
     /// When the key expires, in Unix milliseconds, or null if it does not.
     pub fn getExpiration(self: *const Value) ?i64 {
-        return switch (self.*) {
-            inline else => |*value| value.expires_at,
-        };
+        return if (self.expires_at_ms == never) null else self.expires_at_ms;
     }
 
     pub fn setExpiration(self: *Value, expires_at: ?i64) void {
-        switch (self.*) {
-            inline else => |*value| value.expires_at = expires_at,
-        }
+        self.expires_at_ms = if (expires_at) |time_ms| @max(time_ms, never + 1) else never;
     }
 
     /// When the value or the first of its fields expires, or a time before that. Null if nothing
     /// of it does.
     pub fn firstExpiration(self: *const Value) ?i64 {
-        const fields_ms = if (self.* == .hash) self.hash.data.expiresFrom() else null;
+        const fields_ms = if (self.data == .hash) self.data.hash.expiresFrom() else null;
         const value_ms = self.getExpiration() orelse return fields_ms;
         return @min(value_ms, fields_ms orelse return value_ms);
     }
@@ -149,12 +132,12 @@ pub const Value = union(ValueType) {
     /// Whether the value has expired as a whole, or as a hash that has no field left.
     pub fn isExpired(self: *const Value, now: i64) bool {
         if (self.getExpiration()) |expires_at| if (expires_at <= now) return true;
-        return self.* == .hash and self.hash.data.count(now) == 0;
+        return self.data == .hash and self.data.hash.count(now) == 0;
     }
 };
 
 comptime {
-    assert(@sizeOf(Value) <= 40);
+    assert(@sizeOf(Value) <= 32);
 }
 
 /// One of the databases of a server.
@@ -274,7 +257,7 @@ pub const Storage = struct {
 
     /// Free the fields of a hash that have expired.
     pub fn expireFields(self: *Storage, pair: *Pair) void {
-        const fields = &pair.value.hash.data;
+        const fields = &pair.value.data.hash;
         if (fields.expiresFrom() == null) return;
         if (fields.dropExpired(self.allocator, self.expiryMs()) == 0) return;
         assert(fields.storedCount() > 0); // Else the key has expired.
@@ -313,9 +296,7 @@ pub const Storage = struct {
 
     // Values of any type
 
-    fn Payload(comptime tag: ValueType) type {
-        return @FieldType(Value, @tagName(tag));
-    }
+    const Payload = Value.Payload;
 
     fn FindError(comptime tag: ValueType) type {
         const changes_form = tag == .string or tag == .hyperloglog;
@@ -334,10 +315,7 @@ pub const Storage = struct {
             .hyperloglog => try redis_registers.fromString(self.allocator, &pair.value),
             else => {},
         }
-        return switch (pair.value) {
-            tag => |*value| value,
-            else => error.WrongType,
-        };
+        return pair.value.as(tag) orelse error.WrongType;
     }
 
     /// The same for a command that a client reads with, which counts how often it finds something.
@@ -380,55 +358,27 @@ pub const Storage = struct {
 
     /// Give a key a copy of a text.
     pub fn putText(self: *Storage, key: []const u8, text: []const u8, expires_at: ?i64) !void {
-        const data = try self.allocator.dupe(u8, text);
-        try self.put(key, .{ .string = .{ .data = data, .expires_at = expires_at } });
+        const data: Text = try .init(self.allocator, text);
+        try self.put(key, .init(.{ .string = data }, expires_at));
     }
 
-    /// The value of a key that has to be a list, which is a new one if there is no such key. Then
-    /// the caller has to put an element into it, or to remove the key again.
-    pub fn findOrMakeList(self: *Storage, key: []const u8) !*Value.ListValue {
-        if (try self.find(key, .list)) |list| return list;
-        try self.put(key, .{ .list = .{ .data = .empty, .expires_at = null } });
-        return (try self.find(key, .list)).?;
-    }
-
-    /// The same for a set.
-    pub fn findOrMakeSet(self: *Storage, key: []const u8) !*Value.SetValue {
-        if (try self.find(key, .set)) |set_value| return set_value;
-        try self.put(key, .{ .set = .{ .data = .empty, .expires_at = null } });
-        return (try self.find(key, .set)).?;
-    }
-
-    /// The same for a sorted set.
-    pub fn findOrMakeSortedSet(self: *Storage, key: []const u8) !*Value.SortedSetValue {
-        if (try self.find(key, .sorted_set)) |sorted_set| return sorted_set;
-        try self.put(key, .{ .sorted_set = .{ .data = .empty, .expires_at = null } });
-        return (try self.find(key, .sorted_set)).?;
-    }
-
-    /// A new stream under a key that is not there. It may stay empty.
-    pub fn makeStream(self: *Storage, key: []const u8) !*Value.StreamValue {
-        try self.put(key, .{ .stream = try .init(self.allocator, .empty, null) });
-        return (try self.find(key, .stream)).?;
+    /// The value of a key that has to be of one type, which is an empty one if there is no such
+    /// key. Only a string and a stream may stay so. Into another one the caller has to put
+    /// something, or to remove the key again.
+    pub fn findOrMake(self: *Storage, key: []const u8, comptime tag: ValueType) !*Payload(tag) {
+        if (try self.find(key, tag)) |found| return found;
+        try self.put(key, .{ .data = @unionInit(
+            Value.Data,
+            @tagName(tag),
+            if (tag == .stream) try Value.box(self.allocator, Stream.empty) else .empty,
+        ) });
+        // Nobody else finds a hash without a field
+        return self.data.map.getPtr(key).?.as(tag).?;
     }
 
     /// More members than that are never kept as numbers.
     pub fn setIntegersMax(self: *Storage) usize {
         return self.config.count("set-max-intset-entries");
-    }
-
-    /// The same for a string. An empty one may stay.
-    pub fn findOrMakeString(self: *Storage, key: []const u8) !*Value.StringValue {
-        if (try self.find(key, .string)) |string| return string;
-        try self.put(key, .{ .string = .{ .data = &.{}, .expires_at = null } });
-        return (try self.find(key, .string)).?;
-    }
-
-    /// The same for a hash. Until it has a field, nobody else finds it.
-    pub fn findOrMakeHash(self: *Storage, key: []const u8) !*Value.HashValue {
-        if (try self.find(key, .hash)) |hash| return hash;
-        try self.put(key, .{ .hash = .{ .data = .empty, .expires_at = null } });
-        return &self.data.map.getPtr(key).?.hash;
     }
 
     /// No command makes a string longer than that.

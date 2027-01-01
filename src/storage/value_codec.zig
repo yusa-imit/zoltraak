@@ -12,6 +12,7 @@
 //! commands could not make.
 
 const std = @import("std");
+const json_value = @import("json_value.zig");
 const memory = @import("memory.zig");
 const HashFields = @import("hash_fields.zig").HashFields;
 const HyperLogLog = @import("hyper_log_log.zig").HyperLogLog;
@@ -49,7 +50,7 @@ pub const TypeByte = enum(u8) {
     json = 0x0F,
 
     pub fn of(value: *const Value) TypeByte {
-        return switch (std.meta.activeTag(value.*)) {
+        return switch (std.meta.activeTag(value.data)) {
             inline else => |tag| @field(TypeByte, @tagName(tag)),
         };
     }
@@ -133,43 +134,43 @@ pub fn copy(gpa: Allocator, value: *const Value, now_ms: i64, options: ReadOptio
 
 /// Write the payload of a value, which has neither its type nor its expiry in it.
 pub fn write(w: ListWriter, value: *const Value, now: i64, allocator: Allocator) !void {
-    switch (value.*) {
-        .string => |s| try writeBlob(w, s.data),
+    switch (value.data) {
+        .string => |*text| try writeBlob(w, text.bytes()),
         .list => |*list| {
-            try w.writeInt(u32, @intCast(list.data.count()), .little);
-            var it = list.data.iterator(.head, 0);
+            try w.writeInt(u32, @intCast(list.count()), .little);
+            var it = list.iterator(.head, 0);
             while (it.next()) |element| try writeBlob(w, element);
         },
         .set => |*s| try writeSet(w, s),
-        .hash => |h| {
-            try w.writeInt(u32, @intCast(h.data.count(now)), .little);
-            var it = h.data.iterator(now);
+        .hash => |*h| {
+            try w.writeInt(u32, @intCast(h.count(now)), .little);
+            var it = h.iterator(now);
             while (it.next()) |entry| {
                 try writeBlob(w, entry.name);
                 try writeBlob(w, entry.field.data);
                 try writeExpiry(w, entry.field.expires_at);
             }
         },
-        .sorted_set => |z| {
-            const len = z.data.count();
+        .sorted_set => |*z| {
+            const len = z.count();
             try w.writeInt(u32, @intCast(len), .little);
-            var it = z.data.iterator(.{ .start = 0, .end = len });
+            var it = z.iterator(.{ .start = 0, .end = len });
             while (it.next()) |scored| {
                 try w.writeInt(u64, @bitCast(scored.score), .little);
                 try writeBlob(w, scored.member);
             }
         },
-        .stream => |*s| {
-            try writeStreamEntries(w, s.data);
-            try writeStreamGroups(w, s.data);
-            try writeStreamProducers(w, &s.data.producers);
+        .stream => |stream| {
+            try writeStreamEntries(w, stream);
+            try writeStreamGroups(w, stream);
+            try writeStreamProducers(w, &stream.producers);
         },
-        .hyperloglog => |*hll| {
-            try writeBlob(w, hll.data.registers);
-            try w.writeByte(@backingInt(hll.data.hash));
+        .hyperloglog => |hll| {
+            try writeBlob(w, hll.registers);
+            try w.writeByte(@backingInt(hll.hash));
         },
         .json => |j| {
-            const text = try j.data.stringify(allocator);
+            const text = try j.stringify(allocator);
             defer allocator.free(text);
             try writeBlob(w, text);
         },
@@ -177,9 +178,9 @@ pub fn write(w: ListWriter, value: *const Value, now: i64, allocator: Allocator)
 }
 
 /// Write the members of a set as text, whatever its encoding.
-fn writeSet(w: ListWriter, set: *const Value.SetValue) !void {
-    try w.writeInt(u32, @intCast(set.data.count()), .little);
-    var it = set.data.iterator();
+fn writeSet(w: ListWriter, set: *const SetMembers) !void {
+    try w.writeInt(u32, @intCast(set.count()), .little);
+    var it = set.iterator();
     while (it.next()) |member| try writeBlob(w, member);
 }
 
@@ -259,40 +260,20 @@ pub const ReadOptions = struct {
 
 /// Read the payload of a value. Returns null if nothing is in it, which older versions kept.
 pub fn read(reader: *Reader, type_byte: TypeByte, gpa: Allocator, options: ReadOptions) !?Value {
-    const expires_at = options.expires_at;
-    var value: Value = switch (type_byte) {
-        .string => .{ .string = .{
-            .data = try gpa.dupe(u8, try reader.blob()),
-            .expires_at = expires_at,
-        } },
-        .list => .{ .list = .{ .data = try readList(reader, gpa), .expires_at = expires_at } },
-        .set => .{
-            .set = .{
-                .data = try readSet(reader, gpa, options.integers_max),
-                .expires_at = expires_at,
-            },
+    const data: Value.Data = switch (type_byte) {
+        .string => .{ .string = try .init(gpa, try reader.blob()) },
+        .list => .{ .list = try readList(reader, gpa) },
+        .set => .{ .set = try readSet(reader, gpa, options.integers_max) },
+        .hash => .{ .hash = try readFields(reader, gpa) },
+        .sorted_set => .{ .sorted_set = try readSortedSet(reader, gpa) },
+        .stream => .{ .stream = try Value.box(gpa, try readStream(reader, gpa)) },
+        .hyperloglog => .{ .hyperloglog = try readRegisters(reader, gpa) },
+        .json => .{
+            .json = try Value.box(gpa, try json_value.Value.parse(gpa, try reader.blob())),
         },
-        .hash => .{ .hash = .{ .data = try readFields(reader, gpa), .expires_at = expires_at } },
-        .sorted_set => .{
-            .sorted_set = .{
-                .data = try readSortedSet(reader, gpa),
-                .expires_at = expires_at,
-            },
-        },
-        .stream => .{ .stream = try .init(gpa, try readStream(reader, gpa), expires_at) },
-        .hyperloglog => .{
-            .hyperloglog = .{ .data = try readRegisters(reader, gpa), .expires_at = expires_at },
-        },
-        .json => .{ .json = try .init(gpa, try .parse(gpa, try reader.blob()), expires_at) },
     };
-    const is_empty = switch (value) {
-        .list => |list| list.data.count() == 0,
-        .set => |set| set.data.count() == 0,
-        .hash => |hash| hash.data.storedCount() == 0,
-        .sorted_set => |sorted| sorted.data.count() == 0,
-        else => false,
-    };
-    if (!is_empty) return value;
+    var value: Value = .init(data, options.expires_at);
+    if (!value.isEmpty()) return value;
     value.deinit(gpa);
     return null;
 }

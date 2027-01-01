@@ -12,6 +12,7 @@ const numbers = @import("../utils/numbers.zig");
 const value_size = @import("../storage/value_size.zig");
 const Call = @import("call.zig").Call;
 const Command = @import("call.zig").Command;
+const Stored = @import("../storage/memory.zig").Value;
 
 const Array = json_value.Array;
 const Path = json_path.Path;
@@ -48,14 +49,12 @@ pub const commands = [_]struct { []const u8, Command }{
 
 /// The document of a key, for a command that reads it.
 fn readDocument(call: *Call, key: []const u8) !?*Value {
-    const document = try call.storage.read(key, .json) orelse return null;
-    return document.data;
+    return call.storage.read(key, .json);
 }
 
 /// The same for a command that may change it.
 fn findDocument(call: *Call, key: []const u8) !?*Value {
-    const document = try call.storage.find(key, .json) orelse return null;
-    return document.data;
+    return call.storage.find(key, .json);
 }
 
 fn noteChange(call: *Call, event: []const u8) void {
@@ -242,7 +241,7 @@ fn put(call: *Call, key: []const u8, path: Path, supply: *Supply, mode: Mode) !b
         if (mode == .existing) return false;
         if (!path.isRoot()) return failNewDocument(call);
         const value = (try supply.take(true))[0];
-        try call.storage.put(key, .{ .json = try .init(gpa, value, null) });
+        try call.storage.put(key, .{ .data = .{ .json = try Stored.box(gpa, value) } });
         return true;
     };
     const target = try targetOf(call, root, path, supply, mode) orelse return false;
@@ -304,7 +303,7 @@ fn merge(call: *Call) !void {
             errdefer value.deinit(gpa);
             try value.merge(gpa, patch);
         }
-        try call.storage.put(call.key(), .{ .json = try .init(gpa, value, null) });
+        try call.storage.put(call.key(), .{ .data = .{ .json = try Stored.box(gpa, value) } });
         noteChange(call, "json.merge");
         return call.reply.ok();
     };

@@ -3,10 +3,10 @@
 
 const std = @import("std");
 const bits = @import("../utils/bits.zig");
-const memory = @import("../storage/memory.zig");
 const numbers = @import("../utils/numbers.zig");
 const Call = @import("call.zig").Call;
 const Command = @import("call.zig").Command;
+const Text = @import("../storage/text.zig").Text;
 
 pub const commands = [_]struct { []const u8, Command }{
     .{ "SETBIT", setbit },
@@ -45,17 +45,17 @@ fn parseOffset(call: *Call, word: []const u8, unit: usize) !usize {
 /// The string of the key, with bytes for so many bits. If there is none, make one.
 fn makeLongEnough(call: *Call, bits_count: usize) !struct { data: []u8, has_grown: bool } {
     const length = std.math.divCeil(usize, bits_count, 8) catch unreachable; // 8 is not 0
-    const string = try call.storage.findOrMakeString(call.key());
-    const has_grown = length > string.data.len;
+    const string = try call.storage.findOrMake(call.key(), .string);
+    const has_grown = length > string.bytes().len;
     if (has_grown) try string.resize(call.storage.allocator, length);
-    return .{ .data = string.data, .has_grown = has_grown };
+    return .{ .data = string.bytesToChange(), .has_grown = has_grown };
 }
 
 /// GETBIT key offset
 fn getbit(call: *Call) !void {
     const offset = try parseOffset(call, call.words[2], 1);
     const string = try call.storage.read(call.key(), .string);
-    const data: []const u8 = if (string) |found| found.data else "";
+    const data: []const u8 = if (string) |found| found.bytes() else "";
     try call.reply.integer(bits.read(data, offset, 1));
 }
 
@@ -70,8 +70,8 @@ fn bitcount(call: *Call) !void {
         const last = try call.integer(3);
         if (first < 0 and last < first) return call.reply.integer(0);
     }
-    const range = try parseRange(call, 2, string.data.len);
-    try call.reply.integer(bits.count(string.data, range.start, range.end));
+    const range = try parseRange(call, 2, string.bytes().len);
+    try call.reply.integer(bits.count(string.bytes(), range.start, range.end));
 }
 
 const Range = struct { start: usize, end: usize };
@@ -99,15 +99,15 @@ fn bitpos(call: *Call) !void {
     // Without a string all bits are 0
     const string = try call.storage.read(call.key(), .string) orelse
         return call.reply.integer(-@as(i64, bit));
-    const range = try parseRange(call, 3, string.data.len);
+    const range = try parseRange(call, 3, string.bytes().len);
     if (range.start == range.end) return call.reply.integer(-1);
-    if (bits.find(string.data, range.start, range.end, bit)) |found| {
+    if (bits.find(string.bytes(), range.start, range.end, bit)) |found| {
         return call.reply.integer(found);
     }
     // All zeros behind the end count too if the command does not say where to stop
     const has_end = call.words.len > 4;
     if (bit == 1 or has_end) return call.reply.integer(-1);
-    try call.reply.integer(8 * string.data.len);
+    try call.reply.integer(8 * string.bytes().len);
 }
 
 const Operation = enum { @"and", @"or", xor, not };
@@ -125,17 +125,16 @@ fn bitop(call: *Call) !void {
     const sources = try call.arena.alloc([]const u8, keys.len);
     var length: usize = 0;
     for (sources, keys) |*source, key| {
-        source.* = if (try call.storage.read(key, .string)) |string| string.data else "";
+        source.* = if (try call.storage.read(key, .string)) |string| string.bytes() else "";
         length = @max(length, source.len);
     }
     if (length == 0) {
         if (call.storage.data.contains(destination)) call.removeKey(destination);
         return call.reply.integer(0);
     }
-    const gpa = call.storage.allocator;
-    const result = try gpa.alloc(u8, length);
-    combine(operation, result, sources);
-    try call.storage.put(destination, .{ .string = .{ .data = result, .expires_at = null } });
+    var result: Text = try .alloc(call.storage.allocator, length);
+    combine(operation, result.bytesToChange(), sources);
+    try call.storage.put(destination, .{ .data = .{ .string = result } });
     call.noteChange(.string, "set", destination);
     try call.reply.integer(length);
 }
@@ -281,7 +280,7 @@ fn bitfieldRo(call: *Call) !void {
 
 fn readFields(call: *Call, steps: []const Step) !void {
     const string = try call.storage.read(call.key(), .string);
-    const data: []const u8 = if (string) |found| found.data else "";
+    const data: []const u8 = if (string) |found| found.bytes() else "";
     try call.reply.array(steps.len);
     for (steps) |step| try call.reply.integer(step.field.read(data));
 }

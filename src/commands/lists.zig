@@ -6,14 +6,13 @@
 
 const std = @import("std");
 const command_turn = @import("../storage/command_turn.zig");
-const memory = @import("../storage/memory.zig");
 const numbers = @import("../utils/numbers.zig");
 const Call = @import("call.zig").Call;
 const Command = @import("call.zig").Command;
-const PopOptions = @import("call.zig").PopOptions;
 const End = @import("../storage/list_elements.zig").End;
+const ListElements = @import("../storage/list_elements.zig").ListElements;
+const PopOptions = @import("call.zig").PopOptions;
 
-const Value = memory.Value;
 const Wait = command_turn.Wait;
 
 pub const commands = [_]struct { []const u8, Command }{
@@ -52,13 +51,13 @@ fn rpush(call: *Call) !void {
 }
 
 fn pushAll(call: *Call, end: End) !void {
-    const list = try call.storage.findOrMakeList(call.key());
-    errdefer if (list.data.count() == 0) call.storage.destroyKey(call.key());
+    const list = try call.storage.findOrMake(call.key(), .list);
+    errdefer if (list.count() == 0) call.storage.destroyKey(call.key());
     for (call.words[2..]) |element| {
-        try list.data.push(call.storage.allocator, end, element);
+        try list.push(call.storage.allocator, end, element);
     }
     notePush(call, call.key(), end);
-    try call.reply.integer(list.data.count());
+    try call.reply.integer(list.count());
 }
 
 fn notePush(call: *Call, key: []const u8, end: End) void {
@@ -83,23 +82,23 @@ fn linsert(call: *Call) !void {
     if (!is_after and !call.is(2, "BEFORE")) return call.failSyntax();
     const list = try call.storage.find(call.key(), .list) orelse return call.reply.integer(0);
     const pivot, const element = call.words[3..5].*;
-    var it = list.data.iterator(.head, 0);
+    var it = list.iterator(.head, 0);
     var place: usize = 0;
     while (it.next()) |candidate| : (place += 1) {
         if (std.mem.eql(u8, candidate, pivot)) break;
     } else return call.reply.integer(-1);
-    try list.data.insert(call.storage.allocator, place + @intFromBool(is_after), element);
+    try list.insert(call.storage.allocator, place + @intFromBool(is_after), element);
     call.noteChange(.list, "linsert", call.key());
-    try call.reply.integer(list.data.count());
+    try call.reply.integer(list.count());
 }
 
 /// LSET key index element
 fn lset(call: *Call) !void {
     const list = try call.storage.find(call.key(), .list) orelse
         return call.fail("ERR no such key", .{});
-    const place = list.data.place(try call.integer(2)) orelse
+    const place = list.place(try call.integer(2)) orelse
         return call.fail("ERR index out of range", .{});
-    try list.data.replace(call.storage.allocator, place, call.words[3]);
+    try list.replace(call.storage.allocator, place, call.words[3]);
     call.noteChange(.list, "lset", call.key());
     try call.reply.ok();
 }
@@ -107,14 +106,14 @@ fn lset(call: *Call) !void {
 /// LLEN key
 fn llen(call: *Call) !void {
     const list = try call.storage.read(call.key(), .list) orelse return call.reply.integer(0);
-    try call.reply.integer(list.data.count());
+    try call.reply.integer(list.count());
 }
 
 /// LINDEX key index
 fn lindex(call: *Call) !void {
     const list = try call.storage.read(call.key(), .list) orelse return call.reply.nothing();
-    const place = list.data.place(try call.integer(2)) orelse return call.reply.nothing();
-    try call.reply.text(list.data.at(place));
+    const place = list.place(try call.integer(2)) orelse return call.reply.nothing();
+    try call.reply.text(list.at(place));
 }
 
 /// LRANGE key start stop
@@ -122,9 +121,9 @@ fn lrange(call: *Call) !void {
     const first = try call.integer(2);
     const last = try call.integer(3);
     const list = try call.storage.read(call.key(), .list) orelse return call.reply.array(0);
-    const range = numbers.indexRange(first, last, list.data.count());
+    const range = numbers.indexRange(first, last, list.count());
     try call.reply.array(range.end - range.start);
-    var it = list.data.iterator(.head, range.start);
+    var it = list.iterator(.head, range.start);
     for (range.start..range.end) |_| try call.reply.text(it.next().?);
 }
 
@@ -133,15 +132,15 @@ fn ltrim(call: *Call) !void {
     const first = try call.integer(2);
     const last = try call.integer(3);
     const list = try call.storage.find(call.key(), .list) orelse return call.reply.ok();
-    const range = numbers.indexRange(first, last, list.data.count());
-    list.data.trim(call.storage.allocator, range.start, range.end);
+    const range = numbers.indexRange(first, last, list.count());
+    list.trim(call.storage.allocator, range.start, range.end);
     call.noteChange(.list, "ltrim", call.key());
     removeIfEmpty(call, call.key(), list);
     try call.reply.ok();
 }
 
-fn removeIfEmpty(call: *Call, key: []const u8, list: *const Value.ListValue) void {
-    if (list.data.count() == 0) call.removeKey(key);
+fn removeIfEmpty(call: *Call, key: []const u8, list: *const ListElements) void {
+    if (list.count() == 0) call.removeKey(key);
 }
 
 /// LREM key count element
@@ -151,7 +150,7 @@ fn lrem(call: *Call) !void {
     const from: End = if (count < 0) .tail else .head;
     const count_max = if (count == 0) std.math.maxInt(usize) else @abs(count);
     const gpa = call.storage.allocator;
-    const removed = list.data.removeEqual(gpa, call.words[3], from, count_max);
+    const removed = list.removeEqual(gpa, call.words[3], from, count_max);
     if (removed > 0) {
         call.noteChange(.list, "lrem", call.key());
         removeIfEmpty(call, call.key(), list);
@@ -184,11 +183,11 @@ fn lpos(call: *Call) !void {
 
     // Zero stands for all
     const count_max = if (count == 0) std.math.maxInt(usize) else count orelse 1;
-    const len = list.data.count();
+    const len = list.count();
     const steps = if (compared_max == 0) len else @min(len, compared_max);
     var skipped = @abs(rank) - 1;
     var places: std.ArrayList(usize) = .empty;
-    var it = list.data.iterator(if (rank > 0) .head else .tail, 0);
+    var it = list.iterator(if (rank > 0) .head else .tail, 0);
     for (0..steps) |step| {
         if (!std.mem.eql(u8, it.next().?, call.words[2])) continue;
         if (skipped > 0) {
@@ -228,7 +227,7 @@ fn popSome(call: *Call, end: End) !void {
         1;
     const list = try call.storage.find(call.key(), .list) orelse
         return if (with_count) call.reply.noArray() else call.reply.nothing();
-    if (with_count) try call.reply.array(@min(count, list.data.count()));
+    if (with_count) try call.reply.array(@min(count, list.count()));
     if (count > 0) try pop(call, call.key(), list, end, count);
 }
 
@@ -236,18 +235,18 @@ fn popSome(call: *Call, end: End) !void {
 fn pop(
     call: *Call,
     key: []const u8,
-    list: *Value.ListValue,
+    list: *ListElements,
     end: End,
     count: usize,
 ) !void {
-    const popped = @min(count, list.data.count());
-    var it = list.data.iterator(end, 0);
+    const popped = @min(count, list.count());
+    var it = list.iterator(end, 0);
     for (0..popped) |_| try call.reply.text(it.next().?);
-    list.data.drop(call.storage.allocator, end, popped);
+    list.drop(call.storage.allocator, end, popped);
     notePop(call, key, list, end);
 }
 
-fn notePop(call: *Call, key: []const u8, list: *const Value.ListValue, end: End) void {
+fn notePop(call: *Call, key: []const u8, list: *const ListElements, end: End) void {
     call.noteChange(.list, if (end == .head) "lpop" else "rpop", key);
     removeIfEmpty(call, key, list);
 }
@@ -276,19 +275,17 @@ fn move(call: *Call, from: End, to: End) !bool {
     const source_key, const target_key = call.words[1..3].*;
     const source = try call.storage.find(source_key, .list) orelse return false;
     _ = try call.storage.find(target_key, .list);
-    const place = if (from == .head) 0 else source.data.count() - 1;
-    const element = try call.arena.dupe(u8, source.data.at(place));
+    const place = if (from == .head) 0 else source.count() - 1;
+    const element = try call.arena.dupe(u8, source.at(place));
     try call.reply.text(element);
 
     // First into the other list, because without memory for that the element has to stay
-    const target = try call.storage.findOrMakeList(target_key);
-    errdefer if (target.data.count() == 0) call.storage.destroyKey(target_key);
-    try target.data.push(call.storage.allocator, to, element);
+    const target = try call.storage.findOrMake(target_key, .list);
+    errdefer if (target.count() == 0) call.storage.destroyKey(target_key);
+    try target.push(call.storage.allocator, to, element);
     notePush(call, target_key, to);
-    // A new key may have moved the other values
-    const source_now = (try call.storage.find(source_key, .list)).?;
-    source_now.data.drop(call.storage.allocator, from, 1);
-    notePop(call, source_key, source_now, from);
+    source.drop(call.storage.allocator, from, 1);
+    notePop(call, source_key, source, from);
     return true;
 }
 
@@ -305,14 +302,14 @@ fn popFirst(call: *Call, options: PopOptions, has_waited: bool) !bool {
         const list = try findToPop(call, key, has_waited) orelse continue;
         try call.reply.array(2);
         try call.reply.text(key);
-        try call.reply.array(@min(options.count, list.data.count()));
+        try call.reply.array(@min(options.count, list.count()));
         try pop(call, key, list, end, options.count);
         return true;
     }
     return false;
 }
 
-fn findToPop(call: *Call, key: []const u8, has_waited: bool) !?*Value.ListValue {
+fn findToPop(call: *Call, key: []const u8, has_waited: bool) !?*ListElements {
     return call.storage.find(key, .list) catch |err| if (has_waited) null else err;
 }
 

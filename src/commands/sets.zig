@@ -10,8 +10,6 @@ const Call = @import("call.zig").Call;
 const Command = @import("call.zig").Command;
 const SetMembers = @import("../storage/set_members.zig").SetMembers;
 
-const Value = memory.Value;
-
 pub const commands = [_]struct { []const u8, Command }{
     .{ "SADD", sadd },
     .{ "SREM", srem },
@@ -34,12 +32,12 @@ pub const commands = [_]struct { []const u8, Command }{
 /// SADD key member [member ...]
 fn sadd(call: *Call) !void {
     const gpa = call.storage.allocator;
-    const set = try call.storage.findOrMakeSet(call.key());
-    errdefer if (set.data.count() == 0) call.storage.destroyKey(call.key());
+    const set = try call.storage.findOrMake(call.key(), .set);
+    errdefer if (set.count() == 0) call.storage.destroyKey(call.key());
     const integers_max = call.storage.setIntegersMax();
     var added: usize = 0;
     for (call.words[2..]) |member| {
-        if (try set.data.add(gpa, member, integers_max)) added += 1;
+        if (try set.add(gpa, member, integers_max)) added += 1;
     }
     if (added > 0) call.noteChange(.set, "sadd", call.key());
     try call.reply.integer(added);
@@ -50,7 +48,7 @@ fn srem(call: *Call) !void {
     const set = try call.storage.find(call.key(), .set) orelse return call.reply.integer(0);
     var removed: usize = 0;
     for (call.words[2..]) |member| {
-        if (set.data.remove(call.storage.allocator, member)) removed += 1;
+        if (set.remove(call.storage.allocator, member)) removed += 1;
     }
     if (removed > 0) {
         call.noteChange(.set, "srem", call.key());
@@ -59,8 +57,8 @@ fn srem(call: *Call) !void {
     try call.reply.integer(removed);
 }
 
-fn removeIfEmpty(call: *Call, key: []const u8, set: *const Value.SetValue) void {
-    if (set.data.count() == 0) call.removeKey(key);
+fn removeIfEmpty(call: *Call, key: []const u8, set: *const SetMembers) void {
+    if (set.count() == 0) call.removeKey(key);
 }
 
 /// SMOVE source destination member
@@ -69,20 +67,18 @@ fn smove(call: *Call) !void {
     const source_key, const target_key, const member = call.words[1..4].*;
     const source = try call.storage.find(source_key, .set) orelse return call.reply.integer(0);
     _ = try call.storage.find(target_key, .set);
-    if (!source.data.contains(member)) return call.reply.integer(0);
+    if (!source.contains(member)) return call.reply.integer(0);
     // Into the same set: nothing changes
     if (std.mem.eql(u8, source_key, target_key)) return call.reply.integer(1);
 
     // The new set first, because without memory for it the member has to stay where it is
-    const target = try call.storage.findOrMakeSet(target_key);
-    errdefer if (target.data.count() == 0) call.storage.destroyKey(target_key);
-    const is_new = try target.data.add(gpa, member, call.storage.setIntegersMax());
-    // A new key may have moved the other values
-    const source_now = (try call.storage.find(source_key, .set)).?;
-    const is_removed = source_now.data.remove(gpa, member);
+    const target = try call.storage.findOrMake(target_key, .set);
+    errdefer if (target.count() == 0) call.storage.destroyKey(target_key);
+    const is_new = try target.add(gpa, member, call.storage.setIntegersMax());
+    const is_removed = source.remove(gpa, member);
     assert(is_removed);
     call.noteChange(.set, "srem", source_key);
-    removeIfEmpty(call, source_key, source_now);
+    removeIfEmpty(call, source_key, source);
     if (is_new) call.noteChange(.set, "sadd", target_key);
     try call.reply.integer(1);
 }
@@ -90,13 +86,13 @@ fn smove(call: *Call) !void {
 /// SCARD key
 fn scard(call: *Call) !void {
     const set = try call.storage.read(call.key(), .set) orelse return call.reply.integer(0);
-    try call.reply.integer(set.data.count());
+    try call.reply.integer(set.count());
 }
 
 /// SISMEMBER key member
 fn sismember(call: *Call) !void {
     const set = try call.storage.read(call.key(), .set) orelse return call.reply.integer(0);
-    try call.reply.yes(set.data.contains(call.words[2]));
+    try call.reply.yes(set.contains(call.words[2]));
 }
 
 /// SMISMEMBER key member [member ...]
@@ -105,14 +101,14 @@ fn smismember(call: *Call) !void {
     const members = call.words[2..];
     try call.reply.array(members.len);
     for (members) |member| {
-        try call.reply.yes(if (set) |present| present.data.contains(member) else false);
+        try call.reply.yes(if (set) |present| present.contains(member) else false);
     }
 }
 
 /// SMEMBERS key
 fn smembers(call: *Call) !void {
     const set = try call.storage.read(call.key(), .set) orelse return call.reply.set(0);
-    try replyMembers(call, &set.data);
+    try replyMembers(call, set);
 }
 
 fn replyMembers(call: *Call, members: *const SetMembers) !void {
@@ -126,29 +122,29 @@ fn spop(call: *Call) !void {
     if (call.words.len > 3) return call.failSyntax();
     if (call.words.len == 2) {
         const set = try call.storage.find(call.key(), .set) orelse return call.reply.nothing();
-        const places = try call.randomPlaces(set.data.count(), 1);
-        const members = try set.data.copyAt(call.arena, places);
+        const places = try call.randomPlaces(set.count(), 1);
+        const members = try set.copyAt(call.arena, places);
         try take(call, set, members);
         return call.reply.text(members[0]);
     }
     const count = try call.count(2, "value is out of range, must be positive");
     const set = try call.storage.find(call.key(), .set) orelse return call.reply.set(0);
     if (count == 0) return call.reply.set(0);
-    const members = if (count >= set.data.count())
-        try set.data.copyAll(call.arena)
+    const members = if (count >= set.count())
+        try set.copyAll(call.arena)
     else
-        try set.data.copyAt(call.arena, try call.randomPlaces(set.data.count(), count));
+        try set.copyAt(call.arena, try call.randomPlaces(set.count(), count));
     try take(call, set, members);
     try call.reply.set(members.len);
     try call.reply.texts(members);
 }
 
 /// Another server would choose others, and is told which ones they were.
-fn take(call: *Call, set: *Value.SetValue, members: []const []const u8) !void {
+fn take(call: *Call, set: *SetMembers, members: []const []const u8) !void {
     const removal = &.{ "SREM", call.key() };
     call.passOn(try std.mem.concat(call.arena, []const u8, &.{ removal, members }));
     for (members) |member| {
-        const is_removed = set.data.remove(call.storage.allocator, member);
+        const is_removed = set.remove(call.storage.allocator, member);
         assert(is_removed);
     }
     call.noteChange(.set, "spop", call.key());
@@ -160,17 +156,17 @@ fn srandmember(call: *Call) !void {
     if (call.words.len > 3) return call.failSyntax();
     if (call.words.len == 2) {
         const set = try call.storage.read(call.key(), .set) orelse return call.reply.nothing();
-        const places = try call.randomPlaces(set.data.count(), 1);
+        const places = try call.randomPlaces(set.count(), 1);
         var digits: SetMembers.Digits = undefined;
-        return call.reply.text(set.data.at(places[0], &digits));
+        return call.reply.text(set.at(places[0], &digits));
     }
     const count = try call.choiceCount(2);
     const set = try call.storage.read(call.key(), .set) orelse return call.reply.array(0);
-    const places = try call.choosePlaces(set.data.count(), count);
+    const places = try call.choosePlaces(set.count(), count);
     // This is an array in RESP3 too, because a member can be there more than once
     try call.reply.array(places.len);
     var digits: SetMembers.Digits = undefined;
-    for (places) |place| try call.reply.text(set.data.at(place, &digits));
+    for (places) |place| try call.reply.text(set.at(place, &digits));
 }
 
 const Operation = enum { inter, @"union", diff };
@@ -211,7 +207,7 @@ fn store(call: *Call, operation: Operation, event: []const u8) !void {
     if (result.count() > 0) {
         const gpa = call.storage.allocator;
         const members = try result.clone(gpa);
-        try call.storage.put(call.key(), .{ .set = .{ .data = members, .expires_at = null } });
+        try call.storage.put(call.key(), .{ .data = .{ .set = members } });
         call.noteChange(.set, event, call.key());
     } else if (call.storage.data.contains(call.key())) {
         call.removeKey(call.key());
@@ -240,10 +236,7 @@ fn sintercard(call: *Call) !void {
 /// without members.
 fn combine(call: *Call, operation: Operation, keys: []const []const u8) !SetMembers {
     const sets = try call.arena.alloc(?*const SetMembers, keys.len);
-    for (sets, keys) |*set, key| {
-        const value = try call.storage.read(key, .set);
-        set.* = if (value) |present| &present.data else null;
-    }
+    for (sets, keys) |*set, key| set.* = try call.storage.read(key, .set);
     // Looking for a key can have removed one that had expired, and moved nothing
     const integers_max = call.storage.setIntegersMax();
     var result: SetMembers = .empty;

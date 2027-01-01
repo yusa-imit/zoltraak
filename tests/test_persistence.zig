@@ -98,10 +98,10 @@ test "persistence: a snapshot keeps field expiries, consumer groups and idempote
     const storage = &saved.databases[1];
     const later = storage.nowMs() + 60_000;
     try session.fill(storage, &.{"HSET hash field 1"});
-    const fields = &storage.data.getPtr("hash").?.hash.data;
+    const fields = storage.data.getPtr("hash").?.as(.hash).?;
     try std.testing.expect(try fields.expire(storage.allocator, "field", later, 0));
     const id: StreamId = .{ .ms = 5, .seq = 1 };
-    const filled = (try storage.makeStream("stream")).data;
+    const filled = try storage.findOrMake("stream", .stream);
     try filled.add(storage.allocator, id, &.{ "name", "value" });
     const record: Record = .{ .message = "i", .entry_id = id, .added_at_ms = 1 };
     try filled.producers.remember(storage.allocator, "p", record);
@@ -130,9 +130,9 @@ test "persistence: a snapshot keeps field expiries, consumer groups and idempote
 
     try std.testing.expectEqual(@as(usize, 0), loaded.databases[0].data.count());
     const data = &loaded.databases[1].data;
-    const field = data.getPtr("hash").?.hash.data.get("field", 0).?;
+    const field = data.getPtr("hash").?.as(.hash).?.get("field", 0).?;
     try std.testing.expectEqual(later, field.expires_at.?);
-    const stream = data.getPtr("stream").?.stream.data;
+    const stream = data.getPtr("stream").?.as(.stream).?;
     const group = stream.groups.get("group").?;
     const pending = group.pending.get(id).?;
     try std.testing.expectEqualStrings("reader", pending.consumer.name);
@@ -157,9 +157,9 @@ test "persistence: a snapshot of version 1 still loads" {
     const count = try Persistence.loadFromBytes(one(storage), &bytes);
     try std.testing.expectEqual(@as(usize, 3), count);
     try std.testing.expectEqualStrings("v", (try session.textOf(storage, "k")).?);
-    const fields = (try storage.find("h", .hash)).?.data;
+    const fields = (try storage.find("h", .hash)).?;
     try std.testing.expectEqualStrings("1", fields.get("f", 0).?.data);
-    const stream = storage.data.getPtr("x").?.stream.data;
+    const stream = storage.data.getPtr("x").?.as(.stream).?;
     try std.testing.expectEqual(1, stream.entries.count());
     try std.testing.expectEqual(2, stream.added_count);
     try std.testing.expectEqual(StreamId{ .ms = 2, .seq = 1 }, stream.last_id);

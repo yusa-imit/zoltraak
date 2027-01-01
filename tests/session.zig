@@ -84,5 +84,5 @@ pub fn fill(storage: *Storage, lines: []const []const u8) !void {
 
 pub fn textOf(storage: *Storage, key: []const u8) !?[]const u8 {
     const string = try storage.find(key, .string) orelse return null;
-    return string.data;
+    return string.bytes();
 }

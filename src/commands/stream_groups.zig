@@ -89,12 +89,11 @@ fn noteGroupChange(call: *Call, key: []const u8, event: []const u8) void {
 }
 
 fn findStream(call: *Call) !*Stream {
-    const value = try call.storage.find(call.words[2], .stream) orelse {
+    return try call.storage.find(call.words[2], .stream) orelse {
         return call.fail("ERR The XGROUP subcommand requires the key to exist. Note that for " ++
             "CREATE you may want to use the MKSTREAM option to create an empty stream " ++
             "automatically.", .{});
     };
-    return value.data;
 }
 
 /// The group that a subcommand names. XINFO looks for it in the same way.
@@ -131,7 +130,7 @@ fn create(call: *Call) !void {
     const options = try parseGroupOptions(call, true);
     const key, const name, const start = call.words[2..5].*;
     const existing = if (options.makes_stream)
-        if (try call.storage.find(key, .stream)) |value| value.data else null
+        try call.storage.find(key, .stream)
     else
         try findStream(call);
     const is_last = std.mem.eql(u8, start, "$");
@@ -143,7 +142,7 @@ fn create(call: *Call) !void {
             return call.fail("BUSYGROUP Consumer Group name already exists", .{});
         }
     }
-    const stream = existing orelse (try call.storage.makeStream(key)).data;
+    const stream = existing orelse try call.storage.findOrMake(key, .stream);
     errdefer if (existing == null) call.storage.destroyKey(key);
     const group = try stream.addGroup(call.storage.allocator, name, last_id);
     group.read_count = options.read_count;
@@ -259,7 +258,7 @@ fn findRequest(
     id_index: usize,
 ) !Request {
     const name = options.group.?;
-    const stream = if (try call.storage.read(key, .stream)) |value| value.data else null;
+    const stream = try call.storage.read(key, .stream);
     const group = if (stream) |existing| existing.groups.get(name) else null;
     if (group == null) return call.fail("NOGROUP No such key '{s}' or consumer group '{s}' in " ++
         "XREADGROUP with GROUP option", .{ key, name });
@@ -347,7 +346,7 @@ fn handOut(
 /// XACK key group id [id ...]
 fn xack(call: *Call) !void {
     const stream = try call.storage.find(call.key(), .stream) orelse return call.reply.integer(0);
-    const group = stream.data.groups.get(call.words[2]) orelse return call.reply.integer(0);
+    const group = stream.groups.get(call.words[2]) orelse return call.reply.integer(0);
     var acknowledged_count: u64 = 0;
     for (try streams.parseIds(call, 3, call.words.len)) |id| {
         if (group.acknowledge(call.storage.allocator, id)) acknowledged_count += 1;
@@ -359,7 +358,7 @@ fn xack(call: *Call) !void {
 /// XACKDEL key group [KEEPREF|DELREF|ACKED] IDS numids id [id ...]
 fn xackdel(call: *Call) !void {
     const options = try streams.DeleteOptions.parse(call, 3);
-    const stream = if (try call.storage.find(call.key(), .stream)) |value| value.data else null;
+    const stream = try call.storage.find(call.key(), .stream);
     const group = if (stream) |existing| existing.groups.get(call.words[2]) else null;
     try call.reply.array(options.ids.len);
     var is_deleted = false;
@@ -377,19 +376,17 @@ fn xackdel(call: *Call) !void {
 }
 
 /// The group in the words of a command: key group ...
-fn findKeyAndGroup(call: *Call, value: anytype) !*Group {
+fn findKeyAndGroup(call: *Call, stream: ?*Stream) !*Group {
     const key, const name = call.words[1..3].*;
-    if (value) |stream| {
-        if (stream.data.groups.get(name)) |group| return group;
-    }
+    if (stream) |existing| if (existing.groups.get(name)) |group| return group;
     return call.fail("NOGROUP No such key '{s}' or consumer group '{s}'", .{ key, name });
 }
 
 /// XPENDING key group [[IDLE min-idle-time] start end count [consumer]]
 fn xpending(call: *Call) !void {
     if (call.words.len == 3) {
-        const value = try call.storage.read(call.key(), .stream);
-        return writePendingSummary(call, try findKeyAndGroup(call, value));
+        const stream = try call.storage.read(call.key(), .stream);
+        return writePendingSummary(call, try findKeyAndGroup(call, stream));
     }
     const has_idle = call.is(3, "IDLE");
     const start_index: usize = if (has_idle) 5 else 3;
@@ -399,8 +396,8 @@ fn xpending(call: *Call) !void {
     const count_max: usize = @intCast(@max(0, try call.integer(start_index + 2)));
     const start = try streams.parseStart(call, start_index);
     const end = try streams.parseEnd(call, start_index + 1);
-    const value = try call.storage.read(call.key(), .stream);
-    const group = try findKeyAndGroup(call, value);
+    const stream = try call.storage.read(call.key(), .stream);
+    const group = try findKeyAndGroup(call, stream);
     var consumer: ?*Consumer = null;
     if (rest_count == 4) {
         consumer = group.consumers.get(call.words[start_index + 3]) orelse {
@@ -519,9 +516,8 @@ const ClaimOptions = struct {
 /// XCLAIM key group consumer min-idle-time id [id ...] [IDLE milliseconds] [TIME unix-milliseconds]
 /// [RETRYCOUNT count] [FORCE] [JUSTID] [LASTID last-id]
 fn xclaim(call: *Call) !void {
-    const value = try call.storage.find(call.key(), .stream);
-    const group = try findKeyAndGroup(call, value);
-    const stream = value.?.data;
+    const stream = try call.storage.find(call.key(), .stream);
+    const group = try findKeyAndGroup(call, stream);
     const idle_min_ms = try parseIdleMin(call, "XCLAIM");
     const options = try ClaimOptions.parse(call);
     const gpa = call.storage.allocator;
@@ -533,7 +529,7 @@ fn xclaim(call: *Call) !void {
     }
     var claimed: std.ArrayList(StreamId) = .empty;
     for (options.ids) |id| {
-        if (stream.entries.get(id) == null) {
+        if (stream.?.entries.get(id) == null) {
             // Nobody can do anything with it any more
             if (group.acknowledge(gpa, id)) call.noteInnerChange(call.key());
             continue;
@@ -556,7 +552,7 @@ fn xclaim(call: *Call) !void {
         consumer.active_at_ms = now_ms;
         call.noteInnerChange(call.key());
     }
-    try writeClaimed(call, stream, claimed.items, options.has_ids_only);
+    try writeClaimed(call, stream.?, claimed.items, options.has_ids_only);
 }
 
 fn writeClaimed(call: *Call, stream: *const Stream, ids: []const StreamId, ids_only: bool) !void {
@@ -592,9 +588,8 @@ fn xautoclaim(call: *Call) !void {
             has_ids_only = true;
         } else return call.failSyntax();
     }
-    const value = try call.storage.find(call.key(), .stream);
-    const group = try findKeyAndGroup(call, value);
-    const stream = value.?.data;
+    const stream = try call.storage.find(call.key(), .stream);
+    const group = try findKeyAndGroup(call, stream);
 
     const consumer = try arrivingConsumer(call, call.key(), group, call.words[3]);
     var claimed: std.ArrayList(StreamId) = .empty;
@@ -605,7 +600,7 @@ fn xautoclaim(call: *Call) !void {
         var it = group.pending.range(next orelse break, .max, .ascending);
         const pending = it.next() orelse break;
         next = pending.id.next();
-        if (stream.entries.get(pending.id) == null) {
+        if (stream.?.entries.get(pending.id) == null) {
             try missing.append(call.arena, pending.id);
             _ = group.acknowledge(call.storage.allocator, pending.id);
             continue;
@@ -628,7 +623,7 @@ fn xautoclaim(call: *Call) !void {
     const following = if (next == null) null else rest.next();
     try call.reply.array(3);
     try streams.writeId(&call.reply, if (following) |pending| pending.id else .min);
-    try writeClaimed(call, stream, claimed.items, has_ids_only);
+    try writeClaimed(call, stream.?, claimed.items, has_ids_only);
     try call.reply.array(missing.items.len);
     for (missing.items) |id| try streams.writeId(&call.reply, id);
 }

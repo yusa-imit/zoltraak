@@ -57,12 +57,12 @@ pub const Type = enum(u8) {
 
     /// How `write` writes a value. Null if Redis has no such type.
     pub fn of(value: *const Value, now_ms: i64) ?Type {
-        return switch (value.*) {
+        return switch (value.data) {
             .string, .hyperloglog => .string,
             .list => .list,
             .set => .set,
             .sorted_set => .zset_2,
-            .hash => |*hash| if (firstExpiry(&hash.data, now_ms) == null) .hash else .hash_expiring,
+            .hash => |*hash| if (firstExpiry(hash, now_ms) == null) .hash else .hash_expiring,
             .stream => .stream_2,
             else => null,
         };
@@ -91,11 +91,11 @@ fn firstExpiry(fields: *const HashFields, now_ms: i64) ?i64 {
 /// Whether all of a value is in what `write` makes of it. Redis has no producers of a stream, and
 /// says of a HyperLogLog only that it has its own hash.
 pub fn isWhole(value: *const Value) bool {
-    return switch (value.*) {
-        .string => |string| !redis_registers.isOne(string.data),
+    return switch (value.data) {
+        .string => |*text| !redis_registers.isOne(text.bytes()),
         .list, .set, .sorted_set, .hash => true,
-        .stream => |*stream| !stream.data.producers.isUsed(),
-        .hyperloglog => |hll| hll.data.hash == .redis,
+        .stream => |stream| !stream.producers.isUsed(),
+        .hyperloglog => |hll| hll.hash == .redis,
         else => false,
     };
 }
@@ -121,36 +121,36 @@ pub fn writeString(w: ListWriter, bytes: []const u8) Allocator.Error!void {
 
 /// Write a value, whose type `Type.of` has told. Fields that have expired are left out.
 pub fn write(w: ListWriter, value: *const Value, now_ms: i64, scratch: Allocator) !void {
-    switch (value.*) {
-        .string => |string| try writeString(w, string.data),
+    switch (value.data) {
+        .string => |*text| try writeString(w, text.bytes()),
         .hyperloglog => |hll| {
             var bytes: std.ArrayList(u8) = .empty;
             defer bytes.deinit(scratch);
-            try redis_registers.write(.init(&bytes, scratch), hll.data);
+            try redis_registers.write(.init(&bytes, scratch), hll);
             try writeString(w, bytes.items);
         },
         .list => |list| {
-            try writeLen(w, list.data.count());
-            var it = list.data.iterator(.head, 0);
+            try writeLen(w, list.count());
+            var it = list.iterator(.head, 0);
             while (it.next()) |element| try writeString(w, element);
         },
         .set => |*set| {
-            try writeLen(w, set.data.count());
-            var it = set.data.iterator();
+            try writeLen(w, set.count());
+            var it = set.iterator();
             while (it.next()) |member| try writeString(w, member);
         },
         .sorted_set => |*set| {
             // Redis is fastest when the highest comes first
-            const len = set.data.count();
+            const len = set.count();
             try writeLen(w, len);
-            var it = set.data.reverseIterator(.{ .start = 0, .end = len });
+            var it = set.reverseIterator(.{ .start = 0, .end = len });
             while (it.next()) |entry| {
                 try writeString(w, entry.member);
                 try w.writeInt(u64, @bitCast(entry.score), .little);
             }
         },
-        .hash => |*hash| try writeFields(w, &hash.data, now_ms),
-        .stream => |*stream| try redis_streams.write(w, stream.data, scratch),
+        .hash => |*hash| try writeFields(w, hash, now_ms),
+        .stream => |stream| try redis_streams.write(w, stream, scratch),
         .json => {
             unreachable; // `Type.of` is null
         },
@@ -257,56 +257,34 @@ pub const Source = struct {
 /// Read a value of a type. `source` may have more after it. A collection without anything in it is
 /// `error.EmptyValue`, as there is no such key.
 pub fn read(source: *Source, value_type: Type, gpa: Allocator, options: ReadOptions) !Value {
-    const expires_at = options.expires_at;
-    var value: Value = switch (value_type) {
-        .string => try readString(source, gpa, expires_at),
+    const data: Value.Data = switch (value_type) {
+        .string => try readString(source, gpa),
         .list, .list_ziplist, .list_ziplists, .list_listpacks => .{
-            .list = .{
-                .data = try readList(source, value_type, gpa),
-                .expires_at = expires_at,
-            },
+            .list = try readList(source, value_type, gpa),
         },
-        .set, .set_intset, .set_listpack => .{ .set = .{
-            .data = try readSet(source, value_type, gpa, options.integers_max),
-            .expires_at = expires_at,
-        } },
+        .set, .set_intset, .set_listpack => .{
+            .set = try readSet(source, value_type, gpa, options.integers_max),
+        },
         .zset, .zset_2, .zset_ziplist, .zset_listpack => .{
-            .sorted_set = .{
-                .data = try readSortedSet(source, value_type, gpa),
-                .expires_at = expires_at,
-            },
+            .sorted_set = try readSortedSet(source, value_type, gpa),
         },
-        .hash,
-        .hash_ziplist,
-        .hash_listpack,
-        .hash_expiring,
-        .hash_listpack_expiring,
-        => .{ .hash = .{
-            .data = try readFields(source, value_type, gpa),
-            .expires_at = expires_at,
-        } },
+        .hash, .hash_ziplist, .hash_listpack, .hash_expiring, .hash_listpack_expiring => .{
+            .hash = try readFields(source, value_type, gpa),
+        },
         .stream, .stream_2, .stream_3, .stream_4, .stream_5 => .{
-            .stream = try .init(gpa, try redis_streams.read(source, value_type, gpa), expires_at),
+            .stream = try Value.box(gpa, try redis_streams.read(source, value_type, gpa)),
         },
     };
-    const is_empty = switch (value) {
-        .list => |list| list.data.count() == 0,
-        .set => |*set| set.data.count() == 0,
-        .hash => |*hash| hash.data.storedCount() == 0,
-        .sorted_set => |*set| set.data.count() == 0,
-        else => false,
-    };
-    if (!is_empty) return value;
+    var value: Value = .init(data, options.expires_at);
+    if (!value.isEmpty()) return value;
     value.deinit(gpa);
     return error.EmptyValue;
 }
 
-fn readString(source: *Source, gpa: Allocator, expires_at: ?i64) !Value {
+fn readString(source: *Source, gpa: Allocator) !Value.Data {
     const bytes = try source.string();
-    if (try redis_registers.read(gpa, bytes)) |set| {
-        return .{ .hyperloglog = .{ .data = set, .expires_at = expires_at } };
-    }
-    return .{ .string = .{ .data = try gpa.dupe(u8, bytes), .expires_at = expires_at } };
+    if (try redis_registers.read(gpa, bytes)) |set| return .{ .hyperloglog = set };
+    return .{ .string = try .init(gpa, bytes) };
 }
 
 fn readList(source: *Source, value_type: Type, gpa: Allocator) !ListElements {

@@ -5,12 +5,10 @@
 
 const std = @import("std");
 const longest_common = @import("../utils/longest_common.zig");
-const memory = @import("../storage/memory.zig");
 const numbers = @import("../utils/numbers.zig");
 const Call = @import("call.zig").Call;
 const Command = @import("call.zig").Command;
-
-const String = memory.Value.StringValue;
+const Text = @import("../storage/text.zig").Text;
 
 pub const commands = [_]struct { []const u8, Command }{
     .{ "SET", set },
@@ -126,7 +124,7 @@ fn set(call: *Call) !void {
 
 fn replyWithValue(call: *Call) !void {
     const string = try call.storage.read(call.key(), .string) orelse return call.reply.nothing();
-    try call.reply.text(string.data);
+    try call.reply.text(string.bytes());
 }
 
 /// Give a key a new string, whatever it has now.
@@ -181,7 +179,7 @@ fn get(call: *Call) !void {
 /// GETDEL key
 fn getdel(call: *Call) !void {
     const string = try call.storage.read(call.key(), .string) orelse return call.reply.nothing();
-    try call.reply.text(string.data);
+    try call.reply.text(string.bytes());
     call.removeKey(call.key());
 }
 
@@ -190,13 +188,14 @@ fn getex(call: *Call) !void {
     const options = try parseOptions(call, 2, .getex);
     const string = try call.storage.read(call.key(), .string) orelse return call.reply.nothing();
     const expires_at = try options.expiresAt(call);
-    try call.reply.text(string.data);
+    try call.reply.text(string.bytes());
+    const value = call.storage.data.map.getPtr(call.key()).?;
     if (expires_at) |time| {
         if (time <= call.storage.expiryMs()) return call.removeKey(call.key());
-        string.expires_at = time;
+        value.setExpiration(time);
         call.noteChange(.generic, "expire", call.key());
-    } else if (options.expiry == .persist and string.expires_at != null) {
-        string.expires_at = null;
+    } else if (options.expiry == .persist and value.getExpiration() != null) {
+        value.setExpiration(null);
         call.noteChange(.generic, "persist", call.key());
     }
 }
@@ -210,7 +209,7 @@ fn mget(call: *Call) !void {
             error.WrongType => null,
             error.OutOfMemory => return err,
         };
-        if (string) |found| try call.reply.text(found.data) else try call.reply.nothing();
+        if (string) |found| try call.reply.text(found.bytes()) else try call.reply.nothing();
     }
 }
 
@@ -299,7 +298,7 @@ fn decrby(call: *Call) !void {
 
 fn addInteger(call: *Call, increment: i64) !void {
     const string = try call.storage.find(call.key(), .string);
-    const before = numbers.parseInt(i64, if (string) |found| found.data else "0") catch
+    const before = numbers.parseInt(i64, if (string) |found| found.bytes() else "0") catch
         return call.fail("ERR value is not an integer or out of range", .{});
     const after = std.math.add(i64, before, increment) catch
         return call.fail("ERR increment or decrement would overflow", .{});
@@ -311,7 +310,8 @@ fn addInteger(call: *Call, increment: i64) !void {
 /// INCRBYFLOAT key increment
 fn incrbyfloat(call: *Call) !void {
     const string = try call.storage.find(call.key(), .string);
-    const before = numbers.parseFloat(numbers.LongFloat, if (string) |found| found.data else "0");
+    const old = if (string) |found| found.bytes() else "0";
+    const before = numbers.parseFloat(numbers.LongFloat, old);
     const increment = numbers.parseFloat(numbers.LongFloat, call.words[2]);
     const after = (before catch return call.fail("ERR value is not a valid float", .{})) +
         (increment catch return call.fail("ERR value is not a valid float", .{}));
@@ -325,25 +325,28 @@ fn incrbyfloat(call: *Call) !void {
     try call.reply.text(text);
 }
 
+/// The length of the string that a command changes, or 0 if there is none.
+fn lengthNow(call: *Call) !usize {
+    const string = try call.storage.find(call.key(), .string) orelse return 0;
+    return string.bytes().len;
+}
+
 /// Change the value of the key of a command. `string` is what it has now.
-fn replace(call: *Call, string: ?*String, text: []const u8) !void {
+fn replace(call: *Call, string: ?*Text, text: []const u8) !void {
     const found = string orelse return call.storage.putText(call.key(), text, null);
-    const gpa = call.storage.allocator;
-    const data = try gpa.dupe(u8, text);
-    gpa.free(found.data);
-    found.data = data;
+    try found.replace(call.storage.allocator, text);
 }
 
 /// APPEND key value
 fn append(call: *Call) !void {
     const text = call.words[2];
-    const start = if (try call.storage.find(call.key(), .string)) |string| string.data.len else 0;
+    const start = try lengthNow(call);
     try checkLength(call, start, text.len);
-    const string = try call.storage.findOrMakeString(call.key());
+    const string = try call.storage.findOrMake(call.key(), .string);
     try string.resize(call.storage.allocator, start + text.len);
-    @memcpy(string.data[start..], text);
+    @memcpy(string.bytesToChange()[start..], text);
     call.noteChange(.string, "append", call.key());
-    try call.reply.integer(string.data.len);
+    try call.reply.integer(string.bytes().len);
 }
 
 fn checkLength(call: *Call, start: usize, len: usize) !void {
@@ -357,7 +360,7 @@ fn checkLength(call: *Call, start: usize, len: usize) !void {
 /// STRLEN key
 fn strlen(call: *Call) !void {
     const string = try call.storage.read(call.key(), .string);
-    try call.reply.integer(if (string) |found| found.data.len else 0);
+    try call.reply.integer(if (string) |found| found.bytes().len else 0);
 }
 
 /// GETRANGE key start end
@@ -366,8 +369,8 @@ fn getrange(call: *Call) !void {
     const last = try call.integer(3);
     const string = try call.storage.read(call.key(), .string) orelse return call.reply.text("");
     if (first < 0 and last < first) return call.reply.text("");
-    const range = numbers.stringRange(first, last, string.data.len);
-    try call.reply.text(string.data[range.start..range.end]);
+    const range = numbers.stringRange(first, last, string.bytes().len);
+    try call.reply.text(string.bytes()[range.start..range.end]);
 }
 
 /// SETRANGE key offset value
@@ -375,15 +378,15 @@ fn setrange(call: *Call) !void {
     const start = std.math.cast(usize, try call.integer(2)) orelse
         return call.fail("ERR offset is out of range", .{});
     const text = call.words[3];
-    const len = if (try call.storage.find(call.key(), .string)) |string| string.data.len else 0;
+    const len = try lengthNow(call);
     // Nothing to write: not even zeros up to the offset
     if (text.len == 0) return call.reply.integer(len);
     try checkLength(call, start, text.len);
-    const string = try call.storage.findOrMakeString(call.key());
+    const string = try call.storage.findOrMake(call.key(), .string);
     if (start + text.len > len) try string.resize(call.storage.allocator, start + text.len);
-    @memcpy(string.data[start..][0..text.len], text);
+    @memcpy(string.bytesToChange()[start..][0..text.len], text);
     call.noteChange(.string, "setrange", call.key());
-    try call.reply.integer(string.data.len);
+    try call.reply.integer(string.bytes().len);
 }
 
 /// LCS key key [LEN] [IDX] [MINMATCHLEN length] [WITHMATCHLEN]
@@ -396,7 +399,7 @@ fn lcs(call: *Call) !void {
             },
             error.OutOfMemory => return err,
         };
-        text.* = if (string) |found| found.data else "";
+        text.* = if (string) |found| found.bytes() else "";
     }
     var is_len = false;
     var is_idx = false;
@@ -459,7 +462,7 @@ fn replyWithRuns(
 /// DIGEST key
 fn digest(call: *Call) !void {
     const string = try call.storage.read(call.key(), .string) orelse return call.reply.nothing();
-    try call.reply.text(&digestOf(string.data));
+    try call.reply.text(&digestOf(string.bytes()));
 }
 
 /// What a client compares in place of a long value.
@@ -484,9 +487,9 @@ fn delex(call: *Call) !void {
     }
     const string = try call.storage.find(call.key(), .string) orelse return call.reply.yes(false);
     const is_equal = if (is_digest)
-        std.ascii.eqlIgnoreCase(&digestOf(string.data), call.words[3])
+        std.ascii.eqlIgnoreCase(&digestOf(string.bytes()), call.words[3])
     else
-        std.mem.eql(u8, string.data, call.words[3]);
+        std.mem.eql(u8, string.bytes(), call.words[3]);
     if (is_equal == wants_equal) call.removeKey(call.key());
     try call.reply.yes(is_equal == wants_equal);
 }

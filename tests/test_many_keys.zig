@@ -68,10 +68,10 @@ test "many keys: a map takes all those of another, or none" {
             for (first..first + count) |number| {
                 var key_buf: [16]u8 = undefined;
                 const key = try std.fmt.bufPrint(&key_buf, "key:{d}", .{number});
-                const text = try map.gpa.dupe(u8, "a value");
-                errdefer map.gpa.free(text);
                 const expires_at: ?i64 = if (number % 3 == 0) 1000 else null;
-                const value: Value = .{ .string = .{ .data = text, .expires_at = expires_at } };
+                const text = "a value that is not short";
+                var value: Value = .init(.{ .string = try .init(map.gpa, text) }, expires_at);
+                errdefer value.deinit(map.gpa);
                 _ = try map.put(key, value, .{});
             }
         }

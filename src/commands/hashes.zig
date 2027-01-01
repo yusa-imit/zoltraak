@@ -46,14 +46,12 @@ const expires_at_max_ms: i64 = 0xffff_ffff_fffe >> 2;
 
 /// The fields of the key, for a command that reads them.
 fn read(call: *Call) !?*const HashFields {
-    const hash = try call.storage.read(call.key(), .hash) orelse return null;
-    return &hash.data;
+    return call.storage.read(call.key(), .hash);
 }
 
 /// The same for a command that may change some of them.
 fn find(call: *Call) !?*HashFields {
-    const hash = try call.storage.find(call.key(), .hash) orelse return null;
-    return &hash.data;
+    return call.storage.find(call.key(), .hash);
 }
 
 fn get(call: *Call, hash: ?*const HashFields, name: []const u8) ?HashFields.Field {
@@ -94,13 +92,13 @@ fn putPairs(call: *Call, pairs: []const []const u8, expiry: HashFields.Expiry) !
     if (pairs.len % 2 != 0) {
         return call.failWordCount();
     }
-    const hash = try call.storage.findOrMakeHash(call.key());
-    errdefer if (hash.data.storedCount() == 0) call.storage.destroyKey(call.key());
+    const hash = try call.storage.findOrMake(call.key(), .hash);
+    errdefer if (hash.storedCount() == 0) call.storage.destroyKey(call.key());
     const now_ms = call.storage.expiryMs();
     var added: usize = 0;
     for (0..pairs.len / 2) |index| {
         const name, const data = pairs[2 * index ..][0..2].*;
-        if (try hash.data.put(call.storage.allocator, name, data, expiry, now_ms)) added += 1;
+        if (try hash.put(call.storage.allocator, name, data, expiry, now_ms)) added += 1;
     }
     return added;
 }

@@ -114,7 +114,7 @@ test "a file of a Redis that someone has changed does no harm" {
     try testing.expectEqual(10, try redis_file.load(&databases.all, redis));
     const text = "{\"a\":[1,2.5,\"text\"]}";
     const root: zoltraak.json_value.Value = try .parse(gpa, text);
-    try databases.all[1].put("json", .{ .json = try .init(gpa, root, null) });
+    try databases.all[1].put("json", .{ .data = .{ .json = try Value.box(gpa, root) } });
     const saved = try redis_file.save(&databases.all, gpa);
     defer gpa.free(saved.bytes);
     try testing.expectEqual(11, saved.counts.keys);

@@ -58,7 +58,7 @@ pub const Cleaner = struct {
                 storage.expireKey(pair);
                 removed_count += 1;
             } else {
-                if (pair.value == .hash) storage.expireFields(pair);
+                if (pair.value.data == .hash) storage.expireFields(pair);
                 map.noteExpiration(found);
                 assert(found.value_ptr.* > now_ms);
             }

@@ -496,9 +496,11 @@ test "with a full disk only the commands that change something are refused" {
         "No data can be changed until that works.\r\n";
     try exchange(
         client,
-        "GET a\r\nSET b 2\r\nGET c\r\nDEL nothing\r\nINCR n\r\nPING\r\n",
-        "$1\r\n1\r\n" ++ refusal ++ "$-1\r\n" ++ ":0\r\n" ++ refusal ++ "+PONG\r\n",
+        "GET a\r\nSET b 2\r\nGET c\r\nINCR n\r\nPING\r\n",
+        "$1\r\n1\r\n" ++ refusal ++ "$-1\r\n" ++ refusal ++ "+PONG\r\n",
     );
+    // Now that it is known, no command that could change something runs at all
+    try exchange(client, "DEL nothing\r\nGET a\r\n", refusal ++ "$1\r\n1\r\n");
     Disk.set(.works);
     try exchange(client, "SET d 4\r\n", "+OK\r\n");
     try testing.expect(try logged.holds("wal-", "d"));

@@ -107,10 +107,10 @@ fn sort(call: *Call, may_store: bool) !void {
 
 fn readElements(call: *Call, options: *Options) ![][]const u8 {
     const value = call.storage.readAny(call.key()) orelse return &.{};
-    switch (value.*) {
+    switch (value.data) {
         .list => |*list| {
-            const elements = try call.arena.alloc([]const u8, list.data.count());
-            var it = list.data.iterator(.head, 0);
+            const elements = try call.arena.alloc([]const u8, list.count());
+            var it = list.iterator(.head, 0);
             for (elements) |*element| element.* = it.next().?;
             return elements;
         },
@@ -124,11 +124,11 @@ fn readElements(call: *Call, options: *Options) ![][]const u8 {
                 // A set has no order that could be turned round
                 if (!options.is_sorted) options.is_reverse = false;
             }
-            return @constCast(try set.data.copyAll(call.arena));
+            return @constCast(try set.copyAll(call.arena));
         },
         .sorted_set => |*set| {
-            const elements = try call.arena.alloc([]const u8, set.data.count());
-            var it = set.data.iterator(.{ .start = 0, .end = elements.len });
+            const elements = try call.arena.alloc([]const u8, set.count());
+            var it = set.iterator(.{ .start = 0, .end = elements.len });
             for (elements) |*element| element.* = it.next().?.member;
             return elements;
         },
@@ -196,11 +196,11 @@ fn lookUp(call: *Call, pattern: []const u8, element: []const u8) !?[]const u8 {
     const key = try std.mem.concat(call.arena, u8, &.{ pattern[0..star], element, suffix });
     const value = call.storage.readAny(key) orelse return null;
     if (field_name) |name| {
-        if (value.* != .hash) return null;
-        const field = value.hash.data.get(name, call.storage.expiryMs()) orelse return null;
+        const fields = value.as(.hash) orelse return null;
+        const field = fields.get(name, call.storage.expiryMs()) orelse return null;
         return field.data;
     }
-    return if (value.* == .string) value.string.data else null;
+    return if (value.as(.string)) |text| text.bytes() else null;
 }
 
 /// The elements of a set may be in another order on another server, which gets the result.
@@ -211,10 +211,10 @@ fn store(call: *Call, destination: []const u8, found: []const ?[]const u8) !void
         return call.reply.integer(0);
     }
     const gpa = call.storage.allocator;
-    var value: Value = .{ .list = .{ .data = .empty, .expires_at = null } };
+    var value: Value = .{ .data = .{ .list = .empty } };
     {
         errdefer value.deinit(gpa);
-        for (found) |text| try value.list.data.push(gpa, .tail, text orelse "");
+        for (found) |text| try value.data.list.push(gpa, .tail, text orelse "");
         const dump = try value_dump.write(call.arena, &value, call.storage.nowMs());
         const words = [_][]const u8{ "RESTORE", destination, "0", dump, "REPLACE" };
         call.passOn(try call.arena.dupe([]const u8, &words));
