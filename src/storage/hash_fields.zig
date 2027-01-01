@@ -15,6 +15,7 @@
 const std = @import("std");
 const FieldMap = @import("field_map.zig").FieldMap;
 const PackedEntries = @import("packed_entries.zig").PackedEntries;
+const StoredField = @import("field_map.zig").Field;
 
 const Allocator = std.mem.Allocator;
 
@@ -75,7 +76,7 @@ pub const HashFields = union(enum) {
                 return .{ .data = few.at(index, 1), .expires_at = null };
             },
             .many => |many| {
-                const field = many.at(many.map.find(name) orelse return null).field;
+                const field = Many.entryOf(many.map.get(name) orelse return null).field;
                 return if (field.hasExpired(now_ms)) null else field;
             },
         }
@@ -108,7 +109,7 @@ pub const HashFields = union(enum) {
                 .name = few.at(index, 0),
                 .field = .{ .data = few.at(index, 1), .expires_at = null },
             },
-            .many => |many| many.at(index),
+            .many => |many| Many.entryOf(many.map.at(index)),
         };
     }
 
@@ -205,9 +206,9 @@ pub const HashFields = union(enum) {
                 return true;
             },
             .many => |many| {
-                const index = many.map.find(name) orelse return false;
-                const is_there = !many.at(index).field.hasExpired(now_ms);
-                many.removeAt(gpa, index);
+                const field = many.map.get(name) orelse return false;
+                const is_there = !Many.entryOf(field).field.hasExpired(now_ms);
+                many.map.remove(gpa, field, Many.moved_max);
                 return is_there;
             },
         }
@@ -237,15 +238,14 @@ const Many = struct {
     expires_from_ms: ?i64 = null,
 
     /// So many can move without anybody noticing.
-    const moved_max = 512;
+    const moved_max = 128;
 
     fn destroy(self: *Many, gpa: Allocator) void {
         self.map.deinit(gpa);
         gpa.destroy(self);
     }
 
-    fn at(self: *const Many, index: usize) HashFields.Entry {
-        const field = self.map.at(index);
+    fn entryOf(field: *const StoredField) HashFields.Entry {
         return .{
             .name = field.name(),
             .field = .{ .data = field.data(), .expires_at = field.expiresAt() },
@@ -260,15 +260,14 @@ const Many = struct {
         expiry: HashFields.Expiry,
         now_ms: i64,
     ) Allocator.Error!bool {
-        const index = self.map.find(name);
-        const old: ?HashFields.Field = if (index) |place| self.at(place).field else null;
-        const is_there = if (old) |field| !field.hasExpired(now_ms) else false;
+        const old = self.map.get(name);
+        const is_there = if (old) |field| !entryOf(field).field.hasExpired(now_ms) else false;
         const expires_at = switch (expiry) {
-            .keep => if (is_there) old.?.expires_at else null,
+            .keep => if (is_there) old.?.expiresAt() else null,
             .at_ms => |at_ms| at_ms,
         };
-        if (index) |place| {
-            try self.map.change(gpa, place, data, expires_at);
+        if (old) |field| {
+            try self.map.change(gpa, field, data, expires_at);
         } else try self.map.add(gpa, name, data, expires_at);
         self.noteExpiry(expires_at);
         return !is_there;
@@ -276,22 +275,14 @@ const Many = struct {
 
     /// The field has to be there.
     fn expire(self: *Many, gpa: Allocator, name: []const u8, at_ms: ?i64) Allocator.Error!void {
-        const index = self.map.find(name).?;
-        try self.map.change(gpa, index, self.map.at(index).data(), at_ms);
+        const field = self.map.get(name).?;
+        try self.map.change(gpa, field, field.data(), at_ms);
         self.noteExpiry(at_ms);
     }
 
     fn noteExpiry(self: *Many, at_ms: ?i64) void {
         const expires_at = at_ms orelse return;
         self.expires_from_ms = @min(expires_at, self.expires_from_ms orelse expires_at);
-    }
-
-    fn removeAt(self: *Many, gpa: Allocator, index: usize) void {
-        if (self.map.count() - index <= moved_max) {
-            self.map.removeInOrder(gpa, index);
-        } else {
-            self.map.remove(gpa, index);
-        }
     }
 
     fn dropExpired(self: *Many, gpa: Allocator, now_ms: i64) usize {
@@ -301,11 +292,11 @@ const Many = struct {
         var index = self.map.count();
         while (index > 0) {
             index -= 1;
-            const field = self.at(index).field;
-            if (field.hasExpired(now_ms)) {
-                self.removeAt(gpa, index);
+            const field = self.map.at(index);
+            if (entryOf(field).field.hasExpired(now_ms)) {
+                self.map.remove(gpa, field, moved_max);
                 dropped_count += 1;
-            } else self.noteExpiry(field.expires_at);
+            } else self.noteExpiry(field.expiresAt());
         }
         return dropped_count;
     }
@@ -434,8 +425,13 @@ test "many changes leave the same fields as in a simple list" {
                 try std.testing.expectEqual(is_there, try fields.expire(gpa, name, at_ms, 0));
                 if (index) |i| expected.entries.items[i].field.expires_at = at_ms;
             } else if (random.uintLessThan(u8, 10) < 3) {
+                const moved_max = if (fields == .few) names_count else Many.moved_max;
                 try std.testing.expectEqual(is_there, fields.remove(gpa, name, 0));
-                if (index) |i| _ = expected.entries.orderedRemove(i);
+                if (index) |i| if (expected.entries.items.len - 1 - i <= moved_max) {
+                    _ = expected.entries.orderedRemove(i);
+                } else {
+                    _ = expected.entries.swapRemove(i);
+                };
             } else {
                 const data = text[0..random.uintAtMost(usize, len_max)];
                 try std.testing.expectEqual(!is_there, try fields.put(gpa, name, data, .keep, 0));
@@ -495,7 +491,7 @@ test "a field that is in the map is one block of memory" {
     }
     const blocks_count = counted.allocations - counted.deallocations;
     // And those of the map itself
-    try std.testing.expect(blocks_count >= 1000 and blocks_count <= 1003);
+    try std.testing.expect(blocks_count >= 1000 and blocks_count <= 1010);
     // A value as long as the old one takes its place
     const allocations = counted.allocations;
     try std.testing.expect(!try fields.put(gpa, "123", "456", .keep, 0));

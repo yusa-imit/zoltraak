@@ -311,6 +311,8 @@ test {
     _ = @import("utils/map_marks.zig");
     _ = @import("utils/map_scan.zig");
     _ = @import("utils/numbers.zig");
+    _ = @import("utils/ordered_map.zig");
     _ = @import("utils/parted_map.zig");
     _ = @import("utils/regex.zig");
+    _ = @import("utils/text_behind.zig");
 }
