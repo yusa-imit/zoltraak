@@ -6,8 +6,8 @@
     .dependencies = .{
         .sailor = .{
             // Of main after v4.0.0, for its line editor
-            .url = "https://github.com/yusa-imit/sailor/archive/541f390c500c102ff6f87cddd2eeb74c2e1da44d.tar.gz",
-            .hash = "sailor-4.0.0-53_z3EQVHwCwwtkTSe0BJLbdEWt_iOWyXNsz0SQ4BHhX",
+            .url = "https://github.com/yusa-imit/sailor/archive/f9d2fe015e54d9c4f1b0d197fbc0e0a8bdb2ebf4.tar.gz",
+            .hash = "sailor-4.0.0-53_z3HKmBgAkkJriiiOyjjpstiWEqxKPXodEAP5AG9nY",
         },
         .sigil = .{
             // The commit of its release v0.7.0

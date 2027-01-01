@@ -19,11 +19,17 @@ const Io = std.Io;
 const Text = []const u8;
 
 const flags = [_]sailor.arg.FlagDef{
-    .{ .name = "host", .short = 'h', .type = .string, .help = "The server (127.0.0.1)" },
-    .{ .name = "port", .short = 'p', .type = .int, .help = "Its port (6379)" },
+    .{
+        .name = "host",
+        .short = 'h',
+        .type = .string,
+        .default = "127.0.0.1",
+        .help = "The server",
+    },
+    .{ .name = "port", .short = 'p', .type = .int, .default = "6379", .help = "Its port" },
     .{ .name = "user", .type = .string, .help = "Log in as this user" },
     .{ .name = "pass", .short = 'a', .type = .string, .help = "With this password" },
-    .{ .name = "db", .short = 'n', .type = .int, .help = "Use this database (0)" },
+    .{ .name = "db", .short = 'n', .type = .int, .default = "0", .help = "Use this database" },
     .{ .name = "raw", .type = .bool, .help = "Only what the server says" },
     .{ .name = "no-raw", .type = .bool, .help = "Say what everything is, also to a pipe" },
     .{ .name = "csv", .type = .bool, .help = "Replies as lines of CSV" },
@@ -54,69 +60,47 @@ const Options = struct {
 
     /// Says what is wrong, and returns null, if anything is.
     fn read(gpa: Allocator, words: []const Text) !?Options {
-        const command_start = commandStart(words);
         var parser: Parser = .init(gpa);
         defer parser.deinit();
-        parser.parse(words[0..command_start]) catch |err| {
-            const what = switch (err) {
-                error.UnknownFlag => "there is no such option",
-                error.MissingValue => "the last option needs a value",
-                error.InvalidValue => "an option has a value of another kind",
-                else => return err,
-            };
-            if (parser.suggestion) |name| {
-                std.log.err("{s}. Did you mean --{s}?", .{ what, name });
-            } else {
-                std.log.err("{s}. --help shows them all", .{what});
-            }
+        const command = parser.parseFlags(words) catch |err| switch (err) {
+            error.InvalidArgument => {
+                std.log.err("{f}", .{parser.problem});
+                return null;
+            },
+            error.OutOfMemory => |e| return e,
+        };
+        const port = std.math.cast(u16, parser.get("port")) orelse {
+            std.log.err("{d} is no port", .{parser.get("port")});
             return null;
         };
-        const rest = words[command_start..];
-        const has_dashes = rest.len > 0 and std.mem.eql(u8, rest[0], "--");
-        var options: Options = .{ .command = rest[@intFromBool(has_dashes)..] };
-        options.target.host = parser.getString("host", options.target.host);
-        const port = parser.getInt("port", options.target.port);
-        options.target.port = std.math.cast(u16, port) orelse {
-            std.log.err("{d} is no port", .{port});
+        const database = std.math.cast(u32, parser.get("db")) orelse {
+            std.log.err("{d} is no database", .{parser.get("db")});
             return null;
         };
-        const database = parser.getInt("db", 0);
-        options.target.database = std.math.cast(u32, database) orelse {
-            std.log.err("{d} is no database", .{database});
-            return null;
+        var options: Options = .{
+            .target = .{
+                .host = parser.get("host"),
+                .port = port,
+                .user = orNull(parser.get("user")),
+                .password = orNull(parser.get("pass")),
+                .database = database,
+            },
+            .is_browser = parser.get("tui"),
+            .command = command,
         };
-        const user = parser.getString("user", "");
-        if (user.len > 0) options.target.user = user;
-        const password = parser.getString("pass", "");
-        if (password.len > 0) options.target.password = password;
         inline for (.{ "raw", "csv", "json" }) |name| {
-            if (parser.getBool(name, false)) options.format = @field(Format, name);
+            if (parser.get(name)) options.format = @field(Format, name);
         }
-        if (parser.getBool("no-raw", false)) options.format = .terminal;
-        options.is_browser = parser.getBool("tui", false);
+        if (parser.get("no-raw")) options.format = .terminal;
         options.target.is_resp3 = options.format == .json and !options.is_browser;
-        if (parser.getBool("version", false)) options.shows = .version;
-        if (parser.getBool("help", false)) options.shows = .help;
+        if (parser.get("version")) options.shows = .version;
+        if (parser.get("help")) options.shows = .help;
         return options;
     }
 
-    /// The first word that is no option, and no value of one. Behind it, `-1` is a number.
-    fn commandStart(words: []const Text) usize {
-        var index: usize = 0;
-        while (index < words.len) : (index += 1) {
-            const word = words[index];
-            const is_option = word.len > 1 and word[0] == '-';
-            if (!is_option or std.mem.eql(u8, word, "--")) break;
-            const has_value = for (flags) |flag| {
-                const is_it = if (word[1] == '-')
-                    std.mem.eql(u8, word[2..], flag.name)
-                else
-                    word[word.len - 1] == flag.short;
-                if (is_it) break flag.type != .bool;
-            } else false;
-            if (has_value) index += 1;
-        }
-        return @min(index, words.len);
+    /// A script may give an empty variable.
+    fn orNull(text: ?Text) ?Text {
+        return if (text != null and text.?.len > 0) text else null;
     }
 };
 
@@ -274,7 +258,9 @@ const Session = struct {
             try std.fmt.allocPrint(arena_state.allocator(), "{s}/.zoltraak_history", .{home})
         else
             null;
-        var repl: sailor.repl.Repl = try .init(self.gpa, environ_map, self.io, .{
+        const level = try sailor.color.ColorLevel.detect(environ_map, self.io);
+        var repl: sailor.repl.Repl = try .init(self.gpa, self.io, .{
+            .prompt_style = if (level == .none) .{} else .{ .fg = .cyan, .bold = true },
             .history_file = history,
             .is_secret = typing.hasPassword,
             .completer = typing.complete,
@@ -413,14 +399,24 @@ test {
 }
 
 test "options end where the command begins" {
-    const cases = [_]struct { usize, []const Text }{
-        .{ 0, &.{} },
-        .{ 0, &.{ "LRANGE", "l", "0", "-1" } },
-        .{ 4, &.{ "-h", "server", "--port", "1", "GET", "--raw" } },
-        .{ 2, &.{ "--port=1", "--raw", "GET" } },
-        .{ 1, &.{ "--csv", "--", "-odd" } },
-        .{ 2, &.{ "-vn", "2", "GET" } },
-        .{ 1, &.{"-h"} },
+    const cases = [_]struct { usize, Options, []const Text }{
+        .{ 0, .{}, &.{} },
+        .{ 4, .{}, &.{ "LRANGE", "l", "0", "-1" } },
+        .{
+            2,
+            .{ .target = .{ .host = "server", .port = 1 } },
+            &.{ "-h", "server", "--port", "1", "GET", "--raw" },
+        },
+        .{ 1, .{ .format = .raw, .target = .{ .port = 2 } }, &.{ "--port=2", "--raw", "GET" } },
+        .{ 1, .{ .format = .csv }, &.{ "--csv", "--", "-odd" } },
+        .{ 1, .{ .shows = .version, .target = .{ .database = 3 } }, &.{ "-vn3", "GET" } },
+        .{ 0, .{ .format = .json, .target = .{ .is_resp3 = true } }, &.{"--json"} },
+        .{ 0, .{ .target = .{ .user = "a" } }, &.{ "--user", "a", "-a", "" } },
     };
-    for (cases) |case| try std.testing.expectEqual(case[0], Options.commandStart(case[1]));
+    for (cases) |case| {
+        const count, var expected, const words = case;
+        expected.command = words[words.len - count ..];
+        const found = (try Options.read(std.testing.allocator, words)).?;
+        try std.testing.expectEqualDeep(expected, found);
+    }
 }
