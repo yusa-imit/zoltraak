@@ -1,5 +1,6 @@
 //! zoltraak-cli, as a program that talks to a real server.
 
+const builtin = @import("builtin");
 const std = @import("std");
 const testing = std.testing;
 const Process = @import("server_process.zig").Process;
@@ -106,6 +107,9 @@ const Terminal = struct {
     row: usize = 0,
     column: usize = 0,
 
+    /// The standard library does not have the one of macOS.
+    const set_size: c_uint = if (builtin.os.tag.isDarwin()) 0x80087467 else std.c.T.IOCSWINSZ;
+
     extern "c" fn posix_openpt(flags: c_int) c_int;
     extern "c" fn grantpt(file: c_int) c_int;
     extern "c" fn unlockpt(file: c_int) c_int;
@@ -122,11 +126,12 @@ const Terminal = struct {
         if (handle < 0 or grantpt(handle) != 0 or unlockpt(handle) != 0) return error.NoTerminal;
         const file: std.Io.File = .{ .handle = handle, .flags = .{ .nonblocking = false } };
         errdefer file.close(io);
-        const size: std.posix.winsize = .{ .row = 24, .col = 80, .xpixel = 0, .ypixel = 0 };
-        _ = std.c.ioctl(handle, @bitCast(@as(c_uint, std.c.T.IOCSWINSZ)), &size);
         const name = std.mem.span(ptsname(handle) orelse return error.NoTerminal);
         const inside = try std.Io.Dir.openFileAbsolute(io, name, .{ .mode = .read_write });
         defer inside.close(io);
+        const size: std.posix.winsize = .{ .row = 24, .col = 80, .xpixel = 0, .ypixel = 0 };
+        // macOS has no size before the other end is open
+        try testing.expectEqual(0, std.c.ioctl(inside.handle, @bitCast(set_size), &size));
 
         var words: std.ArrayList(Text) = .empty;
         const path = @import("build_options").cli_path;
@@ -227,8 +232,14 @@ const Terminal = struct {
         terminal.shown.shrinkRetainingCapacity(shown.len - pos);
     }
 
+    /// On macOS a program does not end before somebody has read what it has written.
     fn expectEnd(terminal: *Terminal, keys: Text) !void {
         try terminal.file.writeStreamingAll(testing.io, keys);
+        while (terminal.receive()) |_| {} else |err| switch (err) {
+            // Nobody has the other end any more. Each system says so in its own way.
+            error.EndOfStream, error.InputOutput => {},
+            else => return err,
+        }
         const term = try terminal.child.wait(testing.io);
         try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, term);
     }

@@ -35,11 +35,12 @@ tried once in December 2026.
 - `RESTORE-ASKING`, `PFDEBUG` and `PFSELFTEST` are missing.
 - It is slower. Commands run one at a time as in Redis, but each connection has a thread.
 
-CI runs on Linux. Other systems are not tested.
+CI runs on Linux, with x86 and ARM processors, and on macOS. Other systems are not tested.
 
 ## Start It
 
-Zoltraak needs Zig 0.17.1 or a later 0.17.x, and LuaJIT (`libluajit-5.1-dev` on Debian and Ubuntu).
+Zoltraak needs Zig 0.17.1 or a later 0.17.x, and LuaJIT (`libluajit-5.1-dev` on Debian and Ubuntu,
+`brew install luajit` on a Mac).
 
 ```bash
 git clone --branch v0.3.0 https://github.com/yusa-imit/zoltraak.git
