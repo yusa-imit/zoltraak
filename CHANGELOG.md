@@ -24,6 +24,9 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   commands that were not possible here. See [From Redis and back](README.md#from-redis-and-back).
 - The way back is the same: a Redis or a Valkey from 7.0 on can be a replica of Zoltraak, and `FAILOVER` lets
   it lead. The two can change places as often as you like while clients write, and no write is lost.
+- Clients on the same machine can come through a file in place of the network, with `unixsocket` and
+  `unixsocketperm` as in Redis, and `zoltraak-cli -s` goes there. With `port = 0` the file is the only way in.
+  Both settings were refused.
 - `DUMP`, `RESTORE` and `MIGRATE` have the format of Redis, so values can go from a Redis or a Valkey to
   Zoltraak and back. It takes what any version from 2.6 on makes, and makes what 7.0 takes, or 7.4 for a
   hash with fields that expire. Dumps of Zoltraak 0.3.0 still work.

@@ -416,6 +416,29 @@ test "zoltraak-cli logs in" {
     });
 }
 
+test "zoltraak-cli goes to a server through its file" {
+    var server: Process = undefined;
+    try server.init();
+    defer server.deinit();
+    try server.stop(.shutdown_nosave);
+    const settings = "unixsocket = \"socket\"\nunixsocketperm = \"700\"\n";
+    try server.dir.dir.writeFile(testing.io, .{ .sub_path = "settings.toml", .data = settings });
+    server.settings_path = "settings.toml";
+    try server.start();
+
+    var buffer: [64]u8 = undefined;
+    const path = try std.fmt.bufPrint(&buffer, ".zig-cache/tmp/{s}/socket", .{server.dir.sub_path});
+    try expectRun(&server, .{ .words = &.{ "-s", path, "SET", "k", "v" }, .output = "OK\n" });
+    try expectRun(&server, .{ .words = &.{ "GET", "k" }, .output = "v\n" });
+    const nowhere = [_]Text{ "--socket", "none/socket", "PING" };
+    const problem = "no connection to none/socket: FileNotFound";
+    try expectRun(&server, .{ .words = &nowhere, .code = 1, .problem = problem });
+
+    try server.stop(.shutdown_nosave);
+    try server.dir.dir.writeFile(testing.io, .{ .sub_path = "socket", .data = "mine" });
+    try server.expectNoStart("unixsocket: there is a file of something else");
+}
+
 test "zoltraak-cli ends a server without a complaint" {
     for ([_]Run{
         .{ .words = &.{ "shutdown", "nosave" } },

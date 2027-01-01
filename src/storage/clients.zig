@@ -52,6 +52,8 @@ pub const Client = struct {
     fd: i32,
     /// Whether it is on the same machine as the server.
     is_local: bool = false,
+    /// Whether it came through a file, without the network.
+    is_from_file: bool = false,
     connected_ms: i64,
     last_command_ms: i64,
     /// A name from the table of commands.
@@ -450,6 +452,10 @@ pub const ClientRegistry = struct {
         self.setField(client_id, "is_local", is_local);
     }
 
+    pub fn noteFromFile(self: *ClientRegistry, client_id: u64) void {
+        self.setField(client_id, "is_from_file", true);
+    }
+
     /// The commands of a client come from another user now. Null is the default one.
     pub fn logIn(self: *ClientRegistry, client_id: u64, user: ?*acl.User) void {
         self.setAccount(client_id, user, true);
@@ -727,6 +733,7 @@ fn writeFlags(writer: *Io.Writer, client: *const Client, details: Details) !void
         .{ details.is_broadcast, 'B' },
         .{ client.is_kept_from_eviction, 'e' },
         .{ client.leaves_no_touch, 'T' },
+        .{ client.is_from_file, 'U' },
     };
     var has_any = false;
     for (flags) |flag| if (flag[0]) {

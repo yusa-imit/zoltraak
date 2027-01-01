@@ -31,6 +31,8 @@ pub const Kind = union(enum) {
     output_limits,
     /// A host and a port, or an empty text.
     address,
+    /// Of a file, as for `chmod`. 0 stands for those that the system chooses.
+    permissions,
     text,
 };
 
@@ -96,6 +98,7 @@ pub const Problem = error{
     UnknownClass,
     InvalidLimit,
     NoAddress,
+    NoPermissions,
     AtStart,
     Fixed,
 };
@@ -184,6 +187,8 @@ const at_start = [_]Entry{
     .{ "raft-timeout", .{ .number = .{ 100, 60_000 } }, "1000" },
     .{ "replicaof", .address, "" },
     .{ "tcp-backlog", count_32, "511" },
+    .{ "unixsocket", .text, "" },
+    .{ "unixsocketperm", .permissions, "0" },
 };
 
 const immutable = [_]Entry{
@@ -213,8 +218,6 @@ const immutable = [_]Entry{
     .{ "syslog-enabled", .flag, "no" },
     .{ "syslog-facility", .text, "local0" },
     .{ "syslog-ident", .text, "redis" },
-    .{ "unixsocket", .text, "" },
-    .{ "unixsocketperm", count, "0" },
 };
 
 const fixed = [_]Entry{
@@ -419,6 +422,10 @@ pub fn parse(gpa: Allocator, kind: Kind, text: []const u8) (Problem || error{Out
             const address = Address.parse(text) orelse return error.NoAddress;
             return .{ .text = try std.fmt.allocPrint(gpa, "{f}", .{address}) };
         },
+        .permissions => {
+            const bits = std.fmt.parseInt(u9, text, 8) catch return error.NoPermissions;
+            return .{ .text = try std.fmt.allocPrint(gpa, "{o}", .{bits}) };
+        },
         .text => return .{ .text = try gpa.dupe(u8, text) },
     }
 }
@@ -467,7 +474,8 @@ pub fn explain(setting: *const Setting, problem: Problem, writer: *std.Io.Writer
         error.OutOfRange => {
             const range = switch (setting.kind) {
                 .number, .size => |range| range,
-                .flag, .choice, .events, .output_limits, .address, .text => unreachable, // no range
+                .flag, .choice, .events, .output_limits => unreachable, // no range
+                .address, .permissions, .text => unreachable, // no range
             };
             try writer.print("argument must be between {d} and {d} inclusive", .{
                 range[0], range[1],
@@ -494,6 +502,7 @@ pub fn explain(setting: *const Setting, problem: Problem, writer: *std.Io.Writer
             "Error in hard, soft or soft_seconds setting in buffer limit configuration.",
         ),
         error.NoAddress => try writer.writeAll("argument must be a host and a port"),
+        error.NoPermissions => try writer.writeAll("argument must be permissions such as 770"),
         error.AtStart => try writer.writeAll("can't set immutable config"),
         error.Fixed => try writer.print(
             "it is always '{s}' in this server, which has nothing to choose there",
@@ -528,6 +537,8 @@ test "a text is a value of its kind or a problem" {
         .{ "timeout", "", "argument couldn't be parsed into an integer" },
         .{ "timeout", " 1", "argument couldn't be parsed into an integer" },
         .{ "slowlog-log-slower-than", "-1", "-1" },
+        .{ "unixsocketperm", "0770", "770" },
+        .{ "unixsocketperm", "780", "argument must be permissions such as 770" },
         .{ "maxmemory", "1kb", "1024" },
         .{ "maxmemory", "", "0" },
         .{ "maxmemory", "-1", "argument must be a memory value" },

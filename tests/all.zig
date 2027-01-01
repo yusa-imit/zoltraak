@@ -28,6 +28,7 @@ test {
     _ = @import("test_info.zig");
     _ = @import("test_json.zig");
     _ = @import("test_many_keys.zig");
+    _ = @import("test_local_socket.zig");
     _ = @import("test_maxmemory.zig");
     _ = @import("test_migrate.zig");
     _ = @import("test_persistence.zig");
