@@ -269,7 +269,7 @@ const Runner = struct {
 
     fn tryCall(self: *Runner, words: []const []const u8, is_resp3: bool) ![]const u8 {
         if (try self.refusal(words)) |reply| {
-            timing.note(self.call.storage, null, words, .{
+            timing.note(self.call.storage, null, command_table.findCalled(words), words, .{
                 .has_run = false,
                 .error_text = reply[1..],
                 .elapsed_us = 0,
@@ -284,7 +284,8 @@ const Runner = struct {
         const inner = session.within(&self.tx);
         const reply = try inner.run(self.scratch.allocator(), storage, words);
         const elapsed_us = clock.awake_us(self.call.storage.io) - start_us;
-        timing.note(storage, null, words, .init(&self.tx, reply, elapsed_us));
+        const info = command_table.findCalled(words);
+        timing.note(storage, null, info, words, .init(&self.tx, reply, elapsed_us));
         return reply;
     }
 

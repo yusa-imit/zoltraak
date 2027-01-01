@@ -19,16 +19,16 @@ pub const TurnRule = enum {
     alone,
 
     /// `info` is what the table says of the command, or null if it does not know it.
-    pub fn of(words: []const []const u8, info: ?*const Command) TurnRule {
+    pub fn of(info: ?*const Command) TurnRule {
         const command = info orelse return .alone;
-        if (special.get(command.name)) |rule| return rule;
+        if (special[command.number]) |rule| return rule;
         if (command.mayWait()) return .alone;
-        return if (Use.of(words) == .data) .shared else .alone;
+        return if (Use.of(command) == .data) .shared else .alone;
     }
 };
 
 /// Those of which the table does not say it.
-const special = std.StaticStringMap(TurnRule).initComptime(.{
+const special = command_table.listed(TurnRule, .{
     .{ "debug", .alone },
     .{ "discard", .shared },
     .{ "echo", .shared },
@@ -48,7 +48,7 @@ const special = std.StaticStringMap(TurnRule).initComptime(.{
 });
 
 fn expectRule(rule: TurnRule, words: []const []const u8) !void {
-    try std.testing.expectEqual(rule, TurnRule.of(words, command_table.findCalled(words)));
+    try std.testing.expectEqual(rule, TurnRule.of(command_table.findCalled(words)));
 }
 
 test "what may share a turn" {

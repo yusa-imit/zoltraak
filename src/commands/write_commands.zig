@@ -15,8 +15,9 @@ const Storage = @import("../storage/memory.zig").Storage;
 const Allocator = std.mem.Allocator;
 
 /// The commands that write nothing themselves, but may cause something that replicas get.
-const may_replicate = std.StaticStringMap(void).initComptime(.{
-    .{"eval"}, .{"evalsha"}, .{"fcall"}, .{"pfcount"}, .{"publish"}, .{"spublish"},
+const may_replicate = command_table.listed(void, .{
+    .{ "eval", {} },    .{ "evalsha", {} }, .{ "fcall", {} },
+    .{ "pfcount", {} }, .{ "publish", {} }, .{ "spublish", {} },
 });
 
 /// Hand a command that has changed the data to the log and the replicas, for them to run it too.
@@ -40,7 +41,7 @@ pub fn passOn(
 /// Whether CLIENT PAUSE WRITE holds a command back.
 pub fn mayReplicate(words: []const []const u8) bool {
     const info = command_table.findCalled(words) orelse return false;
-    return info.hasFlag("write") or may_replicate.has(info.name);
+    return info.hasFlag("write") or may_replicate[info.number] != null;
 }
 
 /// Whether a command can change data. `info` is what the table has of it.

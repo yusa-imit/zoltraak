@@ -18,16 +18,18 @@ pub const Command = struct {
     last_key: i32,
     step: i32,
     flags: []const []const u8,
+    /// The same, see `bitOf`.
+    flag_bits: u32 = 0,
     /// Each with the `@` in front.
     categories: []const []const u8,
     /// Their names have the one of this command and a `|` in front, like `config|get`.
     subcommands: []const Command = &.{},
+    /// Every command and every subcommand has its own, below `numbers_count`.
+    number: u16,
 
-    pub fn hasFlag(self: *const Command, name: []const u8) bool {
-        for (self.flags) |flag| {
-            if (std.mem.eql(u8, flag, name)) return true;
-        }
-        return false;
+    pub fn hasFlag(self: *const Command, comptime name: []const u8) bool {
+        const bit = comptime bitOf(name);
+        return self.flag_bits & bit != 0;
     }
 
     pub fn isIn(self: *const Command, category: []const u8) bool {
@@ -48,6 +50,17 @@ pub const Command = struct {
         return words_count >= -self.arity;
     }
 };
+
+const flag_names = [_][]const u8{
+    "write",    "readonly",          "denyoom",     "admin",    "pubsub",       "noscript",
+    "blocking", "loading",           "stale",       "fast",     "skip_monitor", "skip_slowlog",
+    "no_auth",  "no_mandatory_keys", "movablekeys", "no_multi", "allow_busy",   "no_async_loading",
+};
+
+fn bitOf(comptime flag: []const u8) u32 {
+    for (flag_names, 0..) |name, place| if (std.mem.eql(u8, name, flag)) return 1 << place;
+    @compileError("no command has the flag " ++ flag);
+}
 
 /// Every command with the flag `fast` is in the category `@fast`, and the others are in `@slow`.
 /// The flag `no_mandatory_keys` brings `movablekeys` with it.
@@ -540,10 +553,12 @@ const subcommand_lines =
     \\xinfo|stream -3 2 2 1 readonly @read @stream
 ;
 
-pub const all: []const Command = parseAll(lines, groups);
+pub const all: []const Command = parseAll(lines, groups, subcommands.len);
 
 /// Of all commands. Those of one command are next to each other.
-const subcommands: []const Command = parseAll(subcommand_lines, &.{});
+const subcommands: []const Command = parseAll(subcommand_lines, &.{}, 0);
+
+pub const numbers_count = all.len + subcommands.len;
 
 const Group = struct { name: []const u8, commands: []const Command };
 
@@ -569,7 +584,12 @@ const groups: []const Group = grouped: {
     break :grouped found;
 };
 
-fn parseAll(comptime text: []const u8, comptime with: []const Group) []const Command {
+/// The first one gets `first_number`.
+fn parseAll(
+    comptime text: []const u8,
+    comptime with: []const Group,
+    comptime first_number: u16,
+) []const Command {
     @setEvalBranchQuota(400_000);
     var count: usize = 0;
     var counting = std.mem.tokenizeScalar(u8, text, '\n');
@@ -580,14 +600,14 @@ fn parseAll(comptime text: []const u8, comptime with: []const Group) []const Com
     var it = std.mem.tokenizeScalar(u8, text, '\n');
     while (it.next()) |line| {
         if (line[0] == '#') continue;
-        commands[index] = parse(line, with);
+        commands[index] = parse(line, with, first_number + index);
         index += 1;
     }
     const parsed = commands;
     return &parsed;
 }
 
-fn parse(comptime line: []const u8, comptime with: []const Group) Command {
+fn parse(comptime line: []const u8, comptime with: []const Group, comptime place: u16) Command {
     var words = std.mem.tokenizeScalar(u8, line, ' ');
     var command: Command = .{
         .name = words.next().?,
@@ -597,15 +617,20 @@ fn parse(comptime line: []const u8, comptime with: []const Group) Command {
         .step = number(words.next().?),
         .flags = &.{},
         .categories = &.{},
+        .number = place,
     };
     while (words.next()) |word| {
         if (word[0] == '@') {
             command.categories = command.categories ++ .{word};
         } else {
             command.flags = command.flags ++ .{word};
+            command.flag_bits |= bitOf(word);
         }
     }
-    if (command.hasFlag("no_mandatory_keys")) command.flags = command.flags ++ .{"movablekeys"};
+    if (command.hasFlag("no_mandatory_keys")) {
+        command.flags = command.flags ++ .{"movablekeys"};
+        command.flag_bits |= bitOf("movablekeys");
+    }
     const speed = if (command.hasFlag("fast")) "@fast" else "@slow";
     command.categories = command.categories ++ .{speed};
     for (with) |group| {
@@ -618,20 +643,56 @@ fn number(comptime text: []const u8) i32 {
     return std.fmt.parseInt(i32, text, 10) catch unreachable; // The table has numbers there
 }
 
-const by_name = map: {
+/// Every command at the place that its name says, see `placeOf`, or the next one that is free.
+const by_name: [1024]?*const Command = places: {
     @setEvalBranchQuota(400_000);
-    var entries: [numbers_count]struct { []const u8, *const Command } = undefined;
-    for (entries[0..all.len], all) |*entry, *command| entry.* = .{ command.name, command };
-    for (entries[all.len..], subcommands) |*entry, *command| entry.* = .{ command.name, command };
-    break :map std.StaticStringMapWithEql(
-        *const Command,
-        std.static_string_map.eqlAsciiIgnoreCase,
-    ).initComptime(entries);
+    var places: [1024]?*const Command = @splat(null);
+    for (.{ all, subcommands }) |commands| for (commands) |*command| {
+        var place = placeOf(command.name);
+        while (places[place] != null) place +%= 1;
+        places[place] = command;
+    };
+    break :places places;
 };
+
+/// The same for a name in any case.
+fn placeOf(name: []const u8) u10 {
+    var hash: u32 = 0;
+    for (name) |byte| hash = (hash ^ (byte | 0x20)) *% 0x0100_0193;
+    return @truncate(hash >> 16);
+}
 
 /// `name` is in any case, and may be the one of a subcommand.
 pub fn find(name: []const u8) ?*const Command {
-    return by_name.get(name);
+    if (name.len > name_len_max) return null;
+    var place = placeOf(name);
+    while (by_name[place]) |command| : (place +%= 1) {
+        if (std.ascii.eqlIgnoreCase(command.name, name)) return command;
+    }
+    return null;
+}
+
+/// A longer word is no command.
+const name_len_max = longest: {
+    var len: usize = 0;
+    for (.{ all, subcommands }) |commands| for (commands) |command| {
+        len = @max(len, command.name.len);
+    };
+    break :longest len;
+};
+
+/// What `entries` says of some commands, by their numbers, and null for the others. An entry has
+/// the name of a command, in any case, and a `T`. What is said of a command is so for all of its
+/// subcommands.
+pub fn listed(comptime T: type, comptime entries: anytype) [numbers_count]?T {
+    @setEvalBranchQuota(400_000);
+    var found: [numbers_count]?T = @splat(null);
+    for (entries) |entry| {
+        const command = find(entry[0]) orelse @compileError("no command " ++ entry[0]);
+        found[command.number] = entry[1];
+        for (command.subcommands) |subcommand| found[subcommand.number] = entry[1];
+    }
+    return found;
 }
 
 /// The command that these words call: a subcommand if the first one has any. Null if there is none.
@@ -643,15 +704,6 @@ pub fn findCalled(words: []const []const u8) ?*const Command {
         if (std.ascii.eqlIgnoreCase(name, words[1])) return subcommand;
     }
     return null;
-}
-
-/// Every command and every subcommand has a number below this.
-pub const numbers_count = all.len + subcommands.len;
-
-pub fn numberOf(command: *const Command) usize {
-    const place = (@intFromPtr(command) -% @intFromPtr(all.ptr)) / @sizeOf(Command);
-    if (place < all.len) return place;
-    return all.len + (@intFromPtr(command) - @intFromPtr(subcommands.ptr)) / @sizeOf(Command);
 }
 
 const testing = std.testing;
@@ -690,8 +742,8 @@ test "findCalled finds subcommands" {
 
     var is_seen: [numbers_count]bool = @splat(false);
     for (all) |*parent| {
-        is_seen[numberOf(parent)] = true;
-        for (parent.subcommands) |*subcommand| is_seen[numberOf(subcommand)] = true;
+        is_seen[parent.number] = true;
+        for (parent.subcommands) |*subcommand| is_seen[subcommand.number] = true;
     }
     for (is_seen) |seen| try testing.expect(seen);
 }

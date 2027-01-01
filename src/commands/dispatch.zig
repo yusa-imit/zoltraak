@@ -30,6 +30,7 @@ const Storage = @import("../storage/memory.zig").Storage;
 const TxState = @import("transactions.zig").TxState;
 
 const Allocator = std.mem.Allocator;
+const Info = command_table.Command;
 const Words = []const []const u8;
 
 /// The reply to a write command that would be lost if the server stopped.
@@ -41,8 +42,9 @@ pub const too_few_replicas_message = "NOREPLICAS Not enough good replicas to wri
 
 const read_only_message = "READONLY You can't write against a read only replica.";
 
-/// The commands by their names in upper case.
-const calls: std.StaticStringMap(call_mod.Command) = .initComptime(
+/// The functions of the commands.
+const calls = command_table.listed(
+    call_mod.Command,
     @import("acl.zig").commands ++
         @import("auth.zig").commands ++
         @import("bits.zig").commands ++
@@ -143,9 +145,11 @@ pub const Session = struct {
         errdefer if (is_queued) {
             tx.has_refused = true;
         };
-        if (try self.refusalOfClient(arena, storage, words)) |message| {
+        const called = command_table.findCalled(words);
+        if (try self.refusalOfClient(arena, storage, words, called)) |message| {
             return self.refuse(arena, words, message);
         }
+        const info = called.?;
 
         // A command in a MULTI block runs with EXEC, which follows what it runs
         const is_exec = isName(words[0], "EXEC");
@@ -155,14 +159,13 @@ pub const Session = struct {
         }
         defer if (is_exec) monitor.show(arena, storage, self.client_registry, from, words);
 
-        const info = command_table.findCalled(words).?; // Else it has been refused
         const is_write = write_commands.isWrite(info, words);
         if (try self.refusalOfCluster(arena, words, is_write)) |message| {
             // EXEC says this as it is too, and the transaction is over
             if (is_exec and tx.active) self.endTransaction() else tx.has_refused = tx.active;
             return errorReply(arena, message);
         }
-        if (try self.refusalOfServer(arena, storage, words, is_write)) |message| {
+        if (try self.refusalOfServer(arena, storage, words, info, is_write)) |message| {
             return self.refuse(arena, words, message);
         }
 
@@ -178,7 +181,7 @@ pub const Session = struct {
             return errorReply(arena, aof_failing_message);
         }
         tx.has_run = true;
-        return self.runNow(arena, storage, words, is_write);
+        return self.runNow(arena, storage, words, info, is_write);
     }
 
     /// Run a command that nothing refuses.
@@ -187,17 +190,17 @@ pub const Session = struct {
         arena: Allocator,
         storage: *Storage,
         words: Words,
+        info: *const Info,
         is_write: bool,
     ) ![]const u8 {
         const tx = self.tx;
         const registry = self.client_registry;
         if (storage.turn) |turn| {
             const is_quiet = registry.leavesNoTouch(self.client_id);
-            turn.leaves_no_touch = leavesNoTouch(words[0], is_quiet);
+            turn.leaves_no_touch = leavesNoTouch(info, is_quiet);
             turn.command_number = @max(1, turn.command_number +% 1);
         }
-        const name = try std.ascii.allocUpperString(arena, words[0]);
-        const command = commandOfGroup(self.repl, name) orelse calls.get(name).?;
+        const command = commandOfGroup(self.repl, words[0]) orelse calls[info.number].?;
         var scratch: std.heap.ArenaAllocator = .init(arena);
         defer scratch.deinit();
         const is_resp3 = registry.getProtocol(self.client_id) == .RESP3;
@@ -219,11 +222,8 @@ pub const Session = struct {
         defer call.reply.deinit();
         try call_mod.run(&call, command);
 
-        for ([_][]const u8{ "SUBSCRIBE", "HELLO", "RESET" }) |ending| {
-            // How much a client listens to may have changed, or its protocol
-            if (std.mem.endsWith(u8, name, ending)) self.noteListener();
-        }
-        if (std.mem.endsWith(u8, name, "PUBLISH")) {
+        if (may_change_listener[info.number] != null) self.noteListener();
+        if (std.mem.endsWith(u8, info.name, "publish")) {
             try write_commands.passOn(storage, null, self.repl, words);
         }
         if (is_write) {
@@ -238,7 +238,7 @@ pub const Session = struct {
                 registry.updateClientReplOffset(self.client_id, repl.repl_offset);
             };
         } else if (storage.server.tracking.remembers(self.client_id)) {
-            try self.recordRead(arena, storage, words);
+            try self.recordRead(arena, storage, words, info);
         }
         return call.reply.take();
     }
@@ -273,13 +273,14 @@ pub const Session = struct {
         arena: Allocator,
         storage: *Storage,
         words: Words,
+        called: ?*const Info,
     ) !?[]const u8 {
         const is_in_group = if (self.repl) |repl| repl.group != null else false;
-        if (try refusalOfForm(arena, words, is_in_group)) |message| return message;
+        if (try refusalOfForm(arena, words, called, is_in_group)) |message| return message;
         const source: access.Source = .init(self.client_registry, self.client_id, self.tx);
         if (access.refuseHarmful(storage, source, words)) |message| return message;
-        if (try access.refuse(arena, storage, source, words)) |message| return message;
-        const is_apart = command_table.findCalled(words).?.hasFlag("no_multi");
+        if (try access.refuse(arena, storage, source, words, called)) |message| return message;
+        const is_apart = called.?.hasFlag("no_multi");
         if (is_apart and self.tx.active) return "ERR Command not allowed inside a transaction";
         if (!isLent(storage) or self.tx.is_in_script or mayRunBesideScript(words)) return null;
         return scripting.busyMessage(storage.server.scripts.running.?.called != null);
@@ -302,11 +303,11 @@ pub const Session = struct {
         arena: Allocator,
         storage: *Storage,
         words: Words,
+        info: *const Info,
         is_write: bool,
     ) !?[]const u8 {
         const tx = self.tx;
         const registry = self.client_registry;
-        const info = command_table.findCalled(words).?;
         if (self.repl) |repl| if (repl.group != null) {
             const reads_old_data = registry.readsOldData(self.client_id);
             const reason = try group_rules.refusal(arena, repl, words, is_write, reads_old_data);
@@ -344,8 +345,13 @@ pub const Session = struct {
 
     /// Note what a client that keeps copies of values has read, to tell it when that changes. A
     /// script passes here with each of its commands.
-    fn recordRead(self: *const Session, arena: Allocator, storage: *Storage, words: Words) !void {
-        const info = command_table.findCalled(words).?;
+    fn recordRead(
+        self: *const Session,
+        arena: Allocator,
+        storage: *Storage,
+        words: Words,
+        info: *const Info,
+    ) !void {
         if (!info.hasFlag("readonly") or info.hasFlag("no_mandatory_keys")) return;
         const keys_max = storage.config.count("tracking-table-max-keys");
         for (try command_keys.find(arena, words)) |key| {
@@ -382,20 +388,24 @@ fn isLent(storage: *const Storage) bool {
 }
 
 /// Commands that only ask about a key are no use of it.
-const commands_without_touch = std.StaticStringMapWithEql(
-    void,
-    std.static_string_map.eqlAsciiIgnoreCase,
-).initComptime(.{
-    .{"exists"}, .{"type"},   .{"ttl"},   .{"pttl"},   .{"expiretime"}, .{"pexpiretime"},
-    .{"scan"},   .{"object"}, .{"debug"}, .{"memory"},
+const commands_without_touch = command_table.listed(void, .{
+    .{ "exists", {} },      .{ "type", {} },   .{ "ttl", {} },   .{ "pttl", {} },
+    .{ "expiretime", {} },  .{ "scan", {} },   .{ "debug", {} }, .{ "memory", {} },
+    .{ "pexpiretime", {} }, .{ "object", {} },
 });
 
 /// Whether a command counts for no key as a use. `is_client_quiet` is CLIENT NO-TOUCH, which still
 /// lets a client say so of a key by TOUCH.
-fn leavesNoTouch(name: []const u8, is_client_quiet: bool) bool {
-    if (is_client_quiet) return !isName(name, "touch");
-    return commands_without_touch.has(name);
+fn leavesNoTouch(info: *const Info, is_client_quiet: bool) bool {
+    if (is_client_quiet) return !std.mem.eql(u8, info.name, "touch");
+    return commands_without_touch[info.number] != null;
 }
+
+/// Commands after which a client may listen to more or less, or have another protocol.
+const may_change_listener = command_table.listed(void, .{
+    .{ "subscribe", {} },  .{ "unsubscribe", {} },  .{ "ssubscribe", {} },   .{ "hello", {} },
+    .{ "psubscribe", {} }, .{ "punsubscribe", {} }, .{ "sunsubscribe", {} }, .{ "reset", {} },
+});
 
 /// These run at once in a MULTI block too. A wrong use of them does not spoil the block.
 fn runsInBlock(name: []const u8) bool {
@@ -421,18 +431,23 @@ fn mayRunBesideScript(words: Words) bool {
 /// The commands that a server of a group has instead of those of others.
 fn commandOfGroup(repl: ?*const ReplicationState, name: []const u8) ?call_mod.Command {
     const group = (repl orelse return null).group orelse return null;
-    if (std.mem.eql(u8, name, "SENTINEL")) return group_sentinel.sentinel;
+    if (isName(name, "SENTINEL")) return group_sentinel.sentinel;
     if (group.cluster == null) return null;
-    if (std.mem.eql(u8, name, "CLUSTER")) return group_cluster.cluster;
-    return if (std.mem.eql(u8, name, "ASKING")) group_cluster.asking else null;
+    if (isName(name, "CLUSTER")) return group_cluster.cluster;
+    return if (isName(name, "ASKING")) group_cluster.asking else null;
 }
 
 /// What to answer if the words are no command, or null.
-fn refusalOfForm(arena: Allocator, words: Words, is_in_group: bool) !?[]const u8 {
+fn refusalOfForm(
+    arena: Allocator,
+    words: Words,
+    called: ?*const Info,
+    is_in_group: bool,
+) !?[]const u8 {
     // A Redis that is no Sentinel does not know this one, and a server alone is not even like one
     if (isName(words[0], "SENTINEL") and !is_in_group) return try describeUnknown(arena, words);
-    const parent = command_table.find(words[0]) orelse return try describeUnknown(arena, words);
-    const command = command_table.findCalled(words) orelse {
+    const command = called orelse {
+        const parent = command_table.find(words[0]) orelse return try describeUnknown(arena, words);
         const name = try std.ascii.allocUpperString(arena, parent.name);
         const wrong = try arena.dupe(u8, words[1][0..@min(words[1].len, 128)]);
         putOnOneLine(wrong);
@@ -467,12 +482,11 @@ fn putOnOneLine(text: []u8) void {
 }
 
 test "there is a function for every command in the table" {
-    var buffer: [32]u8 = undefined;
-    for (command_table.all) |*command| {
-        const name = std.ascii.upperString(&buffer, command.name);
+    for (command_table.all) |command| {
         // Only a server of a group has this one
-        if (std.mem.eql(u8, name, "SENTINEL")) continue;
-        if (!calls.has(name)) try std.testing.expectEqualStrings("a function", name);
+        if (std.mem.eql(u8, command.name, "sentinel")) continue;
+        if (calls[command.number] == null) {
+            try std.testing.expectEqualStrings("a function", command.name);
+        }
     }
-    try std.testing.expectEqual(command_table.all.len - 1, calls.keys().len);
 }

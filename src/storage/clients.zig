@@ -139,6 +139,9 @@ pub const ClientRegistry = struct {
     io: Io,
     mutex: Io.Mutex = .init,
     clients: std.AutoArrayHashMapUnmanaged(u64, Client) = .empty,
+    /// Where the client is in `clients` that was looked for last. A command looks for its client
+    /// again and again.
+    last_index: usize = 0,
     next_id: u64 = 1,
     /// Marked by CLIENT KILL, until the server has ended their connections.
     killed_clients: std.AutoHashMap(u64, void),
@@ -189,7 +192,7 @@ pub const ClientRegistry = struct {
     ) !u64 {
         self.lock();
         defer self.unlock();
-        const now_ms = clock.unix_ms(self.io);
+        const now_ms = clock.awake_ms(self.io);
         const kept_addr = try self.allocator.dupe(u8, addr);
         errdefer self.allocator.free(kept_addr);
         const kept_laddr = try self.allocator.dupe(u8, laddr);
@@ -218,7 +221,7 @@ pub const ClientRegistry = struct {
         const id = try self.registerClient(addr, fd, laddr);
         self.lock();
         defer self.unlock();
-        self.clients.getPtr(id).?.is_primary = true;
+        self.clientOf(id).?.is_primary = true;
         return id;
     }
 
@@ -255,6 +258,14 @@ pub const ClientRegistry = struct {
 
     // What is known of a client
 
+    fn clientOf(self: *ClientRegistry, client_id: u64) ?*Client {
+        const ids = self.clients.keys();
+        if (self.last_index >= ids.len or ids[self.last_index] != client_id) {
+            self.last_index = self.clients.getIndex(client_id) orelse return null;
+        }
+        return &self.clients.values()[self.last_index];
+    }
+
     fn field(
         self: *ClientRegistry,
         client_id: u64,
@@ -262,7 +273,7 @@ pub const ClientRegistry = struct {
     ) @FieldType(Client, name) {
         self.lock();
         defer self.unlock();
-        return @field(self.clients.getPtr(client_id) orelse &gone, name);
+        return @field(self.clientOf(client_id) orelse &gone, name);
     }
 
     fn setField(
@@ -273,7 +284,7 @@ pub const ClientRegistry = struct {
     ) void {
         self.lock();
         defer self.unlock();
-        if (self.clients.getPtr(client_id)) |client| @field(client, name) = value;
+        if (self.clientOf(client_id)) |client| @field(client, name) = value;
     }
 
     pub fn setProtocol(self: *ClientRegistry, client_id: u64, protocol: RespProtocol) void {
@@ -333,7 +344,7 @@ pub const ClientRegistry = struct {
     ) void {
         self.lock();
         defer self.unlock();
-        const client = self.clients.getPtr(client_id) orelse return;
+        const client = self.clientOf(client_id) orelse return;
         client.sub_count = sub;
         client.psub_count = psub;
         client.ssub_count = ssub;
@@ -342,7 +353,7 @@ pub const ClientRegistry = struct {
     pub fn updateTxCounts(self: *ClientRegistry, client_id: u64, multi: i32, watch: u32) void {
         self.lock();
         defer self.unlock();
-        const client = self.clients.getPtr(client_id) orelse return;
+        const client = self.clientOf(client_id) orelse return;
         client.multi_count = multi;
         client.watch_count = watch;
     }
@@ -350,30 +361,35 @@ pub const ClientRegistry = struct {
     pub fn listens(self: *ClientRegistry, client_id: u64) bool {
         self.lock();
         defer self.unlock();
-        return if (self.clients.getPtr(client_id)) |client| client.listens() else false;
+        return if (self.clientOf(client_id)) |client| client.listens() else false;
     }
 
     /// Whether the client gets messages that it has asked for once, so it need not send anything.
     pub fn onlyReceives(self: *ClientRegistry, client_id: u64) bool {
         self.lock();
         defer self.unlock();
-        const client = self.clients.getPtr(client_id) orelse return false;
+        const client = self.clientOf(client_id) orelse return false;
         return client.listens() or client.is_monitoring;
     }
 
     /// A client has sent a command. `name` is from the table of commands.
-    pub fn noteCommand(self: *ClientRegistry, client_id: u64, name: []const u8) void {
+    pub fn noteCommand(
+        self: *ClientRegistry,
+        client_id: u64,
+        name: []const u8,
+        awake_ms: i64,
+    ) void {
         self.lock();
         defer self.unlock();
-        const client = self.clients.getPtr(client_id) orelse return;
+        const client = self.clientOf(client_id) orelse return;
         client.last_command = name;
-        client.last_command_ms = clock.unix_ms(self.io);
+        client.last_command_ms = awake_ms;
     }
 
     pub fn setText(self: *ClientRegistry, client_id: u64, which: Text, text: []const u8) !void {
         self.lock();
         defer self.unlock();
-        const client = self.clients.getPtr(client_id) orelse return;
+        const client = self.clientOf(client_id) orelse return;
         const place = switch (which) {
             inline else => |tag| &@field(client, @tagName(tag)),
         };
@@ -390,7 +406,7 @@ pub const ClientRegistry = struct {
     pub fn nameOf(self: *ClientRegistry, arena: Allocator, client_id: u64) ![]const u8 {
         self.lock();
         defer self.unlock();
-        const client = self.clients.getPtr(client_id) orelse return "";
+        const client = self.clientOf(client_id) orelse return "";
         return arena.dupe(u8, client.name);
     }
 
@@ -398,7 +414,7 @@ pub const ClientRegistry = struct {
     pub fn addressOf(self: *ClientRegistry, arena: Allocator, client_id: u64) ![]const u8 {
         self.lock();
         defer self.unlock();
-        const client = self.clients.getPtr(client_id) orelse return "unknown";
+        const client = self.clientOf(client_id) orelse return "unknown";
         return arena.dupe(u8, client.addr);
     }
 
@@ -406,7 +422,7 @@ pub const ClientRegistry = struct {
     pub fn ownAddressOf(self: *ClientRegistry, arena: Allocator, client_id: u64) ![]const u8 {
         self.lock();
         defer self.unlock();
-        const client = self.clients.getPtr(client_id) orelse return "";
+        const client = self.clientOf(client_id) orelse return "";
         return arena.dupe(u8, client.laddr);
     }
 
@@ -417,7 +433,7 @@ pub const ClientRegistry = struct {
     pub fn accountOf(self: *ClientRegistry, client_id: u64) Account {
         self.lock();
         defer self.unlock();
-        const client = self.clients.getPtr(client_id) orelse
+        const client = self.clientOf(client_id) orelse
             return .{ .user = null, .is_logged_in = true, .is_primary = false };
         return .{
             .user = client.user,
@@ -452,7 +468,7 @@ pub const ClientRegistry = struct {
     ) void {
         self.lock();
         defer self.unlock();
-        const client = self.clients.getPtr(client_id) orelse return;
+        const client = self.clientOf(client_id) orelse return;
         client.user = user;
         client.is_logged_in = is_logged_in;
     }
@@ -515,7 +531,7 @@ pub const ClientRegistry = struct {
     pub fn markClientForKill(self: *ClientRegistry, client_id: u64, caller_id: u64) !void {
         self.lock();
         defer self.unlock();
-        const client = self.clients.getPtr(client_id) orelse return;
+        const client = self.clientOf(client_id) orelse return;
         try self.killed_clients.put(client_id, {});
         client.has_ended = client_id != caller_id;
     }
@@ -540,7 +556,7 @@ pub const ClientRegistry = struct {
     pub fn setReplica(self: *ClientRegistry, client_id: u64) void {
         self.lock();
         defer self.unlock();
-        if (self.clients.getPtr(client_id)) |client| client.is_replica = true;
+        if (self.clientOf(client_id)) |client| client.is_replica = true;
     }
 
     // CLIENT REPLY
@@ -548,7 +564,7 @@ pub const ClientRegistry = struct {
     pub fn setSilence(self: *ClientRegistry, client_id: u64, wanted: enum { on, off, skip }) void {
         self.lock();
         defer self.unlock();
-        const client = self.clients.getPtr(client_id) orelse return;
+        const client = self.clientOf(client_id) orelse return;
         switch (wanted) {
             .on => client.silence = .none,
             .off => client.silence = .always,
@@ -562,7 +578,7 @@ pub const ClientRegistry = struct {
     pub fn endReply(self: *ClientRegistry, client_id: u64) bool {
         self.lock();
         defer self.unlock();
-        const client = self.clients.getPtr(client_id) orelse return false;
+        const client = self.clientOf(client_id) orelse return false;
         switch (client.silence) {
             .none => return false,
             .from_next => client.silence = .now,
@@ -636,7 +652,7 @@ pub const ClientRegistry = struct {
     pub fn setMonitorMode(self: *ClientRegistry, client_id: u64, is_on: bool) void {
         self.lock();
         defer self.unlock();
-        const client = self.clients.getPtr(client_id) orelse return;
+        const client = self.clientOf(client_id) orelse return;
         if (client.is_monitoring == is_on) return;
         client.is_monitoring = is_on;
         if (is_on) self.monitor_count += 1 else self.monitor_count -= 1;
@@ -673,7 +689,7 @@ pub const ClientRegistry = struct {
     pub fn takePushes(self: *ClientRegistry, client_id: u64) ?[][]u8 {
         self.lock();
         defer self.unlock();
-        const client = self.clients.getPtr(client_id) orelse return null;
+        const client = self.clientOf(client_id) orelse return null;
         return client.pushes.toOwnedSlice(self.allocator) catch null;
     }
 };
@@ -728,7 +744,7 @@ test "a client is known until it goes" {
     try registry.setClientName(first, "me");
     try registry.setClientName(first, "you");
     registry.setProtocol(first, .RESP3);
-    registry.noteCommand(first, "get");
+    registry.noteCommand(first, "get", 0);
     registry.updateTxCounts(first, 2, 1);
 
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);

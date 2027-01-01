@@ -6,12 +6,13 @@
 const std = @import("std");
 const call_mod = @import("call.zig");
 const clock = @import("../utils/clock.zig");
+const command_table = @import("command_table.zig");
 const timing = @import("timing.zig");
 const write_commands = @import("write_commands.zig");
 const Aof = @import("../storage/aof.zig").Aof;
 const Call = call_mod.Call;
 const CommandTurn = @import("../storage/command_turn.zig").CommandTurn;
-const Info = @import("command_table.zig").Command;
+const Info = command_table.Command;
 const Session = @import("dispatch.zig").Session;
 const Slots = @import("../cluster/cluster.zig").Slots;
 const Storage = @import("../storage/memory.zig").Storage;
@@ -247,7 +248,8 @@ fn runQueued(call: *Call, inner: *const Session, words: []const []const u8) ![]c
         .registry = inner.client_registry,
         .client_id = inner.client_id,
     };
-    timing.note(storage, source, words, .init(inner.tx, reply, elapsed_us));
+    const info = command_table.findCalled(words);
+    timing.note(storage, source, info, words, .init(inner.tx, reply, elapsed_us));
     return reply;
 }
 
@@ -255,7 +257,7 @@ test "a transaction keeps its own copy of the commands until it is over" {
     var tx: TxState = .init(std.testing.allocator);
     defer tx.deinit();
     var key = "k1".*;
-    const info = @import("command_table.zig").find("set").?;
+    const info = command_table.find("set").?;
     for (0..2) |_| {
         for (0..100) |number| {
             key[1] = '0' + @as(u8, @intCast(number % 10));

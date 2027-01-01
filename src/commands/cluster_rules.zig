@@ -5,10 +5,11 @@
 //! Allocation: the message, and for a moment the places of the keys.
 
 const std = @import("std");
-const group_rules = @import("group_rules.zig");
+const command_table = @import("command_table.zig");
 const Group = @import("../group.zig").Group;
 const Slots = @import("../cluster/cluster.zig").Slots;
 const TxState = @import("transactions.zig").TxState;
+const Use = @import("group_rules.zig").Use;
 
 const Allocator = std.mem.Allocator;
 
@@ -30,7 +31,7 @@ pub fn refusal(
     const is_exec = tx.active and std.ascii.eqlIgnoreCase(words[0], "EXEC");
     const slots = if (is_exec) tx.slots else try Slots.of(arena_state.allocator(), words);
     const has_write = is_write or is_exec and tx.has_write;
-    const is_read = group_rules.Use.of(words) == .data and !has_write;
+    const is_read = Use.of(command_table.findCalled(words).?) == .data and !has_write;
     // The keys of a transaction have to be together, and those that a script uses
     const is_apart = tx.is_in_script and tx.slots.join(slots) == .many;
     if (is_apart and slots != .none) return try gpa.dupe(u8, "ERR Script attempted to access " ++
