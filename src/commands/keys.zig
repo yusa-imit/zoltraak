@@ -97,9 +97,9 @@ fn keys(call: *Call) !void {
     const now_ms = call.storage.nowMs();
     var found = std.ArrayList([]const u8).empty;
     var it = call.storage.data.iterator();
-    while (it.next()) |entry| {
-        const key = entry.key_ptr.*;
-        if (entry.value_ptr.isExpired(now_ms)) continue;
+    while (it.next()) |pair| {
+        const key = pair.key();
+        if (pair.value.isExpired(now_ms)) continue;
         if (glob.matchGlob(call.words[1], key)) try found.append(call.arena, key);
     }
     try call.reply.array(found.items.len);
@@ -121,14 +121,16 @@ fn chooseKey(call: *Call) !?[]const u8 {
     // Look at any place until one has a key, so that all are as likely
     for (0..100) |_| {
         const found = places.randomEntry(random) orelse continue;
-        if (!found.value_ptr.slot.value.isExpired(now_ms)) return found.key_ptr.*;
+        const pair = found.key_ptr.*;
+        if (!pair.value.isExpired(now_ms)) return pair.key();
     }
     // There are few. Take the next one behind any place
     var place = places.randomPlace(random);
     var places_left = places.capacity();
     while (places_left > 0) {
         const found = places.nextFrom(&place, &places_left) orelse continue;
-        if (!found.value_ptr.slot.value.isExpired(now_ms)) return found.key_ptr.*;
+        const pair = found.key_ptr.*;
+        if (!pair.value.isExpired(now_ms)) return pair.key();
     }
     return null;
 }
@@ -293,7 +295,7 @@ fn restore(call: *Call) !void {
     }
     call.storage.destroyKey(key);
     try call.storage.put(key, value);
-    const use = call.storage.data.map.useOf(key).?;
+    const use = &call.storage.data.map.get(key).?.use;
     const limits = &call.storage.config.limits;
     if (limits.policy.countsUses()) {
         use.frequency = options.frequency orelse use.frequency;

@@ -11,6 +11,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const Map = @import("key_map.zig").Map;
+const Pair = @import("key_map.zig").Pair;
 const Storage = @import("memory.zig").Storage;
 
 const minute_ms = 60_000;
@@ -164,10 +165,10 @@ pub fn choose(
     for (databases) |*storage| {
         var search: Search = .init(&storage.data.map, limits.policy);
         for (0..limits.samples_count *| samples_factor) |_| {
-            const place = search.next() orelse break;
-            const score = scoreOf(place.value_ptr, limits, now_ms);
+            const pair = search.next() orelse break;
+            const score = scoreOf(pair, limits, now_ms);
             if (best != null and score <= best_score) continue;
-            best = .{ .storage = storage, .key = place.key_ptr.* };
+            best = .{ .storage = storage, .key = pair.key() };
             best_score = score;
         }
     }
@@ -175,13 +176,13 @@ pub fn choose(
 }
 
 /// The highest score goes.
-fn scoreOf(place: *const Map.Place, limits: *const Limits, now_ms: i64) u64 {
-    const use = &place.slot.use;
+fn scoreOf(pair: *const Pair, limits: *const Limits, now_ms: i64) u64 {
+    const use = &pair.use;
     return switch (limits.policy.measure()) {
         .idle_time => @intCast(use.idleMs(now_ms)),
         .frequency => std.math.maxInt(u8) - use.frequencyAt(limits, now_ms),
         .chance => 0,
-        .expiry => @intCast(std.math.maxInt(i64) - @max(0, place.slot.value.getExpiration().?)),
+        .expiry => @intCast(std.math.maxInt(i64) - @max(0, pair.value.getExpiration().?)),
     };
 }
 
@@ -193,8 +194,8 @@ fn chooseAny(databases: []Storage, policy: Policy, random: std.Random) ?Candidat
         if (map.count() == 0) continue;
         map.search_place = map.places.randomPlace(random);
         var search: Search = .init(map, policy);
-        const place = search.next() orelse continue;
-        return .{ .storage = storage, .key = place.key_ptr.* };
+        const pair = search.next() orelse continue;
+        return .{ .storage = storage, .key = pair.key() };
     }
     return null;
 }
@@ -216,15 +217,16 @@ const Search = struct {
         };
     }
 
-    fn next(self: *Search) ?Map.Places.Entry {
+    fn next(self: *Search) ?*Pair {
         const map = self.map;
         while (self.places_left > 0) {
             const found = map.places.nextFrom(&map.search_place, &self.places_left);
             const place = found orelse continue;
-            if (!self.is_volatile) return place;
-            if (place.value_ptr.expires_at_ms == Map.never) continue;
+            const pair = place.key_ptr.*;
+            if (!self.is_volatile) return pair;
+            if (place.value_ptr.* == Map.never) continue;
             // A hash may have fields that expire, and stay itself
-            if (place.value_ptr.slot.value.getExpiration() != null) return place;
+            if (pair.value.getExpiration() != null) return pair;
         }
         return null;
     }

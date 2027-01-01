@@ -52,16 +52,15 @@ pub const Cleaner = struct {
         var removed_count: u32 = 0;
         var it = map.places.iteratorAt(lane);
         while (it.next()) |found| {
-            if (found.value_ptr.expires_at_ms > now_ms) continue;
-            const value = &found.value_ptr.slot.value;
-            const entry: Map.Entry = .{ .key_ptr = found.key_ptr, .value_ptr = value };
-            if (value.isExpired(now_ms)) {
-                storage.expireEntry(entry);
+            if (found.value_ptr.* > now_ms) continue;
+            const pair = found.key_ptr.*;
+            if (pair.value.isExpired(now_ms)) {
+                storage.expireKey(pair);
                 removed_count += 1;
             } else {
-                if (value.* == .hash) storage.expireFields(entry);
-                map.noteExpiration(found.value_ptr);
-                assert(found.value_ptr.expires_at_ms > now_ms);
+                if (pair.value == .hash) storage.expireFields(pair);
+                map.noteExpiration(found);
+                assert(found.value_ptr.* > now_ms);
             }
         }
         return removed_count;

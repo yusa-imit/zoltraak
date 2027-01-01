@@ -1,4 +1,5 @@
-//! A hash map from strings that grows a little at a time, so that nobody has to wait for long.
+//! A hash map that grows a little at a time, so that nobody has to wait for long. Its keys are
+//! strings, or things that have one.
 //!
 //! A map of the standard library moves all it has to a new place when it is full, and with a
 //! million keys that takes a tenth of a second. This one has many of them, its parts. The first
@@ -31,12 +32,18 @@ const depth_max = @bitSizeOf(Lane);
 /// Below so many places it is not worth to give memory back, if there is one part only.
 const capacity_kept = 1024;
 
-/// A part has 2048 places at most. To split it takes about a tenth of a millisecond.
-pub fn PartedMap(comptime V: type) type {
-    return PartedMapOf(V, 2048);
+/// `textOf` gives the string of a key. A part has 2048 places at most. To split it takes about a
+/// tenth of a millisecond.
+pub fn PartedMap(comptime K: type, comptime V: type, comptime textOf: fn (K) []const u8) type {
+    return PartedMapOf(K, V, textOf, 2048);
 }
 
-fn PartedMapOf(comptime V: type, comptime part_places_max: u32) type {
+fn PartedMapOf(
+    comptime K: type,
+    comptime V: type,
+    comptime textOf: fn (K) []const u8,
+    comptime part_places_max: u32,
+) type {
     return struct {
         const Self = @This();
 
@@ -51,7 +58,7 @@ fn PartedMapOf(comptime V: type, comptime part_places_max: u32) type {
         /// more than once.
         found: ?Entry = null,
 
-        const Map = std.StringHashMapUnmanaged(V);
+        const Map = std.HashMapUnmanaged(K, V, Keys, std.hash_map.default_max_load_percentage);
         pub const Entry = Map.Entry;
         pub const KV = Map.KV;
 
@@ -65,6 +72,16 @@ fn PartedMapOf(comptime V: type, comptime part_places_max: u32) type {
         /// The keys that a part has when it is full, and those below which two are merged.
         const part_len_max = part_places_max * std.hash_map.default_max_load_percentage / 100;
         const merged_len_max = part_len_max / 4;
+
+        const Keys = struct {
+            pub fn hash(_: Keys, key: K) u64 {
+                return context.hash(textOf(key));
+            }
+
+            pub fn eql(_: Keys, a: K, b: K) bool {
+                return std.mem.eql(u8, textOf(a), textOf(b));
+            }
+        };
 
         /// Finds a key whose hash is known.
         const Known = struct {
@@ -82,8 +99,8 @@ fn PartedMapOf(comptime V: type, comptime part_places_max: u32) type {
                 return self.code;
             }
 
-            pub fn eql(_: Known, a: []const u8, b: []const u8) bool {
-                return std.mem.eql(u8, a, b);
+            pub fn eql(_: Known, text: []const u8, key: K) bool {
+                return std.mem.eql(u8, text, textOf(key));
             }
         };
 
@@ -109,7 +126,9 @@ fn PartedMapOf(comptime V: type, comptime part_places_max: u32) type {
         }
 
         pub fn getEntry(self: *Self, key: []const u8) ?Entry {
-            if (self.found) |entry| if (std.mem.eql(u8, entry.key_ptr.*, key)) return entry;
+            if (self.found) |entry| {
+                if (std.mem.eql(u8, textOf(entry.key_ptr.*), key)) return entry;
+            }
             const known: Known = .of(key);
             const part = self.partAt(known.lane()) orelse return null;
             self.found = part.map.getEntryAdapted(key, known) orelse return null;
@@ -138,21 +157,22 @@ fn PartedMapOf(comptime V: type, comptime part_places_max: u32) type {
             const part = self.partAt(known.lane()).?;
             const places_before = part.map.capacity();
             defer self.places_count += part.map.capacity() - places_before;
-            try part.marks.prepareToAdd(gpa, &part.map);
-            return .{ .map = self, .part = part, .key = key, .known = known };
+            try part.marks.prepareToAddContext(gpa, &part.map, Keys{});
+            return .{ .map = self, .part = part, .known = known };
         }
 
         /// Is good until another key is added.
         pub const Room = struct {
             map: *Self,
             part: *Part,
-            key: []const u8,
             known: Known,
 
-            pub fn fill(self: Room, value: V) void {
-                const place = self.part.map.getOrPutAssumeCapacityAdapted(self.key, self.known);
+            /// The key has the string for which the room was made.
+            pub fn fill(self: Room, key: K, value: V) void {
+                const text = textOf(key);
+                const place = self.part.map.getOrPutAssumeCapacityAdapted(text, self.known);
                 assert(!place.found_existing);
-                place.key_ptr.* = self.key;
+                place.key_ptr.* = key;
                 place.value_ptr.* = value;
                 self.map.len += 1;
                 self.map.found = .{ .key_ptr = place.key_ptr, .value_ptr = place.value_ptr };
@@ -165,7 +185,7 @@ fn PartedMapOf(comptime V: type, comptime part_places_max: u32) type {
             const part = self.partAt(known.lane()) orelse return null;
             const removed = part.map.fetchRemoveAdapted(key, known) orelse return null;
             self.found = null;
-            part.marks.noteRemoval(&part.map, removed.key);
+            part.marks.noteRemovalOf(&part.map, known.code);
             self.len -= 1;
             return removed;
         }
@@ -198,7 +218,7 @@ fn PartedMapOf(comptime V: type, comptime part_places_max: u32) type {
 
             var it = part.map.iterator();
             while (it.next()) |entry| {
-                const known: Known = .of(entry.key_ptr.*);
+                const known: Known = .of(textOf(entry.key_ptr.*));
                 const bit: u1 = @truncate(known.lane() >> @intCast(depth_max - 1 - part.depth));
                 move(&halves[bit], entry, known);
             }
@@ -213,8 +233,9 @@ fn PartedMapOf(comptime V: type, comptime part_places_max: u32) type {
         }
 
         fn move(target: *Map, entry: Entry, known: Known) void {
-            const place = target.getOrPutAssumeCapacityAdapted(entry.key_ptr.*, known);
-            place.key_ptr.* = entry.key_ptr.*;
+            const key = entry.key_ptr.*;
+            const place = target.getOrPutAssumeCapacityAdapted(textOf(key), known);
+            place.key_ptr.* = key;
             place.value_ptr.* = entry.value_ptr.*;
         }
 
@@ -256,7 +277,7 @@ fn PartedMapOf(comptime V: type, comptime part_places_max: u32) type {
             try merged.ensureTotalCapacity(gpa, @max(2 * len, part_places_max / 64));
             for ([_]*Part{ part, other }) |half| {
                 var it = half.map.iterator();
-                while (it.next()) |entry| move(&merged, entry, .of(entry.key_ptr.*));
+                while (it.next()) |entry| move(&merged, entry, .of(textOf(entry.key_ptr.*)));
                 self.places_count -= half.map.capacity();
                 half.map.deinit(gpa);
             }
@@ -398,7 +419,7 @@ fn PartedMapOf(comptime V: type, comptime part_places_max: u32) type {
             const part = self.partAt(start.lane) orelse return 0;
             // If it has been merged with another one, that may have keys which nobody has seen
             const inner = if (part.depth < start.depth) 0 else start.inner;
-            const next = try map_scan.step(part.map, context, inner, visitor);
+            const next = try map_scan.step(part.map, Keys{}, inner, visitor);
             if (next > 0) return @bitCast(Cursor{
                 .depth = part.depth,
                 .lane = start.lane,
@@ -411,9 +432,10 @@ fn PartedMapOf(comptime V: type, comptime part_places_max: u32) type {
         /// For tests: what was found last is still there.
         fn checkFound(self: *const Self) !void {
             const entry = self.found orelse return;
-            const known: Known = .of(entry.key_ptr.*);
+            const text = textOf(entry.key_ptr.*);
+            const known: Known = .of(text);
             const part = self.partAt(known.lane()).?;
-            try testing.expectEqual(entry, part.map.getEntryAdapted(entry.key_ptr.*, known));
+            try testing.expectEqual(entry, part.map.getEntryAdapted(text, known));
         }
 
         /// For tests.
@@ -428,7 +450,7 @@ fn PartedMapOf(comptime V: type, comptime part_places_max: u32) type {
                 for (self.rangeOf(part, start)) |other| try testing.expectEqual(part, other);
                 var it = part.map.keyIterator();
                 while (it.next()) |key| {
-                    try testing.expectEqual(part, self.partAt(Known.of(key.*).lane()).?);
+                    try testing.expectEqual(part, self.partAt(Known.of(textOf(key.*)).lane()).?);
                 }
                 len += part.map.count();
                 places += part.map.capacity();
@@ -442,7 +464,15 @@ fn PartedMapOf(comptime V: type, comptime part_places_max: u32) type {
 }
 
 const part_places = 16;
-const Small = PartedMapOf(u32, part_places);
+const Small = PartedMapOf([]const u8, u32, sameText, part_places);
+
+fn sameText(text: []const u8) []const u8 {
+    return text;
+}
+
+fn add(map: *Small, gpa: Allocator, name: []const u8, value: u32) !void {
+    (try map.makeRoom(gpa, name)).fill(name, value);
+}
 
 const Seen = struct {
     counts: std.StringHashMapUnmanaged(u32) = .empty,
@@ -478,8 +508,7 @@ test "does the same as a map of the standard library" {
             if (random.uintLessThan(u8, 10) == 0) try map.giveBack(gpa, random.int(Lane));
             if ((random.uintLessThan(u8, 10) < 8) == comes) {
                 if (map.contains(name)) continue;
-                const room = try map.makeRoom(gpa, name);
-                room.fill(@intCast(round));
+                try add(&map, gpa, name, @intCast(round));
                 try model.put(gpa, name, @intCast(round));
             } else {
                 const removed = map.fetchRemove(name);
@@ -508,7 +537,7 @@ test "keys that go leave one small part" {
     const names = makeNames(5000);
     var map: Small = .{};
     defer map.deinit(gpa);
-    for (&names) |*name| (try map.makeRoom(gpa, name)).fill(1);
+    for (&names) |*name| try add(&map, gpa, name, 1);
     try testing.expect(map.directory.len >= 5000 / 13);
     try testing.expect(!map.isSparse());
     for (names[3..]) |*name| _ = map.fetchRemove(name);
@@ -534,7 +563,7 @@ test "whoever chooses keys with the same lane gets a larger part and no huge dir
     while (map.count() < 60) : (index += 1) {
         const name = std.mem.toBytes(index);
         if (Small.Known.of(&name).lane() >> 14 != 0) continue;
-        (try map.makeRoom(gpa, try arena.allocator().dupe(u8, &name))).fill(index);
+        try add(&map, gpa, try arena.allocator().dupe(u8, &name), index);
     }
     try map.check();
     try testing.expect(map.directory.len <= 64);
@@ -549,10 +578,10 @@ test "a scan visits what stays, whatever comes and goes and is split or merged" 
         var map: Small = .{};
         defer map.deinit(gpa);
         const staying = random.uintAtMost(usize, 100);
-        for (names[0..staying]) |*name| (try map.makeRoom(gpa, name)).fill(1);
+        for (names[0..staying]) |*name| try add(&map, gpa, name, 1);
         const others = names[staying..];
         const others_count = random.uintLessThan(usize, others.len);
-        for (others[0..others_count]) |*name| (try map.makeRoom(gpa, name)).fill(1);
+        for (others[0..others_count]) |*name| try add(&map, gpa, name, 1);
         var seen: Seen = .{};
         defer seen.counts.deinit(gpa);
         var cursor: u64 = 0;
@@ -566,7 +595,7 @@ test "a scan visits what stays, whatever comes and goes and is split or merged" 
                 if (map.contains(name)) {
                     _ = map.fetchRemove(name);
                 } else if (round % 2 == 0) {
-                    (try map.makeRoom(gpa, name)).fill(1);
+                    try add(&map, gpa, name, 1);
                 }
                 try map.giveBack(gpa, random.int(Lane));
             }
@@ -583,7 +612,7 @@ test "a scan of a map that stays as it is visits each key once, and any cursor i
     var seen: Seen = .{};
     defer seen.counts.deinit(gpa);
     try testing.expectEqual(0, try map.scan(0, &seen));
-    for (&names) |*name| (try map.makeRoom(gpa, name)).fill(1);
+    for (&names) |*name| try add(&map, gpa, name, 1);
     var cursor: u64 = try map.scan(0, &seen);
     while (cursor != 0) {
         // A client may keep it in a double
@@ -605,7 +634,7 @@ test "all entries come up by chance, and in a round from any place" {
     var prng: std.Random.DefaultPrng = .init(7);
     const random = prng.random();
     try testing.expectEqual(null, map.randomEntry(random));
-    for (&names, 0..) |*name, index| (try map.makeRoom(gpa, name)).fill(@intCast(index));
+    for (&names, 0..) |*name, index| try add(&map, gpa, name, @intCast(index));
     var counts: [names.len]u32 = @splat(0);
     var found_count: usize = 0;
     while (found_count < 100 * names.len) {
@@ -644,7 +673,7 @@ fn addAndRemove(gpa: Allocator) !void {
             }
         }
         _ = map.get(&names[0]);
-        (try map.makeRoom(gpa, name)).fill(1);
+        try add(&map, gpa, name, 1);
     }
     for (names[1..]) |*name| {
         _ = map.get(name);

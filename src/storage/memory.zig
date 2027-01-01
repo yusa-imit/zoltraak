@@ -19,6 +19,7 @@ const HashFields = @import("hash_fields.zig").HashFields;
 const KeyMap = @import("key_map.zig").KeyMap;
 const ListElements = @import("list_elements.zig").ListElements;
 const Map = @import("key_map.zig").Map;
+const Pair = @import("key_map.zig").Pair;
 const PubSub = @import("pubsub.zig").PubSub;
 const ServerState = @import("server_state.zig").ServerState;
 const SetMembers = @import("set_members.zig").SetMembers;
@@ -229,15 +230,15 @@ pub const Storage = struct {
 
     /// Counterpart of `initInPlace`. Frees neither `self` nor what the databases share.
     pub fn deinitInPlace(self: *Storage) void {
-        freeKeys(self.allocator, &self.data.map);
+        self.data.map.destroyAll();
         self.* = undefined;
     }
 
     /// Remove a key and free it with its value.
     pub fn destroyKey(self: *Storage, key: []const u8) void {
-        var kv = self.data.map.fetchRemove(key) orelse return;
-        self.allocator.free(kv.key);
-        kv.value.deinit(self.allocator);
+        const pair = self.data.map.fetchRemove(key) orelse return;
+        pair.value.deinit(self.allocator);
+        pair.destroy(self.allocator);
     }
 
     /// The same for a command that removes it, so that others hear of it.
@@ -249,25 +250,16 @@ pub const Storage = struct {
 
     /// Remove a key, and let another thread free its value.
     pub fn destroyKeyLater(self: *Storage, key: []const u8) void {
-        const kv = self.data.map.fetchRemove(key) orelse return;
-        self.allocator.free(kv.key);
-        self.server.lazyfree_task.submit(.{ .value = kv.value });
+        const pair = self.data.map.fetchRemove(key) orelse return;
+        self.server.lazyfree_task.submit(.{ .value = pair.value });
+        pair.destroy(self.allocator);
     }
 
     /// Remove all keys, and free them at once or let another thread do it.
     pub fn destroyAll(self: *Storage, when: enum { now, later }) void {
         var keys = self.data.takeAll();
         if (when == .later) return self.server.lazyfree_task.submit(.{ .keys = keys });
-        freeKeys(self.allocator, &keys);
-    }
-
-    fn freeKeys(gpa: std.mem.Allocator, keys: *Map) void {
-        var it = keys.iterator();
-        while (it.next()) |entry| {
-            gpa.free(entry.key_ptr.*);
-            entry.value_ptr.deinit(gpa);
-        }
-        keys.deinit();
+        keys.destroyAll();
     }
 
     /// Give the value of a key to another one, in this database or in another one of its server.
@@ -275,25 +267,22 @@ pub const Storage = struct {
     pub fn moveKey(self: *Storage, key: []const u8, target: *Storage, target_key: []const u8) !void {
         assert(self != target or !std.mem.eql(u8, key, target_key));
         assert(self.server == target.server);
-        const gpa = self.allocator;
-        const owned_key = try gpa.dupe(u8, target_key);
-        errdefer gpa.free(owned_key);
         target.destroyKey(target_key);
-        gpa.free(try self.data.map.moveTo(key, &target.data.map, owned_key));
+        try self.data.map.moveTo(key, &target.data.map, target_key);
         target.notify(.new, "new", target_key);
     }
 
     /// Free the fields of a hash that have expired.
-    pub fn expireFields(self: *Storage, entry: KeyMap.Entry) void {
-        const fields = &entry.value_ptr.hash.data;
+    pub fn expireFields(self: *Storage, pair: *Pair) void {
+        const fields = &pair.value.hash.data;
         if (fields.expiresFrom() == null) return;
         if (fields.dropExpired(self.allocator, self.expiryMs()) == 0) return;
         assert(fields.storedCount() > 0); // Else the key has expired.
     }
 
     /// Remove a key that has expired and free its value.
-    pub fn expireEntry(self: *Storage, entry: KeyMap.Entry) void {
-        const key = entry.key_ptr.*;
+    pub fn expireKey(self: *Storage, pair: *Pair) void {
+        const key = pair.key();
         self.notify(.expired, "expired", key);
         self.server.tracking.keyChanged(key, tracking.nobody);
         if (self.turn) |turn| turn.keyChanged(self, key);
@@ -313,13 +302,13 @@ pub const Storage = struct {
     }
 
     /// A command has come across a key.
-    pub fn noteUse(self: *Storage, slot: *Map.Slot) void {
+    pub fn noteUse(self: *Storage, pair: *Pair) void {
         if (self.turn) |turn| {
             // To look for a key more than once in a command is one use
-            if (turn.leaves_no_touch or slot.use.command == turn.command_number) return;
-            slot.use.command = turn.command_number;
+            if (turn.leaves_no_touch or pair.use.command == turn.command_number) return;
+            pair.use.command = turn.command_number;
         }
-        slot.use.note(&self.config.limits, self.nowMs(), self.server.random());
+        pair.use.note(&self.config.limits, self.nowMs(), self.server.random());
     }
 
     // Values of any type
@@ -339,13 +328,13 @@ pub const Storage = struct {
         key: []const u8,
         comptime tag: ValueType,
     ) FindError(tag)!?*Payload(tag) {
-        const entry = self.data.getEntry(key) orelse return null;
+        const pair = self.data.getPair(key) orelse return null;
         switch (tag) {
-            .string => try redis_registers.toString(self.allocator, entry.value_ptr),
-            .hyperloglog => try redis_registers.fromString(self.allocator, entry.value_ptr),
+            .string => try redis_registers.toString(self.allocator, &pair.value),
+            .hyperloglog => try redis_registers.fromString(self.allocator, &pair.value),
             else => {},
         }
-        return switch (entry.value_ptr.*) {
+        return switch (pair.value) {
             tag => |*value| value,
             else => error.WrongType,
         };
@@ -375,10 +364,10 @@ pub const Storage = struct {
             var refused = value;
             refused.deinit(self.allocator);
         }
-        if (self.data.getEntry(key)) |entry| {
-            var old_value = entry.value_ptr.*;
-            entry.value_ptr.* = value;
-            self.data.map.noteExpiration(self.data.map.places.getPtr(key).?);
+        if (self.data.getPair(key)) |pair| {
+            var old_value = pair.value;
+            pair.value = value;
+            self.data.map.noteExpiration(self.data.map.places.getEntry(key).?);
             if (self.config.frees_later.replaced) {
                 self.server.lazyfree_task.submit(.{ .value = old_value });
             } else {
@@ -386,9 +375,7 @@ pub const Storage = struct {
             }
             return;
         }
-        const owned = try self.allocator.dupe(u8, key);
-        errdefer self.allocator.free(owned);
-        try self.data.put(owned, value);
+        _ = try self.data.addMissing(key, value);
     }
 
     /// Give a key a copy of a text.
