@@ -11,7 +11,8 @@
 //! A value stays where it is as long as it has its key, whatever happens to other keys. What moves
 //! when the map grows are only small places that point to the values, and only some of them.
 //!
-//! Allocation: keys and values belong to the map and were made with the allocator of its storage.
+//! Allocation: with the allocator of its storage. The map has the keys, each in one block with its
+//! value. What a value points to is the map's too, but whoever takes a key out frees it.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -22,6 +23,45 @@ const Storage = memory.Storage;
 const Use = @import("eviction.zig").Use;
 const Value = memory.Value;
 
+/// A key with its value. The bytes of the key follow it, so that whoever finds the one has the
+/// other.
+pub const Pair = struct {
+    value: Value,
+    use: Use,
+    /// How often the key has changed since it is there. The change that made it may not have been
+    /// counted yet, or not at all if it was loaded from a file.
+    version: u32 = 0,
+    key_len: u32,
+
+    comptime {
+        assert(@sizeOf(Pair) <= 56); // With a key of 16 bytes it takes 80 with the allocator's own
+    }
+
+    pub fn create(gpa: Allocator, name: []const u8, value: Value, use: Use) !*Pair {
+        const len = std.math.cast(u32, name.len) orelse return error.OutOfMemory;
+        const block = try gpa.alignedAlloc(u8, .of(Pair), @sizeOf(Pair) + name.len);
+        const pair: *Pair = @ptrCast(block);
+        pair.* = .{ .value = value, .use = use, .key_len = len };
+        @memcpy(block[@sizeOf(Pair)..], name);
+        return pair;
+    }
+
+    /// The value is for the caller to free.
+    pub fn destroy(self: *Pair, gpa: Allocator) void {
+        const block: [*]align(@alignOf(Pair)) u8 = @ptrCast(self);
+        gpa.free(block[0..self.size()]);
+    }
+
+    pub fn size(self: *const Pair) usize {
+        return @sizeOf(Pair) + self.key_len;
+    }
+
+    pub fn key(self: *const Pair) []const u8 {
+        const block: [*]const u8 = @ptrCast(self);
+        return block[@sizeOf(Pair)..][0..self.key_len];
+    }
+};
+
 /// Keys and values that are in no storage. Nothing in it expires by itself.
 pub const Map = struct {
     gpa: Allocator,
@@ -31,42 +71,34 @@ pub const Map = struct {
     /// Where the next search for a key that may go starts.
     search_place: Places.Place = .{},
 
-    pub const Places = PartedMap(Place);
+    /// Each pair has the time here at which the first thing in its value expires, or `never`, as it
+    /// was when the key changed last. Whoever looks for what has expired need not look at each
+    /// value then.
+    pub const Places = PartedMap(*Pair, i64, textOf);
 
-    pub const Place = struct {
-        slot: *Slot,
-        /// When the first thing in the value expires, or `never`, as it was when the key changed
-        /// last. Whoever looks for what has expired need not look at each value then.
-        expires_at_ms: i64,
-    };
-
-    pub const never = std.math.maxInt(i64);
-
-    pub const Slot = struct {
-        value: Value,
-        use: Use = .{},
-        /// How often the key has changed since it is there. The change that made it may not have
-        /// been counted yet, or not at all if it was loaded from a file.
-        version: u64 = 0,
-    };
-
-    comptime {
-        assert(@sizeOf(Slot) <= 56); // An allocator has to remember 8 more, and gives out 64 then.
+    fn textOf(pair: *Pair) []const u8 {
+        return pair.key();
     }
 
-    pub const Entry = struct { key_ptr: *const []const u8, value_ptr: *Value };
-    pub const KV = struct { key: []const u8, value: Value };
+    pub const never = std.math.maxInt(i64);
 
     pub fn init(gpa: Allocator) Map {
         return .{ .gpa = gpa };
     }
 
-    /// The keys and values are for the caller to free.
+    /// The values are for the caller to free.
     pub fn deinit(self: *Map) void {
-        var it = self.places.iterator();
-        while (it.next()) |place| self.gpa.destroy(place.value_ptr.slot);
+        var it = self.iterator();
+        while (it.next()) |pair| pair.destroy(self.gpa);
         self.places.deinit(self.gpa);
         self.* = undefined;
+    }
+
+    /// Free all, the values too.
+    pub fn destroyAll(self: *Map) void {
+        var it = self.iterator();
+        while (it.next()) |pair| pair.value.deinit(self.gpa);
+        self.deinit();
     }
 
     pub fn count(self: *const Map) usize {
@@ -77,71 +109,56 @@ pub const Map = struct {
         return self.places.contains(key);
     }
 
-    pub fn getEntry(self: *Map, key: []const u8) ?Entry {
+    pub fn get(self: *Map, key: []const u8) ?*Pair {
         const place = self.places.getEntry(key) orelse return null;
-        return .{ .key_ptr = place.key_ptr, .value_ptr = &place.value_ptr.slot.value };
+        return place.key_ptr.*;
     }
 
     pub fn getPtr(self: *Map, key: []const u8) ?*Value {
-        const place = self.places.get(key) orelse return null;
-        return &place.slot.value;
+        return &(self.get(key) orelse return null).value;
     }
 
-    pub fn useOf(self: *Map, key: []const u8) ?*Use {
-        const place = self.places.get(key) orelse return null;
-        return &place.slot.use;
+    /// The key must not be there, and is copied. After an error the value is still the caller's.
+    pub fn put(self: *Map, key: []const u8, value: Value, use: Use) !*Pair {
+        const pair: *Pair = try .create(self.gpa, key, value, use);
+        errdefer pair.destroy(self.gpa);
+        self.addPair(try self.places.makeRoom(self.gpa, key), pair);
+        return pair;
     }
 
-    /// The key must not be there.
-    pub fn put(self: *Map, key: []const u8, value: Value, use: Use) !void {
-        const slot = try self.gpa.create(Slot);
-        errdefer self.gpa.destroy(slot);
-        slot.* = .{ .value = value, .use = use };
-        self.addSlot(try self.places.makeRoom(self.gpa, key), slot);
-    }
-
-    fn addSlot(self: *Map, room: Places.Room, slot: *Slot) void {
-        const expires_at_ms = slot.value.firstExpiration() orelse never;
-        room.fill(.{ .slot = slot, .expires_at_ms = expires_at_ms });
+    fn addPair(self: *Map, room: Places.Room, pair: *Pair) void {
+        const expires_at_ms = pair.value.firstExpiration() orelse never;
+        room.fill(pair, expires_at_ms);
         self.expiring_count += @intFromBool(expires_at_ms != never);
     }
 
-    pub fn fetchRemove(self: *Map, key: []const u8) ?KV {
+    /// Take a key out of the map. Its pair is for the caller to destroy.
+    pub fn fetchRemove(self: *Map, key: []const u8) ?*Pair {
         const place = self.places.fetchRemove(key) orelse return null;
-        defer self.gpa.destroy(place.value.slot);
-        self.noteRemoval(place.value);
-        return .{ .key = place.key, .value = place.value.slot.value };
-    }
-
-    fn noteRemoval(self: *Map, place: Place) void {
-        self.expiring_count -= @intFromBool(place.expires_at_ms != never);
+        self.expiring_count -= @intFromBool(place.value != never);
+        return place.key;
     }
 
     /// Give the value of a key to `target_key` of `target`, where that is not. After an error
-    /// nothing has changed. Returns the old key, which is for the caller to free.
-    pub fn moveTo(self: *Map, key: []const u8, target: *Map, target_key: []const u8) ![]const u8 {
+    /// nothing has changed.
+    pub fn moveTo(self: *Map, key: []const u8, target: *Map, target_key: []const u8) !void {
         assert(!target.contains(target_key));
-        const room = try target.places.makeRoom(target.gpa, target_key);
-        const place = self.places.fetchRemove(key).?;
-        self.noteRemoval(place.value);
-        place.value.slot.version = 0;
-        target.addSlot(room, place.value.slot);
-        return place.key;
+        const old = self.get(key).?;
+        _ = try target.put(target_key, old.value, old.use);
+        assert(self.fetchRemove(key) == old);
+        old.destroy(self.gpa);
     }
 
     /// Take all keys of `other`, none of which is here. After an error both have what they had.
     pub fn takeFrom(self: *Map, other: *Map) !void {
         var count_taken: usize = 0;
         errdefer {
-            var taken = other.places.iterator();
-            for (0..count_taken) |_| {
-                self.noteRemoval(self.places.fetchRemove(taken.next().?.key_ptr.*).?.value);
-            }
+            var taken = other.iterator();
+            for (0..count_taken) |_| _ = self.fetchRemove(taken.next().?.key());
         }
-        var places = other.places.iterator();
-        while (places.next()) |place| : (count_taken += 1) {
-            const room = try self.places.makeRoom(self.gpa, place.key_ptr.*);
-            self.addSlot(room, place.value_ptr.slot);
+        var it = other.iterator();
+        while (it.next()) |pair| : (count_taken += 1) {
+            self.addPair(try self.places.makeRoom(self.gpa, pair.key()), pair);
         }
         other.places.deinit(other.gpa);
         other.* = .init(other.gpa);
@@ -149,21 +166,22 @@ pub const Map = struct {
 
     /// A key has changed.
     pub fn noteChange(self: *Map, key: []const u8) void {
-        const place = self.places.getPtr(key) orelse return;
-        place.slot.version +%= 1;
+        const place = self.places.getEntry(key) orelse return;
+        place.key_ptr.*.version +%= 1;
         self.noteExpiration(place);
     }
 
     /// The value may expire now, or at another time, or not any more.
-    pub fn noteExpiration(self: *Map, place: *Place) void {
-        self.expiring_count -= @intFromBool(place.expires_at_ms != never);
-        place.expires_at_ms = place.slot.value.firstExpiration() orelse never;
-        self.expiring_count += @intFromBool(place.expires_at_ms != never);
+    pub fn noteExpiration(self: *Map, place: Places.Entry) void {
+        const expires_at_ms = place.key_ptr.*.value.firstExpiration() orelse never;
+        self.expiring_count -= @intFromBool(place.value_ptr.* != never);
+        self.expiring_count += @intFromBool(expires_at_ms != never);
+        place.value_ptr.* = expires_at_ms;
     }
 
-    pub fn versionOf(self: *Map, key: []const u8) ?u64 {
-        const place = self.places.get(key) orelse return null;
-        return @max(1, place.slot.version);
+    pub fn versionOf(self: *Map, key: []const u8) ?u32 {
+        const pair = self.get(key) orelse return null;
+        return @max(1, pair.version);
     }
 
     /// Keys may be removed on the way, but not added.
@@ -174,9 +192,9 @@ pub const Map = struct {
     pub const Iterator = struct {
         places: Places.Iterator,
 
-        pub fn next(self: *Iterator) ?Entry {
+        pub fn next(self: *Iterator) ?*Pair {
             const place = self.places.next() orelse return null;
-            return .{ .key_ptr = place.key_ptr, .value_ptr = &place.value_ptr.slot.value };
+            return place.key_ptr.*;
         }
     };
 };
@@ -186,49 +204,31 @@ pub const Map = struct {
 pub const KeyMap = struct {
     map: Map,
 
-    pub const Entry = Map.Entry;
-    pub const KV = Map.KV;
-
     pub fn init(gpa: Allocator) KeyMap {
         return .{ .map = .init(gpa) };
     }
 
-    /// The keys and values are for the caller to free.
-    pub fn deinit(self: *KeyMap) void {
-        self.map.deinit();
-    }
-
-    pub fn getEntry(self: *KeyMap, key: []const u8) ?Entry {
-        const entry = self.map.getEntry(key) orelse return null;
+    pub fn getPair(self: *KeyMap, key: []const u8) ?*Pair {
+        const pair = self.map.get(key) orelse return null;
         const storage = self.owner();
         const is_kept = keepsExpired(storage);
-        if (!hasExpired(storage, entry)) {
-            if (entry.value_ptr.* == .hash and !is_kept) storage.expireFields(entry);
-            storage.noteUse(slotOf(entry));
-            return entry;
+        if (!hasExpired(storage, pair)) {
+            if (pair.value == .hash and !is_kept) storage.expireFields(pair);
+            storage.noteUse(pair);
+            return pair;
         }
-        if (!is_kept) storage.expireEntry(entry);
+        if (!is_kept) storage.expireKey(pair);
         return null;
-    }
-
-    fn slotOf(entry: Entry) *Map.Slot {
-        return @alignCast(@fieldParentPtr("value", entry.value_ptr));
-    }
-
-    /// Of a key that is new.
-    fn firstUse(self: *KeyMap) Use {
-        return .init(self.owner().nowMs());
     }
 
     fn owner(self: *KeyMap) *Storage {
         return @alignCast(@fieldParentPtr("data", self));
     }
 
-    fn hasExpired(storage: *const Storage, entry: Entry) bool {
-        const value = entry.value_ptr;
+    fn hasExpired(storage: *const Storage, pair: *const Pair) bool {
         // Most keys never expire, and need no look at the clock
-        if (value.getExpiration() == null and value.* != .hash) return false;
-        return value.isExpired(storage.expiryMs());
+        if (pair.value.getExpiration() == null and pair.value != .hash) return false;
+        return pair.value.isExpired(storage.expiryMs());
     }
 
     fn keepsExpired(storage: *const Storage) bool {
@@ -237,50 +237,37 @@ pub const KeyMap = struct {
 
     /// Make place for a key, also where one that has expired would stay.
     pub fn removeExpired(self: *KeyMap, key: []const u8) void {
-        const entry = self.map.getEntry(key) orelse return;
+        const pair = self.map.get(key) orelse return;
         const storage = self.owner();
-        if (hasExpired(storage, entry)) storage.expireEntry(entry);
+        if (hasExpired(storage, pair)) storage.expireKey(pair);
     }
 
     pub fn get(self: *KeyMap, key: []const u8) ?Value {
-        return if (self.getEntry(key)) |entry| entry.value_ptr.* else null;
+        return if (self.getPair(key)) |pair| pair.value else null;
     }
 
     pub fn getPtr(self: *KeyMap, key: []const u8) ?*Value {
-        return if (self.getEntry(key)) |entry| entry.value_ptr else null;
+        return if (self.getPair(key)) |pair| &pair.value else null;
     }
 
     pub fn contains(self: *KeyMap, key: []const u8) bool {
-        return self.getEntry(key) != null;
+        return self.getPair(key) != null;
     }
 
     /// Add a key that is not there, with its whole value. The key is copied. After an error the
     /// value still belongs to the caller.
     pub fn add(self: *KeyMap, key: []const u8, value: Value) !*Value {
         self.removeExpired(key);
-        const gpa = self.owner().allocator;
-        const owned_key = try gpa.dupe(u8, key);
-        errdefer gpa.free(owned_key);
-        try self.map.put(owned_key, value, self.firstUse());
-        self.owner().notify(.new, "new", owned_key);
-        return self.map.getPtr(key).?;
+        return self.addMissing(key, value);
     }
 
-    /// Add a key that `getEntry` has just not found. It belongs to the map from now on.
-    pub fn put(self: *KeyMap, key: []const u8, value: Value) !void {
-        if (keepsExpired(self.owner())) self.removeExpired(key);
-        try self.map.put(key, value, self.firstUse());
-        self.owner().notify(.new, "new", key);
-    }
-
-    /// The key must not be there, not even as one that has expired.
-    pub fn putNoClobber(self: *KeyMap, key: []const u8, value: Value) !void {
-        return self.map.put(key, value, self.firstUse());
-    }
-
-    pub fn fetchRemove(self: *KeyMap, key: []const u8) ?KV {
-        _ = self.getEntry(key) orelse return null;
-        return self.map.fetchRemove(key);
+    /// The same for a key that `getPair` has just not found.
+    pub fn addMissing(self: *KeyMap, key: []const u8, value: Value) !*Value {
+        const storage = self.owner();
+        if (keepsExpired(storage)) self.removeExpired(key);
+        const pair = try self.map.put(key, value, .init(storage.nowMs()));
+        storage.notify(.new, "new", key);
+        return &pair.value;
     }
 
     /// Take all keys and leave none.

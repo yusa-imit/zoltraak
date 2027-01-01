@@ -11,13 +11,18 @@ const Allocator = std.mem.Allocator;
 const context: std.hash_map.StringContext = .{};
 const testing = std.testing;
 
-/// Goes with one `std.StringHashMapUnmanaged`, and hears of every key that is added or removed.
+/// Goes with one `std.HashMapUnmanaged`, and hears of every key that is added or removed.
 pub const Marks = struct {
     /// How many places have a mark, or more if new keys took some of them.
     count: u32 = 0,
 
     /// Make room for another key.
     pub fn prepareToAdd(self: *Marks, gpa: Allocator, map: anytype) !void {
+        return self.prepareToAddContext(gpa, map, context);
+    }
+
+    /// The same for a map whose keys are no strings.
+    pub fn prepareToAddContext(self: *Marks, gpa: Allocator, map: anytype, ctx: anytype) !void {
         const capacity = map.capacity();
         try map.ensureUnusedCapacity(gpa, 1);
         if (map.capacity() == capacity) {
@@ -26,7 +31,7 @@ pub const Marks = struct {
             if (self.count <= count_max) return;
             self.count = countAll(map);
             if (self.count <= count_max / 2) return;
-            map.rehash(context);
+            map.rehash(ctx);
         }
         self.count = 0;
     }
@@ -41,10 +46,15 @@ pub const Marks = struct {
     /// `key` has just been removed. Whoever looks for one goes on until it comes to a free place.
     /// So a mark right before one is of no use. Take such marks away.
     pub fn noteRemoval(self: *Marks, map: anytype, key: []const u8) void {
+        self.noteRemovalOf(map, context.hash(key));
+    }
+
+    /// The same for a key with this hash.
+    pub fn noteRemovalOf(self: *Marks, map: anytype, hash: u64) void {
         self.count += 1;
         const capacity = map.capacity();
         const places = map.metadata.?[0..capacity];
-        const first = context.hash(key) & (capacity - 1);
+        const first = hash & (capacity - 1);
         for (0..capacity) |distance| {
             const index = (first + distance) & (capacity - 1);
             if (!places[index].isFree()) continue;

@@ -24,7 +24,7 @@ const Group = @import("../group.zig").Group;
 const Import = @import("cluster.zig").Import;
 const keySlot = @import("slot.zig").keySlot;
 const links = @import("links.zig");
-const Map = @import("../storage/key_map.zig").Map;
+const Pair = @import("../storage/key_map.zig").Pair;
 const Peer = @import("../network/peer.zig").Peer;
 const Slots = @import("cluster.zig").Slots;
 const synod = @import("synod");
@@ -338,8 +338,8 @@ pub const Migration = struct {
     const Finder = struct {
         migration: *Migration,
 
-        pub fn visit(self: Finder, key: []const u8, _: *const Map.Place) !void {
-            try self.migration.add(key);
+        pub fn visit(self: Finder, pair: *const Pair, _: *const i64) !void {
+            try self.migration.add(pair.key());
         }
     };
 

@@ -7,6 +7,7 @@ const zoltraak = @import("zoltraak");
 const Allocator = std.mem.Allocator;
 const Map = zoltraak.key_map.Map;
 const Storage = zoltraak.storage.Storage;
+const Value = zoltraak.storage.Value;
 const testing = std.testing;
 
 /// Remembers the largest block that somebody asked for.
@@ -65,29 +66,21 @@ test "many keys: a map takes all those of another, or none" {
     const Trial = struct {
         fn fill(map: *Map, first: usize, count: usize) !void {
             for (first..first + count) |number| {
-                const key = try std.fmt.allocPrint(map.gpa, "key:{d}", .{number});
-                errdefer map.gpa.free(key);
+                var key_buf: [16]u8 = undefined;
+                const key = try std.fmt.bufPrint(&key_buf, "key:{d}", .{number});
                 const text = try map.gpa.dupe(u8, "a value");
                 errdefer map.gpa.free(text);
                 const expires_at: ?i64 = if (number % 3 == 0) 1000 else null;
-                try map.put(key, .{ .string = .{ .data = text, .expires_at = expires_at } }, .{});
+                const value: Value = .{ .string = .{ .data = text, .expires_at = expires_at } };
+                _ = try map.put(key, value, .{});
             }
-        }
-
-        fn deinit(map: *Map) void {
-            var entries = map.iterator();
-            while (entries.next()) |entry| {
-                map.gpa.free(entry.key_ptr.*);
-                map.gpa.free(entry.value_ptr.string.data);
-            }
-            map.deinit();
         }
 
         fn run(gpa: Allocator) !void {
             var map: Map = .init(gpa);
-            defer deinit(&map);
+            defer map.destroyAll();
             var other: Map = .init(gpa);
-            defer deinit(&other);
+            defer other.destroyAll();
             try fill(&map, 0, 30);
             try fill(&other, 30, 300);
             errdefer {

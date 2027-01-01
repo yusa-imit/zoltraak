@@ -10,7 +10,7 @@ const std = @import("std");
 const clock = @import("../utils/clock.zig");
 const Group = @import("../group.zig").Group;
 const keySlot = @import("slot.zig").keySlot;
-const Map = @import("../storage/key_map.zig").Map;
+const Pair = @import("../storage/key_map.zig").Pair;
 const SlotSet = @import("table.zig").SlotSet;
 
 const Io = std.Io;
@@ -87,7 +87,8 @@ const Finder = struct {
     /// The command that removes them.
     found: std.ArrayList([]const u8) = .empty,
 
-    pub fn visit(self: *Finder, key: []const u8, _: *const Map.Place) !void {
+    pub fn visit(self: *Finder, pair: *const Pair, _: *const i64) !void {
+        const key = pair.key();
         if (self.own.isSet(keySlot(key))) return;
         if (self.found.items.len == 0) try self.found.append(self.arena, "UNLINK");
         try self.found.append(self.arena, try self.arena.dupe(u8, key));

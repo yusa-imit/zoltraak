@@ -17,6 +17,7 @@ const aof_file = @import("storage/aof_file.zig");
 const command_keys = @import("commands/command_keys.zig");
 const persistence = @import("storage/persistence.zig");
 const Map = @import("storage/key_map.zig").Map;
+const Pair = @import("storage/key_map.zig").Pair;
 const redis_file = @import("storage/redis_file.zig");
 const removed_types = @import("storage/removed_types.zig");
 const repair = @import("repair.zig");
@@ -492,33 +493,29 @@ const OldKeys = struct {
         } else false;
         for (try namedKeys(arena, command)) |key| {
             if (!deletes and !self.storage.data.contains(key)) continue;
-            var entry = self.data.fetchRemove(key) orelse continue;
-            self.free(entry.key, &entry.value);
+            self.free(self.data.fetchRemove(key) orelse continue);
         }
         for ([_][]const u8{ "FLUSHALL", "FLUSHDB" }) |name| {
             if (!std.ascii.eqlIgnoreCase(command[0], name)) continue;
-            var it = self.data.iterator();
-            while (it.next()) |entry| self.free(entry.key_ptr.*, entry.value_ptr);
             const gpa = self.data.gpa;
-            self.data.deinit();
+            self.data.destroyAll();
             self.data = .init(gpa);
         }
     }
 
-    fn free(self: *OldKeys, key: []const u8, value: *Value) void {
-        self.storage.allocator.free(key);
-        value.deinit(self.storage.allocator);
+    fn free(self: *OldKeys, pair: *Pair) void {
+        pair.value.deinit(self.data.gpa);
+        pair.destroy(self.data.gpa);
     }
 
     /// Put the keys that are left back into the database.
     fn giveBack(self: *OldKeys) !void {
         var it = self.data.iterator();
-        while (it.next()) |entry| {
-            if (self.storage.data.contains(entry.key_ptr.*)) {
-                self.free(entry.key_ptr.*, entry.value_ptr);
-            } else try self.storage.data.put(entry.key_ptr.*, entry.value_ptr.*);
+        while (it.next()) |pair| {
+            if (!self.storage.data.contains(pair.key())) continue;
+            self.free(self.data.fetchRemove(pair.key()).?);
         }
-        self.data.deinit();
+        try self.storage.data.map.takeFrom(&self.data);
     }
 };
 

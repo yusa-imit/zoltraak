@@ -136,7 +136,7 @@ fn freq(call: *Call) !void {
         return call.fail("ERR An LFU maxmemory policy is not selected, access frequency not " ++
             "tracked. " ++ policy_hint, .{});
     }
-    const use = call.storage.data.map.useOf(call.words[2]).?;
+    const use = &call.storage.data.map.get(call.words[2]).?.use;
     try call.reply.integer(use.frequencyAt(limits, call.storage.nowMs()));
 }
 
@@ -152,7 +152,7 @@ fn idletime(call: *Call) !void {
 
 /// For how long nobody has used a key, which has to be there.
 pub fn idleSeconds(storage: *Storage, key: []const u8) i64 {
-    const use = storage.data.map.useOf(key).?;
+    const use = &storage.data.map.get(key).?.use;
     return @divFloor(use.idleMs(storage.nowMs()), 1000);
 }
 

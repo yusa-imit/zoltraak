@@ -171,8 +171,8 @@ pub const Persistence = struct {
         for (databases, 0..) |*storage, index| {
             var selected = false;
             var it = storage.data.iterator();
-            while (it.next()) |entry| {
-                const value = entry.value_ptr;
+            while (it.next()) |pair| {
+                const value = &pair.value;
                 if (value.isExpired(now)) continue;
                 if (!selected) {
                     try w.writeByte(database_selector);
@@ -181,7 +181,7 @@ pub const Persistence = struct {
                 }
                 try w.writeByte(@backingInt(value_codec.TypeByte.of(value)));
                 try value_codec.writeExpiry(w, value.getExpiration());
-                try value_codec.writeBlob(w, entry.key_ptr.*);
+                try value_codec.writeBlob(w, pair.key());
                 try value_codec.write(w, value, now, scratch);
                 try parts.partIsDone(list);
             }

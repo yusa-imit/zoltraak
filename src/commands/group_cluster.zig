@@ -405,7 +405,7 @@ fn countKeysInSlot(call: *Call, _: *Group) !void {
     const slot = try slotAt(call, 2);
     var count: usize = 0;
     var keys = call.storage.data.iterator();
-    while (keys.next()) |entry| count += @intFromBool(slot_mod.keySlot(entry.key_ptr.*) == slot);
+    while (keys.next()) |pair| count += @intFromBool(slot_mod.keySlot(pair.key()) == slot);
     try call.reply.integer(count);
 }
 
@@ -415,9 +415,9 @@ fn getKeysInSlot(call: *Call, _: *Group) !void {
     const count_max = try call.count(3, "Invalid number of keys");
     var found: std.ArrayList([]const u8) = .empty;
     var keys = call.storage.data.iterator();
-    while (keys.next()) |entry| {
+    while (keys.next()) |pair| {
         if (found.items.len == count_max) break;
-        const key = entry.key_ptr.*;
+        const key = pair.key();
         if (slot_mod.keySlot(key) == slot) try found.append(call.arena, key);
     }
     try call.reply.array(found.items.len);

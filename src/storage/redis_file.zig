@@ -126,8 +126,8 @@ pub fn write(
     for (databases, 0..) |*storage, index| {
         var is_selected = false;
         var it = storage.data.iterator();
-        while (it.next()) |entry| {
-            const value = entry.value_ptr;
+        while (it.next()) |pair| {
+            const value = &pair.value;
             if (value.isExpired(now_ms)) continue;
             if (!is_selected) {
                 try w.writeByte(@backingInt(Mark.database));
@@ -136,10 +136,10 @@ pub fn write(
             }
             counts.keys += 1;
             if (redis_values.isWhole(value)) {
-                try writeKey(w, entry.key_ptr.*, value, now_ms, scratch);
+                try writeKey(w, pair.key(), value, now_ms, scratch);
             } else {
                 counts.own_keys += 1;
-                try writeOwnKey(w, entry.key_ptr.*, value, now_ms, scratch);
+                try writeOwnKey(w, pair.key(), value, now_ms, scratch);
             }
             try parts.partIsDone(list);
         }
@@ -153,8 +153,8 @@ fn neededVersion(databases: []Storage, now_ms: i64) u8 {
     var needed: u8 = 10;
     for (databases) |*storage| {
         var it = storage.data.iterator();
-        while (it.next()) |entry| {
-            const value_type = redis_values.Type.of(entry.value_ptr, now_ms) orelse continue;
+        while (it.next()) |pair| {
+            const value_type = redis_values.Type.of(&pair.value, now_ms) orelse continue;
             needed = @max(needed, value_type.version());
         }
     }

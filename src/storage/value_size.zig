@@ -7,6 +7,7 @@ const std = @import("std");
 const json_value = @import("json_value.zig");
 const memory = @import("memory.zig");
 const Map = @import("key_map.zig").Map;
+const Pair = @import("key_map.zig").Pair;
 
 const Stream = @import("stream.zig").Stream;
 const Value = memory.Value;
@@ -16,7 +17,7 @@ const samples_max = 16;
 
 pub fn estimate(key: []const u8, value: *const Value) u64 {
     const place = @sizeOf(Map.Places.KV) + 1;
-    return place + sizeOf(key.len) + sizeOf(@sizeOf(Map.Slot)) + sizeOfData(value);
+    return place + sizeOf(@sizeOf(Pair) + key.len) + sizeOfData(value);
 }
 
 fn sizeOf(len: usize) u64 {

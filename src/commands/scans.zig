@@ -13,7 +13,7 @@ const typeName = @import("keys.zig").typeName;
 const Call = @import("call.zig").Call;
 const Command = @import("call.zig").Command;
 
-const Map = @import("../storage/key_map.zig").Map;
+const Pair = @import("../storage/key_map.zig").Pair;
 const Value = memory.Value;
 
 pub const commands = [_]struct { []const u8, Command }{
@@ -115,9 +115,10 @@ const KeyVisitor = struct {
     keys: std.ArrayList([]const u8) = .empty,
     expired_keys: std.ArrayList([]const u8) = .empty,
 
-    pub fn visit(self: *KeyVisitor, key: []const u8, place: *const Map.Place) !void {
+    pub fn visit(self: *KeyVisitor, pair: *const Pair, _: *const i64) !void {
+        const key = pair.key();
         self.count += 1;
-        const has_expired = place.slot.value.isExpired(self.now_ms);
+        const has_expired = pair.value.isExpired(self.now_ms);
         try (if (has_expired) &self.expired_keys else &self.keys).append(self.arena, key);
     }
 };

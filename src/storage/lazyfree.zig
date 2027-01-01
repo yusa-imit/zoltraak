@@ -23,13 +23,9 @@ pub const Garbage = union(enum) {
                 return 1;
             },
             .keys => |*keys| {
-                defer keys.deinit();
-                var it = keys.iterator();
-                while (it.next()) |entry| {
-                    gpa.free(entry.key_ptr.*);
-                    entry.value_ptr.deinit(gpa);
-                }
-                return keys.count();
+                const keys_count = keys.count();
+                keys.destroyAll();
+                return keys_count;
             },
         }
     }
@@ -129,8 +125,7 @@ test "what waits in the queue is freed, by the thread or at the end" {
         var keys: Map = .init(gpa);
         for ([_][]const u8{ "a", "b" }) |name| {
             const data = try gpa.dupe(u8, "text");
-            const key = try gpa.dupe(u8, name);
-            try keys.put(key, .{ .string = .{ .data = data, .expires_at = null } }, .{});
+            _ = try keys.put(name, .{ .string = .{ .data = data, .expires_at = null } }, .{});
         }
         task.submit(.{ .keys = keys });
         if (!has_thread) try std.testing.expectEqual(3, task.getPendingCount());
