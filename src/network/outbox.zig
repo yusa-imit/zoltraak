@@ -220,6 +220,17 @@ pub const Outbox = struct {
         if (!self.broken) self.breakOff();
     }
 
+    /// Take nothing more from the peer. What there is for it still goes out.
+    pub fn stopReading(self: *Outbox) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (self.broken) return;
+        // Wakes the task that reads from the peer
+        const protection = self.io.swapCancelProtection(.blocked);
+        defer _ = self.io.swapCancelProtection(protection);
+        self.stream.shutdown(self.io, .recv) catch {};
+    }
+
     fn backlog(self: *const Outbox) u64 {
         return self.waiting.items.len - self.sent + self.taken;
     }
@@ -330,6 +341,24 @@ test "a peer that reads late gets everything in order, and nobody waits for it" 
     var writing = try testing.io.concurrent(appendNumbers, .{ pair.near, count / 2, count, .none });
     defer writing.await(testing.io);
     try pair.expectNumbers(count);
+}
+
+test "a peer that may say nothing more still gets what there is for it" {
+    const pair = try Pair.open();
+    defer pair.far.close(testing.io);
+    defer pair.near.destroy();
+    var reading = try testing.io.concurrent(countBytes, .{pair.near.stream});
+    defer _ = reading.cancel(testing.io) catch 0;
+    pair.near.stopReading();
+    try testing.expectEqual(0, try reading.await(testing.io));
+    appendNumbers(pair.near, 0, 1000, .none);
+    try testing.expect(!pair.near.isBroken());
+    try pair.expectNumbers(1000);
+}
+
+fn countBytes(stream: Stream) !usize {
+    var buffer: [16]u8 = undefined;
+    return stream_io.read_some(testing.io, stream, &buffer);
 }
 
 test "what takes long to make goes before all that has come since" {
