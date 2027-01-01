@@ -190,6 +190,13 @@ test "a Redis gets what has come of a command for a stream" {
             },
         },
         .{
+            "XREADGROUP COUNT 1 GROUP g c STREAMS s 1-1",
+            &.{
+                "XGROUP CREATECONSUMER s g c",
+                "XCLAIM s g c 0 1-2 TIME ? RETRYCOUNT 2 FORCE JUSTID LASTID 1-2",
+            },
+        },
+        .{
             "XCLAIM s g d 0 1-1 7-7",
             &.{
                 "XGROUP CREATECONSUMER s g d",
@@ -203,7 +210,7 @@ test "a Redis gets what has come of a command for a stream" {
             "XAUTOCLAIM s g e 0 0 JUSTID",
             &.{
                 "XGROUP CREATECONSUMER s g e",
-                "XCLAIM s g e 0 1-2 TIME ? RETRYCOUNT 1 FORCE JUSTID LASTID 1-2",
+                "XCLAIM s g e 0 1-2 TIME ? RETRYCOUNT 2 FORCE JUSTID LASTID 1-2",
                 "XACK s g 1-1",
             },
         },

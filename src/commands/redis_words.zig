@@ -10,6 +10,9 @@
 const std = @import("std");
 const command_table = @import("command_table.zig");
 const Storage = @import("../storage/memory.zig").Storage;
+const Group = stream_data.Group;
+const Pending = stream_data.Pending;
+const stream_data = @import("../storage/stream.zig");
 const StreamId = @import("../storage/stream_id.zig").StreamId;
 const value_dump = @import("../storage/value_dump.zig");
 
@@ -265,44 +268,93 @@ fn entriesGone(self: *Told) Error!void {
     }
 }
 
+/// What XREADGROUP says before its streams.
+const Reading = struct {
+    group: []const u8 = "",
+    consumer: []const u8 = "",
+    count: usize = std.math.maxInt(usize),
+    keys: Words = &.{},
+    /// Each of them after which ID.
+    from: Words = &.{},
+
+    fn of(self: *const Told) Reading {
+        var reading: Reading = .{};
+        var index: usize = 1;
+        while (!self.is(index, "STREAMS")) : (index += 1) {
+            if (self.is(index, "GROUP")) {
+                reading.group, reading.consumer = self.words[index + 1 ..][0..2].*;
+                index += 2;
+            } else if (self.is(index, "COUNT")) {
+                index += 1;
+                const count = std.fmt.parseInt(i64, self.words[index], 10) catch 0;
+                if (count > 0) reading.count = @intCast(count);
+            } else if (self.is(index, "BLOCK")) index += 1;
+        }
+        const rest = self.words[index + 1 ..];
+        reading.keys = rest[0 .. rest.len / 2];
+        reading.from = rest[rest.len / 2 ..];
+        return reading;
+    }
+};
+
 /// XREADGROUP: what the consumer has got now, and how far the group is.
 fn deliveries(self: *Told) Error!void {
-    const streams_index = for (4..self.words.len) |index| {
-        if (self.is(index, "STREAMS")) break index + 1;
-    } else unreachable; // proof: the command has run, so it has streams
-    const group_name, const consumer_name = self.words[2..4].*;
-    const count = (self.words.len - streams_index) / 2;
-    const now_ms = self.storage.nowMs();
-    for (self.words[streams_index..][0..count], self.words[streams_index + count ..]) |key, from| {
-        if (!std.mem.eql(u8, from, ">")) continue;
+    const reading: Reading = .of(self);
+    for (reading.keys, reading.from) |key, from| {
         const stream = (try self.storage.find(key, .stream) orelse continue).*;
-        const group = stream.groups.get(group_name) orelse continue;
-        const group_words: Words = &.{ key, group_name };
-        // They are the ones just before where the group goes on
-        var ids: std.ArrayList([]const u8) = .empty;
-        var latest = group.pending.range(.min, group.last_id, .descending);
-        while (latest.next()) |pending| {
-            const is_new = pending.item.delivered_at_ms == now_ms and
-                pending.item.delivery_count == 1 and
-                std.mem.eql(u8, pending.item.consumer.name, consumer_name);
-            if (!is_new) break;
-            try ids.append(self.arena, try self.id(pending.id));
+        const group = stream.groups.get(reading.group) orelse continue;
+        const group_words: Words = &.{ key, reading.group };
+        if (std.mem.eql(u8, from, ">")) {
+            try newDeliveries(self, group_words, reading.consumer, group);
+            continue;
         }
-        if (ids.items.len == 0) {
-            const create: Words = &.{ "XGROUP", "CREATECONSUMER" };
-            try self.add(&.{ create, group_words, &.{consumer_name} });
-        } else try self.add(&.{
-            &.{"XCLAIM"},                               &.{ key, group_name, consumer_name, "0" },
-            ids.items,                                  &.{ "TIME", try self.number(now_ms) },
-            &.{ "RETRYCOUNT", "1", "FORCE", "JUSTID" },
-        });
-        const last_id: Words = &.{try self.id(group.last_id)};
-        const read: Words = if (group.read_count) |read_count|
-            &.{ "ENTRIESREAD", try self.number(read_count) }
-        else
-            &.{};
-        try self.add(&.{ &.{ "XGROUP", "SETID" }, group_words, last_id, read });
+        const consumer: Words = &.{reading.consumer};
+        try self.add(&.{ &.{ "XGROUP", "CREATECONSUMER" }, group_words, consumer });
+        // It has got these once more
+        const after = StreamId.parse(from, 0) orelse continue;
+        var left = reading.count;
+        var waiting = group.pending.range(after.next() orelse continue, .max, .ascending);
+        while (left > 0) {
+            const pending = waiting.next() orelse break;
+            if (!std.mem.eql(u8, pending.item.consumer.name, reading.consumer)) continue;
+            left -= 1;
+            if (stream.entries.get(pending.id) == null) continue;
+            try claimed(self, group_words, group.last_id, pending.id, pending.item);
+        }
     }
+}
+
+fn newDeliveries(
+    self: *Told,
+    group_words: Words,
+    consumer_name: []const u8,
+    group: *const Group,
+) Error!void {
+    const now_ms = self.storage.nowMs();
+    // They are the ones just before where the group goes on
+    var ids: std.ArrayList([]const u8) = .empty;
+    var latest = group.pending.range(.min, group.last_id, .descending);
+    while (latest.next()) |pending| {
+        const is_new = pending.item.delivered_at_ms == now_ms and
+            pending.item.delivery_count == 1 and
+            std.mem.eql(u8, pending.item.consumer.name, consumer_name);
+        if (!is_new) break;
+        try ids.append(self.arena, try self.id(pending.id));
+    }
+    if (ids.items.len == 0) {
+        const create: Words = &.{ "XGROUP", "CREATECONSUMER" };
+        try self.add(&.{ create, group_words, &.{consumer_name} });
+    } else try self.add(&.{
+        &.{"XCLAIM"},                          group_words,
+        &.{ consumer_name, "0" },              ids.items,
+        &.{ "TIME", try self.number(now_ms) }, &.{ "RETRYCOUNT", "1", "FORCE", "JUSTID" },
+    });
+    const last_id: Words = &.{try self.id(group.last_id)};
+    const read: Words = if (group.read_count) |read_count|
+        &.{ "ENTRIESREAD", try self.number(read_count) }
+    else
+        &.{};
+    try self.add(&.{ &.{ "XGROUP", "SETID" }, group_words, last_id, read });
 }
 
 /// XCLAIM: who has each of the entries now, since when, and how often somebody has got it.
@@ -310,21 +362,29 @@ fn claims(self: *Told) Error!void {
     const stream = (try self.storage.find(self.key(), .stream)).?.*;
     const group_words: Words = &.{ self.key(), self.words[2] };
     const group = stream.groups.get(self.words[2]).?;
-    const last_id = try self.id(group.last_id);
     try self.add(&.{ &.{ "XGROUP", "CREATECONSUMER" }, group_words, &.{self.words[3]} });
     for (self.words[5..]) |word| {
         const entry_id = StreamId.parse(word, 0) orelse break;
-        const pending = group.pending.get(entry_id) orelse {
-            try self.add(&.{ &.{"XACK"}, group_words, &.{word} });
-            continue;
-        };
-        try self.add(&.{ &.{"XCLAIM"}, group_words, &.{
-            try self.arena.dupe(u8, pending.consumer.name), "0",
-            word,                                           "TIME",
-            try self.number(pending.delivered_at_ms),       "RETRYCOUNT",
-            try self.number(pending.delivery_count),        "FORCE",
-            "JUSTID",                                       "LASTID",
-            last_id,
-        } });
+        if (group.pending.get(entry_id)) |pending| {
+            try claimed(self, group_words, group.last_id, entry_id, pending);
+        } else try self.add(&.{ &.{"XACK"}, group_words, &.{word} });
     }
+}
+
+/// How `pending`, the entry with this ID, is now.
+fn claimed(
+    self: *Told,
+    group_words: Words,
+    last_id: StreamId,
+    entry_id: StreamId,
+    pending: *const Pending,
+) Error!void {
+    try self.add(&.{ &.{"XCLAIM"}, group_words, &.{
+        try self.arena.dupe(u8, pending.consumer.name), "0",
+        try self.id(entry_id),                          "TIME",
+        try self.number(pending.delivered_at_ms),       "RETRYCOUNT",
+        try self.number(pending.delivery_count),        "FORCE",
+        "JUSTID",                                       "LASTID",
+        try self.id(last_id),
+    } });
 }
