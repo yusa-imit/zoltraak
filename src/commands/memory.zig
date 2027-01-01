@@ -139,8 +139,8 @@ fn usage(call: *Call) !void {
         if (!call.is(index, "SAMPLES") or index + 1 == call.words.len) return call.failSyntax();
         if (try call.integer(index + 1) < 0) return call.failSyntax();
     }
-    const value = call.storage.data.getPtr(call.words[2]) orelse return call.reply.nothing();
-    try call.reply.integer(value_size.estimate(call.words[2], value));
+    const pair = call.storage.data.getPair(call.words[2]) orelse return call.reply.nothing();
+    try call.reply.integer(value_size.estimate(pair));
 }
 
 /// MEMORY DOCTOR

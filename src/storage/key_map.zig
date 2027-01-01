@@ -24,7 +24,7 @@ const Use = @import("eviction.zig").Use;
 const Value = memory.Value;
 
 /// A key with its value. The bytes of the key follow it, so that whoever finds the one has the
-/// other.
+/// other. Behind them can be room for a text that is neither short nor long.
 pub const Pair = struct {
     value: Value,
     use: Use,
@@ -32,7 +32,9 @@ pub const Pair = struct {
     /// counted yet, or not at all if it was loaded from a file.
     version: u32 = 0,
     facts: packed struct(u32) {
-        key_len: u31,
+        key_len: u30,
+        /// Whether a byte with the size of the room and the room itself follow the key.
+        has_room: bool,
         /// Whether `Map.expiring_count` counts it.
         is_expiring: bool = false,
     },
@@ -41,13 +43,37 @@ pub const Pair = struct {
         assert(@sizeOf(Pair) <= 48); // With a key of 8 bytes it takes 64 with the allocator's own
     }
 
+    /// A longer text has a block of its own, which a longer one yet can take the place of.
+    const room_max = 128;
+
+    /// Takes the value, see `setValue`.
     pub fn create(gpa: Allocator, name: []const u8, value: Value, use: Use) !*Pair {
-        const len = std.math.cast(u31, name.len) orelse return error.OutOfMemory;
-        const block = try gpa.alignedAlloc(u8, .of(Pair), @sizeOf(Pair) + name.len);
+        const key_len = std.math.cast(u30, name.len) orelse return error.OutOfMemory;
+        const room_len = roomFor(name, &value);
+        const len = @sizeOf(Pair) + name.len + if (room_len) |len| 1 + @as(usize, len) else 0;
+        const block = try gpa.alignedAlloc(u8, .of(Pair), len);
+        errdefer gpa.free(block);
         const pair: *Pair = @ptrCast(block);
-        pair.* = .{ .value = value, .use = use, .facts = .{ .key_len = len } };
-        @memcpy(block[@sizeOf(Pair)..], name);
+        const facts: @FieldType(Pair, "facts") = .{
+            .key_len = key_len,
+            .has_room = room_len != null,
+        };
+        pair.* = .{ .value = undefined, .use = use, .facts = facts };
+        const behind = block[@sizeOf(Pair)..];
+        @memcpy(behind[0..name.len], name);
+        if (room_len) |size_of_room| behind[name.len] = size_of_room;
+        try pair.setValue(gpa, value);
         return pair;
+    }
+
+    /// How much room a new key gets for its value: what the allocator would leave empty as well.
+    fn roomFor(name: []const u8, value: *const Value) ?u8 {
+        const text = if (value.data == .string) &value.data.string else return null;
+        if (text.isShort() or text.bytes().len > room_max) return null;
+        const own = @sizeOf(usize); // What the allocator of a C library has beside each block
+        const needed = @sizeOf(Pair) + name.len + 1 + text.bytes().len + own;
+        const unused = std.mem.alignForward(usize, needed, 2 * own) - needed;
+        return @intCast(text.bytes().len + unused);
     }
 
     /// The value is for the caller to free.
@@ -57,7 +83,32 @@ pub const Pair = struct {
     }
 
     pub fn size(self: *const Pair) usize {
-        return @sizeOf(Pair) + self.facts.key_len;
+        const len = @sizeOf(Pair) + @as(usize, self.facts.key_len);
+        return if (self.facts.has_room) len + 1 + self.room().len else len;
+    }
+
+    fn room(self: *const Pair) []u8 {
+        if (!self.facts.has_room) return &.{};
+        const block: [*]u8 = @ptrCast(@constCast(self));
+        const behind = block[@sizeOf(Pair) + @as(usize, self.facts.key_len) ..];
+        return behind[1..][0..behind[0]];
+    }
+
+    /// Takes a value, and copies what is borrowed in it. What was there is for the caller to free,
+    /// and cannot be read any more. After an error nothing has changed.
+    pub fn setValue(self: *Pair, gpa: Allocator, value: Value) Allocator.Error!void {
+        var taken = value;
+        if (taken.data == .string and !taken.data.string.isShort()) {
+            const text = &taken.data.string;
+            const bytes = text.bytes();
+            if (bytes.len <= self.room().len) {
+                const place = self.room()[0..bytes.len];
+                @memmove(place, bytes);
+                text.deinit(gpa);
+                text.* = .borrow(place);
+            } else if (!text.hasBlock()) text.* = try .init(gpa, bytes);
+        }
+        self.value = taken;
     }
 
     pub fn key(self: *const Pair) []const u8 {
@@ -120,9 +171,9 @@ pub const Map = struct {
 
     /// The key must not be there, and is copied. After an error the value is still the caller's.
     pub fn put(self: *Map, key: []const u8, value: Value, use: Use) !*Pair {
+        const room = try self.places.makeRoom(self.gpa, key);
         const pair: *Pair = try .create(self.gpa, key, value, use);
-        errdefer pair.destroy(self.gpa);
-        self.addPair(try self.places.makeRoom(self.gpa, key), pair);
+        self.addPair(room, pair);
         return pair;
     }
 

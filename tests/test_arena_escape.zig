@@ -13,6 +13,7 @@ const zoltraak = @import("zoltraak");
 
 const Allocator = std.mem.Allocator;
 const Storage = zoltraak.storage.Storage;
+const Text = zoltraak.storage.Value.Payload(.string);
 
 test "no command keeps an address inside the memory of its connection" {
     const gpa = testing.allocator;
@@ -121,6 +122,7 @@ const Search = struct {
         const T = @typeInfo(@TypeOf(ptr)).pointer.child;
         if (comptime !holds_pointer(T)) return;
         if (T == Allocator) return self.check(@intFromPtr(ptr.ptr));
+        if (T == Text) return if (!ptr.isShort()) self.check(@intFromPtr(ptr.bytes().ptr));
         switch (@typeInfo(T)) {
             .optional => if (ptr.*) |*payload| try self.walk(payload),
             .array => for (ptr) |*element| try self.walk(element),

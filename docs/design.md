@@ -34,6 +34,17 @@ Every client has a task, on a thread of its own.
 A command that waits, such as `BLPOP`, gives the turn away, and gets it from the command that brings the data.
 A script (`scripting/engine.zig`) runs its commands in one turn.
 
+## Data in memory
+
+A key has one block of memory with its name, its value and when it expires (`storage/key_map.zig`). A text of up
+to 128 bytes is in it too (`storage/text.zig`), and only a longer one has a block of its own. The map of a database
+(`utils/parted_map.zig`) has the addresses of these blocks. It consists of parts and grows by one at a time, so
+that nobody waits until a million keys have moved.
+
+A small hash, set or sorted set is one block with its elements one after the other
+(`storage/packed_entries.zig`), and becomes a map or a tree when that gets larger than 4 KB. A list is a row of such
+blocks.
+
 ## Data on disk
 
 `appendonlydir` has a snapshot and a log of all that came after it. `storage/aof.zig` writes the records, and

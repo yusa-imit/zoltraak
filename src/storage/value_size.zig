@@ -19,8 +19,8 @@ const Value = memory.Value;
 /// How many elements it looks at.
 const samples_max = 16;
 
-pub fn estimate(key: []const u8, value: *const Value) u64 {
-    return Map.Places.place_size + sizeOf(@sizeOf(Pair) + key.len) + sizeOfData(value);
+pub fn estimate(pair: *const Pair) u64 {
+    return Map.Places.place_size + sizeOf(pair.size()) + sizeOfData(&pair.value);
 }
 
 fn sizeOf(len: usize) u64 {
@@ -29,7 +29,7 @@ fn sizeOf(len: usize) u64 {
 
 fn sizeOfData(value: *const Value) u64 {
     return switch (value.data) {
-        .string => |*text| sizeOf(text.bytes().len),
+        .string => |*text| sizeOf(text.blockSize()),
         .hyperloglog => sizeOf(@sizeOf(memory.HyperLogLog.Registers)),
         .list => |*list| sizeOfList(list),
         .set => |*set| switch (set.*) {
