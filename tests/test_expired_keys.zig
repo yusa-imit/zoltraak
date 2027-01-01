@@ -3,6 +3,7 @@
 const std = @import("std");
 const testing = std.testing;
 const running_server = @import("running_server.zig");
+const session = @import("session.zig");
 const stored_data = @import("stored_data.zig");
 const write_script = @import("write_script.zig");
 const zoltraak = @import("zoltraak");
@@ -444,7 +445,7 @@ test "the places of keys that have expired are given back, and others keep their
     for (0..10_000) |index| {
         const name = try std.fmt.bufPrint(&name_buf, "{d}", .{index});
         const later_ms: ?i64 = if (index % 20 == 0) Map.never - 1 else null;
-        try storage.set(name, "value", if (index % 10 == 0) later_ms else 1);
+        try storage.putText(name, "value", if (index % 10 == 0) later_ms else 1);
     }
     const map = &storage.data.map;
     try testing.expectEqual(10_000, map.count());
@@ -463,7 +464,7 @@ test "the places of keys that have expired are given back, and others keep their
     try testing.expect(map.places.capacity() <= capacity / 4);
     for (0..1000) |index| {
         const name = try std.fmt.bufPrint(&name_buf, "{d}", .{index * 10});
-        try testing.expectEqualStrings("value", storage.get(name).?);
+        try testing.expectEqualStrings("value", (try session.textOf(storage, name)).?);
     }
 }
 
@@ -475,12 +476,12 @@ test "keys that come and go do not make it slower to look for others" {
     // As full as the map gets before it grows
     const stays_count = 1600;
     for (0..stays_count) |index| {
-        try storage.set(try std.fmt.bufPrint(&name_buf, "{d}", .{index}), "value", null);
+        try storage.putText(try std.fmt.bufPrint(&name_buf, "{d}", .{index}), "value", null);
     }
     try testing.expectEqual(2048, map.places.capacity());
     for (stays_count..50_000) |index| {
         const name = try std.fmt.bufPrint(&name_buf, "{d}", .{index});
-        try storage.set(name, "value", null);
+        try storage.putText(name, "value", null);
         storage.destroyKey(name);
         var marks_count: u32 = 0;
         const part = map.places.partAt(0).?;
@@ -504,24 +505,24 @@ test "a replica keeps an expired key that a client reads until its primary has c
     var turn: CommandTurn = .{ .io = testing.io, .is_taken = true };
     storage.turn = &turn;
     turn.clock.stopped_ms = 1000;
-    try storage.set("counter", "5", 2000);
+    try storage.putText("counter", "5", 2000);
 
     // A client reads it too late, but the primary has still used it in time
     turn.clock.stopped_ms = 3000;
     turn.keeps_expired = true;
-    try testing.expectEqual(null, storage.get("counter"));
+    try testing.expectEqual(null, try session.textOf(storage, "counter"));
     try testing.expect(!storage.data.contains("counter"));
     turn.keeps_expired = false;
     turn.clock.stopped_ms = 1500;
-    try testing.expectEqualStrings("5", (try storage.find("counter", .string)).?.data);
+    try testing.expectEqualStrings("5", (try session.textOf(storage, "counter")).?);
 
     // Whatever takes its place does not wait for the primary
     turn.clock.stopped_ms = 3000;
     turn.keeps_expired = true;
-    try storage.set("counter", "7", null);
+    try storage.putText("counter", "7", null);
     turn.keeps_expired = false;
     turn.clock.stopped_ms = 1500;
-    try testing.expectEqualStrings("7", storage.get("counter").?);
+    try testing.expectEqualStrings("7", (try session.textOf(storage, "counter")).?);
     try testing.expectEqual(@as(usize, 1), storage.data.count());
 }
 
@@ -533,14 +534,10 @@ test "a snapshot whose keys expire later loads without them" {
     const storage = try Storage.init(gpa, testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     storage.turn = &turn;
-    try storage.set("string", "v", null);
-    _ = try storage.rpush("list", &.{ "a", "b" }, null);
-    _ = try storage.sadd("set", &.{ "a", "b" }, null);
-    try storage.zadd("sorted", &.{ 1, 2 }, &.{ "a", "b" }, null);
-    _ = try storage.hset("hash", &.{ "f", "g" }, &.{ "1", "2" }, null);
-    const fields = (try storage.find("hash", .hash)).?.data;
-    for ([_][]const u8{ "f", "g" }) |name| try testing.expect(fields.expire(name, 1500, 1000));
-    _ = try storage.rpush("stays", &.{"a"}, null);
+    try session.fill(storage, &.{
+        "SET string v",      "RPUSH list a b",                    "SADD set a b",  "ZADD sorted 1 a 2 b",
+        "HSET hash f 1 g 2", "HPEXPIREAT hash 1500 FIELDS 2 f g", "RPUSH stays a",
+    });
     for (names) |name| storage.data.getPtr(name).?.setExpiration(2000);
     const bytes = try zoltraak.persistence.Persistence.saveToBytes(storage[0..1], gpa);
     defer gpa.free(bytes);

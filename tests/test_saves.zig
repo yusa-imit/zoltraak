@@ -4,6 +4,7 @@ const std = @import("std");
 const testing = std.testing;
 const answers = @import("answers.zig");
 const running_server = @import("running_server.zig");
+const session = @import("session.zig");
 const stored_data = @import("stored_data.zig");
 const streams = @import("stream_helpers.zig");
 const zoltraak = @import("zoltraak");
@@ -74,9 +75,9 @@ const Saver = struct {
         try databases.init();
         defer databases.deinit();
         _ = try zoltraak.redis_file.load(&databases.all, file);
-        const texts = .{ databases.all[0].get("a").?, databases.all[0].get("b").? };
-        try testing.expectEqualStrings(texts[0], texts[1]);
-        return std.fmt.parseInt(i64, texts[0], 10);
+        const text = (try session.textOf(&databases.all[0], "a")).?;
+        try testing.expectEqualStrings(text, (try session.textOf(&databases.all[0], "b")).?);
+        return std.fmt.parseInt(i64, text, 10);
     }
 
     fn expectNoOtherFile(self: *Saver) !void {

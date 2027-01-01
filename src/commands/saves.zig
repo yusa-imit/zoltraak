@@ -59,7 +59,7 @@ fn bgsave(call: *Call) !void {
 
 /// LASTSAVE: when the last file was written, or when the server was started.
 fn lastsave(call: *Call) !void {
-    try call.reply.integer(call.storage.getLastSaveTime());
+    try call.reply.integer(call.storage.server.last_save_time_s);
 }
 
 /// BGREWRITEAOF: a snapshot of all databases takes the place of the log. The server does that once

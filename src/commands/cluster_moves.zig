@@ -262,8 +262,7 @@ fn takePart(call: *Call, group: *Group, coming: *const Import) !void {
     const storage = &call.databases[imports.database];
     const log = group.server.aof.?;
     if (start == 0) {
-        const owned = try storage.allocator.dupe(u8, bytes);
-        try storage.put(key, .{ .string = .{ .data = owned, .expires_at = null } });
+        try storage.putText(key, bytes, null);
         log.append(imports.database, storage.nowMs(), &.{ "SET", key, bytes });
         return call.reply.ok();
     }

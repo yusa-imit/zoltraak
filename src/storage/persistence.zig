@@ -110,7 +110,8 @@ pub const Persistence = struct {
         const saved = try redis_file.save(databases, allocator);
         defer allocator.free(saved.bytes);
         try replaceFile(databases[0].io, path, saved.bytes);
-        for (databases) |*storage| storage.updateLastSaveTime();
+        const server = databases[0].server;
+        server.noteSaved(server.dirty_count.load(.monotonic));
         saved.counts.log();
     }
 
@@ -137,8 +138,6 @@ pub const Persistence = struct {
 
     /// `saveToBytes` without the checksum, for whoever has the turn. The rest needs no turn.
     pub fn collect(databases: []Storage, allocator: Allocator) ![]u8 {
-        lockAll(databases);
-        defer unlockAll(databases);
         var list = std.ArrayList(u8).empty;
         errdefer list.deinit(allocator);
         var whole: Whole = .init(allocator);
@@ -188,14 +187,6 @@ pub const Persistence = struct {
             }
         }
         try w.writeByte(end_marker);
-    }
-
-    pub fn lockAll(databases: []Storage) void {
-        for (databases) |*storage| storage.mutex.lockUncancelable(storage.io);
-    }
-
-    pub fn unlockAll(databases: []Storage) void {
-        for (databases) |*storage| storage.mutex.unlock(storage.io);
     }
 
     /// Put the checksum into what `collect` has returned.

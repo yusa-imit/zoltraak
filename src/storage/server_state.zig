@@ -10,11 +10,13 @@ const std = @import("std");
 const assert = std.debug.assert;
 const clock = @import("../utils/clock.zig");
 const latency = @import("latency.zig");
-const memory = @import("memory.zig");
 const AclLog = @import("acl_log.zig").Log;
+const Config = @import("config.zig").Config;
 const CountedMemory = @import("counted_memory.zig").CountedMemory;
+const LazyFreeTask = @import("lazyfree.zig").LazyFreeTask;
 const Saving = @import("saving.zig").Saving;
 const ScriptStore = @import("../scripting/scripts.zig").ScriptStore;
+const SlowLog = @import("slowlog.zig").SlowLog;
 const Statistics = @import("statistics.zig").Statistics;
 const Tracking = @import("tracking.zig").Tracking;
 const Traffic = @import("../network/traffic.zig").Traffic;
@@ -31,7 +33,7 @@ pub const ServerState = struct {
     gpa: Allocator,
     io: std.Io,
     /// The settings of CONFIG SET.
-    config: *memory.Config,
+    config: *Config,
     /// The users and what each may do.
     users: Users,
     acl_log: AclLog,
@@ -41,9 +43,9 @@ pub const ServerState = struct {
     settings_path: ?[]const u8 = null,
     /// The scripts of EVAL and the libraries of FUNCTION LOAD.
     scripts: ScriptStore,
-    slowlog: memory.SlowLog,
+    slowlog: SlowLog,
     latency_monitor: latency.Monitor = .{},
-    lazyfree_task: memory.LazyFreeTask,
+    lazyfree_task: LazyFreeTask,
     /// DEBUG QUICKLIST-PACKED-THRESHOLD: a list with a longer element is no listpack.
     packed_node_len_max: i64 = 4096,
     /// DEBUG SET-ACTIVE-EXPIRE.
@@ -58,12 +60,12 @@ pub const ServerState = struct {
     saving: Saving = .{},
     /// Unix time of the last such file. Zero if there was none.
     last_save_time_s: i64,
+    /// Changes since then.
+    dirty_count: Atomic(u64) = .init(0),
     /// The children that have written copies of the data: `data_copy.zig`.
     forks_count: u64 = 0,
     /// How long all others waited for the last one to be there.
     last_fork_us: u64 = 0,
-    /// Changes since then.
-    dirty_count: Atomic(u64) = .init(0),
     statistics: Statistics,
     traffic: Traffic = .{},
 
@@ -77,11 +79,11 @@ pub const ServerState = struct {
         const self = try gpa.create(ServerState);
         errdefer gpa.destroy(self);
 
-        const config = try memory.Config.init(gpa, io, port, bind);
+        const config = try Config.init(gpa, io, port, bind);
         errdefer config.deinit();
         var users = try Users.init(gpa);
         errdefer users.deinit();
-        var lazyfree_task = try memory.LazyFreeTask.init(gpa, io);
+        var lazyfree_task = try LazyFreeTask.init(gpa, io);
         errdefer lazyfree_task.deinit();
         self.* = .{
             .memory = counted,
@@ -103,6 +105,12 @@ pub const ServerState = struct {
         // From here on, the threads have the addresses of the tasks
         try self.lazyfree_task.start();
         return self;
+    }
+
+    /// A file is there with all but the last changes: those since then still count.
+    pub fn noteSaved(self: *ServerState, changes_count: u64) void {
+        self.last_save_time_s = clock.unix_s(self.io);
+        _ = self.dirty_count.fetchSub(changes_count, .monotonic);
     }
 
     /// No database may use it any more.

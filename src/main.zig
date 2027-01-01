@@ -23,7 +23,6 @@ pub const group = @import("group.zig");
 pub const storage = @import("storage/memory.zig");
 pub const server_state = @import("storage/server_state.zig");
 pub const dispatch = @import("commands/dispatch.zig");
-pub const sorted_sets = @import("commands/sorted_sets.zig");
 pub const persistence = @import("storage/persistence.zig");
 pub const redis_file = @import("storage/redis_file.zig");
 pub const aof = @import("storage/aof.zig");
@@ -31,10 +30,6 @@ pub const aof_directory = @import("storage/aof_directory.zig");
 pub const aof_file = @import("storage/aof_file.zig");
 pub const data_copy = @import("storage/data_copy.zig");
 pub const pubsub = @import("storage/pubsub.zig");
-pub const replication = @import("storage/replication.zig");
-pub const replication_commands = @import("commands/replication.zig");
-pub const client = @import("commands/client.zig");
-pub const lists_commands = @import("commands/lists.zig");
 pub const cluster_table = @import("cluster/table.zig");
 pub const command_turn = @import("storage/command_turn.zig");
 pub const expiry = @import("storage/expiry.zig");
@@ -46,11 +41,10 @@ pub const write_commands = @import("commands/write_commands.zig");
 pub const command_table = @import("commands/command_table.zig");
 pub const request = @import("network/request.zig");
 pub const json_value = @import("storage/json_value.zig");
-pub const json_commands = @import("commands/json.zig");
 pub const version = @import("version.zig");
 
 // Re-export common types
-pub const ClientRegistry = client.ClientRegistry;
+pub const ClientRegistry = @import("storage/clients.zig").ClientRegistry;
 
 const Options = options_mod.Options;
 const Server = server_mod.Server;
@@ -236,82 +230,83 @@ pub fn main(init: std.process.Init) !void {
     if (server_instance.repl.group) |member| if (member.failure != null) std.process.exit(1);
 }
 
-// Zig only runs `test` blocks of files that something analyzes; these two were imported but
-// their tests never ran, so name them here. Wire further files in one at a time: most other
-// files carry stale tests that do not compile yet.
-test "main - storage modules are reachable from the test root" {
-    _ = @import("storage/redis_packs.zig");
-    _ = @import("storage/redis_registers.zig");
-    _ = @import("storage/counted_memory.zig");
-    _ = @import("storage/slowlog.zig");
-    _ = @import("options.zig");
-    _ = @import("utils/dates.zig");
-    _ = @import("group.zig");
-    _ = @import("commands/group_raft.zig");
-    _ = @import("commands/group_rules.zig");
-    _ = @import("commands/cluster_rules.zig");
-    _ = @import("cluster/slot.zig");
+// The tests of a file run only if it is named here. `tests/test_unit_tests.zig` looks for others.
+test {
     _ = @import("cluster/cluster.zig");
     _ = @import("cluster/messages.zig");
     _ = @import("cluster/migration.zig");
-    _ = @import("commands/turn_rules.zig");
-    _ = @import("commands/group_sentinel.zig");
-    _ = @import("storage/settings_file.zig");
-    _ = @import("storage/intset.zig");
-    _ = @import("storage/set_members.zig");
-    _ = @import("storage/sorted_members.zig");
-    _ = @import("storage/sorted_tree.zig");
-    _ = @import("storage/hyper_log_log.zig");
-    _ = @import("storage/list_elements.zig");
-    _ = @import("protocol/reply.zig");
-    _ = @import("commands/command_table.zig");
-    _ = @import("storage/acl.zig");
-    _ = @import("storage/acl_log.zig");
-    _ = @import("storage/clients.zig");
-    _ = @import("storage/tracking.zig");
-    _ = @import("commands/monitor.zig");
+    _ = @import("cluster/slot.zig");
+    _ = @import("commands/cluster_rules.zig");
+    _ = @import("commands/command_docs.zig");
     _ = @import("commands/command_keys.zig");
-    _ = @import("storage/latency.zig");
-    _ = @import("storage/statistics.zig");
+    _ = @import("commands/command_table.zig");
+    _ = @import("commands/dispatch.zig");
+    _ = @import("commands/group_raft.zig");
+    _ = @import("commands/group_rules.zig");
+    _ = @import("commands/group_sentinel.zig");
+    _ = @import("commands/info.zig");
+    _ = @import("commands/monitor.zig");
     _ = @import("commands/timing.zig");
-    _ = @import("scripting/scripts.zig");
-    _ = @import("storage/json_value.zig");
-    _ = @import("storage/json_path.zig");
-    _ = @import("utils/regex.zig");
-    _ = @import("storage/eviction.zig");
-    _ = @import("storage/backlog.zig");
-    _ = @import("storage/replication.zig");
-    _ = @import("storage/notifications.zig");
-    _ = @import("network/reply_line.zig");
-    _ = @import("network/output_limits.zig");
-    _ = @import("replica_link.zig");
+    _ = @import("commands/transactions.zig");
+    _ = @import("commands/turn_rules.zig");
     _ = @import("fixed_expiry.zig");
-    _ = @import("utils/clock.zig");
-    _ = @import("utils/list_writer.zig");
-    _ = @import("utils/bits.zig");
-    _ = @import("utils/geohash.zig");
-    _ = @import("utils/longest_common.zig");
-    _ = @import("utils/numbers.zig");
+    _ = @import("group.zig");
     _ = @import("network/listener.zig");
-    _ = @import("network/stream_io.zig");
     _ = @import("network/outbox.zig");
+    _ = @import("network/output_limits.zig");
     _ = @import("network/reply_batch.zig");
+    _ = @import("network/reply_line.zig");
     _ = @import("network/request.zig");
+    _ = @import("network/stream_io.zig");
+    _ = @import("options.zig");
+    _ = @import("protocol/reply.zig");
+    _ = @import("replica_link.zig");
     _ = @import("scripting/library_dump.zig");
     _ = @import("scripting/lua_cjson.zig");
+    _ = @import("scripting/scripts.zig");
+    _ = @import("server.zig");
+    _ = @import("storage/acl.zig");
+    _ = @import("storage/acl_log.zig");
+    _ = @import("storage/aof.zig");
+    _ = @import("storage/backlog.zig");
+    _ = @import("storage/clients.zig");
+    _ = @import("storage/config.zig");
+    _ = @import("storage/counted_memory.zig");
+    _ = @import("storage/eviction.zig");
     _ = @import("storage/hash_fields.zig");
+    _ = @import("storage/hyper_log_log.zig");
     _ = @import("storage/id_map.zig");
+    _ = @import("storage/intset.zig");
+    _ = @import("storage/json_path.zig");
+    _ = @import("storage/json_value.zig");
+    _ = @import("storage/latency.zig");
+    _ = @import("storage/lazyfree.zig");
+    _ = @import("storage/list_elements.zig");
+    _ = @import("storage/notifications.zig");
     _ = @import("storage/producers.zig");
+    _ = @import("storage/rates.zig");
+    _ = @import("storage/redis_packs.zig");
+    _ = @import("storage/redis_registers.zig");
+    _ = @import("storage/replication.zig");
+    _ = @import("storage/set_members.zig");
+    _ = @import("storage/settings.zig");
+    _ = @import("storage/settings_file.zig");
+    _ = @import("storage/slowlog.zig");
+    _ = @import("storage/sorted_members.zig");
+    _ = @import("storage/sorted_tree.zig");
+    _ = @import("storage/statistics.zig");
     _ = @import("storage/stream_id.zig");
+    _ = @import("storage/tracking.zig");
+    _ = @import("utils/bits.zig");
+    _ = @import("utils/clock.zig");
+    _ = @import("utils/dates.zig");
+    _ = @import("utils/geohash.zig");
+    _ = @import("utils/glob.zig");
+    _ = @import("utils/list_writer.zig");
+    _ = @import("utils/longest_common.zig");
     _ = @import("utils/map_marks.zig");
     _ = @import("utils/map_scan.zig");
+    _ = @import("utils/numbers.zig");
     _ = @import("utils/parted_map.zig");
-}
-
-// Minimal test to ensure modules compile
-test "main - modules import correctly" {
-    const allocator = std.testing.allocator;
-    _ = allocator;
-    // If we got here, all imports are valid
-    try std.testing.expect(true);
+    _ = @import("utils/regex.zig");
 }

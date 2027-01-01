@@ -108,7 +108,8 @@ fn populate(call: *Call) !void {
             try text.resize(call.arena, len);
             if (len > start) @memset(text.items[start..], 0);
         };
-        try call.storage.set(key.items, text.items, null);
+        try call.storage.putText(key.items, text.items, null);
+        call.storage.noteChange(key.items);
     }
     try call.reply.ok();
 }

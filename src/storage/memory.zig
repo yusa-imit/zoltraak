@@ -1,35 +1,31 @@
+//! The databases of a server, and the values that their keys have.
+//!
+//! Whoever uses a database has the turn, see `command_turn.zig`.
+//!
+//! Allocation: a `Value` has its content with the allocator of its database, which frees it.
+
 const std = @import("std");
-const numbers = @import("../utils/numbers.zig");
-const assert = std.debug.assert;
-const config_mod = @import("config.zig");
-const slowlog_mod = @import("slowlog.zig");
-const latency_mod = @import("latency.zig");
+const clock = @import("../utils/clock.zig");
 const json_value = @import("json_value.zig");
-const notifications_mod = @import("notifications.zig");
-const pubsub_mod = @import("pubsub.zig");
-const lazyfree_mod = @import("lazyfree.zig");
+const notifications = @import("notifications.zig");
+const redis_registers = @import("redis_registers.zig");
+const tracking = @import("tracking.zig");
+const value_dump = @import("value_dump.zig");
+
+const assert = std.debug.assert;
+const CommandTurn = @import("command_turn.zig").CommandTurn;
+const Config = @import("config.zig").Config;
+const HashFields = @import("hash_fields.zig").HashFields;
+const KeyMap = @import("key_map.zig").KeyMap;
 const ListElements = @import("list_elements.zig").ListElements;
-const ListEnd = @import("list_elements.zig").End;
+const Map = @import("key_map.zig").Map;
+const PubSub = @import("pubsub.zig").PubSub;
+const ServerState = @import("server_state.zig").ServerState;
 const SetMembers = @import("set_members.zig").SetMembers;
 const SortedMembers = @import("sorted_members.zig").SortedMembers;
 const Stream = @import("stream.zig").Stream;
-const tracking = @import("tracking.zig");
-const clock = @import("../utils/clock.zig");
-const ListWriter = @import("../utils/list_writer.zig").ListWriter;
-
-pub const Config = config_mod.Config;
-const CommandTurn = @import("command_turn.zig").CommandTurn;
-const HashFields = @import("hash_fields.zig").HashFields;
 pub const HyperLogLog = @import("hyper_log_log.zig").HyperLogLog;
-const redis_registers = @import("redis_registers.zig");
-const value_dump = @import("value_dump.zig");
-const KeyMap = @import("key_map.zig").KeyMap;
-const Map = @import("key_map.zig").Map;
-const ServerState = @import("server_state.zig").ServerState;
-pub const SlowLog = slowlog_mod.SlowLog;
-pub const LazyFreeTask = lazyfree_mod.LazyFreeTask;
 
-/// Type of value stored in the key-value store
 pub const ValueType = enum {
     string,
     list,
@@ -41,10 +37,8 @@ pub const ValueType = enum {
     json,
 };
 
-/// Value stored in the key-value store with optional expiration
-/// Tagged union supporting multiple Redis data types
-///
-/// The database keeps one for each key, so what is large in it has to be allocated on its own.
+/// What a key has. The database keeps one for each key, so what is large in it has to be allocated
+/// on its own.
 pub const Value = union(ValueType) {
     string: StringValue,
     list: ListValue,
@@ -157,7 +151,7 @@ comptime {
     assert(@sizeOf(Value) <= 40);
 }
 
-/// Thread-safe in-memory storage engine with TTL support
+/// One of the databases of a server.
 pub const Storage = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -167,8 +161,7 @@ pub const Storage = struct {
     /// What all databases of a server share. `config` points into it.
     server: *ServerState,
     config: *Config,
-    mutex: std.Io.Mutex,
-    pubsub_state: ?*pubsub_mod.PubSub, // Optional pubsub state for firing notifications (set by server after init)
+    pubsub_state: ?*PubSub,
     /// How the commands of a server take turns. Null outside a server.
     turn: ?*CommandTurn = null,
 
@@ -195,40 +188,28 @@ pub const Storage = struct {
             .index = index,
             .server = server,
             .config = server.config,
-            .mutex = .init,
             .pubsub_state = null,
         };
         assert(storage.data.count() == 0);
     }
 
-    /// What belongs to the keys, and goes with them when two databases trade places.
-    const swapped_fields = [_][]const u8{
-        "data",
-    };
-
     /// Exchange the keys of two databases (SWAPDB).
     pub fn swapContents(self: *Storage, other: *Storage) void {
         assert(self != other);
         assert(self.server == other.server);
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-        other.mutex.lockUncancelable(other.io);
-        defer other.mutex.unlock(other.io);
-        inline for (swapped_fields) |name| {
-            std.mem.swap(@FieldType(Storage, name), &@field(self, name), &@field(other, name));
-        }
+        std.mem.swap(KeyMap, &self.data, &other.data);
     }
 
     /// Tell the subscribers of keyspace events what has happened to a key.
     pub fn notify(
         self: *Storage,
-        class: notifications_mod.NotificationFlag,
+        class: notifications.NotificationFlag,
         event: []const u8,
         key: []const u8,
     ) void {
         const pubsub = self.pubsub_state orelse return;
         const gpa = self.allocator;
-        notifications_mod.notify(gpa, self.config, pubsub, self.index, class, key, event);
+        notifications.notify(gpa, self.config, pubsub, self.index, class, key, event);
     }
 
     /// Counterpart of `init`.
@@ -297,7 +278,7 @@ pub const Storage = struct {
         target.notify(.new, "new", target_key);
     }
 
-    /// Free the fields of a hash that have expired. The caller holds the lock.
+    /// Free the fields of a hash that have expired.
     pub fn expireFields(self: *Storage, entry: KeyMap.Entry) void {
         const fields = entry.value_ptr.hash.data;
         if (fields.expires_from_ms == null) return;
@@ -305,7 +286,7 @@ pub const Storage = struct {
         assert(fields.storedCount() > 0); // Else the key has expired.
     }
 
-    /// Remove a key that has expired and free its value. The caller holds the lock.
+    /// Remove a key that has expired and free its value.
     pub fn expireEntry(self: *Storage, entry: KeyMap.Entry) void {
         const key = entry.key_ptr.*;
         self.notify(.expired, "expired", key);
@@ -334,29 +315,6 @@ pub const Storage = struct {
             slot.use.command = turn.command_number;
         }
         slot.use.note(&self.config.limits, self.nowMs(), self.server.random());
-    }
-
-    /// Get string value for key
-    /// Returns null if key doesn't exist, is expired, or is not a string
-    /// Expired keys are lazily deleted.
-    /// Tracks keyspace_hits/misses: hit when string found, miss when key absent or expired.
-    pub fn get(self: *Storage, key: []const u8) ?[]const u8 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-
-        const entry = self.data.getEntry(key) orelse {
-            self.server.statistics.countRead(false);
-            return null;
-        };
-
-        // Check type — only strings count as hits for the GET command path
-        return switch (entry.value_ptr.*) {
-            .string => |s| blk: {
-                self.server.statistics.countRead(true);
-                break :blk s.data;
-            },
-            else => null, // WRONGTYPE — do not track as hit or miss (will return WRONGTYPE error)
-        };
     }
 
     // Values of any type
@@ -428,6 +386,12 @@ pub const Storage = struct {
         try self.data.put(owned, value);
     }
 
+    /// Give a key a copy of a text.
+    pub fn putText(self: *Storage, key: []const u8, text: []const u8, expires_at: ?i64) !void {
+        const data = try self.allocator.dupe(u8, text);
+        try self.put(key, .{ .string = .{ .data = data, .expires_at = expires_at } });
+    }
+
     /// The value of a key that has to be a list, which is a new one if there is no such key. Then
     /// the caller has to put an element into it, or to remove the key again.
     pub fn findOrMakeList(self: *Storage, key: []const u8) !*Value.ListValue {
@@ -480,181 +444,11 @@ pub const Storage = struct {
         return self.config.count("proto-max-bulk-len");
     }
 
-    // Values for whoever fills or reads them without a command
-
-    pub fn set(self: *Storage, key: []const u8, value: []const u8, expires_at: ?i64) !void {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-        const data = try self.allocator.dupe(u8, value);
-        try self.put(key, .{ .string = .{ .data = data, .expires_at = expires_at } });
-        self.noteChange(key);
-    }
-
-    pub fn rpush(
-        self: *Storage,
-        key: []const u8,
-        elements: []const []const u8,
-        expires_at: ?i64,
-    ) !usize {
-        return self.pushAll(key, .tail, elements, expires_at);
-    }
-
-    pub fn lpush(
-        self: *Storage,
-        key: []const u8,
-        elements: []const []const u8,
-        expires_at: ?i64,
-    ) !usize {
-        return self.pushAll(key, .head, elements, expires_at);
-    }
-
-    /// `expires_at` counts for a new key. Returns how many elements there are then.
-    fn pushAll(
-        self: *Storage,
-        key: []const u8,
-        end: ListEnd,
-        elements: []const []const u8,
-        expires_at: ?i64,
-    ) !usize {
-        assert(elements.len > 0);
-        const is_new = !self.data.contains(key);
-        const list = try self.findOrMakeList(key);
-        if (is_new) list.expires_at = expires_at;
-        for (elements) |element| try list.data.push(self.allocator, end, element);
-        self.noteChange(key);
-        return list.data.count();
-    }
-
-    pub fn llen(self: *Storage, key: []const u8) ?usize {
-        const list = (self.find(key, .list) catch return null) orelse return null;
-        return list.data.count();
-    }
-
-    /// The elements between two indexes. They belong to the list.
-    pub fn lrange(
-        self: *Storage,
-        allocator: std.mem.Allocator,
-        key: []const u8,
-        first: i64,
-        last: i64,
-    ) !?[][]const u8 {
-        const list = (self.find(key, .list) catch return null) orelse return null;
-        const range = numbers.indexRange(first, last, list.data.count());
-        const elements = try allocator.alloc([]const u8, range.end - range.start);
-        for (elements, range.start..) |*element, index| element.* = list.data.at(index);
-        return elements;
-    }
-
-    /// `expires_at` counts for a new key.
-    pub fn zadd(
-        self: *Storage,
-        key: []const u8,
-        scores: []const f64,
-        members: []const []const u8,
-        expires_at: ?i64,
-    ) !void {
-        assert(members.len > 0);
-        const is_new = !self.data.contains(key);
-        const sorted_set = try self.findOrMakeSortedSet(key);
-        if (is_new) sorted_set.expires_at = expires_at;
-        for (scores, members) |score, member| {
-            try sorted_set.data.put(self.allocator, member, score);
-        }
-        self.noteChange(key);
-    }
-
-    pub fn zcard(self: *Storage, key: []const u8) ?usize {
-        const sorted_set = (self.find(key, .sorted_set) catch return null) orelse return null;
-        return sorted_set.data.count();
-    }
-
-    pub fn zscore(self: *Storage, key: []const u8, member: []const u8) ?f64 {
-        const sorted_set = (self.find(key, .sorted_set) catch return null) orelse return null;
-        return sorted_set.data.scoreOf(member);
-    }
-
-    /// `expires_at` counts for a new key. Returns how many members are new.
-    pub fn sadd(
-        self: *Storage,
-        key: []const u8,
-        members: []const []const u8,
-        expires_at: ?i64,
-    ) !usize {
-        assert(members.len > 0);
-        const is_new = !self.data.contains(key);
-        const set_value = try self.findOrMakeSet(key);
-        if (is_new) set_value.expires_at = expires_at;
-        const integers_max = self.setIntegersMax();
-        var added: usize = 0;
-        for (members) |member| {
-            if (try set_value.data.add(self.allocator, member, integers_max)) added += 1;
-        }
-        self.noteChange(key);
-        return added;
-    }
-
-    pub fn scard(self: *Storage, key: []const u8) ?usize {
-        const set_value = (self.find(key, .set) catch return null) orelse return null;
-        return set_value.data.count();
-    }
-
-    /// Copies of the members, for the caller to free one by one.
-    pub fn smembers(
-        self: *Storage,
-        allocator: std.mem.Allocator,
-        key: []const u8,
-    ) !?[]const []const u8 {
-        const set_value = (self.find(key, .set) catch return null) orelse return null;
-        return try set_value.data.copyAll(allocator);
-    }
-
-    /// Returns how many of the fields are new.
-    pub fn hset(
-        self: *Storage,
-        key: []const u8,
-        names: []const []const u8,
-        values: []const []const u8,
-        expires_at: ?i64,
-    ) !usize {
-        const hash = try self.findOrMakeHash(key);
-        if (hash.data.storedCount() == 0) hash.expires_at = expires_at;
-        var added: usize = 0;
-        for (names, values) |name, value| {
-            const expiry: HashFields.Expiry = .{ .at_ms = null };
-            if (try hash.data.put(name, value, expiry, self.expiryMs())) added += 1;
-        }
-        self.noteChange(key);
-        return added;
-    }
-
-    pub fn hget(self: *Storage, key: []const u8, name: []const u8) ?[]const u8 {
-        const hash = (self.find(key, .hash) catch return null) orelse return null;
-        const field = hash.data.get(name, self.expiryMs()) orelse return null;
-        return field.data;
-    }
-
-    pub fn hlen(self: *Storage, key: []const u8) ?usize {
-        const hash = (self.find(key, .hash) catch return null) orelse return null;
-        return hash.data.count(self.expiryMs());
-    }
-
-    /// Each name with its value after it. Only the slice is for the caller to free.
-    pub fn hgetall(self: *Storage, allocator: std.mem.Allocator, key: []const u8) !?[][]const u8 {
-        const hash = (self.find(key, .hash) catch return null) orelse return null;
-        var parts: std.ArrayList([]const u8) = .empty;
-        errdefer parts.deinit(allocator);
-        var it = hash.data.iterator(self.expiryMs());
-        while (it.next()) |entry| {
-            try parts.appendSlice(allocator, &.{ entry.name, entry.field.data });
-        }
-        return try parts.toOwnedSlice(allocator);
-    }
-
     /// A key has another value, or is gone. Count that, and tell whoever waits for the key,
     /// watches it or has a copy of its value.
     pub fn noteChange(self: *Storage, key: []const u8) void {
         self.data.map.noteChange(key);
-        self.incrementDirty(1);
+        self.countChange();
         const turn = self.turn orelse return;
         turn.keyChanged(self, key);
         // A client cannot know what its script changes. Redis tells it only with BCAST
@@ -666,7 +460,7 @@ pub const Storage = struct {
     /// Something of a key has changed that is not its value, like a group of a stream. A command
     /// that waits for the key may need that.
     pub fn noteInnerChange(self: *Storage, key: []const u8) void {
-        self.incrementDirty(1);
+        self.countChange();
         if (self.turn) |turn| turn.wakeWaits(self, key);
     }
 
@@ -699,10 +493,6 @@ pub const Storage = struct {
         return try value_dump.write(gpa, value, self.nowMs());
     }
 
-    pub fn getCurrentTimestamp(io: std.Io) i64 {
-        return clock.unix_ms(io);
-    }
-
     /// What time it is for the command that is running, in Unix milliseconds.
     pub fn nowMs(self: *const Storage) i64 {
         if (self.turn) |turn| return turn.clock.nowMs(self.io);
@@ -715,310 +505,8 @@ pub const Storage = struct {
         return clock.unix_ms(self.io);
     }
 
-    /// Get the Unix timestamp (seconds) of the last successful RDB save
-    pub fn getLastSaveTime(self: *Storage) i64 {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-        return self.server.last_save_time_s;
-    }
-
-    /// Update the last save time to current Unix timestamp and reset dirty counter
-    pub fn updateLastSaveTime(self: *Storage) void {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-        self.server.last_save_time_s = @divFloor(self.nowMs(), 1000);
-        _ = self.server.dirty_count.store(0, .monotonic);
-    }
-
-    /// A file is there with all but the last changes: those since then still count.
-    pub fn noteSaved(self: *Storage, changes_count: u64) void {
-        self.server.last_save_time_s = @divFloor(self.nowMs(), 1000);
-        _ = self.server.dirty_count.fetchSub(changes_count, .monotonic);
-    }
-
-    /// Return the number of write operations since the last successful RDB save
-    pub fn getDirtyCount(self: *const Storage) u64 {
-        return self.server.dirty_count.load(.monotonic);
-    }
-
-    /// Increment the dirty counter by n (called on each key-modifying operation)
-    pub fn incrementDirty(self: *Storage, n: u64) void {
-        _ = self.server.dirty_count.fetchAdd(n, .monotonic);
+    /// Something has changed that the next file will have and the last one has not.
+    pub fn countChange(self: *Storage) void {
+        _ = self.server.dirty_count.fetchAdd(1, .monotonic);
     }
 };
-
-// Embedded unit tests
-
-test "storage - init and deinit" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-}
-
-test "storage - set and get string" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.set("key1", "value1", null);
-    const result = storage.get("key1");
-    try std.testing.expect(result != null);
-    try std.testing.expectEqualStrings("value1", result.?);
-}
-
-test "storage - get non-existent key" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const result = storage.get("nosuchkey");
-    try std.testing.expect(result == null);
-}
-
-test "storage - set overwrites existing key" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.set("key1", "value1", null);
-    try storage.set("key1", "value2", null);
-    const result = storage.get("key1");
-    try std.testing.expect(result != null);
-    try std.testing.expectEqualStrings("value2", result.?);
-}
-
-test "storage - set with expiration in future" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const now = Storage.getCurrentTimestamp(std.testing.io);
-    const expires_at = now + 10000; // 10 seconds in future
-
-    try storage.set("key1", "value1", expires_at);
-    const result = storage.get("key1");
-    try std.testing.expect(result != null);
-    try std.testing.expectEqualStrings("value1", result.?);
-}
-
-test "storage - set updates expiration" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const now = Storage.getCurrentTimestamp(std.testing.io);
-
-    // Set with expiration
-    try storage.set("key1", "value1", now + 10000);
-
-    // Update without expiration
-    try storage.set("key1", "value2", null);
-
-    const result = storage.get("key1");
-    try std.testing.expect(result != null);
-    try std.testing.expectEqualStrings("value2", result.?);
-}
-
-test "storage - set respects expiration" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const now = Storage.getCurrentTimestamp(std.testing.io);
-    const expires_at = now - 1000; // Already expired
-
-    const members = [_][]const u8{"one"};
-    _ = try storage.sadd("myset", &members, expires_at);
-
-    // Should return false/null for expired set
-    const is_member = try storage.sismember("myset", "one");
-    try std.testing.expect(!is_member);
-}
-
-// ── Stream tests ──────────────────────────────────────────────────────────────
-
-test "keyspace notifications - expired flag required" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Enable keyspace/keyevent but NOT expired flag
-    try storage.config.set("notify-keyspace-events", "KE");
-
-    const now = Storage.getCurrentTimestamp(std.testing.io);
-    const expires_at = now - 1000;
-
-    try storage.set("key1", "value1", expires_at);
-
-    // Expired event should not fire (flag not enabled)
-    const result = storage.get("key1");
-    try std.testing.expect(result == null);
-}
-
-test "keyspace hits - GET on existing string key increments hit counter" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.set("mykey", "hello", null);
-    const initial_hits = storage.server.statistics.hits_count;
-    const initial_misses = storage.server.statistics.misses_count;
-
-    _ = storage.get("mykey");
-
-    try std.testing.expectEqual(initial_hits + 1, storage.server.statistics.hits_count);
-    try std.testing.expectEqual(initial_misses, storage.server.statistics.misses_count);
-}
-
-test "keyspace misses - GET on non-existent key increments miss counter" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const initial_hits = storage.server.statistics.hits_count;
-    const initial_misses = storage.server.statistics.misses_count;
-
-    _ = storage.get("nosuchkey");
-
-    try std.testing.expectEqual(initial_hits, storage.server.statistics.hits_count);
-    try std.testing.expectEqual(initial_misses + 1, storage.server.statistics.misses_count);
-}
-
-test "keyspace hits/misses - multiple GETs accumulate correctly" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.set("k1", "v1", null);
-    try storage.set("k2", "v2", null);
-
-    _ = storage.get("k1"); // hit
-    _ = storage.get("k2"); // hit
-    _ = storage.get("k3"); // miss
-    _ = storage.get("k4"); // miss
-    _ = storage.get("k5"); // miss
-
-    try std.testing.expectEqual(@as(u64, 2), storage.server.statistics.hits_count);
-    try std.testing.expectEqual(@as(u64, 3), storage.server.statistics.misses_count);
-}
-
-test "keyspace hits - GET on expired key counts as miss" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    // Set with expiry far in the past (1 ms after epoch = already expired)
-    const past_time_ms: i64 = 1;
-    try storage.set("expiredkey", "value", past_time_ms);
-
-    const initial_misses = storage.server.statistics.misses_count;
-
-    // Attempt to GET the expired key — should count as miss
-    _ = storage.get("expiredkey");
-
-    try std.testing.expectEqual(initial_misses + 1, storage.server.statistics.misses_count);
-}
-
-test "storage - expired_keys counter increments on lazy expiration" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try std.testing.expectEqual(@as(u64, 0), storage.server.statistics.expired_count);
-
-    const past = Storage.getCurrentTimestamp(std.testing.io) - 1000;
-    try storage.set("key1", "val1", past);
-    try storage.set("key2", "val2", past);
-
-    // Accessing expired keys triggers lazy deletion and increments the counter
-    _ = storage.get("key1");
-    try std.testing.expectEqual(@as(u64, 1), storage.server.statistics.expired_count);
-    _ = storage.get("key2");
-    try std.testing.expectEqual(@as(u64, 2), storage.server.statistics.expired_count);
-}
-
-test "storage - run_id is 40 hex chars" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try std.testing.expectEqual(@as(usize, 40), storage.server.run_id.len);
-    for (storage.server.run_id) |c| {
-        const is_hex = (c >= '0' and c <= '9') or (c >= 'a' and c <= 'f');
-        try std.testing.expect(is_hex);
-    }
-}
-
-test "storage - dirty_count increments on set()" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try std.testing.expectEqual(@as(u64, 0), storage.getDirtyCount());
-
-    try storage.set("k1", "v1", null);
-    try std.testing.expectEqual(@as(u64, 1), storage.getDirtyCount());
-
-    try storage.set("k1", "v2", null); // overwrite
-    try std.testing.expectEqual(@as(u64, 2), storage.getDirtyCount());
-
-    try storage.set("k2", "v2", null);
-    try std.testing.expectEqual(@as(u64, 3), storage.getDirtyCount());
-}
-
-test "storage - dirty_count resets after updateLastSaveTime()" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try storage.set("k1", "v1", null);
-    try storage.set("k2", "v2", null);
-    try std.testing.expect(storage.getDirtyCount() > 0);
-
-    storage.updateLastSaveTime();
-    try std.testing.expectEqual(@as(u64, 0), storage.getDirtyCount());
-
-    // Writes after save increment again
-    try storage.set("k3", "v3", null);
-    try std.testing.expectEqual(@as(u64, 1), storage.getDirtyCount());
-}
-
-test "storage - dirty_count increments on lpush()" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const before = storage.getDirtyCount();
-    _ = try storage.lpush("mylist", &[_][]const u8{ "a", "b" }, null);
-    try std.testing.expectEqual(before + 1, storage.getDirtyCount());
-
-    _ = try storage.lpush("mylist", &[_][]const u8{"c"}, null);
-    try std.testing.expectEqual(before + 2, storage.getDirtyCount());
-}
-
-test "storage - dirty_count increments on hset()" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const before = storage.getDirtyCount();
-    _ = try storage.hset("myhash", &[_][]const u8{"f1"}, &[_][]const u8{"v1"}, null);
-    try std.testing.expectEqual(before + 1, storage.getDirtyCount());
-}
-
-// ── Tiger Style assertion baseline: lifecycle/stats/introspection coverage ──
-
-test "storage - the notification flags follow the setting" {
-    const allocator = std.testing.allocator;
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    try std.testing.expectEqual(0, storage.config.notification_flags);
-    try storage.config.set("notify-keyspace-events", "Kg");
-    const expected = notifications_mod.parse("Kg").?.flags;
-    try std.testing.expect(expected != 0);
-    try std.testing.expectEqual(expected, storage.config.notification_flags);
-
-    try std.testing.expectError(error.NoEvent, storage.config.set("notify-keyspace-events", "Q"));
-    try std.testing.expectEqual(expected, storage.config.notification_flags);
-}

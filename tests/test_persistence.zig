@@ -3,6 +3,7 @@
 
 const builtin = @import("builtin");
 const std = @import("std");
+const session = @import("session.zig");
 const zoltraak = @import("zoltraak");
 
 const memory = zoltraak.storage;
@@ -18,159 +19,55 @@ fn one(storage: *Storage) []Storage {
     return @as(*[1]Storage, storage);
 }
 
-test "persistence: save and load strings" {
-    const allocator = std.testing.allocator;
+test "persistence: a file brings back every kind of value, and no key that has expired" {
+    const gpa = std.testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrint(arena, ".zig-cache/tmp/{s}/dump.rdb", .{&tmp.sub_path});
 
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
+    var saved: session.Session = undefined;
+    try saved.init(gpa);
+    defer saved.deinit();
+    for ([_][]const u8{
+        "SET text world",         "SET stays value PX 60000",    "RPUSH list a b c",
+        "HSET hash name Alice",   "SADD set x y z",              "SADD numbers 1 2 3",
+        "ZADD sorted 1 a 2 b",    "XADD stream 1-1 field value", "PFADD registers a b",
+        "JSON.SET json $ [1,{}]",
+    }) |line| _ = try saved.execute(arena, try session.wordsOf(arena, line));
+    try saved.storage.putText("gone", "value", 1);
+    try Persistence.save(one(saved.storage), path, gpa);
 
-    try storage.set("hello", "world", null);
-    try storage.set("foo", "bar", null);
-
-    const tmp_path = "/tmp/zoltraak_test_rdb.rdb";
-    try Persistence.save(one(storage), tmp_path, allocator);
-
-    const storage2 = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage2.deinit();
-
-    const count = try Persistence.load(one(storage2), tmp_path, allocator);
-    try std.testing.expectEqual(@as(usize, 2), count);
-    try std.testing.expectEqualStrings("world", storage2.get("hello").?);
-    try std.testing.expectEqualStrings("bar", storage2.get("foo").?);
-
-    std.Io.Dir.cwd().deleteFile(std.testing.io, tmp_path) catch {};
+    var loaded: session.Session = undefined;
+    try loaded.init(gpa);
+    defer loaded.deinit();
+    try std.testing.expectEqual(10, try Persistence.load(one(loaded.storage), path, gpa));
+    for ([_][2][]const u8{
+        .{ "GET text", "$5\r\nworld\r\n" },
+        .{ "LRANGE list 0 -1", "*3\r\n$1\r\na\r\n$1\r\nb\r\n$1\r\nc\r\n" },
+        .{ "HGET hash name", "$5\r\nAlice\r\n" },
+        .{ "SMISMEMBER set x y z a", "*4\r\n:1\r\n:1\r\n:1\r\n:0\r\n" },
+        .{ "SMISMEMBER numbers 1 2 3 4", "*4\r\n:1\r\n:1\r\n:1\r\n:0\r\n" },
+        .{ "ZSCORE sorted b", "$1\r\n2\r\n" },
+        .{ "XLEN stream", ":1\r\n" },
+        .{ "PFCOUNT registers", ":2\r\n" },
+        .{ "JSON.GET json", "$6\r\n[1,{}]\r\n" },
+        .{ "TTL text", ":-1\r\n" },
+        .{ "TTL stays", ":60\r\n" },
+        .{ "EXISTS gone", ":0\r\n" },
+    }) |step| {
+        const reply = try loaded.execute(arena, try session.wordsOf(arena, step[0]));
+        try std.testing.expectEqualStrings(step[1], reply);
+    }
 }
 
-test "persistence: save and load with expiration" {
-    const allocator = std.testing.allocator;
-
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
+test "persistence: a file that is not there has no keys" {
+    const gpa = std.testing.allocator;
+    const storage = try Storage.init(gpa, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-
-    // Key with future expiration
-    const future_exp = Storage.getCurrentTimestamp(std.testing.io) + 60000; // 60s from now
-    try storage.set("expiring", "value", future_exp);
-
-    // Key already expired (should be skipped on save)
-    const past_exp = Storage.getCurrentTimestamp(std.testing.io) - 1000;
-    try storage.set("expired", "gone", past_exp);
-
-    const tmp_path = "/tmp/zoltraak_test_rdb_exp.rdb";
-    try Persistence.save(one(storage), tmp_path, allocator);
-
-    const storage2 = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage2.deinit();
-
-    const count = try Persistence.load(one(storage2), tmp_path, allocator);
-    try std.testing.expectEqual(@as(usize, 1), count);
-    try std.testing.expectEqualStrings("value", storage2.get("expiring").?);
-    try std.testing.expect(storage2.get("expired") == null);
-
-    std.Io.Dir.cwd().deleteFile(std.testing.io, tmp_path) catch {};
-}
-
-test "persistence: load nonexistent file returns 0" {
-    const allocator = std.testing.allocator;
-
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const count = try Persistence.load(one(storage), "/tmp/does_not_exist_zoltraak.rdb", allocator);
-    try std.testing.expectEqual(@as(usize, 0), count);
-}
-
-test "persistence: save and load list" {
-    const allocator = std.testing.allocator;
-
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    const elems = [_][]const u8{ "a", "b", "c" };
-    _ = try storage.rpush("mylist", &elems, null);
-
-    const tmp_path = "/tmp/zoltraak_test_rdb_list.rdb";
-    try Persistence.save(one(storage), tmp_path, allocator);
-
-    const storage2 = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage2.deinit();
-
-    const count = try Persistence.load(one(storage2), tmp_path, allocator);
-    try std.testing.expectEqual(@as(usize, 1), count);
-    try std.testing.expectEqual(@as(usize, 3), storage2.llen("mylist").?);
-
-    std.Io.Dir.cwd().deleteFile(std.testing.io, tmp_path) catch {};
-}
-
-test "persistence: save and load hash" {
-    const allocator = std.testing.allocator;
-
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var fields = [_][]const u8{"name"};
-    var values = [_][]const u8{"Alice"};
-    _ = try storage.hset("user:1", &fields, &values, null);
-
-    const tmp_path = "/tmp/zoltraak_test_rdb_hash.rdb";
-    try Persistence.save(one(storage), tmp_path, allocator);
-
-    const storage2 = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage2.deinit();
-
-    const count = try Persistence.load(one(storage2), tmp_path, allocator);
-    try std.testing.expectEqual(@as(usize, 1), count);
-    const loaded_val = storage2.hget("user:1", "name");
-    try std.testing.expect(loaded_val != null);
-    try std.testing.expectEqualStrings("Alice", loaded_val.?);
-
-    std.Io.Dir.cwd().deleteFile(std.testing.io, tmp_path) catch {};
-}
-
-test "persistence: save and load set" {
-    const allocator = std.testing.allocator;
-
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var members = [_][]const u8{ "x", "y", "z" };
-    _ = try storage.sadd("myset", &members, null);
-
-    const tmp_path = "/tmp/zoltraak_test_rdb_set.rdb";
-    try Persistence.save(one(storage), tmp_path, allocator);
-
-    const storage2 = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage2.deinit();
-
-    const count = try Persistence.load(one(storage2), tmp_path, allocator);
-    try std.testing.expectEqual(@as(usize, 1), count);
-    try std.testing.expectEqual(@as(usize, 3), storage2.scard("myset").?);
-
-    std.Io.Dir.cwd().deleteFile(std.testing.io, tmp_path) catch {};
-}
-
-test "persistence: save and load sorted set" {
-    const allocator = std.testing.allocator;
-
-    const storage = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage.deinit();
-
-    var scores = [_]f64{ 1.0, 2.0, 3.0 };
-    var members = [_][]const u8{ "one", "two", "three" };
-    try storage.zadd("myzset", &scores, &members, null);
-
-    const tmp_path = "/tmp/zoltraak_test_rdb_zset.rdb";
-    try Persistence.save(one(storage), tmp_path, allocator);
-
-    const storage2 = try Storage.init(allocator, std.testing.io, 6379, "127.0.0.1");
-    defer storage2.deinit();
-
-    const count = try Persistence.load(one(storage2), tmp_path, allocator);
-    try std.testing.expectEqual(@as(usize, 1), count);
-    try std.testing.expectEqual(@as(usize, 3), storage2.zcard("myzset").?);
-    try std.testing.expect(storage2.zscore("myzset", "two") != null);
-    try std.testing.expectEqual(@as(f64, 2.0), storage2.zscore("myzset", "two").?);
-
-    std.Io.Dir.cwd().deleteFile(std.testing.io, tmp_path) catch {};
+    try std.testing.expectEqual(0, try Persistence.load(one(storage), "not/there.rdb", gpa));
 }
 
 /// Two databases of a server, built where they stay.
@@ -199,8 +96,8 @@ test "persistence: a snapshot keeps field expiries, consumer groups and idempote
     try saved.init();
     defer saved.deinit();
     const storage = &saved.databases[1];
-    const later = Storage.getCurrentTimestamp(std.testing.io) + 60_000;
-    _ = try storage.hset("hash", &.{"field"}, &.{"1"}, null);
+    const later = storage.nowMs() + 60_000;
+    try session.fill(storage, &.{"HSET hash field 1"});
     try std.testing.expect(storage.data.getPtr("hash").?.hash.data.expire("field", later, 0));
     const id: StreamId = .{ .ms = 5, .seq = 1 };
     const filled = (try storage.makeStream("stream")).data;
@@ -230,7 +127,7 @@ test "persistence: a snapshot keeps field expiries, consumer groups and idempote
     defer gpa.free(bytes_again);
     try std.testing.expectEqualSlices(u8, bytes, bytes_again);
 
-    try std.testing.expectEqual(@as(usize, 0), loaded.databases[0].dbSize());
+    try std.testing.expectEqual(@as(usize, 0), loaded.databases[0].data.count());
     const data = &loaded.databases[1].data;
     const field = data.getPtr("hash").?.hash.data.get("field", 0).?;
     try std.testing.expectEqual(later, field.expires_at.?);
@@ -258,8 +155,9 @@ test "persistence: a snapshot of version 1 still loads" {
     defer storage.deinit();
     const count = try Persistence.loadFromBytes(one(storage), &bytes);
     try std.testing.expectEqual(@as(usize, 3), count);
-    try std.testing.expectEqualStrings("v", storage.get("k").?);
-    try std.testing.expectEqualStrings("1", storage.hget("h", "f").?);
+    try std.testing.expectEqualStrings("v", (try session.textOf(storage, "k")).?);
+    const fields = (try storage.find("h", .hash)).?.data;
+    try std.testing.expectEqualStrings("1", fields.get("f", 0).?.data);
     const stream = storage.data.getPtr("x").?.stream.data;
     try std.testing.expectEqual(1, stream.entries.count());
     try std.testing.expectEqual(2, stream.added_count);
@@ -270,7 +168,7 @@ test "persistence: a snapshot that ends early is rejected" {
     const gpa = std.testing.allocator;
     const storage = try Storage.init(gpa, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    _ = try storage.rpush("list", &.{ "a", "b" }, null);
+    try session.fill(storage, &.{"RPUSH list a b"});
     const bytes = try Persistence.saveToBytes(one(storage), gpa);
     defer gpa.free(bytes);
 
@@ -290,14 +188,10 @@ test "persistence: without memory for all of a snapshot, nothing of it stays beh
     const gpa = std.testing.allocator;
     const storage = try Storage.init(gpa, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
-    try storage.set("text", "value", null);
-    _ = try storage.rpush("list", &.{ "a", "b" }, null);
-    _ = try storage.sadd("numbers", &.{ "1", "2" }, null);
-    _ = try storage.sadd("names", &.{ "a", "b" }, null);
-    _ = try storage.zadd("scores", &.{ 1, 2 }, &.{ "a", "b" }, null);
-    _ = try storage.hset("hash", &.{ "a", "b" }, &.{ "1", "2" }, null);
-    try (try storage.makeStream("stream")).data.add(gpa, .{ .ms = 5, .seq = 1 }, &.{ "a", "1" });
-    try storage.put("json", .{ .json = try .init(gpa, try .parse(gpa, "{\"a\":[1]}"), null) });
+    try session.fill(storage, &.{
+        "SET text value",      "RPUSH list a b",    "SADD numbers 1 2",    "SADD names a b",
+        "ZADD scores 1 a 2 b", "HSET hash a 1 b 2", "XADD stream 5-1 a 1", "JSON.SET json $ {\"a\":[1]}",
+    });
     const bytes = try Persistence.saveToBytes(one(storage), gpa);
     defer gpa.free(bytes);
 
@@ -317,13 +211,9 @@ fn fill(storage: *Storage) !void {
     const long: [10_000]u8 = @splat('v');
     var name: [16]u8 = undefined;
     for (0..300) |number| {
-        try storage.set(try std.fmt.bufPrint(&name, "key:{d}", .{number}), &long, null);
+        try storage.putText(try std.fmt.bufPrint(&name, "key:{d}", .{number}), &long, null);
     }
-    _ = try storage.rpush("list", &.{ "a", "b", "c" }, null);
-    const gpa = std.testing.allocator;
-    const text = "{\"a\":[1,2.5,\"text\"]}";
-    const root: zoltraak.json_value.Value = try .parse(gpa, text);
-    try storage.put("json", .{ .json = try .init(gpa, root, null) });
+    try session.fill(storage, &.{ "RPUSH list a b c", "JSON.SET json $ {\"a\":[1,2.5,\"text\"]}" });
 }
 
 fn readAll(copy: *DataCopy, bytes: *std.ArrayList(u8)) !void {
@@ -350,8 +240,8 @@ test "persistence: a copy has the data as it was when it was taken" {
     var copies = [_]DataCopy{ try .take(one(storage), .snapshot), try .takeBytes(one(storage), .snapshot) };
     defer for (&copies) |*copy| copy.deinit();
     try std.testing.expectEqual(zoltraak.data_copy.can_fork, copies[0].source == .child);
-    try storage.set("key:1", "other", null);
-    try storage.set("new", "value", null);
+    try storage.putText("key:1", "other", null);
+    try storage.putText("new", "value", null);
     for ([_][]const u8{ "key:2", "list", "json" }) |key| storage.removeKey(key);
     for (&copies) |*copy| {
         var bytes: std.ArrayList(u8) = .empty;

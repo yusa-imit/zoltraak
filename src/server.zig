@@ -33,7 +33,7 @@ const Awaited = @import("group.zig").Awaited;
 const GroupUse = @import("commands/group_rules.zig").Use;
 const PubSub = pubsub_mod.PubSub;
 const ReplicationState = repl_mod.ReplicationState;
-const ClientRegistry = client_mod.ClientRegistry;
+const ClientRegistry = @import("storage/clients.zig").ClientRegistry;
 const TxState = @import("commands/transactions.zig").TxState;
 
 /// Server configuration

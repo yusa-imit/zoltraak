@@ -124,10 +124,8 @@ const Child = struct {
 
         const server = databases[0].server;
         const begun_us = clock.awake_us(server.io);
-        Persistence.lockAll(databases);
         const pid = c.fork();
         if (pid == 0) run(databases, form, ends[1]);
-        Persistence.unlockAll(databases);
         if (pid < 0) return error.NoProcess;
         server.forks_count += 1;
         server.last_fork_us = @intCast(clock.awake_us(server.io) - begun_us);

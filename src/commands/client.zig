@@ -14,10 +14,8 @@ const Reply = @import("../protocol/reply.zig").Reply;
 const ServerState = @import("../storage/server_state.zig").ServerState;
 
 const Allocator = std.mem.Allocator;
+const ClientRegistry = clients.ClientRegistry;
 const Io = std.Io;
-
-pub const ClientRegistry = clients.ClientRegistry;
-pub const RespProtocol = clients.RespProtocol;
 
 pub const commands = [_]struct { []const u8, Command }{
     .{ "CLIENT", client },

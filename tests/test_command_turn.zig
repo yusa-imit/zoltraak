@@ -309,7 +309,7 @@ test "TxState notices that a watched key is gone" {
     tx.everythingChanged(storage);
     try testing.expect(!tx.mustAbort());
 
-    try storage.set("key", "value", storage.nowMs() + 20);
+    try storage.putText("key", "value", storage.nowMs() + 20);
     try tx.watch(storage, "key");
     try testing.expect(!tx.mustAbort());
     try testing.io.sleep(.fromMilliseconds(25), .awake);

@@ -165,6 +165,7 @@ publish	2.0.0	pubsub	O(N+M) where N is the number of clients subscribed to the r
 pubsub	2.8.0	pubsub	Depends on subcommand.	A container for Pub/Sub commands
 punsubscribe	2.0.0	pubsub	O(N+M) where N is the number of patterns the client is already subscribed and M is the number of total patterns subscribed in the system (by any client).	Stop listening for messages posted to channels matching the given patterns
 quit	1.0.0	connection	O(1)	Close the connection
+raft	0.3.0	server	Depends on subcommand.	A container for commands about the servers of a group
 randomkey	1.0.0	generic	O(1)	Return a random key from the keyspace
 readonly	3.0.0	cluster	O(1)	Enables read queries for a connection to a cluster replica node
 readwrite	3.0.0	cluster	O(1)	Disables read queries for a connection to a cluster replica node

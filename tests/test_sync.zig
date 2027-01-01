@@ -6,6 +6,7 @@
 const std = @import("std");
 const testing = std.testing;
 const running_server = @import("running_server.zig");
+const session = @import("session.zig");
 const zoltraak = @import("zoltraak");
 
 const Io = std.Io;
@@ -576,8 +577,9 @@ test "a disk that fails now and then loses nothing that a client has heard of" {
     var refused_count: u64 = 0;
     for (counters) |counter| {
         errdefer std.debug.print("{any}\n", .{counter});
-        const text = database.get(&.{counter.name}).?;
-        try testing.expectEqualStrings(text, restored.databases[0].get(&.{counter.name}).?);
+        const text = (try session.textOf(database, &.{counter.name})).?;
+        const restored_text = try session.textOf(&restored.databases[0], &.{counter.name});
+        try testing.expectEqualStrings(text, restored_text.?);
         try testing.expect(counter.told <= try std.fmt.parseInt(u64, text, 10));
         try testing.expect(counter.told > 0);
         refused_count += counter.refused_count;

@@ -586,10 +586,10 @@ test "averageTtl leaves out keys that stay" {
     const storage = try Storage.init(std.testing.allocator, std.testing.io, 6379, "127.0.0.1");
     defer storage.deinit();
     const map = &storage.data.map;
-    try storage.set("stays", "value", null);
+    try storage.putText("stays", "value", null);
     try std.testing.expectEqual(0, averageTtl(map, 0));
-    try storage.set("a", "value", 10_000);
-    try storage.set("b", "value", 30_000);
+    try storage.putText("a", "value", 10_000);
+    try storage.putText("b", "value", 30_000);
     try std.testing.expectEqual(20_000, averageTtl(map, 0));
     // One that is over but still there has no time left
     try std.testing.expectEqual(5_000, averageTtl(map, 20_000));

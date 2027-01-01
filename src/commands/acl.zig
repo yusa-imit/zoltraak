@@ -10,7 +10,7 @@ const memory = @import("../storage/memory.zig");
 const persistence = @import("../storage/persistence.zig");
 const scripting = @import("scripting.zig");
 const Call = @import("call.zig").Call;
-const ClientRegistry = @import("client.zig").ClientRegistry;
+const ClientRegistry = @import("../storage/clients.zig").ClientRegistry;
 const Command = @import("call.zig").Command;
 const Kind = @import("../storage/pubsub.zig").Kind;
 

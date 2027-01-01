@@ -1,6 +1,7 @@
 //! What a database does when it has many keys.
 
 const std = @import("std");
+const session = @import("session.zig");
 const zoltraak = @import("zoltraak");
 
 const Allocator = std.mem.Allocator;
@@ -48,7 +49,7 @@ test "a database with many keys moves only a few of them when it grows" {
     var name_buf: [16]u8 = undefined;
     const count = 100_000;
     for (0..count) |index| {
-        try storage.set(try std.fmt.bufPrint(&name_buf, "{d}", .{index}), "value", null);
+        try storage.putText(try std.fmt.bufPrint(&name_buf, "{d}", .{index}), "value", null);
     }
     // Everybody waits while keys move, and all that move together go into one new block
     const key_size = @sizeOf(zoltraak.key_map.Map.Places.KV);
@@ -56,7 +57,7 @@ test "a database with many keys moves only a few of them when it grows" {
     try testing.expectEqual(count, storage.data.count());
     for (0..count) |index| {
         const name = try std.fmt.bufPrint(&name_buf, "{d}", .{index});
-        try testing.expectEqualStrings("value", storage.get(name).?);
+        try testing.expectEqualStrings("value", (try session.textOf(storage, name)).?);
     }
 }
 

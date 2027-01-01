@@ -107,7 +107,7 @@ pub const Saving = struct {
         const dirty_count = under_way.dirty_count;
         self.under_way = null;
         if (result) |_| {
-            storage.noteSaved(dirty_count);
+            storage.server.noteSaved(dirty_count);
         } else |err| {
             self.failed = self.count;
             Io.Dir.cwd().deleteFile(io, new_path) catch {};
