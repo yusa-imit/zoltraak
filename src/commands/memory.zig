@@ -102,8 +102,7 @@ pub const Numbers = struct {
 };
 
 fn placesBytes(map: *const Map) u64 {
-    const place_size = @sizeOf(Map.Places.KV) + 1; // And a byte that says whether it is free
-    return @as(u64, map.places.capacity()) * place_size;
+    return @as(u64, map.places.capacity()) * Map.Places.place_size;
 }
 
 /// MEMORY subcommand [argument ...]

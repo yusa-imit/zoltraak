@@ -163,6 +163,11 @@ const Search = struct {
             }
             return;
         }
+        if (@hasDecl(T, "randomKey")) {
+            var keys = ptr.iterator();
+            while (keys.next()) |key| try self.walk_field("key", &key);
+            return;
+        }
         if (@hasField(T, "buffer") and @hasDecl(T, "popFront")) {
             if (ptr.buffer.len > 0) self.check(@intFromPtr(ptr.buffer.ptr));
             for (0..ptr.len) |index| try self.walk(ptr.atPtr(index));

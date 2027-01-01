@@ -338,7 +338,7 @@ pub const Migration = struct {
     const Finder = struct {
         migration: *Migration,
 
-        pub fn visit(self: Finder, pair: *const Pair, _: *const i64) !void {
+        pub fn visit(self: Finder, pair: *const Pair, _: *void) !void {
             try self.migration.add(pair.key());
         }
     };

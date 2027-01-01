@@ -87,7 +87,7 @@ const Finder = struct {
     /// The command that removes them.
     found: std.ArrayList([]const u8) = .empty,
 
-    pub fn visit(self: *Finder, pair: *const Pair, _: *const i64) !void {
+    pub fn visit(self: *Finder, pair: *const Pair, _: *void) !void {
         const key = pair.key();
         if (self.own.isSet(keySlot(key))) return;
         if (self.found.items.len == 0) try self.found.append(self.arena, "UNLINK");

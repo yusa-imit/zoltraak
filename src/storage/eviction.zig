@@ -221,10 +221,8 @@ const Search = struct {
         const map = self.map;
         while (self.places_left > 0) {
             const found = map.places.nextFrom(&map.search_place, &self.places_left);
-            const place = found orelse continue;
-            const pair = place.key_ptr.*;
+            const pair = found orelse continue;
             if (!self.is_volatile) return pair;
-            if (place.value_ptr.* == Map.never) continue;
             // A hash may have fields that expire, and stay itself
             if (pair.value.getExpiration() != null) return pair;
         }

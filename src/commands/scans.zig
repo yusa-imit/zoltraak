@@ -115,7 +115,7 @@ const KeyVisitor = struct {
     keys: std.ArrayList([]const u8) = .empty,
     expired_keys: std.ArrayList([]const u8) = .empty,
 
-    pub fn visit(self: *KeyVisitor, pair: *const Pair, _: *const i64) !void {
+    pub fn visit(self: *KeyVisitor, pair: *const Pair, _: *void) !void {
         const key = pair.key();
         self.count += 1;
         const has_expired = pair.value.isExpired(self.now_ms);
