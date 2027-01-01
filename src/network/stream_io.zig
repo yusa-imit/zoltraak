@@ -340,6 +340,9 @@ test "options that the system refuses do not end the server" {
     set_client_options(pair.far, std.math.maxInt(u32));
     // macOS refuses all options of a connection that has ended
     try pair.near.shutdown(io, .both);
-    try pair.far.shutdown(io, .both);
+    pair.far.shutdown(io, .both) catch |err| switch (err) {
+        error.SocketUnconnected => {}, // It has ended by itself already
+        else => return err,
+    };
     set_client_options(pair.far, 300);
 }
