@@ -34,7 +34,7 @@ fn sizeOf(len: usize) u64 {
 fn sizeOfData(value: *const Value) u64 {
     return switch (value.data) {
         .string => |*text| sizeOf(text.blockSize()),
-        .hyperloglog => sizeOf(@sizeOf(memory.HyperLogLog.Registers)),
+        .hyperloglog => sizeOf(@sizeOf(memory.HyperLogLog.Block)),
         .list => |*list| sizeOfList(list),
         .set => |*set| switch (set.*) {
             .integers => |*integers| sizeOf(integers.block.capacity()),

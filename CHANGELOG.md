@@ -109,6 +109,8 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - `DEBUG POPULATE` makes the keys and values that Redis makes, and `DEBUG SET-ACTIVE-EXPIRE` answers `OK`.
 - `OBJECT ENCODING`, `HSCAN`, `SSCAN` and `ZSCAN` of a large value no longer look at each of its elements
   first. In a hash of 20,000 fields `HSCAN` is seven times as fast.
+- `PFCOUNT` of one key keeps its count until the key changes, as in Redis. To ask again is 25 times as
+  fast.
 
 ### Removed
 

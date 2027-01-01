@@ -23,7 +23,9 @@ fn pfadd(call: *Call) !void {
 
 /// PFCOUNT key [key ...]
 fn pfcount(call: *Call) !void {
-    const all = try readAll(call);
+    const keys = call.words[1..];
+    const only = if (keys.len == 1) try readOne(call, keys[0]) else null;
+    const all = if (only) |set| set.* else try readAll(call);
     try call.reply.integer(all.count());
 }
 
@@ -41,12 +43,13 @@ fn pfmerge(call: *Call) !void {
 /// The elements of all keys that the command names.
 fn readAll(call: *Call) !HyperLogLog {
     var all = try HyperLogLog.init(call.arena);
-    for (call.words[1..]) |key| {
-        const value = call.storage.read(key, .hyperloglog) catch |err|
-            return if (err == error.WrongType) failType(call, key) else err;
-        if (value) |found| all.merge(found.*);
-    }
+    for (call.words[1..]) |key| if (try readOne(call, key)) |found| all.merge(found.*);
     return all;
+}
+
+fn readOne(call: *Call, key: []const u8) !?*const HyperLogLog {
+    return call.storage.read(key, .hyperloglog) catch |err|
+        return if (err == error.WrongType) failType(call, key) else err;
 }
 
 fn find(call: *Call) !?*HyperLogLog {
