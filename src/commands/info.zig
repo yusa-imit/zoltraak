@@ -10,6 +10,7 @@ const builtin = @import("builtin");
 const aof_mod = @import("../storage/aof.zig");
 const call_mod = @import("call.zig");
 const clock = @import("../utils/clock.zig");
+const command_table = @import("command_table.zig");
 const group_replies = @import("group_replies.zig");
 const system_heap = @import("../utils/system_heap.zig");
 const version = @import("../version.zig");
@@ -508,29 +509,28 @@ fn timeText(arena: Allocator, time: std.posix.timeval) Allocator.Error![]const u
 }
 
 fn writeCommandStats(call: *Call, w: *Writer) !void {
-    var commands_run = call.storage.server.statistics.commands.iterator();
-    while (commands_run.next()) |entry| {
-        const stat = entry.value_ptr;
+    for (call.storage.server.statistics.commands, 0..) |use, number| {
+        const stat = use orelse continue;
         const usec: f64 = @floatFromInt(stat.usec);
         const calls: f64 = @floatFromInt(@max(1, stat.calls));
         try w.print("cmdstat_{s}:calls={d},usec={d},usec_per_call={d:.2},rejected_calls={d}," ++
             "failed_calls={d}\r\n", .{
-            entry.key_ptr.*,     stat.calls,        stat.usec, usec / calls,
-            stat.rejected_calls, stat.failed_calls,
+            command_table.withNumber(number).name, stat.calls,          stat.usec,
+            usec / calls,                          stat.rejected_calls, stat.failed_calls,
         });
     }
 }
 
 /// How long the commands took, as exact as the times of LATENCY HISTOGRAM.
 fn writeLatencyStats(call: *Call, w: *Writer) !void {
-    var commands_run = call.storage.server.statistics.commands.iterator();
-    while (commands_run.next()) |entry| {
-        if (entry.value_ptr.calls == 0) continue;
-        const times = &entry.value_ptr.times;
+    for (call.storage.server.statistics.commands, 0..) |use, number| {
+        const stat = use orelse continue;
+        if (stat.calls == 0) continue;
+        const times = &stat.times;
         const line = "latency_percentiles_usec_{s}:p50={d}.000,p99={d}.000,p99.9={d}.000\r\n";
         try w.print(line, .{
-            entry.key_ptr.*,       times.percentile(500),
-            times.percentile(990), times.percentile(999),
+            command_table.withNumber(number).name, times.percentile(500),
+            times.percentile(990),                 times.percentile(999),
         });
     }
 }

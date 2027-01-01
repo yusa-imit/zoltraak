@@ -672,6 +672,12 @@ pub fn find(name: []const u8) ?*const Command {
     return null;
 }
 
+/// The command or subcommand that has a number below `numbers_count`.
+pub fn withNumber(wanted: usize) *const Command {
+    if (wanted < subcommands.len) return &subcommands[wanted];
+    return &all[wanted - subcommands.len];
+}
+
 /// A longer word is no command.
 const name_len_max = longest: {
     var len: usize = 0;

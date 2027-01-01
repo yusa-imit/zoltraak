@@ -60,10 +60,10 @@ pub fn note(
     if (outcome.error_text) |text| if (!outcome.is_counted) statistics.countError(text);
     const info = command orelse return;
     if (!outcome.has_run) {
-        if (has_failed) statistics.countRefused(info.name);
+        if (has_failed) statistics.countRefused(info);
         return;
     }
-    statistics.countCommand(info.name, outcome.elapsed_us, has_failed);
+    statistics.countCommand(info, outcome.elapsed_us, has_failed);
 
     const limits = &storage.config.time_limits;
     if (limits.latency_ms > 0) {
@@ -311,36 +311,32 @@ fn latencyGraph(call: *Call) !void {
 
 /// LATENCY HISTOGRAM [command ...]
 fn latencyHistogram(call: *Call) !void {
-    const stats = &call.storage.server.statistics.commands;
-    var shown: std.ArrayList([]const u8) = .empty;
+    const uses = &call.storage.server.statistics.commands;
+    var shown: std.ArrayList(usize) = .empty;
     if (call.words.len == 2) {
-        var names = stats.iterator();
-        while (names.next()) |entry| {
-            if (entry.value_ptr.calls > 0) try shown.append(call.arena, entry.key_ptr.*);
-        }
+        for (0..uses.len) |number| try shown.append(call.arena, number);
     } else for (call.words[2..]) |word| {
-        const name = try std.ascii.allocLowerString(call.arena, word);
-        const info = command_table.find(name) orelse {
-            if (stats.contains(name)) try shown.append(call.arena, name);
-            continue;
-        };
+        const info = command_table.find(word) orelse continue;
         // Those of a command like CONFIG are counted one by one
-        for (info.subcommands) |subcommand| {
-            const entry = stats.get(subcommand.name) orelse continue;
-            if (entry.calls > 0) try shown.append(call.arena, subcommand.name);
-        }
-        const entry = stats.get(name) orelse continue;
-        if (entry.calls > 0) try shown.append(call.arena, name);
+        for (info.subcommands) |subcommand| try shown.append(call.arena, subcommand.number);
+        try shown.append(call.arena, info.number);
     }
-    try call.reply.map(shown.items.len);
-    for (shown.items) |name| {
-        const entry = stats.getPtr(name).?;
-        try call.reply.text(name);
+    var count: usize = 0;
+    for (shown.items) |number| {
+        const use = uses[number] orelse continue;
+        if (use.calls == 0) continue;
+        shown.items[count] = number;
+        count += 1;
+    }
+    try call.reply.map(count);
+    for (shown.items[0..count]) |number| {
+        const use = uses[number].?;
+        try call.reply.text(command_table.withNumber(number).name);
         try call.reply.map(2);
         try call.reply.text("calls");
-        try call.reply.integer(entry.calls);
+        try call.reply.integer(use.calls);
         try call.reply.text("histogram_usec");
-        try showHistogram(call, &entry.times);
+        try showHistogram(call, &use.times);
     }
 }
 
