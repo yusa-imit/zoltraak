@@ -99,7 +99,10 @@ fn sizeOfFields(hash: *const HashFields) u64 {
     var it = hash.iterator(std.math.minInt(i64));
     while (!sample.isFull()) {
         const entry = it.next() orelse break;
-        sample.add(sizeOf(entry.name.len) + sizeOf(entry.field.data.len) + 80);
+        const time_len: usize = if (entry.field.expires_at == null) 0 else @sizeOf(i64);
+        const texts_len = entry.name.len + entry.field.data.len;
+        // And its place in the map
+        sample.add(sizeOf(@sizeOf(u64) + time_len + texts_len) + 32);
     }
     return sample.of(hash.storedCount());
 }
