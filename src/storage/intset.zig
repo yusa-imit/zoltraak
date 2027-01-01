@@ -1,361 +1,237 @@
+//! A set of integers, which are sorted in one block of memory. Each takes as many bytes as the
+//! largest of them needs: 2, 4 or 8.
+//!
+//! Allocation: the allocator is the same in all calls.
+
 const std = @import("std");
+const assert = std.debug.assert;
+const SmallBlock = @import("small_block.zig").SmallBlock;
 
-/// Encoding type for IntSet based on value range
-pub const Encoding = enum(u8) {
-    int16 = 2, // -32768 to 32767
-    int32 = 4, // -2147483648 to 2147483647
-    int64 = 8, // Full i64 range
-};
+const Allocator = std.mem.Allocator;
 
-/// Compact integer set implementation using sorted array
-/// Memory-efficient representation for sets containing only integers
 pub const IntSet = struct {
-    encoding: Encoding,
-    data: std.ArrayListUnmanaged(u8), // Raw bytes storing integers
-    length: usize, // Number of elements
-    allocator: std.mem.Allocator,
+    block: SmallBlock = .empty,
 
-    const Self = @This();
+    pub const empty: IntSet = .{};
 
-    pub fn init(allocator: std.mem.Allocator) Self {
-        return .{
-            .encoding = .int16,
-            .data = std.ArrayListUnmanaged(u8).empty,
-            .length = 0,
-            .allocator = allocator,
-        };
-    }
+    /// More do not fit. To add one to so many takes some microseconds already.
+    pub const count_max = std.math.maxInt(u14);
 
-    pub fn deinit(self: *Self) void {
-        self.data.deinit(self.allocator);
-    }
+    /// How many bytes an integer takes.
+    const Width = enum(u2) {
+        two,
+        four,
+        eight,
 
-    /// Returns the encoding needed for this value
-    fn encodingForValue(value: i64) Encoding {
-        if (value >= std.math.minInt(i16) and value <= std.math.maxInt(i16)) {
-            return .int16;
-        } else if (value >= std.math.minInt(i32) and value <= std.math.maxInt(i32)) {
-            return .int32;
-        } else {
-            return .int64;
+        fn of(integer: i64) Width {
+            if (std.math.cast(i16, integer) != null) return .two;
+            return if (std.math.cast(i32, integer) != null) .four else .eight;
         }
+
+        fn size(self: Width) usize {
+            return @as(usize, 2) << @backingInt(self);
+        }
+    };
+
+    const Head = packed struct(u16) { count: u14 = 0, width: Width = .two };
+    const head_len = SmallBlock.head_len + 2;
+
+    pub fn deinit(self: *IntSet, gpa: Allocator) void {
+        self.block.deinit(gpa);
+        self.* = undefined;
     }
 
-    pub fn clone(self: *const Self, allocator: std.mem.Allocator) !Self {
-        var copy = self.*;
-        copy.allocator = allocator;
-        copy.data = try self.data.clone(allocator);
+    pub fn clone(self: *const IntSet, gpa: Allocator) Allocator.Error!IntSet {
+        const head = self.getHead();
+        if (head.count == 0) return .empty;
+        return self.copyWith(gpa, head.width, 0);
+    }
+
+    /// A copy where an integer takes so many bytes, with room for some more.
+    fn copyWith(
+        self: *const IntSet,
+        gpa: Allocator,
+        width: Width,
+        more: usize,
+    ) Allocator.Error!IntSet {
+        const head = self.getHead();
+        const size = sizeFor(head.count + more, width);
+        var copy: IntSet = .{ .block = try .init(gpa, size, SmallBlock.size_max) };
+        for (0..head.count) |index| copy.write(index, width, self.read(index, head.width));
+        copy.setHead(.{ .count = head.count, .width = width });
         return copy;
     }
 
-    /// Get integer at position, which has to be less than the length
-    pub fn at(self: *const Self, pos: usize) i64 {
-        std.debug.assert(pos < self.length);
-        const offset = pos * @backingInt(self.encoding);
-        const bytes = self.data.items[offset..];
-        return switch (self.encoding) {
-            .int16 => std.mem.readInt(i16, bytes[0..2], .little),
-            .int32 => std.mem.readInt(i32, bytes[0..4], .little),
-            .int64 => std.mem.readInt(i64, bytes[0..8], .little),
+    fn sizeFor(integers_count: usize, width: Width) usize {
+        return head_len + integers_count * width.size();
+    }
+
+    fn getHead(self: *const IntSet) Head {
+        const bytes = self.block.bytes orelse return .{};
+        return @bitCast(std.mem.readInt(u16, bytes[SmallBlock.head_len..head_len], .native));
+    }
+
+    fn setHead(self: *IntSet, head: Head) void {
+        const place = self.block.bytes.?[SmallBlock.head_len..head_len];
+        std.mem.writeInt(u16, place, @bitCast(head), .native);
+    }
+
+    pub fn count(self: *const IntSet) usize {
+        return self.getHead().count;
+    }
+
+    /// The integer at a place. They are in their order.
+    pub fn at(self: *const IntSet, index: usize) i64 {
+        const head = self.getHead();
+        assert(index < head.count);
+        return self.read(index, head.width);
+    }
+
+    fn read(self: *const IntSet, index: usize, width: Width) i64 {
+        const place = self.block.bytes.?[sizeFor(index, width)..];
+        return switch (width) {
+            .two => std.mem.readInt(i16, place[0..2], .native),
+            .four => std.mem.readInt(i32, place[0..4], .native),
+            .eight => std.mem.readInt(i64, place[0..8], .native),
         };
     }
 
-    /// Binary search for value position
-    /// Returns index if found, or insertion point if not found
-    fn search(self: *const Self, value: i64) struct { found: bool, pos: usize } {
-        if (self.length == 0) return .{ .found = false, .pos = 0 };
-
-        var left: usize = 0;
-        var right: usize = self.length;
-
-        while (left < right) {
-            const mid = left + (right - left) / 2;
-            const mid_val = self.at(mid);
-
-            if (mid_val == value) {
-                return .{ .found = true, .pos = mid };
-            } else if (mid_val < value) {
-                left = mid + 1;
-            } else {
-                right = mid;
-            }
+    fn write(self: *IntSet, index: usize, width: Width, integer: i64) void {
+        const place = self.block.bytes.?[sizeFor(index, width)..];
+        switch (width) {
+            .two => std.mem.writeInt(i16, place[0..2], @intCast(integer), .native),
+            .four => std.mem.writeInt(i32, place[0..4], @intCast(integer), .native),
+            .eight => std.mem.writeInt(i64, place[0..8], integer, .native),
         }
-
-        return .{ .found = false, .pos = left };
     }
 
-    /// Check if value exists in set
-    pub fn contains(self: *const Self, value: i64) bool {
-        const result = self.search(value);
-        return result.found;
+    /// How many integers are less than this one.
+    fn countBelow(self: *const IntSet, integer: i64) usize {
+        const head = self.getHead();
+        var start: usize = 0;
+        var end: usize = head.count;
+        while (start < end) {
+            const middle = start + (end - start) / 2;
+            if (self.read(middle, head.width) < integer) start = middle + 1 else end = middle;
+        }
+        return start;
     }
 
-    /// Upgrade encoding to support larger values
-    fn upgradeEncoding(self: *Self, new_encoding: Encoding) !void {
-        if (@backingInt(new_encoding) <= @backingInt(self.encoding)) return;
-
-        const new_size = @backingInt(new_encoding);
-        var new_data = try std.ArrayListUnmanaged(u8).initCapacity(self.allocator, self.length * new_size);
-        errdefer new_data.deinit(self.allocator);
-
-        // Copy all values to new encoding
-        var i: usize = 0;
-        while (i < self.length) : (i += 1) {
-            const value = self.at(i);
-
-            // Write value in new encoding
-            switch (new_encoding) {
-                .int16 => unreachable, // Can't downgrade
-                .int32 => {
-                    var bytes: [4]u8 = undefined;
-                    std.mem.writeInt(i32, &bytes, @intCast(value), .little);
-                    try new_data.appendSlice(self.allocator, &bytes);
-                },
-                .int64 => {
-                    var bytes: [8]u8 = undefined;
-                    std.mem.writeInt(i64, &bytes, value, .little);
-                    try new_data.appendSlice(self.allocator, &bytes);
-                },
-            }
-        }
-
-        self.data.deinit(self.allocator);
-        self.data = new_data;
-        self.encoding = new_encoding;
+    fn find(self: *const IntSet, integer: i64) ?usize {
+        const index = self.countBelow(integer);
+        return if (index < self.count() and self.at(index) == integer) index else null;
     }
 
-    /// Add value to set
-    /// Returns true if value was added (didn't exist), false if already existed
-    pub fn add(self: *Self, value: i64) !bool {
-        // Check if value requires encoding upgrade
-        const required_encoding = encodingForValue(value);
-        if (@backingInt(required_encoding) > @backingInt(self.encoding)) {
-            try self.upgradeEncoding(required_encoding);
+    pub fn contains(self: *const IntSet, integer: i64) bool {
+        return self.find(integer) != null;
+    }
+
+    /// Returns whether it is new. There may not be `count_max` of them already.
+    pub fn add(self: *IntSet, gpa: Allocator, integer: i64) Allocator.Error!bool {
+        const index = self.countBelow(integer);
+        const old = self.getHead();
+        if (index < old.count and self.at(index) == integer) return false;
+        const width: Width =
+            @fromBackingInt(@max(@backingInt(old.width), @backingInt(Width.of(integer))));
+        const size = sizeFor(old.count, width);
+        if (width != old.width or size + width.size() > self.block.capacity()) {
+            const larger = try self.copyWith(gpa, width, 1);
+            self.deinit(gpa);
+            self.* = larger;
         }
-
-        const result = self.search(value);
-        if (result.found) return false; // Already exists
-
-        // Insert at position
-        const byte_size = @backingInt(self.encoding);
-        const insert_offset = result.pos * byte_size;
-
-        // Resize data array
-        const old_len = self.data.items.len;
-        try self.data.resize(self.allocator, old_len + byte_size);
-
-        // Shift existing elements
-        if (result.pos < self.length) {
-            const shift_src = insert_offset;
-            const shift_dst = insert_offset + byte_size;
-            const shift_len = old_len - insert_offset;
-            std.mem.copyBackwards(u8, self.data.items[shift_dst .. shift_dst + shift_len], self.data.items[shift_src .. shift_src + shift_len]);
-        }
-
-        self.length += 1;
-
-        // Write new value
-        switch (self.encoding) {
-            .int16 => {
-                std.mem.writeInt(i16, self.data.items[insert_offset..][0..2], @intCast(value), .little);
-            },
-            .int32 => {
-                std.mem.writeInt(i32, self.data.items[insert_offset..][0..4], @intCast(value), .little);
-            },
-            .int64 => {
-                std.mem.writeInt(i64, self.data.items[insert_offset..][0..8], value, .little);
-            },
-        }
-
+        self.move(sizeFor(index, width), sizeFor(index + 1, width), size - sizeFor(index, width));
+        self.write(index, width, integer);
+        self.setHead(.{ .count = old.count + 1, .width = width });
         return true;
     }
 
-    /// Remove value from set
-    /// Returns true if value was removed, false if didn't exist
-    pub fn remove(self: *Self, value: i64) bool {
-        const result = self.search(value);
-        if (!result.found) return false;
-
-        const byte_size = @backingInt(self.encoding);
-        const remove_offset = result.pos * byte_size;
-
-        // Shift elements down
-        if (result.pos < self.length - 1) {
-            const shift_src = remove_offset + byte_size;
-            const shift_dst = remove_offset;
-            const shift_len = (self.length - result.pos - 1) * byte_size;
-            std.mem.copyForwards(u8, self.data.items[shift_dst .. shift_dst + shift_len], self.data.items[shift_src .. shift_src + shift_len]);
-        }
-
-        self.length -= 1;
-        self.data.shrinkRetainingCapacity(self.length * byte_size);
-
+    /// Returns whether it was there.
+    pub fn remove(self: *IntSet, gpa: Allocator, integer: i64) bool {
+        const index = self.find(integer) orelse return false;
+        const head = self.getHead();
+        const end = sizeFor(head.count, head.width);
+        const next = sizeFor(index + 1, head.width);
+        self.move(next, sizeFor(index, head.width), end - next);
+        self.setHead(.{ .count = head.count - 1, .width = head.width });
+        if (!self.block.isTooLarge(end - head.width.size())) return true;
+        const smaller = self.copyWith(gpa, head.width, 0) catch return true; // It can stay so large
+        self.deinit(gpa);
+        self.* = smaller;
         return true;
     }
 
-    /// Get all values as a slice (allocates)
-    pub fn toSlice(self: *const Self, allocator: std.mem.Allocator) ![]i64 {
-        const result = try allocator.alloc(i64, self.length);
-        errdefer allocator.free(result);
-
-        var i: usize = 0;
-        while (i < self.length) : (i += 1) {
-            result[i] = self.at(i);
-        }
-
-        return result;
+    /// The old place may overlap the new one.
+    fn move(self: *IntSet, from: usize, to: usize, len: usize) void {
+        const bytes = self.block.bytes.?;
+        @memmove(bytes[to..][0..len], bytes[from..][0..len]);
     }
 };
 
-// --- TESTS ---
+const testing = std.testing;
 
-test "IntSet: init and deinit" {
-    const allocator = std.testing.allocator;
-    var intset = IntSet.init(allocator);
-    defer intset.deinit();
-
-    try std.testing.expectEqual(@as(usize, 0), intset.length);
-    try std.testing.expectEqual(Encoding.int16, intset.encoding);
-}
-
-test "IntSet: add single value" {
-    const allocator = std.testing.allocator;
-    var intset = IntSet.init(allocator);
-    defer intset.deinit();
-
-    const added = try intset.add(42);
-    try std.testing.expect(added);
-    try std.testing.expectEqual(@as(usize, 1), intset.length);
-    try std.testing.expect(intset.contains(42));
-}
-
-test "IntSet: add duplicate returns false" {
-    const allocator = std.testing.allocator;
-    var intset = IntSet.init(allocator);
-    defer intset.deinit();
-
-    _ = try intset.add(42);
-    const added_again = try intset.add(42);
-    try std.testing.expect(!added_again);
-    try std.testing.expectEqual(@as(usize, 1), intset.length);
-}
-
-test "IntSet: maintains sorted order" {
-    const allocator = std.testing.allocator;
-    var intset = IntSet.init(allocator);
-    defer intset.deinit();
-
-    _ = try intset.add(5);
-    _ = try intset.add(1);
-    _ = try intset.add(10);
-    _ = try intset.add(3);
-
-    const values = try intset.toSlice(allocator);
-    defer allocator.free(values);
-
-    try std.testing.expectEqual(@as(usize, 4), values.len);
-    try std.testing.expectEqual(@as(i64, 1), values[0]);
-    try std.testing.expectEqual(@as(i64, 3), values[1]);
-    try std.testing.expectEqual(@as(i64, 5), values[2]);
-    try std.testing.expectEqual(@as(i64, 10), values[3]);
-}
-
-test "IntSet: remove existing value" {
-    const allocator = std.testing.allocator;
-    var intset = IntSet.init(allocator);
-    defer intset.deinit();
-
-    _ = try intset.add(1);
-    _ = try intset.add(2);
-    _ = try intset.add(3);
-
-    const removed = intset.remove(2);
-    try std.testing.expect(removed);
-    try std.testing.expectEqual(@as(usize, 2), intset.length);
-    try std.testing.expect(!intset.contains(2));
-    try std.testing.expect(intset.contains(1));
-    try std.testing.expect(intset.contains(3));
-}
-
-test "IntSet: remove non-existing value" {
-    const allocator = std.testing.allocator;
-    var intset = IntSet.init(allocator);
-    defer intset.deinit();
-
-    _ = try intset.add(1);
-    const removed = intset.remove(999);
-    try std.testing.expect(!removed);
-    try std.testing.expectEqual(@as(usize, 1), intset.length);
-}
-
-test "IntSet: encoding upgrade int16 to int32" {
-    const allocator = std.testing.allocator;
-    var intset = IntSet.init(allocator);
-    defer intset.deinit();
-
-    _ = try intset.add(100); // int16
-    try std.testing.expectEqual(Encoding.int16, intset.encoding);
-
-    _ = try intset.add(100000); // Requires int32
-    try std.testing.expectEqual(Encoding.int32, intset.encoding);
-
-    try std.testing.expect(intset.contains(100));
-    try std.testing.expect(intset.contains(100000));
-}
-
-test "IntSet: encoding upgrade int32 to int64" {
-    const allocator = std.testing.allocator;
-    var intset = IntSet.init(allocator);
-    defer intset.deinit();
-
-    _ = try intset.add(100000); // int32
-    try std.testing.expectEqual(Encoding.int32, intset.encoding);
-
-    _ = try intset.add(5000000000); // Requires int64
-    try std.testing.expectEqual(Encoding.int64, intset.encoding);
-
-    try std.testing.expect(intset.contains(100000));
-    try std.testing.expect(intset.contains(5000000000));
-}
-
-test "IntSet: negative integers" {
-    const allocator = std.testing.allocator;
-    var intset = IntSet.init(allocator);
-    defer intset.deinit();
-
-    _ = try intset.add(-100);
-    _ = try intset.add(0);
-    _ = try intset.add(100);
-
-    try std.testing.expect(intset.contains(-100));
-    try std.testing.expect(intset.contains(0));
-    try std.testing.expect(intset.contains(100));
-
-    const values = try intset.toSlice(allocator);
-    defer allocator.free(values);
-
-    try std.testing.expectEqual(@as(i64, -100), values[0]);
-    try std.testing.expectEqual(@as(i64, 0), values[1]);
-    try std.testing.expectEqual(@as(i64, 100), values[2]);
-}
-
-test "IntSet: large set" {
-    const allocator = std.testing.allocator;
-    var intset = IntSet.init(allocator);
-    defer intset.deinit();
-
-    // Add 100 values
-    var i: i64 = 0;
-    while (i < 100) : (i += 1) {
-        _ = try intset.add(i * 2); // Even numbers
+test "integers of any size come and go, and stay in their order" {
+    const gpa = testing.allocator;
+    var prng: std.Random.DefaultPrng = .init(7);
+    const random = prng.random();
+    for ([_]i64{ 200, 30_000, 2_000_000_000, std.math.maxInt(i64) }) |most| {
+        var set: IntSet = .empty;
+        defer set.deinit(gpa);
+        var expected: std.ArrayList(i64) = .empty;
+        defer expected.deinit(gpa);
+        for (0..1500) |step| {
+            // At first all of them are small
+            const end = if (step < 200) 100 else most;
+            const integer = random.intRangeAtMost(i64, -end - 1, end);
+            const index = std.sort.lowerBound(i64, expected.items, integer, order);
+            const is_there = index < expected.items.len and expected.items[index] == integer;
+            try testing.expectEqual(is_there, set.contains(integer));
+            if (random.uintLessThan(u8, 10) < @as(u8, if (step < 1000) 7 else 2)) {
+                try testing.expectEqual(!is_there, try set.add(gpa, integer));
+                if (!is_there) try expected.insert(gpa, index, integer);
+            } else if (expected.items.len > 0) {
+                const place = random.uintLessThan(usize, expected.items.len);
+                try testing.expect(set.remove(gpa, expected.items[place]));
+                _ = expected.orderedRemove(place);
+                try testing.expectEqual(is_there and index != place, set.contains(integer));
+            }
+        }
+        var copy = try set.clone(gpa);
+        defer copy.deinit(gpa);
+        try testing.expectEqual(expected.items.len, copy.count());
+        for (expected.items, 0..) |integer, index| {
+            try testing.expectEqual(integer, set.at(index));
+            try testing.expectEqual(integer, copy.at(index));
+        }
     }
+}
 
-    try std.testing.expectEqual(@as(usize, 100), intset.length);
+fn order(integer: i64, candidate: i64) std.math.Order {
+    return std.math.order(integer, candidate);
+}
 
-    // Verify all exist
-    i = 0;
-    while (i < 100) : (i += 1) {
-        try std.testing.expect(intset.contains(i * 2));
-        try std.testing.expect(!intset.contains(i * 2 + 1)); // Odd numbers not present
-    }
+test "a set holds as many as it says" {
+    const gpa = testing.allocator;
+    var set: IntSet = .empty;
+    defer set.deinit(gpa);
+    for (0..IntSet.count_max) |i| try testing.expect(try set.add(gpa, @intCast(i)));
+    try testing.expectEqual(IntSet.count_max, set.count());
+    try testing.expect(!try set.add(gpa, 7));
+    try testing.expect(set.remove(gpa, 0));
+    try testing.expect(try set.add(gpa, std.math.minInt(i64)));
+    try testing.expectEqual(std.math.minInt(i64), set.at(0));
+    try testing.expectEqual(IntSet.count_max - 1, set.at(IntSet.count_max - 1));
+}
+
+test "without memory a set stays as it was" {
+    const gpa = testing.allocator;
+    var failing: testing.FailingAllocator =
+        .init(gpa, .{ .fail_index = 0, .resize_fail_index = 0 });
+    const none = failing.allocator();
+    var set: IntSet = .empty;
+    defer set.deinit(gpa);
+    try testing.expectError(error.OutOfMemory, set.add(none, 1));
+    for (0..8) |i| try testing.expect(try set.add(gpa, @intCast(i)));
+    try testing.expectError(error.OutOfMemory, set.add(none, 1 << 40));
+    for (0..8) |i| try testing.expectEqual(@as(i64, @intCast(i)), set.at(i));
+    try testing.expectEqual(8, set.count());
 }

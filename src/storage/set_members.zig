@@ -1,8 +1,8 @@
 //! The members of a set, which are texts, no two of them equal.
 //!
-//! A few integers are a sorted array of numbers, which takes little memory. As soon as there is a
-//! text or a number too many, all of them are texts in a map. This is what OBJECT ENCODING calls
-//! `intset` and `hashtable`. Nobody else needs to know which of the two it is.
+//! A few integers are a sorted array of numbers, which takes the least memory. Once there is a
+//! text or a number too many, all of them are texts: few ones in one block of memory, and more of
+//! them, or long ones, in a map. Nobody else needs to know which of the three it is.
 //!
 //! Allocation: the allocator is the same in all calls. Members are copied into it.
 
@@ -10,53 +10,65 @@ const std = @import("std");
 const assert = std.debug.assert;
 const numbers = @import("../utils/numbers.zig");
 const IntSet = @import("intset.zig").IntSet;
+const PackedEntries = @import("packed_entries.zig").PackedEntries;
 
 const Allocator = std.mem.Allocator;
 
 pub const SetMembers = union(enum) {
     integers: IntSet,
+    few: PackedEntries(1, .named),
     /// An array too, so that a random member is as quick to find as any.
-    texts: Texts,
+    many: *std.StringArrayHashMapUnmanaged(void),
 
-    const Texts = std.StringArrayHashMapUnmanaged(void);
+    pub const empty: SetMembers = .{ .integers = .empty };
 
     /// Room for the digits of any integer that is a member.
     pub const Digits = [20]u8;
 
-    pub fn init(gpa: Allocator) SetMembers {
-        return .{ .integers = .init(gpa) };
-    }
-
     pub fn deinit(self: *SetMembers, gpa: Allocator) void {
         switch (self.*) {
-            .integers => |*integers| integers.deinit(),
-            .texts => |*texts| {
-                for (texts.keys()) |text| gpa.free(text);
-                texts.deinit(gpa);
+            .integers => |*integers| integers.deinit(gpa),
+            .few => |*few| few.deinit(gpa),
+            .many => |many| {
+                for (many.keys()) |text| gpa.free(text);
+                many.deinit(gpa);
+                gpa.destroy(many);
             },
         }
         self.* = undefined;
     }
 
-    pub fn clone(self: *const SetMembers, gpa: Allocator) !SetMembers {
-        switch (self.*) {
-            .integers => |*integers| return .{ .integers = try integers.clone(gpa) },
-            .texts => |*texts| {
-                var copy: SetMembers = .{ .texts = .empty };
-                errdefer copy.deinit(gpa);
-                try copy.texts.ensureTotalCapacity(gpa, texts.count());
-                for (texts.keys()) |text| {
-                    copy.texts.putAssumeCapacityNoClobber(try gpa.dupe(u8, text), {});
-                }
-                return copy;
-            },
+    pub fn clone(self: *const SetMembers, gpa: Allocator) Allocator.Error!SetMembers {
+        return switch (self.*) {
+            .integers => |*integers| .{ .integers = try integers.clone(gpa) },
+            .few => |*few| .{ .few = try few.clone(gpa) },
+            .many => .{ .many = try self.makeMap(gpa, 0) },
+        };
+    }
+
+    /// Copies of all members in a map that has room for some more.
+    fn makeMap(
+        self: *const SetMembers,
+        gpa: Allocator,
+        more: usize,
+    ) Allocator.Error!*std.StringArrayHashMapUnmanaged(void) {
+        const map = try gpa.create(std.StringArrayHashMapUnmanaged(void));
+        map.* = .empty;
+        var copy: SetMembers = .{ .many = map };
+        errdefer copy.deinit(gpa);
+        try map.ensureTotalCapacity(gpa, self.count() + more);
+        var it = self.iterator();
+        while (it.next()) |member| {
+            map.putAssumeCapacityNoClobber(try gpa.dupe(u8, member), {});
         }
+        return map;
     }
 
     pub fn count(self: *const SetMembers) usize {
         return switch (self.*) {
-            .integers => |*integers| integers.length,
-            .texts => |*texts| texts.count(),
+            .integers => |*integers| integers.count(),
+            .few => |*few| few.count(),
+            .many => |many| many.count(),
         };
     }
 
@@ -74,35 +86,58 @@ pub const SetMembers = union(enum) {
                 const integer = numbers.parseInt(i64, member) catch return false;
                 return integers.contains(integer);
             },
-            .texts => |*texts| return texts.contains(member),
+            .few => |*few| return few.find(member) != null,
+            .many => |many| return many.contains(member),
         }
     }
 
     /// Returns whether it is new. More than `integers_max` members are never an array of numbers.
-    pub fn add(self: *SetMembers, gpa: Allocator, member: []const u8, integers_max: usize) !bool {
+    pub fn add(
+        self: *SetMembers,
+        gpa: Allocator,
+        member: []const u8,
+        integers_max: usize,
+    ) Allocator.Error!bool {
         if (self.contains(member)) return false;
         if (self.* == .integers) {
             if (numbers.parseInt(i64, member)) |integer| {
-                if (self.count() < integers_max) return self.integers.add(integer);
+                if (self.count() < @min(integers_max, IntSet.count_max)) {
+                    return self.integers.add(gpa, integer);
+                }
             } else |_| {}
             try self.makeTexts(gpa);
         }
+        if (self.* == .few) {
+            const few = &self.few;
+            if (few.hasRoomFor(.{member})) {
+                try few.insert(gpa, few.count(), .{member});
+                return true;
+            }
+            try self.makeMany(gpa);
+        }
         const owned = try gpa.dupe(u8, member);
         errdefer gpa.free(owned);
-        try self.texts.putNoClobber(gpa, owned, {});
+        try self.many.putNoClobber(gpa, owned, {});
         return true;
     }
 
-    fn makeTexts(self: *SetMembers, gpa: Allocator) !void {
-        var all: SetMembers = .{ .texts = .empty };
-        errdefer all.deinit(gpa);
-        try all.texts.ensureTotalCapacity(gpa, self.count() + 1);
+    /// Integers become texts.
+    fn makeTexts(self: *SetMembers, gpa: Allocator) Allocator.Error!void {
+        var texts: SetMembers = .{ .few = .empty };
+        errdefer texts.deinit(gpa);
         var it = self.iterator();
         while (it.next()) |member| {
-            all.texts.putAssumeCapacityNoClobber(try gpa.dupe(u8, member), {});
+            if (!texts.few.hasRoomFor(.{member})) return self.makeMany(gpa);
+            try texts.few.insert(gpa, texts.few.count(), .{member});
         }
         self.deinit(gpa);
-        self.* = all;
+        self.* = texts;
+    }
+
+    fn makeMany(self: *SetMembers, gpa: Allocator) Allocator.Error!void {
+        const map = try self.makeMap(gpa, 1);
+        self.deinit(gpa);
+        self.* = .{ .many = map };
     }
 
     /// Returns whether it was there.
@@ -110,10 +145,15 @@ pub const SetMembers = union(enum) {
         switch (self.*) {
             .integers => |*integers| {
                 const integer = numbers.parseInt(i64, member) catch return false;
-                return integers.remove(integer);
+                return integers.remove(gpa, integer);
             },
-            .texts => |*texts| {
-                const removed = texts.fetchSwapRemove(member) orelse return false;
+            .few => |*few| {
+                const index = few.find(member) orelse return false;
+                few.remove(gpa, index, 1);
+                return true;
+            },
+            .many => |many| {
+                const removed = many.fetchSwapRemove(member) orelse return false;
                 gpa.free(removed.key);
                 return true;
             },
@@ -129,7 +169,8 @@ pub const SetMembers = union(enum) {
                 const integer = integers.at(index);
                 return std.fmt.bufPrint(digits, "{d}", .{integer}) catch unreachable; // It fits
             },
-            .texts => |*texts| return texts.keys()[index],
+            .few => |*few| return few.at(index, 0),
+            .many => |many| return many.keys()[index],
         }
     }
 
@@ -178,7 +219,7 @@ const testing = std.testing;
 
 test "integers become texts, and stay the same members" {
     const gpa = testing.allocator;
-    var set: SetMembers = .init(gpa);
+    var set: SetMembers = .empty;
     defer set.deinit(gpa);
     for ([_][]const u8{ "10", "-5", "7" }) |member| {
         try testing.expect(try set.add(gpa, member, 3));
@@ -191,9 +232,9 @@ test "integers become texts, and stay the same members" {
     var copy = try set.clone(gpa);
     defer copy.deinit(gpa);
     try testing.expect(try copy.add(gpa, "11", 3));
-    try testing.expect(copy == .texts);
+    try testing.expect(copy == .few);
     try testing.expect(try set.add(gpa, "010", 3));
-    try testing.expect(set == .texts);
+    try testing.expect(set == .few);
     for ([_][]const u8{ "10", "-5", "7" }) |member| {
         try testing.expect(set.contains(member));
         try testing.expect(copy.contains(member));
@@ -210,7 +251,7 @@ test "every place has another member" {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     for ([_]usize{ 0, 100 }) |integers_max| {
-        var set: SetMembers = .init(gpa);
+        var set: SetMembers = .empty;
         defer set.deinit(gpa);
         for ([_][]const u8{ "1", "-9223372036854775808", "3", "4" }) |member| {
             _ = try set.add(gpa, member, integers_max);
@@ -224,5 +265,70 @@ test "every place has another member" {
         const last_two = try set.copyAt(arena.allocator(), &.{ 3, 2 });
         try testing.expectEqualStrings("4", last_two[0]);
         try testing.expectEqualStrings("3", last_two[1]);
+    }
+}
+
+test "the same members are there, however many and how long they are" {
+    const gpa = testing.allocator;
+    var prng: std.Random.DefaultPrng = .init(3);
+    const random = prng.random();
+    const long: [100]u8 = @splat('x');
+    var buf: [120]u8 = undefined;
+    for ([_]usize{ 40, 3000 }) |members_count| {
+        for ([_]usize{ 0, 90 }) |len| {
+            var set: SetMembers = .empty;
+            defer set.deinit(gpa);
+            var expected: std.AutoArrayHashMapUnmanaged(usize, void) = .empty;
+            defer expected.deinit(gpa);
+            for (0..6000) |step| {
+                const number = random.uintLessThan(usize, members_count);
+                const member = try std.fmt.bufPrint(&buf, "{d}{s}", .{ number, long[0..len] });
+                try testing.expectEqual(expected.contains(number), set.contains(member));
+                // In the end most of them go
+                if (random.uintLessThan(u8, 10) < @as(u8, if (step < 4000) 7 else 1)) {
+                    const is_new = try set.add(gpa, member, 512);
+                    try testing.expectEqual(!expected.contains(number), is_new);
+                    try expected.put(gpa, number, {});
+                } else {
+                    try testing.expectEqual(expected.swapRemove(number), set.remove(gpa, member));
+                }
+                try testing.expectEqual(expected.count(), set.count());
+            }
+            var copy = try set.clone(gpa);
+            defer copy.deinit(gpa);
+            for (expected.keys()) |number| {
+                const member = try std.fmt.bufPrint(&buf, "{d}{s}", .{ number, long[0..len] });
+                try testing.expect(copy.contains(member));
+            }
+            try testing.expectEqual(members_count == 3000, set == .many);
+        }
+    }
+}
+
+test "a set without memory for a change stays as it was" {
+    const gpa = testing.allocator;
+    for ([_]usize{ 3, 400 }) |members_count| {
+        var set: SetMembers = .empty;
+        defer set.deinit(gpa);
+        var buf: [8]u8 = undefined;
+        for (0..members_count) |i| {
+            const member = try std.fmt.bufPrint(&buf, "{d}", .{i});
+            try testing.expect(try set.add(gpa, member, 512));
+        }
+        // The integers become texts, and those of the larger set go into a map
+        var fail_index: usize = 0;
+        while (true) : (fail_index += 1) {
+            var failing: testing.FailingAllocator = .init(gpa, .{ .fail_index = fail_index });
+            if (set.add(failing.allocator(), "text", 512)) |is_new| {
+                try testing.expect(is_new);
+                break;
+            } else |err| switch (err) {
+                error.OutOfMemory => {},
+            }
+            try testing.expectEqual(members_count, set.count());
+            try testing.expect(set.contains("2") and !set.contains("text"));
+        }
+        try testing.expect(fail_index > 0);
+        try testing.expectEqual(members_count + 1, set.count());
     }
 }

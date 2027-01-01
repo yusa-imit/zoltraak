@@ -112,7 +112,7 @@ fn smismember(call: *Call) !void {
 /// SMEMBERS key
 fn smembers(call: *Call) !void {
     const set = try call.storage.read(call.key(), .set) orelse return call.reply.set(0);
-    try replyMembers(call, set.data);
+    try replyMembers(call, &set.data);
 }
 
 fn replyMembers(call: *Call, members: *const SetMembers) !void {
@@ -211,7 +211,7 @@ fn store(call: *Call, operation: Operation, event: []const u8) !void {
     if (result.count() > 0) {
         const gpa = call.storage.allocator;
         const members = try result.clone(gpa);
-        try call.storage.put(call.key(), .{ .set = try .init(gpa, members, null) });
+        try call.storage.put(call.key(), .{ .set = .{ .data = members, .expires_at = null } });
         call.noteChange(.set, event, call.key());
     } else if (call.storage.data.contains(call.key())) {
         call.removeKey(call.key());
@@ -242,11 +242,11 @@ fn combine(call: *Call, operation: Operation, keys: []const []const u8) !SetMemb
     const sets = try call.arena.alloc(?*const SetMembers, keys.len);
     for (sets, keys) |*set, key| {
         const value = try call.storage.read(key, .set);
-        set.* = if (value) |present| present.data else null;
+        set.* = if (value) |present| &present.data else null;
     }
     // Looking for a key can have removed one that had expired, and moved nothing
     const integers_max = call.storage.setIntegersMax();
-    var result: SetMembers = .init(call.arena);
+    var result: SetMembers = .empty;
     switch (operation) {
         .@"union" => for (sets) |set| {
             var it = (set orelse continue).iterator();

@@ -165,12 +165,12 @@ fn hscan(call: *Call) !void {
 /// SSCAN key cursor [MATCH pattern] [COUNT count]
 fn sscan(call: *Call) !void {
     const cursor, const options, const set = try begin(call, .set) orelse return;
-    const members = set.data;
+    const members = &set.data;
     const is_small = isSmall(call);
     const count = if (is_small) members.count() else options.count;
     const places = nextPlaces(if (is_small) 0 else cursor, members.count(), count);
     var found: std.ArrayList([]const u8) = .empty;
-    var digits: @TypeOf(set.data.*).Digits = undefined;
+    var digits: @TypeOf(set.data).Digits = undefined;
     for (places.start..places.end) |place| {
         const member = members.at(place, &digits);
         if (!options.matches(member)) continue;

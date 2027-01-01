@@ -77,9 +77,9 @@ pub fn encodingOf(storage: *Storage, value: *const Value) []const u8 {
         .string => |*string| encodingOfText(string.data),
         .hyperloglog => "raw",
         .list => |*list| encodingOfList(storage, list),
-        .set => |*set| switch (set.data.*) {
+        .set => |*set| switch (set.data) {
             .integers => "intset",
-            .texts => if (isSmall(storage, "set", set.data.count(), set.data.longest()))
+            .few, .many => if (isSmall(storage, "set", set.data.count(), set.data.longest()))
                 "listpack"
             else
                 "hashtable",

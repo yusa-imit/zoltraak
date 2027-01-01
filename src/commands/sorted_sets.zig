@@ -793,7 +793,7 @@ fn parseCombination(
 fn findSource(call: *Call, key: []const u8) !Source {
     if (call.storage.read(key, .set)) |set| {
         const present = set orelse return .{ .members = .none };
-        return .{ .members = .{ .set = present.data } };
+        return .{ .members = .{ .set = &present.data } };
     } else |_| {}
     return .{ .members = .{ .sorted = (try findSet(call, key)).? } };
 }

@@ -28,6 +28,11 @@ fn sizeOfData(value: *const Value) u64 {
         .string => |*string| sizeOf(string.data.len),
         .hyperloglog => sizeOf(@sizeOf(memory.HyperLogLog.Registers)),
         .hash => |*hash| sizeOfHash(hash),
+        .set => |*set| switch (set.data) {
+            .integers => |*integers| sizeOf(integers.block.capacity()),
+            .few => |*few| sizeOf(few.block.capacity()),
+            .many => sizeOfTexts(set),
+        },
         inline else => |*collection| sizeOf(@sizeOf(@TypeOf(collection.data.*))) +
             sizeOfElements(value),
     };
@@ -35,12 +40,8 @@ fn sizeOfData(value: *const Value) u64 {
 
 fn sizeOfElements(value: *const Value) u64 {
     return switch (value.*) {
-        .string, .hyperloglog, .hash => 0, // `sizeOfData` knows
+        .string, .hyperloglog, .hash, .set => 0, // `sizeOfData` knows
         .list => |*list| sizeOfList(list),
-        .set => |*set| switch (set.data.*) {
-            .integers => |*integers| sizeOf(integers.data.capacity),
-            .texts => sizeOfTexts(set),
-        },
         .sorted_set => |*set| sizeOfSortedSet(set),
         .stream => |*stream| sizeOfStream(stream.data),
         .json => |*json| insideJson(json.data.*),
