@@ -177,7 +177,10 @@ pub const RequestReader = struct {
     /// The line at `pos` without its end, or null if its end is not there yet.
     fn takeLine(self: *RequestReader, problem_too_long: []const u8) Error!?[]const u8 {
         const rest = self.received.items[self.pos..];
-        const end = std.mem.findScalar(u8, rest[0..@min(rest.len, line_len_max)], '\n') orelse {
+        // Nearly all of them are as short as `$3`
+        const end = for (rest[0..@min(rest.len, line_len_max)], 0..) |byte, index| {
+            if (byte == '\n') break index;
+        } else {
             if (rest.len >= line_len_max) return self.fail(problem_too_long);
             return null;
         };
@@ -221,12 +224,17 @@ pub const RequestReader = struct {
     }
 };
 
-/// A decimal number, without the plus sign and underscores that `std.fmt.parseInt` would take.
+/// A decimal number. Null if it is none, or too large.
 fn parseLength(text: []const u8) ?i64 {
-    const digits = if (std.mem.startsWith(u8, text, "-")) text[1..] else text;
-    if (digits.len == 0) return null;
-    for (digits) |digit| if (!std.ascii.isDigit(digit)) return null;
-    return std.fmt.parseInt(i64, text, 10) catch null;
+    const is_negative = text.len > 0 and text[0] == '-';
+    const digits = text[@intFromBool(is_negative)..];
+    if (digits.len == 0 or digits.len > 18) return null;
+    var value: i64 = 0;
+    for (digits) |digit| {
+        if (!std.ascii.isDigit(digit)) return null;
+        value = value * 10 + (digit - '0');
+    }
+    return if (is_negative) -value else value;
 }
 
 const testing = std.testing;

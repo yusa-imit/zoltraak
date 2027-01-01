@@ -838,7 +838,9 @@ pub const Server = struct {
     fn holdReplies(self: *Server, connection: *Connection, words: []const []const u8) bool {
         if (self.repl.group) |group| {
             const has_recorded = self.turn.has_recorded;
-            if (!has_recorded and GroupUse.of(words) != .data) return true;
+            const info = command_table.findCalled(words);
+            const has_data = info != null and GroupUse.of(info.?) == .data;
+            if (!has_recorded and !has_data) return true;
             // Then the client has asked for what may be old
             if (self.repl.role == .replica) return true;
             if (!group.isPrimary()) return false;
@@ -911,7 +913,7 @@ pub const Server = struct {
         const arena = connection.arena.allocator();
         const outbox = connection.outbox;
         const info = command_table.findCalled(texts);
-        const rule: TurnRule = .of(texts, info);
+        const rule: TurnRule = .of(info);
         // A group has to have room for each command
         if (self.repl.group) |group| {
             if (connection.has_turn and !group.admitsNext()) self.endTurn(connection);
@@ -939,7 +941,11 @@ pub const Server = struct {
         if (connection.killed or !self.running.load(.monotonic)) return .disconnect;
 
         const name = texts[0];
-        if (info) |command| self.client_registry.noteCommand(connection.id, command.name);
+        self.turn.started_us = clock.awake_us(io);
+        if (info) |command| {
+            const now_ms = @divFloor(self.turn.started_us, 1000);
+            self.client_registry.noteCommand(connection.id, command.name, now_ms);
+        }
         const is_psync = std.ascii.eqlIgnoreCase(name, "PSYNC");
         var replica_index: ?usize = null;
         if (is_psync) {
@@ -951,7 +957,6 @@ pub const Server = struct {
 
         const database = self.client_registry.getSelectedDb(connection.id);
         const storage = &self.databases[database];
-        self.turn.started_us = clock.awake_us(io);
         // What a group has to say of a change comes with each command, see `holdReplies`
         const is_batched = rule == .shared and self.repl.group == null;
         var is_logged = true;
@@ -986,7 +991,7 @@ pub const Server = struct {
             .client_id = connection.id,
         };
         const outcome: timing.Outcome = .init(&connection.tx, reply, @intCast(elapsed_us));
-        timing.note(storage, source, texts, outcome);
+        timing.note(storage, source, info, texts, outcome);
         const has_to_stop = self.shutdown_state.isRequested() and self.running.load(.monotonic);
         if (has_to_stop) {
             // That the connection ends without a reply is how a client knows that it has worked

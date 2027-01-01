@@ -23,9 +23,7 @@ pub const Use = enum {
     /// It is about servers that copy each other, or about the log of this one.
     copies,
 
-    pub fn of(words: []const []const u8) Use {
-        // An unknown command is refused as such
-        const info = command_table.findCalled(words) orelse return .none;
+    pub fn of(info: *const command_table.Command) Use {
         if (special[info.number]) |use| return use;
         if (info.hasFlag("stale")) return .none;
         const has_data = info.first_key != 0 or info.hasFlag("readonly") or info.hasFlag("write");
@@ -78,7 +76,7 @@ pub fn refusal(
     is_write: bool,
     reads_old_data: bool,
 ) !?[]const u8 {
-    const use: Use = .of(words);
+    const use: Use = .of(command_table.findCalled(words).?);
     if (use == .copies) return not_in_group_message;
     if (repl.role == .primary or use == .none) return null;
     // In a cluster every server hears all, and shard channels have been looked at with the keys
@@ -114,22 +112,24 @@ test "only what the servers say can be heard everywhere" {
     try std.testing.expect(!isAboutServers(&.{ "PUBLISH", "+switch-master", "me" }));
 }
 
+fn expectUse(use: Use, words: []const []const u8) !void {
+    try std.testing.expectEqual(use, Use.of(command_table.findCalled(words).?));
+}
+
 test "what a command does to the data of a group" {
-    const expectEqual = std.testing.expectEqual;
-    try expectEqual(Use.data, Use.of(&.{ "GET", "a" }));
-    try expectEqual(Use.data, Use.of(&.{ "set", "a", "b" }));
-    try expectEqual(Use.data, Use.of(&.{"dbsize"}));
-    try expectEqual(Use.data, Use.of(&.{ "EVAL", "return 1", "0" }));
-    try expectEqual(Use.data, Use.of(&.{"EXEC"}));
-    try expectEqual(Use.none, Use.of(&.{"PING"}));
-    try expectEqual(Use.none, Use.of(&.{"INFO"}));
-    try expectEqual(Use.none, Use.of(&.{ "CLIENT", "LIST" }));
-    try expectEqual(Use.none, Use.of(&.{ "CONFIG", "GET", "*" }));
-    try expectEqual(Use.data, Use.of(&.{ "FUNCTION", "LIST" }));
-    try expectEqual(Use.data, Use.of(&.{ "OBJECT", "ENCODING", "a" }));
-    try expectEqual(Use.data, Use.of(&.{ "KEYS", "*" }));
-    try expectEqual(Use.none, Use.of(&.{"MULTI"}));
-    try expectEqual(Use.none, Use.of(&.{"NOSUCHCOMMAND"}));
-    try expectEqual(Use.messages, Use.of(&.{ "SUBSCRIBE", "a" }));
-    try expectEqual(Use.copies, Use.of(&.{ "REPLICAOF", "a", "1" }));
+    try expectUse(.data, &.{ "GET", "a" });
+    try expectUse(.data, &.{ "set", "a", "b" });
+    try expectUse(.data, &.{"dbsize"});
+    try expectUse(.data, &.{ "EVAL", "return 1", "0" });
+    try expectUse(.data, &.{"EXEC"});
+    try expectUse(.none, &.{"PING"});
+    try expectUse(.none, &.{"INFO"});
+    try expectUse(.none, &.{ "CLIENT", "LIST" });
+    try expectUse(.none, &.{ "CONFIG", "GET", "*" });
+    try expectUse(.data, &.{ "FUNCTION", "LIST" });
+    try expectUse(.data, &.{ "OBJECT", "ENCODING", "a" });
+    try expectUse(.data, &.{ "KEYS", "*" });
+    try expectUse(.none, &.{"MULTI"});
+    try expectUse(.messages, &.{ "SUBSCRIBE", "a" });
+    try expectUse(.copies, &.{ "REPLICAOF", "a", "1" });
 }

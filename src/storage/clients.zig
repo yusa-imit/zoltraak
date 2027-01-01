@@ -192,7 +192,7 @@ pub const ClientRegistry = struct {
     ) !u64 {
         self.lock();
         defer self.unlock();
-        const now_ms = clock.unix_ms(self.io);
+        const now_ms = clock.awake_ms(self.io);
         const kept_addr = try self.allocator.dupe(u8, addr);
         errdefer self.allocator.free(kept_addr);
         const kept_laddr = try self.allocator.dupe(u8, laddr);
@@ -373,12 +373,17 @@ pub const ClientRegistry = struct {
     }
 
     /// A client has sent a command. `name` is from the table of commands.
-    pub fn noteCommand(self: *ClientRegistry, client_id: u64, name: []const u8) void {
+    pub fn noteCommand(
+        self: *ClientRegistry,
+        client_id: u64,
+        name: []const u8,
+        awake_ms: i64,
+    ) void {
         self.lock();
         defer self.unlock();
         const client = self.clientOf(client_id) orelse return;
         client.last_command = name;
-        client.last_command_ms = clock.unix_ms(self.io);
+        client.last_command_ms = awake_ms;
     }
 
     pub fn setText(self: *ClientRegistry, client_id: u64, which: Text, text: []const u8) !void {
@@ -739,7 +744,7 @@ test "a client is known until it goes" {
     try registry.setClientName(first, "me");
     try registry.setClientName(first, "you");
     registry.setProtocol(first, .RESP3);
-    registry.noteCommand(first, "get");
+    registry.noteCommand(first, "get", 0);
     registry.updateTxCounts(first, 2, 1);
 
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);

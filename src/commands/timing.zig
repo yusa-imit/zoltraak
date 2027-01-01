@@ -46,17 +46,19 @@ pub const Outcome = struct {
     }
 };
 
-/// Keep what there is to keep of a command. One that waits in a MULTI block has not run yet.
+/// Keep what there is to keep of a command, of which the table has `command`. One that waits in a
+/// MULTI block has not run yet.
 pub fn note(
     storage: *Storage,
     source: Source,
+    command: ?*const command_table.Command,
     words: []const []const u8,
     outcome: Outcome,
 ) void {
     const statistics = &storage.server.statistics;
     const has_failed = outcome.error_text != null;
     if (outcome.error_text) |text| if (!outcome.is_counted) statistics.countError(text);
-    const info = command_table.findCalled(words) orelse return;
+    const info = command orelse return;
     if (!outcome.has_run) {
         if (has_failed) statistics.countRefused(info.name);
         return;
@@ -64,10 +66,12 @@ pub fn note(
     statistics.countCommand(info.name, outcome.elapsed_us, has_failed);
 
     const limits = &storage.config.time_limits;
-    const now_s = clock.unix_s(storage.io);
-    const event: latency.Event = if (info.hasFlag("fast")) .@"fast-command" else .command;
-    const monitor = &storage.server.latency_monitor;
-    monitor.note(event, now_s, outcome.elapsed_us, limits.latency_ms);
+    if (limits.latency_ms > 0) {
+        const event: latency.Event = if (info.hasFlag("fast")) .@"fast-command" else .command;
+        const now_s = clock.unix_s(storage.io);
+        const monitor = &storage.server.latency_monitor;
+        monitor.note(event, now_s, outcome.elapsed_us, limits.latency_ms);
+    }
     const slow_us = limits.slow_us orelse return;
     if (outcome.elapsed_us < slow_us or info.hasFlag("skip_slowlog")) return;
     addSlow(storage, source, info, words, outcome.elapsed_us) catch

@@ -139,7 +139,7 @@ fn writeLine(writer: *Io.Writer, storage: *memory.Storage, known: *const clients
         details.has_broken_redirect = tracked.has_broken_redirect;
         details.redirect = @intCast(tracked.options.redirect);
     }
-    try clients.writeLine(writer, known, details, clock.unix_ms(storage.io));
+    try clients.writeLine(writer, known, details, clock.awake_ms(storage.io));
 }
 
 /// CLIENT LIST [TYPE normal|master|replica|pubsub | ID client-id [client-id ...]]
@@ -207,7 +207,7 @@ fn kill(call: *Call) !void {
     else
         try parseFilter(call);
     const registry = registryOf(call);
-    const now_ms = clock.unix_ms(call.storage.io);
+    const now_ms = clock.awake_ms(call.storage.io);
     var killed_count: usize = 0;
     for (try registry.snapshot(call.arena)) |*known| {
         if (filter.spares_caller and known.id == call.client.id) continue;

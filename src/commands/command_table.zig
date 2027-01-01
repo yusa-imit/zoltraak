@@ -682,13 +682,15 @@ const name_len_max = longest: {
 };
 
 /// What `entries` says of some commands, by their numbers, and null for the others. An entry has
-/// the name of a command, in any case, and a `T`.
+/// the name of a command, in any case, and a `T`. What is said of a command is so for all of its
+/// subcommands.
 pub fn listed(comptime T: type, comptime entries: anytype) [numbers_count]?T {
     @setEvalBranchQuota(400_000);
     var found: [numbers_count]?T = @splat(null);
     for (entries) |entry| {
         const command = find(entry[0]) orelse @compileError("no command " ++ entry[0]);
         found[command.number] = entry[1];
+        for (command.subcommands) |subcommand| found[subcommand.number] = entry[1];
     }
     return found;
 }

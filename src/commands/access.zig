@@ -54,14 +54,14 @@ pub fn refuseHarmful(
 }
 
 /// What to answer instead of running a command, allocated with `gpa`, or null if it may run. What
-/// a user is not allowed to do goes to the log.
+/// a user is not allowed to do goes to the log. `command` is what the table has of the words.
 pub fn refuse(
     gpa: Allocator,
     storage: *memory.Storage,
     source: Source,
     words: []const []const u8,
+    command: ?*const command_table.Command,
 ) !?[]const u8 {
-    const command = command_table.findCalled(words);
     if (command) |found| if (acl.isFree(found)) return null;
     const account = source.registry.accountOf(source.client_id);
     if (account.is_primary) return null;

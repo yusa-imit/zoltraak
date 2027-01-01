@@ -42,55 +42,48 @@ pub const too_few_replicas_message = "NOREPLICAS Not enough good replicas to wri
 
 const read_only_message = "READONLY You can't write against a read only replica.";
 
-/// The functions of the commands. A subcommand has the one of its command.
-const calls = functions: {
-    @setEvalBranchQuota(10_000);
-    var found = command_table.listed(call_mod.Command, entries);
-    for (command_table.all) |command| for (command.subcommands) |subcommand| {
-        found[subcommand.number] = found[command.number];
-    };
-    break :functions found;
-};
-
-const entries =
+/// The functions of the commands.
+const calls = command_table.listed(
+    call_mod.Command,
     @import("acl.zig").commands ++
-    @import("auth.zig").commands ++
-    @import("bits.zig").commands ++
-    @import("client.zig").commands ++
-    @import("command.zig").commands ++
-    @import("config.zig").commands ++
-    @import("debug.zig").commands ++
-    @import("functions.zig").commands ++
-    @import("geo.zig").commands ++
-    @import("group_raft.zig").commands ++
-    @import("hashes.zig").commands ++
-    @import("hyperloglog.zig").commands ++
-    @import("info.zig").commands ++
-    @import("json.zig").commands ++
-    @import("keys.zig").commands ++
-    @import("lists.zig").commands ++
-    @import("lone_cluster.zig").commands ++
-    @import("memory.zig").commands ++
-    @import("migrate.zig").commands ++
-    @import("modules.zig").commands ++
-    monitor.commands ++
-    @import("object.zig").commands ++
-    pubsub_commands.commands ++
-    @import("replication.zig").commands ++
-    @import("saves.zig").commands ++
-    @import("scans.zig").commands ++
-    scripting.commands ++
-    @import("server_itself.zig").commands ++
-    @import("session.zig").commands ++
-    @import("sets.zig").commands ++
-    @import("sort.zig").commands ++
-    @import("sorted_sets.zig").commands ++
-    @import("stream_groups.zig").commands ++
-    @import("stream_info.zig").commands ++
-    @import("streams.zig").commands ++
-    @import("string_values.zig").commands ++
-    @import("timing.zig").commands ++
-    @import("transactions.zig").commands;
+        @import("auth.zig").commands ++
+        @import("bits.zig").commands ++
+        @import("client.zig").commands ++
+        @import("command.zig").commands ++
+        @import("config.zig").commands ++
+        @import("debug.zig").commands ++
+        @import("functions.zig").commands ++
+        @import("geo.zig").commands ++
+        @import("group_raft.zig").commands ++
+        @import("hashes.zig").commands ++
+        @import("hyperloglog.zig").commands ++
+        @import("info.zig").commands ++
+        @import("json.zig").commands ++
+        @import("keys.zig").commands ++
+        @import("lists.zig").commands ++
+        @import("lone_cluster.zig").commands ++
+        @import("memory.zig").commands ++
+        @import("migrate.zig").commands ++
+        @import("modules.zig").commands ++
+        monitor.commands ++
+        @import("object.zig").commands ++
+        pubsub_commands.commands ++
+        @import("replication.zig").commands ++
+        @import("saves.zig").commands ++
+        @import("scans.zig").commands ++
+        scripting.commands ++
+        @import("server_itself.zig").commands ++
+        @import("session.zig").commands ++
+        @import("sets.zig").commands ++
+        @import("sort.zig").commands ++
+        @import("sorted_sets.zig").commands ++
+        @import("stream_groups.zig").commands ++
+        @import("stream_info.zig").commands ++
+        @import("streams.zig").commands ++
+        @import("string_values.zig").commands ++
+        @import("timing.zig").commands ++
+        @import("transactions.zig").commands,
+);
 
 /// Who sends a command, and what of the server it may use.
 pub const Session = struct {
@@ -286,7 +279,7 @@ pub const Session = struct {
         if (try refusalOfForm(arena, words, called, is_in_group)) |message| return message;
         const source: access.Source = .init(self.client_registry, self.client_id, self.tx);
         if (access.refuseHarmful(storage, source, words)) |message| return message;
-        if (try access.refuse(arena, storage, source, words)) |message| return message;
+        if (try access.refuse(arena, storage, source, words, called)) |message| return message;
         const is_apart = called.?.hasFlag("no_multi");
         if (is_apart and self.tx.active) return "ERR Command not allowed inside a transaction";
         if (!isLent(storage) or self.tx.is_in_script or mayRunBesideScript(words)) return null;
