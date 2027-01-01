@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const bits = @import("../utils/bits.zig");
+const byte_lanes = @import("../utils/byte_lanes.zig");
 const numbers = @import("../utils/numbers.zig");
 const Call = @import("call.zig").Call;
 const Command = @import("call.zig").Command;
@@ -141,24 +142,18 @@ fn bitop(call: *Call) !void {
 
 /// `result` is as long as the longest of the sources. The others go on with zeros.
 fn combine(operation: Operation, result: []u8, sources: []const []const u8) void {
-    @memset(result, 0);
+    if (operation == .not) return byte_lanes.combine(.not, result, sources[0]);
     @memcpy(result[0..sources[0].len], sources[0]);
-    if (operation == .not) {
-        for (result) |*byte| byte.* = ~byte.*;
-    }
+    @memset(result[sources[0].len..], 0);
     for (sources[1..]) |source| {
         const both = result[0..source.len];
         switch (operation) {
             .@"and" => {
-                for (both, source) |*byte, other| byte.* &= other;
+                byte_lanes.combine(.@"and", both, source);
                 @memset(result[source.len..], 0);
             },
-            .@"or" => for (both, source) |*byte, other| {
-                byte.* |= other;
-            },
-            .xor => for (both, source) |*byte, other| {
-                byte.* ^= other;
-            },
+            .@"or" => byte_lanes.combine(.@"or", both, source),
+            .xor => byte_lanes.combine(.xor, both, source),
             .not => unreachable, // It has one source
         }
     }

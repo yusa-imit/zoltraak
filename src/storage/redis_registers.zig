@@ -8,6 +8,7 @@
 //!   1rrrrrnn            n + 1 registers with the rank r + 1
 
 const std = @import("std");
+const byte_lanes = @import("../utils/byte_lanes.zig");
 const HyperLogLog = @import("hyper_log_log.zig").HyperLogLog;
 const Text = @import("text.zig").Text;
 const Value = @import("memory.zig").Value;
@@ -53,8 +54,9 @@ fn writeSparse(w: ListWriter, registers: *const Registers) Allocator.Error!bool 
     var index: usize = 0;
     while (index < registers.len) {
         const rank = registers[index];
-        const same = std.mem.findNonePos(u8, registers, index, &.{rank}) orelse registers.len;
-        const len = @min(same - index, @as(usize, if (rank == 0) registers_count else 4));
+        const rest = registers[index..];
+        const same = byte_lanes.findOther(rest, rank) orelse rest.len;
+        const len = @min(same, @as(usize, if (rank == 0) registers_count else 4));
         if (rank > sparse_rank_max) return false;
         if (rank > 0) {
             try w.writeByte(@intCast(0x80 | @as(usize, rank - 1) << 2 | len - 1));

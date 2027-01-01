@@ -111,6 +111,7 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   first. In a hash of 20,000 fields `HSCAN` is seven times as fast.
 - `PFCOUNT` of one key keeps its count until the key changes, as in Redis. To ask again is 25 times as
   fast.
+- `BITOP` of long strings is nearly twice as fast, and `BITPOS` ten times.
 
 ### Removed
 

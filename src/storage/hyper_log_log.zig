@@ -12,6 +12,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
+const byte_lanes = @import("../utils/byte_lanes.zig");
 
 pub const HyperLogLog = struct {
     /// Those of a `Block`.
@@ -97,9 +98,9 @@ pub const HyperLogLog = struct {
     /// Add the elements of another one. If that has another hash, those that are in both count
     /// twice.
     pub fn merge(self: *HyperLogLog, other: HyperLogLog) void {
-        const is_empty = std.mem.allEqual(u8, self.registers, 0);
+        const is_empty = byte_lanes.findOther(self.registers, 0) == null;
         if (is_empty) self.hash = other.hash;
-        for (self.registers, other.registers) |*rank, other_rank| rank.* = @max(rank.*, other_rank);
+        byte_lanes.combine(.max, self.registers, other.registers);
         self.block().counted = null;
     }
 
