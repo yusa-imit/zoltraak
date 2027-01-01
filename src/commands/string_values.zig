@@ -302,7 +302,8 @@ fn addInteger(call: *Call, increment: i64) !void {
         return call.fail("ERR value is not an integer or out of range", .{});
     const after = std.math.add(i64, before, increment) catch
         return call.fail("ERR increment or decrement would overflow", .{});
-    try replace(call, string, try std.fmt.allocPrint(call.arena, "{d}", .{after}));
+    var buffer: [numbers.int_text_max]u8 = undefined;
+    try replace(call, string, numbers.formatInt(&buffer, after));
     call.noteChange(.string, "incrby", call.key());
     try call.reply.integer(after);
 }

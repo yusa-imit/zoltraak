@@ -52,6 +52,27 @@ pub fn parseSize(text: []const u8) error{InvalidSize}!u63 {
     return error.InvalidSize;
 }
 
+/// Room for any integer of up to 64 bits.
+pub const int_text_max = "-9223372036854775808".len;
+
+/// Write an integer of up to 64 bits.
+pub fn formatInt(buffer: *[int_text_max]u8, value: anytype) []const u8 {
+    // From its end to its start
+    var start: usize = buffer.len;
+    var rest: u64 = @abs(value);
+    while (true) {
+        start -= 1;
+        buffer[start] = '0' + @as(u8, @intCast(rest % 10));
+        rest /= 10;
+        if (rest == 0) break;
+    }
+    if (value < 0) {
+        start -= 1;
+        buffer[start] = '-';
+    }
+    return buffer[start..];
+}
+
 /// Room for the sign, 17 digits, the point, up to 6 zeros or an exponent.
 pub const double_text_max = 32;
 
@@ -181,8 +202,19 @@ test "numbers that Redis takes" {
     try testing.expectEqual(@as(f64, 1.5), try parseFloat(f64, "1.5"));
     try testing.expectEqual(std.math.inf(f64), try parseFloat(f64, "inf"));
     for ([_][]const u8{ "", "nan", "1_0.5", " 1", "x" }) |text| {
-        try testing.expectError(error.InvalidCharacter, parseFloat(f64, text));
+        try std.testing.expectError(error.InvalidCharacter, parseFloat(f64, text));
     }
+}
+
+test "integers up to the largest" {
+    var buffer: [int_text_max]u8 = undefined;
+    try std.testing.expectEqualStrings("0", formatInt(&buffer, @as(u64, 0)));
+    try std.testing.expectEqualStrings("-10", formatInt(&buffer, @as(i64, -10)));
+    const limits = [_]i64{ std.math.minInt(i64), std.math.maxInt(i64) };
+    try std.testing.expectEqualStrings("-9223372036854775808", formatInt(&buffer, limits[0]));
+    try std.testing.expectEqualStrings("9223372036854775807", formatInt(&buffer, limits[1]));
+    const most: u64 = std.math.maxInt(u64);
+    try std.testing.expectEqualStrings("18446744073709551615", formatInt(&buffer, most));
 }
 
 test "doubles are written as Redis writes them" {

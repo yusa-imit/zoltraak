@@ -212,8 +212,8 @@ fn hincrby(call: *Call) !void {
         return call.fail("ERR hash value is not an integer", .{});
     const after = std.math.add(i64, before, increment) catch
         return call.fail("ERR increment or decrement would overflow", .{});
-    const text = try std.fmt.allocPrint(call.arena, "{d}", .{after});
-    _ = try putPairs(call, &.{ call.words[2], text }, .keep);
+    var buffer: [numbers.int_text_max]u8 = undefined;
+    _ = try putPairs(call, &.{ call.words[2], numbers.formatInt(&buffer, after) }, .keep);
     noteChange(call, "hincrby");
     try call.reply.integer(after);
 }
