@@ -261,7 +261,7 @@ test "zoltraak-cli sends a command and shows the reply" {
     try expectRun(&server, .{ .words = &all, .output = "{\"f\":\"1\"}\n" });
     const wrong = "ERR wrong number of arguments for 'get' command\n";
     try expectRun(&server, .{ .words = &.{"GET"}, .code = 1, .output = wrong });
-    try expectRun(&server, .{ .words = &.{"--nope"}, .code = 1, .problem = "no such option" });
+    try expectRun(&server, .{ .words = &.{"--nope"}, .code = 1, .problem = "no option --nope" });
 }
 
 test "zoltraak-cli runs every line that it reads, however long it is" {
