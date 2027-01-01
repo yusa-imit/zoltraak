@@ -65,12 +65,24 @@ pub const Value = union(ValueType) {
         }
     };
 
-    /// What a value has if it is more than a text. It has a block of its own, because the database
-    /// keeps a `Value` for each key, and most keys have texts.
+    /// Data that is hardly more than a pointer.
+    fn Small(comptime Data: type) type {
+        return struct {
+            data: Data,
+            /// That of the key. The fields of a hash have their own.
+            expires_at: ?i64,
+
+            pub fn deinit(self: *Small(Data), allocator: std.mem.Allocator) void {
+                self.data.deinit(allocator);
+            }
+        };
+    }
+
+    /// Data that has a block of its own, because the database keeps a `Value` for each key, and
+    /// most keys have texts.
     fn Boxed(comptime Data: type) type {
         return struct {
             data: *Data,
-            /// That of the key. The fields of a hash have their own.
             expires_at: ?i64,
 
             /// Takes `data`, also if there is no memory for that: then it is freed.
@@ -98,19 +110,12 @@ pub const Value = union(ValueType) {
     // One of these that is a value of a database has at least one element, but for a stream.
     pub const ListValue = Boxed(ListElements);
     pub const SetValue = Boxed(SetMembers);
-    pub const HashValue = Boxed(HashFields);
+    pub const HashValue = Small(HashFields);
     pub const SortedSetValue = Boxed(SortedMembers);
     pub const StreamValue = Boxed(Stream);
     pub const JsonValue = Boxed(json_value.Value);
 
-    pub const HyperLogLogValue = struct {
-        data: HyperLogLog,
-        expires_at: ?i64,
-
-        pub fn deinit(self: *HyperLogLogValue, allocator: std.mem.Allocator) void {
-            self.data.deinit(allocator);
-        }
-    };
+    pub const HyperLogLogValue = Small(HyperLogLog);
 
     /// Deinitialize value and free all associated memory
     pub fn deinit(self: *Value, allocator: std.mem.Allocator) void {
@@ -135,7 +140,7 @@ pub const Value = union(ValueType) {
     /// When the value or the first of its fields expires, or a time before that. Null if nothing
     /// of it does.
     pub fn firstExpiration(self: *const Value) ?i64 {
-        const fields_ms = if (self.* == .hash) self.hash.data.expires_from_ms else null;
+        const fields_ms = if (self.* == .hash) self.hash.data.expiresFrom() else null;
         const value_ms = self.getExpiration() orelse return fields_ms;
         return @min(value_ms, fields_ms orelse return value_ms);
     }
@@ -280,9 +285,9 @@ pub const Storage = struct {
 
     /// Free the fields of a hash that have expired.
     pub fn expireFields(self: *Storage, entry: KeyMap.Entry) void {
-        const fields = entry.value_ptr.hash.data;
-        if (fields.expires_from_ms == null) return;
-        if (fields.dropExpired(self.expiryMs()) == 0) return;
+        const fields = &entry.value_ptr.hash.data;
+        if (fields.expiresFrom() == null) return;
+        if (fields.dropExpired(self.allocator, self.expiryMs()) == 0) return;
         assert(fields.storedCount() > 0); // Else the key has expired.
     }
 
@@ -435,7 +440,7 @@ pub const Storage = struct {
     /// The same for a hash. Until it has a field, nobody else finds it.
     pub fn findOrMakeHash(self: *Storage, key: []const u8) !*Value.HashValue {
         if (try self.find(key, .hash)) |hash| return hash;
-        try self.put(key, .{ .hash = try .init(self.allocator, .init(self.allocator), null) });
+        try self.put(key, .{ .hash = .{ .data = .empty, .expires_at = null } });
         return &self.data.map.getPtr(key).?.hash;
     }
 

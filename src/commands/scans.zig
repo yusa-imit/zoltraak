@@ -147,18 +147,17 @@ fn nextPlaces(cursor: u64, len: usize, count: usize) struct { start: usize, end:
 /// HSCAN key cursor [MATCH pattern] [COUNT count] [NOVALUES]
 fn hscan(call: *Call) !void {
     const cursor, const options, const hash = try begin(call, .hash) orelse return;
-    const fields = hash.data;
+    const fields = &hash.data;
     const is_small = isSmall(call);
     const count = if (is_small) fields.storedCount() else options.count;
     const places = nextPlaces(if (is_small) 0 else cursor, fields.storedCount(), count);
     const now_ms = call.storage.nowMs();
     var found: std.ArrayList([]const u8) = .empty;
     for (places.start..places.end) |place| {
-        const name = fields.at(place).name;
-        const field = fields.get(name, now_ms) orelse continue;
-        if (!options.matches(name)) continue;
-        try found.append(call.arena, name);
-        if (!options.is_without_values) try found.append(call.arena, field.data);
+        const entry = fields.at(place);
+        if (entry.field.hasExpired(now_ms) or !options.matches(entry.name)) continue;
+        try found.append(call.arena, entry.name);
+        if (!options.is_without_values) try found.append(call.arena, entry.field.data);
     }
     try reply(call, places.start, found.items);
 }
