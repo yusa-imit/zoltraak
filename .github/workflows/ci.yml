@@ -39,7 +39,7 @@ jobs:
         run: zig build
 
       - name: Run tests
-        run: zig build test --summary all -j1
+        run: zig build test --summary all -j1 --test-timeout 90s
 
   other-systems:
     name: Build & Test (${{ matrix.system }})
@@ -71,7 +71,7 @@ jobs:
         run: zig build
 
       - name: Run tests
-        run: zig build test --summary all -j1
+        run: zig build test --summary all -j1 --test-timeout 90s
 
   compare-with-redis:
     name: Compare with Redis
