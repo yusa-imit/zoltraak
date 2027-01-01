@@ -96,17 +96,19 @@ jobs:
       - name: Check the table of the tests with Redis
         run: zig build compare -- --table
 
-      - name: Send random commands to both
-        run: zig build compare -- --commands 40000 --seed 1
-
-      - name: Send some to three servers that are a group as well
-        run: zig build compare -- --commands 20000 --seed 1 --servers 3
-
-      - name: Send some to Redis only, which Zoltraak follows
-        run: zig build compare -- --follow --commands 20000 --seed 1
-
-      - name: Send some to Zoltraak only, which Redis follows
-        run: zig build compare -- --lead --commands 8000 --seed 1
+      # To both, to three servers that are a group as well, and to one of the two that the other one
+      # follows. They wait most of the time, so they do it together.
+      - name: Send random commands to Redis and Zoltraak
+        run: |
+          cd "$(mktemp -d)"
+          for options in "--commands 40000" "--commands 20000 --servers 3" \
+            "--commands 20000 --follow" "--commands 8000 --lead"; do
+            (zig build --build-file "$GITHUB_WORKSPACE/build.zig" compare -- --seed 1 $options \
+              > "zig build compare -- --seed 1 $options" 2>&1 || touch failed) &
+          done
+          wait
+          tail -n 200 zig*
+          [ ! -e failed ]
 
       - name: Let three Sentinels replace a primary that is gone
         run: zig build compare -- --sentinels
