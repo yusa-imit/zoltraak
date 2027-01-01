@@ -58,8 +58,7 @@ fn find(call: *Call) !?*HyperLogLog {
 
 fn make(call: *Call) !*HyperLogLog {
     const gpa = call.storage.allocator;
-    var set = try HyperLogLog.init(gpa);
-    errdefer set.deinit(gpa);
+    const set = try HyperLogLog.init(gpa);
     try call.storage.put(call.key(), .{ .hyperloglog = .{ .data = set, .expires_at = null } });
     return (try find(call)).?;
 }

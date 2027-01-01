@@ -134,7 +134,6 @@ fn bitop(call: *Call) !void {
     }
     const gpa = call.storage.allocator;
     const result = try gpa.alloc(u8, length);
-    errdefer gpa.free(result);
     combine(operation, result, sources);
     try call.storage.put(destination, .{ .string = .{ .data = result, .expires_at = null } });
     call.noteChange(.string, "set", destination);

@@ -85,6 +85,8 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
   get 109,000 per second instead of 93,000. The next command runs while the one before it is written to
   the log, and one write takes what several clients have changed. Still nobody gets a reply before
   everything that it can tell of is in the log, also who only reads.
+- A key with a short value takes about 140 bytes less: 500,000 of them with values of 20 bytes take 99 MB
+  instead of 168 MB.
 - A group of [three servers](README.md#three-servers) gets much more done. On one machine 50 clients that send
   one `SET` each get 29,000 per second instead of 11,000, and with 16 at a time 140,000 instead of 38,000. All
   that has come to a server goes to its disk at once, the leader sends while its own disk is busy, and

@@ -140,7 +140,6 @@ fn store(
     const storage = call.storage;
     const kept = if (storage.data.getPtr(key)) |value| value.getExpiration() else null;
     const data = try storage.allocator.dupe(u8, text);
-    errdefer storage.allocator.free(data);
     try storage.put(key, .{ .string = .{
         .data = data,
         .expires_at = if (keeps_expiry) kept else expires_at,
@@ -334,7 +333,6 @@ fn incrbyfloat(call: *Call) !void {
 fn replace(call: *Call, string: ?*String, text: []const u8) !void {
     const gpa = call.storage.allocator;
     const data = try gpa.dupe(u8, text);
-    errdefer gpa.free(data);
     if (string) |found| {
         gpa.free(found.data);
         found.data = data;

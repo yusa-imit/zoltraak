@@ -26,16 +26,24 @@ fn sizeOf(len: usize) u64 {
 fn sizeOfData(value: *const Value) u64 {
     return switch (value.*) {
         .string => |*string| sizeOf(string.data.len),
+        .hyperloglog => sizeOf(@sizeOf(memory.HyperLogLog.Registers)),
+        inline else => |*collection| sizeOf(@sizeOf(@TypeOf(collection.data.*))) +
+            sizeOfElements(value),
+    };
+}
+
+fn sizeOfElements(value: *const Value) u64 {
+    return switch (value.*) {
+        .string, .hyperloglog => 0,
         .list => |*list| sizeOfList(list),
-        .set => |*set| switch (set.data) {
+        .set => |*set| switch (set.data.*) {
             .integers => |*integers| sizeOf(integers.data.capacity),
             .texts => sizeOfTexts(set),
         },
         .hash => |*hash| sizeOfHash(hash),
         .sorted_set => |*set| sizeOfSortedSet(set),
-        .stream => |*stream| sizeOfStream(&stream.data),
-        .hyperloglog => sizeOf(@sizeOf(memory.HyperLogLog.Registers)),
-        .json => |*json| insideJson(json.root),
+        .stream => |*stream| sizeOfStream(stream.data),
+        .json => |*json| insideJson(json.data.*),
     };
 }
 

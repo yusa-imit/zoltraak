@@ -159,8 +159,8 @@ pub fn write(w: ListWriter, value: *const Value, now: i64, allocator: Allocator)
             }
         },
         .stream => |*s| {
-            try writeStreamEntries(w, &s.data);
-            try writeStreamGroups(w, &s.data);
+            try writeStreamEntries(w, s.data);
+            try writeStreamGroups(w, s.data);
             try writeStreamProducers(w, &s.data.producers);
         },
         .hyperloglog => |*hll| {
@@ -168,7 +168,7 @@ pub fn write(w: ListWriter, value: *const Value, now: i64, allocator: Allocator)
             try w.writeByte(@backingInt(hll.data.hash));
         },
         .json => |j| {
-            const text = try j.root.stringify(allocator);
+            const text = try j.data.stringify(allocator);
             defer allocator.free(text);
             try writeBlob(w, text);
         },
@@ -264,27 +264,19 @@ pub fn read(reader: *Reader, type_byte: TypeByte, gpa: Allocator, options: ReadO
             .data = try gpa.dupe(u8, try reader.blob()),
             .expires_at = expires_at,
         } },
-        .list => .{ .list = .{ .data = try readList(reader, gpa), .expires_at = expires_at } },
-        .set => .{ .set = .{
-            .data = try readSet(reader, gpa, options.integers_max),
-            .expires_at = expires_at,
-        } },
-        .hash => .{ .hash = .{ .data = try readFields(reader, gpa), .expires_at = expires_at } },
-        .sorted_set => .{ .sorted_set = .{
-            .data = try readSortedSet(reader, gpa),
-            .expires_at = expires_at,
-        } },
-        .stream => .{ .stream = .{
-            .data = try readStream(reader, gpa),
-            .expires_at = expires_at,
-        } },
+        .list => .{ .list = try .init(gpa, try readList(reader, gpa), expires_at) },
+        .set => .{
+            .set = try .init(gpa, try readSet(reader, gpa, options.integers_max), expires_at),
+        },
+        .hash => .{ .hash = try .init(gpa, try readFields(reader, gpa), expires_at) },
+        .sorted_set => .{
+            .sorted_set = try .init(gpa, try readSortedSet(reader, gpa), expires_at),
+        },
+        .stream => .{ .stream = try .init(gpa, try readStream(reader, gpa), expires_at) },
         .hyperloglog => .{
             .hyperloglog = .{ .data = try readRegisters(reader, gpa), .expires_at = expires_at },
         },
-        .json => .{ .json = .{
-            .root = try .parse(gpa, try reader.blob()),
-            .expires_at = expires_at,
-        } },
+        .json => .{ .json = try .init(gpa, try .parse(gpa, try reader.blob()), expires_at) },
     };
     const is_empty = switch (value) {
         .list => |list| list.data.count() == 0,
@@ -337,7 +329,7 @@ fn readRegisters(reader: *Reader, gpa: Allocator) !HyperLogLog {
 
 fn readFields(reader: *Reader, gpa: Allocator) !HashFields {
     var fields = HashFields.init(gpa);
-    errdefer fields.deinit();
+    errdefer fields.deinit(gpa);
     for (0..try reader.int(u32)) |_| {
         const name = try reader.blob();
         const data = try reader.blob();

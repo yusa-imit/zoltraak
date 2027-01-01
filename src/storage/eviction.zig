@@ -87,15 +87,18 @@ pub const Limits = struct {
     }
 };
 
-/// How much a key is used.
-pub const Use = struct {
+/// How much a key is used. There is one for each key, so it is as small as it can be.
+pub const Use = packed struct(u64) {
     /// When a command has used it last: tenths of a second since 1970, without the upper bits.
     used_at: u32 = 0,
     /// How often, on a scale that grows ever slower and goes down with time. A new key is not at
     /// zero, so that it does not go at once. It counts only while the policy goes by it.
     frequency: u8 = frequency_new,
     /// The number of the command that has used it last.
-    command: u32 = 0,
+    command: CommandNumber = 0,
+
+    /// They come again after sixteen million commands. Then a use may not count, which is no harm.
+    pub const CommandNumber = u24;
 
     const frequency_new = 5;
 

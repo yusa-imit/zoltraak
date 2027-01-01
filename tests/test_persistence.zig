@@ -12,7 +12,6 @@ const Record = zoltraak.producers.Producers.Record;
 const ServerState = zoltraak.server_state.ServerState;
 const Storage = memory.Storage;
 const StreamId = zoltraak.stream_id.StreamId;
-const Value = memory.Value;
 
 /// The one database of a test as a server would have it.
 fn one(storage: *Storage) []Storage {
@@ -204,7 +203,7 @@ test "persistence: a snapshot keeps field expiries, consumer groups and idempote
     _ = try storage.hset("hash", &.{"field"}, &.{"1"}, null);
     try std.testing.expect(storage.data.getPtr("hash").?.hash.data.expire("field", later, 0));
     const id: StreamId = .{ .ms = 5, .seq = 1 };
-    const filled = &(try storage.makeStream("stream")).data;
+    const filled = (try storage.makeStream("stream")).data;
     try filled.add(storage.allocator, id, &.{ "name", "value" });
     const record: Record = .{ .message = "i", .entry_id = id, .added_at_ms = 1 };
     try filled.producers.remember(storage.allocator, "p", record);
@@ -235,7 +234,7 @@ test "persistence: a snapshot keeps field expiries, consumer groups and idempote
     const data = &loaded.databases[1].data;
     const field = data.getPtr("hash").?.hash.data.get("field", 0).?;
     try std.testing.expectEqual(later, field.expires_at.?);
-    const stream = &data.getPtr("stream").?.stream.data;
+    const stream = data.getPtr("stream").?.stream.data;
     const group = stream.groups.get("group").?;
     const pending = group.pending.get(id).?;
     try std.testing.expectEqualStrings("reader", pending.consumer.name);
@@ -261,7 +260,7 @@ test "persistence: a snapshot of version 1 still loads" {
     try std.testing.expectEqual(@as(usize, 3), count);
     try std.testing.expectEqualStrings("v", storage.get("k").?);
     try std.testing.expectEqualStrings("1", storage.hget("h", "f").?);
-    const stream = &storage.data.getPtr("x").?.stream.data;
+    const stream = storage.data.getPtr("x").?.stream.data;
     try std.testing.expectEqual(1, stream.entries.count());
     try std.testing.expectEqual(2, stream.added_count);
     try std.testing.expectEqual(StreamId{ .ms = 2, .seq = 1 }, stream.last_id);
@@ -287,6 +286,32 @@ test "persistence: a snapshot that ends early is rejected" {
     }
 }
 
+test "persistence: without memory for all of a snapshot, nothing of it stays behind" {
+    const gpa = std.testing.allocator;
+    const storage = try Storage.init(gpa, std.testing.io, 6379, "127.0.0.1");
+    defer storage.deinit();
+    try storage.set("text", "value", null);
+    _ = try storage.rpush("list", &.{ "a", "b" }, null);
+    _ = try storage.sadd("numbers", &.{ "1", "2" }, null);
+    _ = try storage.sadd("names", &.{ "a", "b" }, null);
+    _ = try storage.zadd("scores", &.{ 1, 2 }, &.{ "a", "b" }, null);
+    _ = try storage.hset("hash", &.{ "a", "b" }, &.{ "1", "2" }, null);
+    try (try storage.makeStream("stream")).data.add(gpa, .{ .ms = 5, .seq = 1 }, &.{ "a", "1" });
+    try storage.put("json", .{ .json = try .init(gpa, try .parse(gpa, "{\"a\":[1]}"), null) });
+    const bytes = try Persistence.saveToBytes(one(storage), gpa);
+    defer gpa.free(bytes);
+
+    const Trial = struct {
+        fn run(failing: std.mem.Allocator, snapshot: []const u8) !void {
+            const loaded = try Storage.init(failing, std.testing.io, 6379, "127.0.0.1");
+            defer loaded.deinit();
+            const count = try Persistence.loadFromBytes(one(loaded), snapshot);
+            try std.testing.expectEqual(8, count);
+        }
+    };
+    try std.testing.checkAllAllocationFailures(gpa, Trial.run, .{bytes});
+}
+
 /// Some megabytes, which no pipe takes at once, and some values that need memory to be written.
 fn fill(storage: *Storage) !void {
     const long: [10_000]u8 = @splat('v');
@@ -298,8 +323,7 @@ fn fill(storage: *Storage) !void {
     const gpa = std.testing.allocator;
     const text = "{\"a\":[1,2.5,\"text\"]}";
     const root: zoltraak.json_value.Value = try .parse(gpa, text);
-    const json: Value = .{ .json = .{ .root = root, .expires_at = null } };
-    try storage.data.put(try gpa.dupe(u8, "json"), json);
+    try storage.put("json", .{ .json = try .init(gpa, root, null) });
 }
 
 fn readAll(copy: *DataCopy, bytes: *std.ArrayList(u8)) !void {

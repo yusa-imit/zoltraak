@@ -62,7 +62,7 @@ pub const Type = enum(u8) {
             .list => .list,
             .set => .set,
             .sorted_set => .zset_2,
-            .hash => |*hash| if (firstExpiry(&hash.data, now_ms) == null) .hash else .hash_expiring,
+            .hash => |*hash| if (firstExpiry(hash.data, now_ms) == null) .hash else .hash_expiring,
             .stream => .stream_2,
             else => null,
         };
@@ -148,8 +148,8 @@ pub fn write(w: ListWriter, value: *const Value, now_ms: i64, scratch: Allocator
                 try w.writeInt(u64, @bitCast(entry.score), .little);
             }
         },
-        .hash => |*hash| try writeFields(w, &hash.data, now_ms),
-        .stream => |*stream| try redis_streams.write(w, &stream.data, scratch),
+        .hash => |*hash| try writeFields(w, hash.data, now_ms),
+        .stream => |*stream| try redis_streams.write(w, stream.data, scratch),
         .json => {
             unreachable; // `Type.of` is null
         },
@@ -259,31 +259,26 @@ pub fn read(source: *Source, value_type: Type, gpa: Allocator, options: ReadOpti
     const expires_at = options.expires_at;
     var value: Value = switch (value_type) {
         .string => try readString(source, gpa, expires_at),
-        .list, .list_ziplist, .list_ziplists, .list_listpacks => .{ .list = .{
-            .data = try readList(source, value_type, gpa),
-            .expires_at = expires_at,
-        } },
-        .set, .set_intset, .set_listpack => .{ .set = .{
-            .data = try readSet(source, value_type, gpa, options.integers_max),
-            .expires_at = expires_at,
-        } },
-        .zset, .zset_2, .zset_ziplist, .zset_listpack => .{ .sorted_set = .{
-            .data = try readSortedSet(source, value_type, gpa),
-            .expires_at = expires_at,
-        } },
+        .list, .list_ziplist, .list_ziplists, .list_listpacks => .{
+            .list = try .init(gpa, try readList(source, value_type, gpa), expires_at),
+        },
+        .set, .set_intset, .set_listpack => .{ .set = try .init(
+            gpa,
+            try readSet(source, value_type, gpa, options.integers_max),
+            expires_at,
+        ) },
+        .zset, .zset_2, .zset_ziplist, .zset_listpack => .{
+            .sorted_set = try .init(gpa, try readSortedSet(source, value_type, gpa), expires_at),
+        },
         .hash,
         .hash_ziplist,
         .hash_listpack,
         .hash_expiring,
         .hash_listpack_expiring,
-        => .{ .hash = .{
-            .data = try readFields(source, value_type, gpa),
-            .expires_at = expires_at,
-        } },
-        .stream, .stream_2, .stream_3, .stream_4, .stream_5 => .{ .stream = .{
-            .data = try redis_streams.read(source, value_type, gpa),
-            .expires_at = expires_at,
-        } },
+        => .{ .hash = try .init(gpa, try readFields(source, value_type, gpa), expires_at) },
+        .stream, .stream_2, .stream_3, .stream_4, .stream_5 => .{
+            .stream = try .init(gpa, try redis_streams.read(source, value_type, gpa), expires_at),
+        },
     };
     const is_empty = switch (value) {
         .list => |list| list.data.count() == 0,
@@ -430,7 +425,7 @@ fn readScore(source: *Source) !f64 {
 
 fn readFields(source: *Source, value_type: Type, gpa: Allocator) !HashFields {
     var fields: HashFields = .init(gpa);
-    errdefer fields.deinit();
+    errdefer fields.deinit(gpa);
     switch (value_type) {
         .hash => for (0..try source.count()) |_| {
             const name = try source.string();

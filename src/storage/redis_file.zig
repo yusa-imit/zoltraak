@@ -345,7 +345,6 @@ const Loading = struct {
         const storage = self.storage;
         var value = taken;
         if (value.isExpired(self.now_ms)) return value.deinit(storage.allocator);
-        errdefer value.deinit(storage.allocator);
         storage.destroyKey(key);
         try storage.put(key, value);
         self.keys_count += 1;

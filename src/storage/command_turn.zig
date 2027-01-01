@@ -35,6 +35,7 @@ const keySlot = @import("../cluster/slot.zig").keySlot;
 const SlotSet = @import("../cluster/table.zig").SlotSet;
 const Storage = @import("memory.zig").Storage;
 const TxState = transactions.TxState;
+const Use = @import("eviction.zig").Use;
 
 /// How often a command that waits looks whether its client is still connected.
 const client_check_ms: u32 = 1000;
@@ -84,7 +85,7 @@ pub const CommandTurn = struct {
     /// how often, stays as it was.
     leaves_no_touch: bool = false,
     /// Tells the command that runs from others, also from others of the same script. Never zero.
-    command_number: u32 = 1,
+    command_number: Use.CommandNumber = 1,
     /// Whether there was too much memory when the command started, and no key could go.
     has_no_room: bool = false,
     /// Whether the log of a group has got something from the command that runs.

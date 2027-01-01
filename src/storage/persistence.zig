@@ -282,7 +282,6 @@ pub const Persistence = struct {
                 value.deinit(storage.allocator);
                 continue;
             }
-            errdefer value.deinit(storage.allocator);
             try storage.put(key, value);
             keys_loaded += 1;
         }

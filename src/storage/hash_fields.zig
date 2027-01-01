@@ -46,7 +46,8 @@ pub const HashFields = struct {
         return .{ .gpa = gpa };
     }
 
-    pub fn deinit(self: *HashFields) void {
+    /// It frees with its own allocator, like all that it does.
+    pub fn deinit(self: *HashFields, _: Allocator) void {
         for (self.map.keys(), self.map.values()) |name, field| self.freeEntry(name, field.data);
         self.map.deinit(self.gpa);
         self.* = undefined;
@@ -59,7 +60,7 @@ pub const HashFields = struct {
 
     pub fn clone(self: *const HashFields, gpa: Allocator, now_ms: i64) !HashFields {
         var copy = HashFields.init(gpa);
-        errdefer copy.deinit();
+        errdefer copy.deinit(gpa);
         var it = self.iterator(now_ms);
         while (it.next()) |entry| {
             const expiry: Expiry = .{ .at_ms = entry.field.expires_at };
@@ -213,7 +214,7 @@ pub const HashFields = struct {
 test "a field that has expired is not there, and makes place for a new one" {
     const testing = std.testing;
     var fields = HashFields.init(testing.allocator);
-    defer fields.deinit();
+    defer fields.deinit(testing.allocator);
     try testing.expect(try fields.put("a", "1", .{ .at_ms = 100 }, 0));
     try testing.expect(try fields.put("b", "2", .{ .at_ms = 200 }, 0));
     try testing.expect(try fields.put("c", "3", .keep, 0));
@@ -229,7 +230,7 @@ test "a field that has expired is not there, and makes place for a new one" {
     try testing.expectEqual(null, fields.get("a", 100).?.expires_at);
 
     var copy = try fields.clone(testing.allocator, 200);
-    defer copy.deinit();
+    defer copy.deinit(testing.allocator);
     try testing.expectEqual(@as(usize, 2), copy.storedCount());
     try testing.expect(!fields.remove("b", 200));
     try testing.expect(fields.remove("c", 200));
@@ -238,7 +239,7 @@ test "a field that has expired is not there, and makes place for a new one" {
 test "dropping the fields that have expired leaves the others" {
     const testing = std.testing;
     var fields = HashFields.init(testing.allocator);
-    defer fields.deinit();
+    defer fields.deinit(testing.allocator);
     var name_buf: [8]u8 = undefined;
     for (0..1000) |i| {
         const name = try std.fmt.bufPrint(&name_buf, "{d}", .{i});
@@ -258,7 +259,7 @@ test "dropping the fields that have expired leaves the others" {
 test "the fields stay in the order in which they came" {
     const testing = std.testing;
     var fields = HashFields.init(testing.allocator);
-    defer fields.deinit();
+    defer fields.deinit(testing.allocator);
     for ([_][]const u8{ "d", "b", "a", "c", "e" }, 0..) |name, index| {
         const expires_at: ?i64 = if (index % 2 == 1) 100 else null;
         _ = try fields.put(name, "1", .{ .at_ms = expires_at }, 0);

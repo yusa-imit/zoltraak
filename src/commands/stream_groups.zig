@@ -94,7 +94,7 @@ fn findStream(call: *Call) !*Stream {
             "CREATE you may want to use the MKSTREAM option to create an empty stream " ++
             "automatically.", .{});
     };
-    return &value.data;
+    return value.data;
 }
 
 /// The group that a subcommand names. XINFO looks for it in the same way.
@@ -131,7 +131,7 @@ fn create(call: *Call) !void {
     const options = try parseGroupOptions(call, true);
     const key, const name, const start = call.words[2..5].*;
     const existing = if (options.makes_stream)
-        if (try call.storage.find(key, .stream)) |value| &value.data else null
+        if (try call.storage.find(key, .stream)) |value| value.data else null
     else
         try findStream(call);
     const is_last = std.mem.eql(u8, start, "$");
@@ -143,7 +143,7 @@ fn create(call: *Call) !void {
             return call.fail("BUSYGROUP Consumer Group name already exists", .{});
         }
     }
-    const stream = existing orelse &(try call.storage.makeStream(key)).data;
+    const stream = existing orelse (try call.storage.makeStream(key)).data;
     errdefer if (existing == null) call.storage.destroyKey(key);
     const group = try stream.addGroup(call.storage.allocator, name, last_id);
     group.read_count = options.read_count;
@@ -259,7 +259,7 @@ fn findRequest(
     id_index: usize,
 ) !Request {
     const name = options.group.?;
-    const stream = if (try call.storage.read(key, .stream)) |value| &value.data else null;
+    const stream = if (try call.storage.read(key, .stream)) |value| value.data else null;
     const group = if (stream) |existing| existing.groups.get(name) else null;
     if (group == null) return call.fail("NOGROUP No such key '{s}' or consumer group '{s}' in " ++
         "XREADGROUP with GROUP option", .{ key, name });
@@ -359,7 +359,7 @@ fn xack(call: *Call) !void {
 /// XACKDEL key group [KEEPREF|DELREF|ACKED] IDS numids id [id ...]
 fn xackdel(call: *Call) !void {
     const options = try streams.DeleteOptions.parse(call, 3);
-    const stream = if (try call.storage.find(call.key(), .stream)) |value| &value.data else null;
+    const stream = if (try call.storage.find(call.key(), .stream)) |value| value.data else null;
     const group = if (stream) |existing| existing.groups.get(call.words[2]) else null;
     try call.reply.array(options.ids.len);
     var is_deleted = false;
@@ -521,7 +521,7 @@ const ClaimOptions = struct {
 fn xclaim(call: *Call) !void {
     const value = try call.storage.find(call.key(), .stream);
     const group = try findKeyAndGroup(call, value);
-    const stream = &value.?.data;
+    const stream = value.?.data;
     const idle_min_ms = try parseIdleMin(call, "XCLAIM");
     const options = try ClaimOptions.parse(call);
     const gpa = call.storage.allocator;
@@ -594,7 +594,7 @@ fn xautoclaim(call: *Call) !void {
     }
     const value = try call.storage.find(call.key(), .stream);
     const group = try findKeyAndGroup(call, value);
-    const stream = &value.?.data;
+    const stream = value.?.data;
 
     const consumer = try arrivingConsumer(call, call.key(), group, call.words[3]);
     var claimed: std.ArrayList(StreamId) = .empty;
