@@ -120,6 +120,8 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - **`zoltraak-cli` sends the whole command.** Version 0.3.0 and older ones cut a line after 1,024 bytes,
   stored a value without its end, said `OK`, and ran the rest as the next command. Use `redis-cli` with
   them if values can be that long. It also ended at a reply of more than 4,096 bytes.
+- When a server of a group leads no more, its clients still get the replies about what is done. It cut the
+  line before, also to whoever had just sent `RAFT REMOVE` and could not know whether it had worked.
 - `zoltraak-cli --tui` takes keys without Enter behind each, and works in a terminal of any size. It ended at
   once in one of 80 columns. It shows what a key has, whatever its name, type and length, looks for keys with
   `/`, and reads the first 10,000 keys in parts, while other clients go on. It asked for all of them at once.

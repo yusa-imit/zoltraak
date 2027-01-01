@@ -495,13 +495,14 @@ pub const Server = struct {
         if (self.stop_event) |event| event.set(self.io);
     }
 
-    /// Disconnect all clients. Whoever calls this has the turn.
+    /// Disconnect all clients. They still get the replies that say what is true. Whoever calls this
+    /// has the turn.
     pub fn dropClients(self: *Server) void {
         self.turn.becomeReplica();
         var connections = self.connections.valueIterator();
         while (connections.next()) |entry| {
             entry.*.killed = true;
-            entry.*.outbox.disconnect();
+            entry.*.outbox.stopReading();
         }
     }
 
