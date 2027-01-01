@@ -71,7 +71,13 @@ jobs:
         run: zig build
 
       - name: Run tests
-        run: zig build test --summary all -j1 --test-timeout 90s
+        run: |
+          tests="zig build test --summary all -j1 --test-timeout 90s"
+          if [ "$RUNNER_OS" = macOS ]; then
+            .github/where-tests-hang.sh $tests
+          else
+            $tests
+          fi
 
   compare-with-redis:
     name: Compare with Redis
