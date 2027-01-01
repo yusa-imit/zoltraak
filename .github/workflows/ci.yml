@@ -41,6 +41,38 @@ jobs:
       - name: Run tests
         run: zig build test --summary all -j1
 
+  other-systems:
+    name: Build & Test (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: macOS
+            runner: macos-15
+          - system: Linux on ARM
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Zig
+        uses: mlugg/setup-zig@v2
+
+      - name: Install LuaJIT
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            brew install luajit
+          else
+            sudo apt-get update && sudo apt-get install -y libluajit-5.1-dev
+          fi
+
+      - name: Build
+        run: zig build
+
+      - name: Run tests
+        run: zig build test --summary all -j1
+
   compare-with-redis:
     name: Compare with Redis
     # Its redis-server is 7.0.15, which the answers are compared with
