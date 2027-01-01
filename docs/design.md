@@ -43,7 +43,8 @@ that nobody waits until a million keys have moved.
 
 A small hash, set or sorted set is one block with its elements one after the other
 (`storage/packed_entries.zig`), and becomes a map or a tree when that gets larger than 4 KB. Each field of a large
-hash is one block with its name and its value (`storage/field_map.zig`). A list is a row of such blocks of 4 KB.
+hash is one block with its name and its value (`storage/field_map.zig`). A list is a row of such blocks of 4 KB, and
+so is a stream (`storage/stream_entries.zig`), where a block has the names of its fields once.
 
 ## Data on disk
 

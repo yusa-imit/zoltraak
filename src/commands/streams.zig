@@ -9,7 +9,8 @@ const producers = @import("../storage/producers.zig");
 const stream_mod = @import("../storage/stream.zig");
 const Call = @import("call.zig").Call;
 const Command = @import("call.zig").Command;
-const Entries = @import("../storage/id_map.zig").IdMap(stream_mod.Fields);
+const Entry = @import("../storage/stream_entries.zig").Entry;
+const Entries = @import("../storage/stream_entries.zig").StreamEntries;
 const Order = @import("../storage/id_map.zig").Order;
 const Reply = @import("../protocol/reply.zig").Reply;
 const StreamId = @import("../storage/stream_id.zig").StreamId;
@@ -42,11 +43,11 @@ pub fn writeId(reply: *Reply, id: StreamId) !void {
     try reply.text(id.write(&buffer));
 }
 
-pub fn writeEntry(reply: *Reply, entry: Entries.Entry) !void {
+pub fn writeEntry(reply: *Reply, entry: Entry) !void {
     try reply.array(2);
     try writeId(reply, entry.id);
-    try reply.array(entry.item.count());
-    var words = entry.item.iterator();
+    try reply.array(entry.fields.count);
+    var words = entry.fields.iterator();
     while (words.next()) |word| try reply.text(word);
 }
 
@@ -262,10 +263,14 @@ fn addEntry(
 
 /// A name that no other message has, made from all that is in this one.
 fn nameOfMessage(call: *Call, words: []const []const u8) ![]const u8 {
-    const Hash = std.crypto.hash.Blake3;
-    const fields: stream_mod.Fields = try .init(call.arena, words);
+    var hash: std.crypto.hash.Blake3 = .init(.{});
+    hash.update(&std.mem.toBytes(std.mem.nativeToLittle(u32, @intCast(words.len))));
+    for (words) |word| {
+        hash.update(&std.mem.toBytes(std.mem.nativeToLittle(u32, @intCast(word.len))));
+        hash.update(word);
+    }
     const name = try call.arena.create([16]u8);
-    Hash.hash(fields.bytes, name, .{});
+    hash.final(name);
     return name;
 }
 

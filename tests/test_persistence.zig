@@ -165,6 +165,45 @@ test "persistence: a snapshot of version 1 still loads" {
     try std.testing.expectEqual(StreamId{ .ms = 2, .seq = 1 }, stream.last_id);
 }
 
+test "persistence: entries of a stream that are out of order in a snapshot of version 1" {
+    // XSETID could go back, so that an entry came before an older one
+    const gpa = std.testing.allocator;
+    var bytes: std.ArrayList(u8) = .empty;
+    defer bytes.deinit(gpa);
+    try bytes.appendSlice(gpa, "ZOLTRAAK\x01\xfe\x00\x05\x00\x01\x00\x00\x00x");
+    const ids = [_]u64{ 3, 1, 2 };
+    // Three were added, none deleted, and the last ID is 2-7
+    for ([_]u64{ ids.len, 0, 0 }) |number| try appendInt(&bytes, gpa, number);
+    try bytes.append(gpa, 1);
+    for ([_]u64{ 2, 7 }) |number| try appendInt(&bytes, gpa, number);
+    try appendInt(&bytes, gpa, @as(u32, ids.len));
+    for (ids) |ms| {
+        for ([_]u64{ ms, 0 }) |number| try appendInt(&bytes, gpa, number);
+        try appendInt(&bytes, gpa, @as(u32, 2));
+        for ([_][]const u8{ "f", "value" }) |word| {
+            try appendInt(&bytes, gpa, @as(u32, @intCast(word.len)));
+            try bytes.appendSlice(gpa, word);
+        }
+    }
+    // And something behind it
+    try bytes.appendSlice(gpa, "\x00\x00\x01\x00\x00\x00k\x01\x00\x00\x00v\xff");
+    try appendInt(&bytes, gpa, std.hash.Crc32.hash(bytes.items));
+
+    const storage = try Storage.init(gpa, std.testing.io, 6379, "127.0.0.1");
+    defer storage.deinit();
+    try std.testing.expectEqual(2, try Persistence.loadFromBytes(one(storage), bytes.items));
+    try std.testing.expectEqualStrings("v", (try session.textOf(storage, "k")).?);
+    const stream = storage.data.getPtr("x").?.as(.stream).?;
+    var entries = stream.entries.all();
+    for (1..4) |ms| try std.testing.expectEqual(ms, entries.next().?.id.ms);
+    try std.testing.expectEqual(null, entries.next());
+    try std.testing.expectEqual(StreamId{ .ms = 3, .seq = 0 }, stream.last_id);
+}
+
+fn appendInt(bytes: *std.ArrayList(u8), gpa: std.mem.Allocator, number: anytype) !void {
+    try bytes.appendSlice(gpa, std.mem.asBytes(&std.mem.nativeToLittle(@TypeOf(number), number)));
+}
+
 test "persistence: a snapshot that ends early is rejected" {
     const gpa = std.testing.allocator;
     const storage = try Storage.init(gpa, std.testing.io, 6379, "127.0.0.1");

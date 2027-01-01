@@ -90,7 +90,8 @@ see `git tag -l 'v*'` and the corresponding GitHub releases for that history.
 - Small hashes, sets and sorted sets take a third or a fourth of the memory. A hash with ten fields takes
   380 bytes instead of 1,640, a set of ten texts 310 instead of 1,110, and a sorted set of ten 380 instead
   of 1,370. A list of any length takes about half: a million short elements 25 MB instead of 48. A hash
-  with many short fields takes 78 bytes for each instead of 134, which is less than in Redis.
+  with many short fields takes 78 bytes for each instead of 134, and a stream 20 bytes for an entry with a
+  short value instead of 89. Both are less than in Redis.
 - A group of [three servers](README.md#three-servers) gets much more done. On one machine 50 clients that send
   one `SET` each get 29,000 per second instead of 11,000, and with 16 at a time 140,000 instead of 38,000. All
   that has come to a server goes to its disk at once, the leader sends while its own disk is busy, and

@@ -302,7 +302,7 @@ fn showHistory(
             const pending = request.group.pending.get(id).?;
             pending.delivered_at_ms = call.storage.nowMs();
             pending.delivery_count +|= 1;
-            try streams.writeEntry(&call.reply, .{ .id = id, .item = fields });
+            try streams.writeEntry(&call.reply, .{ .id = id, .fields = fields });
         } else {
             try call.reply.array(2);
             try streams.writeId(&call.reply, id);
@@ -562,7 +562,7 @@ fn writeClaimed(call: *Call, stream: *const Stream, ids: []const StreamId, ids_o
             try streams.writeId(&call.reply, id);
         } else {
             const fields = stream.entries.get(id).?;
-            try streams.writeEntry(&call.reply, .{ .id = id, .item = fields });
+            try streams.writeEntry(&call.reply, .{ .id = id, .fields = fields });
         }
     }
 }
