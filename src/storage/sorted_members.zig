@@ -3,13 +3,14 @@
 //! They have an order: by their score, and by their bytes where the scores are the same. A place
 //! is an index in this order. To look for a member by its name, there is a map to its score too.
 //!
-//! A few members are in an array, which takes the least memory. Many are in a tree, as an array
-//! would have to move half of them for each one that comes or goes.
+//! A few members are in one block of memory, which takes the least of it. Many are in a tree, as a
+//! block would have to move half of them for each one that comes or goes.
 //!
 //! Allocation: the allocator is the same in all calls. Members are copied into it.
 
 const std = @import("std");
 const Marks = @import("../utils/map_marks.zig").Marks;
+const PackedEntries = @import("packed_entries.zig").PackedEntries;
 const Tree = @import("sorted_tree.zig").Tree;
 const assert = std.debug.assert;
 
@@ -50,54 +51,49 @@ pub const MemberLimit = union(enum) {
     most,
 };
 
-/// More than this go into a tree.
-const list_len_max = 128;
-/// So few go back into an array. It is a good deal less, so that a set does not go to and fro.
-const list_len_again = 32;
+/// So few leave the tree again, if a block would not be more than half full. It is a good deal less
+/// than what a block can hold, so that a set does not go to and fro.
+const few_again = 32;
 
-pub const SortedMembers = struct {
-    scores: std.StringHashMapUnmanaged(f64) = .empty,
-    marks: Marks = .{},
-    /// In their order. The members are the keys of `scores`.
-    entries: union(enum) { list: std.ArrayList(Entry), tree: Tree } = .{ .list = .empty },
+pub const SortedMembers = union(enum) {
+    few: Few,
+    many: *Many,
 
-    pub const empty: SortedMembers = .{};
+    /// Each entry has its member and the bytes of its score. They are in their order.
+    const Few = PackedEntries(2, .named);
+
+    pub const empty: SortedMembers = .{ .few = .empty };
 
     pub fn deinit(self: *SortedMembers, gpa: Allocator) void {
-        var it = self.iterator(self.allPlaces());
-        while (it.next()) |entry| gpa.free(entry.member);
-        switch (self.entries) {
-            inline else => |*entries| entries.deinit(gpa),
+        switch (self.*) {
+            .few => |*few| few.deinit(gpa),
+            .many => |many| many.destroy(gpa),
         }
-        self.scores.deinit(gpa);
         self.* = undefined;
     }
 
     /// Copies of entries that are in order already, no two of them with the same member.
-    pub fn fromSorted(gpa: Allocator, entries: []const Entry) !SortedMembers {
+    pub fn fromSorted(gpa: Allocator, entries: []const Entry) Allocator.Error!SortedMembers {
         assert(std.sort.isSorted(Entry, entries, {}, Entry.isBefore));
-        var self: SortedMembers = .empty;
-        errdefer self.deinit(gpa);
-        if (entries.len <= list_len_max) {
-            try self.entries.list.ensureTotalCapacityPrecise(gpa, entries.len);
+        var few: Few = .empty;
+        errdefer few.deinit(gpa);
+        for (entries, 0..) |*entry, place| {
+            const texts: Few.Entry = .{ entry.member, std.mem.asBytes(&entry.score) };
+            if (!few.hasRoomFor(texts)) {
+                const many: *Many = try .create(gpa, entries);
+                few.deinit(gpa);
+                return .{ .many = many };
+            }
+            try few.insert(gpa, place, texts);
         }
-        try self.scores.ensureTotalCapacity(gpa, @intCast(entries.len));
-        for (entries) |entry| {
-            const member = try gpa.dupe(u8, entry.member);
-            errdefer gpa.free(member);
-            try self.insert(gpa, .{ .score = entry.score, .member = member });
-            self.scores.putAssumeCapacityNoClobber(member, entry.score);
-        }
-        return self;
+        return .{ .few = few };
     }
 
     pub fn count(self: *const SortedMembers) usize {
-        const len = switch (self.entries) {
-            .list => |list| list.items.len,
-            .tree => |*tree| tree.count(),
+        return switch (self.*) {
+            .few => |*few| few.count(),
+            .many => |many| many.count(),
         };
-        assert(len == self.scores.count());
-        return len;
     }
 
     /// The length of the longest member.
@@ -112,78 +108,92 @@ pub const SortedMembers = struct {
         return .{ .start = 0, .end = self.count() };
     }
 
+    /// The entry at a place. It is good until the set changes.
     pub fn at(self: *const SortedMembers, place: usize) Entry {
-        return switch (self.entries) {
-            .list => |list| list.items[place],
-            .tree => |*tree| tree.at(place),
+        return switch (self.*) {
+            .few => |*few| entryOf(few, place),
+            .many => |many| many.tree.at(place),
         };
+    }
+
+    fn entryOf(few: *const Few, place: usize) Entry {
+        const score = std.mem.bytesToValue(f64, few.at(place, 1)[0..8]);
+        return .{ .score = score, .member = few.at(place, 0) };
     }
 
     /// From the first place to the last. The set must not change meanwhile.
     pub fn iterator(self: *const SortedMembers, places: Places) Iterator {
-        return .{
-            .left = places.count(),
-            .is_reverse = false,
-            .part = switch (self.entries) {
-                .list => |list| list.items[places.start..places.end],
-                .tree => &.{},
-            },
-            .parts = switch (self.entries) {
-                .list => null,
-                .tree => |*tree| tree.partsFrom(places.start),
-            },
-        };
+        return .{ .left = places.count(), .is_reverse = false, .source = switch (self.*) {
+            .few => |*few| .{ .few = .{ .entries = few, .place = places.start } },
+            .many => |many| .{ .many = .{ .parts = many.tree.partsFrom(places.start) } },
+        } };
     }
 
     /// From the last place to the first.
     pub fn reverseIterator(self: *const SortedMembers, places: Places) Iterator {
-        var it = self.iterator(places);
-        it.is_reverse = true;
-        if (self.entries == .tree) it.parts = self.entries.tree.partsBefore(places.end);
-        return it;
+        return .{ .left = places.count(), .is_reverse = true, .source = switch (self.*) {
+            .few => |*few| .{ .few = .{ .entries = few, .place = places.end } },
+            .many => |many| .{ .many = .{ .parts = many.tree.partsBefore(places.end) } },
+        } };
     }
 
     pub const Iterator = struct {
         /// How many entries are still to come.
         left: usize,
         is_reverse: bool,
-        /// The next of them.
-        part: []const Entry,
-        /// Where those after `part` are.
-        parts: ?Tree.Parts,
+        source: union(enum) {
+            /// The place of the next one, or in reverse the one behind it.
+            few: struct { entries: *const Few, place: usize },
+            /// The next of them, and where those after them are.
+            many: struct { part: []const Entry = &.{}, parts: Tree.Parts },
+        },
 
         pub fn next(self: *Iterator) ?Entry {
             if (self.left == 0) return null;
-            if (self.part.len == 0) {
-                const parts = &self.parts.?;
-                self.part = (if (self.is_reverse) parts.previous() else parts.next()).?;
-            }
             self.left -= 1;
-            const len = self.part.len;
-            if (self.is_reverse) {
-                defer self.part = self.part[0 .. len - 1];
-                return self.part[len - 1];
+            switch (self.source) {
+                .few => |*it| {
+                    if (self.is_reverse) it.place -= 1;
+                    defer if (!self.is_reverse) {
+                        it.place += 1;
+                    };
+                    return entryOf(it.entries, it.place);
+                },
+                .many => |*it| {
+                    if (it.part.len == 0) {
+                        const part = if (self.is_reverse) it.parts.previous() else it.parts.next();
+                        it.part = part.?;
+                    }
+                    const len = it.part.len;
+                    if (self.is_reverse) {
+                        defer it.part = it.part[0 .. len - 1];
+                        return it.part[len - 1];
+                    }
+                    defer it.part = it.part[1..];
+                    return it.part[0];
+                },
             }
-            defer self.part = self.part[1..];
-            return self.part[0];
         }
     };
 
-    /// All entries in their order. They are a copy in the arena if they are not in an array.
-    pub fn all(self: *const SortedMembers, arena: Allocator) ![]const Entry {
-        if (self.entries == .list) return self.entries.list.items;
-        const copy = try arena.alloc(Entry, self.count());
+    /// All entries in their order. Their members are not copies.
+    pub fn all(self: *const SortedMembers, gpa: Allocator) Allocator.Error![]const Entry {
+        const entries = try gpa.alloc(Entry, self.count());
         var it = self.iterator(self.allPlaces());
-        for (copy) |*entry| entry.* = it.next().?;
-        return copy;
+        for (entries) |*entry| entry.* = it.next().?;
+        return entries;
     }
 
     pub fn scoreOf(self: *const SortedMembers, member: []const u8) ?f64 {
-        return self.scores.get(member);
+        return switch (self.*) {
+            .few => |*few| entryOf(few, few.find(member) orelse return null).score,
+            .many => |many| many.scores.get(member),
+        };
     }
 
     pub fn placeOf(self: *const SortedMembers, member: []const u8) ?usize {
-        const score = self.scores.get(member) orelse return null;
+        if (self.* == .few) return self.few.find(member);
+        const score = self.many.scores.get(member) orelse return null;
         const place = self.countBelow(Entry{ .score = score, .member = member }, isBeforeEntry);
         assert(std.mem.eql(u8, self.at(place).member, member));
         return place;
@@ -195,61 +205,53 @@ pub const SortedMembers = struct {
         limit: anytype,
         comptime isBelowLimit: fn (@TypeOf(limit), Entry) bool,
     ) usize {
-        return switch (self.entries) {
-            .list => |list| std.sort.partitionPoint(Entry, list.items, limit, isBelowLimit),
-            .tree => |*tree| tree.countBelow(limit, isBelowLimit),
-        };
+        if (self.* == .many) return self.many.tree.countBelow(limit, isBelowLimit);
+        var start: usize = 0;
+        var end = self.count();
+        while (start < end) {
+            const middle = start + (end - start) / 2;
+            if (isBelowLimit(limit, self.at(middle))) start = middle + 1 else end = middle;
+        }
+        return start;
     }
 
     fn isBeforeEntry(entry: Entry, candidate: Entry) bool {
         return Entry.isBefore({}, candidate, entry);
     }
 
-    /// Give a member a score, whether it is there already or not.
-    pub fn put(self: *SortedMembers, gpa: Allocator, member: []const u8, score: f64) !void {
+    /// Give a member a score, whether it is there already or not. The member may not be a text of
+    /// this set.
+    pub fn put(
+        self: *SortedMembers,
+        gpa: Allocator,
+        member: []const u8,
+        score: f64,
+    ) Allocator.Error!void {
         assert(!std.math.isNan(score));
-        if (self.scores.getEntry(member)) |found| {
-            const old: Entry = .{ .score = found.value_ptr.*, .member = found.key_ptr.* };
-            if (old.score == score) return;
-            try self.move(gpa, old, score);
-            found.value_ptr.* = score;
-            return;
+        if (self.* == .few) {
+            const few = &self.few;
+            const new: Entry = .{ .score = score, .member = member };
+            const place = self.countBelow(new, isBeforeEntry);
+            if (few.find(member)) |place_old| {
+                // It is itself one of those before its new place
+                const is_later = place > place_old;
+                few.setLast(place_old, std.mem.asBytes(&score));
+                few.relocate(place_old, if (is_later) place - 1 else place);
+                return;
+            }
+            const texts: Few.Entry = .{ member, std.mem.asBytes(&score) };
+            if (few.hasRoomFor(texts)) return few.insert(gpa, place, texts);
+            try self.makeMany(gpa);
         }
-        try self.marks.prepareToAdd(gpa, &self.scores);
-        const entry: Entry = .{ .score = score, .member = try gpa.dupe(u8, member) };
-        errdefer gpa.free(entry.member);
-        try self.insert(gpa, entry);
-        self.scores.putAssumeCapacityNoClobber(entry.member, score);
+        try self.many.put(gpa, member, score);
     }
 
-    fn insert(self: *SortedMembers, gpa: Allocator, entry: Entry) !void {
-        if (self.entries == .list and self.entries.list.items.len == list_len_max) {
-            const tree: Tree = try .fromSorted(gpa, self.entries.list.items);
-            self.entries.list.deinit(gpa);
-            self.entries = .{ .tree = tree };
-        }
-        switch (self.entries) {
-            .list => |*list| try list.insert(gpa, self.countBelow(entry, isBeforeEntry), entry),
-            .tree => |*tree| try tree.insert(gpa, entry),
-        }
-    }
-
-    /// Move an entry to the place for another score.
-    fn move(self: *SortedMembers, gpa: Allocator, old: Entry, score: f64) !void {
-        const new: Entry = .{ .score = score, .member = old.member };
-        switch (self.entries) {
-            .list => |*list| {
-                _ = list.orderedRemove(self.countBelow(old, isBeforeEntry));
-                list.insertAssumeCapacity(self.countBelow(new, isBeforeEntry), new);
-            },
-            .tree => |*tree| {
-                if (tree.changeScore(old, score)) return;
-                // Only this can fail, so it comes first
-                try tree.insert(gpa, new);
-                const old_place = tree.countBelow(old, isBeforeEntry);
-                tree.remove(gpa, old_place, old_place + 1);
-            },
-        }
+    fn makeMany(self: *SortedMembers, gpa: Allocator) Allocator.Error!void {
+        const entries = try self.all(gpa);
+        defer gpa.free(entries);
+        const many: *Many = try .create(gpa, entries);
+        self.few.deinit(gpa);
+        self.* = .{ .many = many };
     }
 
     /// Returns whether it was there.
@@ -260,34 +262,32 @@ pub const SortedMembers = struct {
     }
 
     pub fn removePlaces(self: *SortedMembers, gpa: Allocator, places: Places) void {
-        const is_all = places.count() == self.count();
+        if (self.* == .few) return self.few.remove(gpa, places.start, places.count());
+        if (places.count() == self.count()) {
+            self.deinit(gpa);
+            self.* = .empty;
+            return;
+        }
         var it = self.iterator(places);
-        while (it.next()) |entry| {
-            const is_removed = self.scores.remove(entry.member);
-            assert(is_removed);
-            self.marks.noteRemoval(&self.scores, entry.member);
-            gpa.free(entry.member);
-        }
-        switch (self.entries) {
-            .list => |*list| list.replaceRangeAssumeCapacity(places.start, places.count(), &.{}),
-            .tree => |*tree| if (is_all) {
-                tree.deinit(gpa);
-                self.entries = .{ .list = .empty };
-            } else {
-                tree.remove(gpa, places.start, places.end);
-                if (tree.count() <= list_len_again) self.makeList(gpa);
-            },
-        }
+        while (it.next()) |entry| self.many.forget(gpa, entry.member);
+        self.many.tree.remove(gpa, places.start, places.end);
+        if (self.count() <= few_again) self.makeFew(gpa) catch {}; // It can stay in the tree
     }
 
-    /// Put the entries into an array if there is memory for that.
-    fn makeList(self: *SortedMembers, gpa: Allocator) void {
-        var list = std.ArrayList(Entry).initCapacity(gpa, self.count()) catch return;
+    /// Put the entries into one block if they are not too long for that.
+    fn makeFew(self: *SortedMembers, gpa: Allocator) Allocator.Error!void {
+        var few: Few = .empty;
+        errdefer few.deinit(gpa);
+        var len: usize = 0;
         var it = self.iterator(self.allPlaces());
-        while (it.next()) |entry| list.appendAssumeCapacity(entry);
-        self.entries.tree.deinit(gpa);
-        self.entries = .{ .list = list };
-        self.marks.giveBack(gpa, &self.scores, 2 * list_len_max) catch {}; // It can stay so large
+        while (it.next()) |entry| len += entry.member.len;
+        if (len > Few.size_max / 2) return;
+        it = self.iterator(self.allPlaces());
+        while (it.next()) |entry| {
+            try few.insert(gpa, few.count(), .{ entry.member, std.mem.asBytes(&entry.score) });
+        }
+        self.deinit(gpa);
+        self.* = .{ .few = few };
     }
 
     /// The members with a score between two limits.
@@ -366,6 +366,77 @@ pub const SortedMembers = struct {
     }
 };
 
+const Many = struct {
+    /// Of each member, which belongs to this.
+    scores: std.StringHashMapUnmanaged(f64) = .empty,
+    marks: Marks = .{},
+    tree: Tree,
+
+    fn create(gpa: Allocator, entries: []const Entry) Allocator.Error!*Many {
+        const many = try gpa.create(Many);
+        errdefer gpa.destroy(many);
+        var scores: std.StringHashMapUnmanaged(f64) = .empty;
+        errdefer freeMembers(&scores, gpa);
+        try scores.ensureTotalCapacity(gpa, @intCast(entries.len + 1));
+        const owned = try gpa.dupe(Entry, entries);
+        defer gpa.free(owned);
+        for (owned) |*entry| {
+            entry.member = try gpa.dupe(u8, entry.member);
+            scores.putAssumeCapacityNoClobber(entry.member, entry.score);
+        }
+        many.* = .{ .scores = scores, .tree = try .fromSorted(gpa, owned) };
+        return many;
+    }
+
+    fn freeMembers(scores: *std.StringHashMapUnmanaged(f64), gpa: Allocator) void {
+        var it = scores.keyIterator();
+        while (it.next()) |member| gpa.free(member.*);
+        scores.deinit(gpa);
+    }
+
+    fn destroy(self: *Many, gpa: Allocator) void {
+        self.tree.deinit(gpa);
+        freeMembers(&self.scores, gpa);
+        gpa.destroy(self);
+    }
+
+    fn count(self: *const Many) usize {
+        assert(self.tree.count() == self.scores.count());
+        return self.tree.count();
+    }
+
+    fn put(self: *Many, gpa: Allocator, member: []const u8, score: f64) Allocator.Error!void {
+        if (self.scores.getEntry(member)) |found| {
+            const old: Entry = .{ .score = found.value_ptr.*, .member = found.key_ptr.* };
+            if (old.score == score) return;
+            try self.move(gpa, old, score);
+            found.value_ptr.* = score;
+            return;
+        }
+        try self.marks.prepareToAdd(gpa, &self.scores);
+        const entry: Entry = .{ .score = score, .member = try gpa.dupe(u8, member) };
+        errdefer gpa.free(entry.member);
+        try self.tree.insert(gpa, entry);
+        self.scores.putAssumeCapacityNoClobber(entry.member, score);
+    }
+
+    /// Move an entry to the place for another score.
+    fn move(self: *Many, gpa: Allocator, old: Entry, score: f64) Allocator.Error!void {
+        if (self.tree.changeScore(old, score)) return;
+        // Only this can fail, so it comes first
+        try self.tree.insert(gpa, .{ .score = score, .member = old.member });
+        const place = self.tree.countBelow(old, SortedMembers.isBeforeEntry);
+        self.tree.remove(gpa, place, place + 1);
+    }
+
+    /// Free a member. The tree has still to remove its entry.
+    fn forget(self: *Many, gpa: Allocator, member: []const u8) void {
+        const removed = self.scores.fetchRemove(member).?;
+        self.marks.noteRemoval(&self.scores, member);
+        gpa.free(removed.key);
+    }
+};
+
 const testing = std.testing;
 
 fn expectMembers(expected: []const u8, members: *const SortedMembers) !void {
@@ -400,7 +471,9 @@ test "members are ordered by score, and by name where it is the same" {
     try testing.expect(!members.remove(gpa, "a"));
     try testing.expectEqual(null, members.scoreOf("a"));
 
-    var copy: SortedMembers = try .fromSorted(gpa, members.entries.list.items);
+    const entries = try members.all(gpa);
+    defer gpa.free(entries);
+    var copy: SortedMembers = try .fromSorted(gpa, entries);
     defer copy.deinit(gpa);
     members.removePlaces(gpa, .{ .start = 0, .end = 2 });
     try expectMembers("z2", &members);
@@ -438,8 +511,7 @@ test "ranges include their limits or not" {
         try testing.expectEqual(Places{ .start = case[2], .end = case[3] }, places);
     }
 
-    for (members.entries.list.items) |entry| members.scores.getPtr(entry.member).?.* = 0;
-    for (members.entries.list.items) |*entry| entry.score = 0;
+    for ([_][]const u8{ "a", "b", "c", "d" }) |member| try members.put(gpa, member, 0);
     for ([_]struct { MemberLimit, MemberLimit, usize, usize }{
         .{ .least, .most, 0, 4 },
         .{ .{ .included = "b" }, .{ .included = "c" }, 1, 3 },
@@ -476,6 +548,32 @@ test "a range of members with different scores stays inside the set" {
     }
 }
 
+test "members go into a tree and leave it, unless they are too long for a block" {
+    const gpa = testing.allocator;
+    const text: [1000]u8 = @splat('x');
+    for ([_]usize{ 2, 300 }) |len| {
+        var members: SortedMembers = .empty;
+        defer members.deinit(gpa);
+        const most: usize = if (len == 2) 400 else 40;
+        for (0..most) |i| {
+            var member = text[0..1000].*;
+            std.mem.writeInt(u16, member[0..2], @intCast(i), .big);
+            try members.put(gpa, member[0..len], @floatFromInt(i));
+        }
+        try testing.expect(members == .many);
+        for (0..most) |i| {
+            try testing.expectEqual(i, std.mem.readInt(u16, members.at(i).member[0..2], .big));
+        }
+        members.removePlaces(gpa, .{ .start = 10, .end = most - few_again + 9 });
+        try testing.expect(members == .many);
+        members.removePlaces(gpa, .{ .start = 0, .end = 1 });
+        try testing.expectEqual(len == 2, members == .few);
+        try testing.expectEqual(few_again, members.count());
+        try testing.expectEqual(9, members.at(8).score);
+        try testing.expectEqual(@as(f64, @floatFromInt(most - 1)), members.at(few_again - 1).score);
+    }
+}
+
 test "it is what a list of all pairs says, however many there are" {
     const gpa = testing.allocator;
     var members: SortedMembers = .empty;
@@ -498,10 +596,8 @@ test "it is what a list of all pairs says, however many there are" {
             scores[index] = null;
         }
         try testing.expectEqual(scores[index], members.scoreOf(member));
-        const is_tree = members.entries == .tree;
-        if (is_tree) has_been_tree = true;
-        const len = members.count();
-        try testing.expect(if (is_tree) len > list_len_again else len <= list_len_max);
+        if (members == .many) has_been_tree = true;
+        try testing.expect(members == .few or members.count() > few_again);
         if (round % 100 == 0) try expectPairs(&members, &scores);
     }
     try testing.expect(has_been_tree);

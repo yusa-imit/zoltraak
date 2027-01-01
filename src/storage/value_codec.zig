@@ -273,7 +273,10 @@ pub fn read(reader: *Reader, type_byte: TypeByte, gpa: Allocator, options: ReadO
         },
         .hash => .{ .hash = .{ .data = try readFields(reader, gpa), .expires_at = expires_at } },
         .sorted_set => .{
-            .sorted_set = try .init(gpa, try readSortedSet(reader, gpa), expires_at),
+            .sorted_set = .{
+                .data = try readSortedSet(reader, gpa),
+                .expires_at = expires_at,
+            },
         },
         .stream => .{ .stream = try .init(gpa, try readStream(reader, gpa), expires_at) },
         .hyperloglog => .{
