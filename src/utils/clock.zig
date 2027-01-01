@@ -37,10 +37,6 @@ pub fn awake_us(io: Io) i64 {
     return @divFloor(nanoseconds(.awake, io), 1000);
 }
 
-pub fn awake_ns(io: Io) i64 {
-    return nanoseconds(.awake, io);
-}
-
 /// The wall clock as the commands of one server read it. It stands still while a command runs, so
 /// that the append-only file can say when the command ran: after a restart the same commands run
 /// at the same times, and keys expire and stream entries get their IDs as they did before.
@@ -133,10 +129,10 @@ test "unix readings agree with each other across units" {
 
 test "awake readings never go backwards and advance over a sleep" {
     const io = std.testing.io;
-    const before_ns = awake_ns(io);
+    const before_us = awake_us(io);
     const before_ms = awake_ms(io);
     try io.sleep(.fromMilliseconds(5), .awake);
-    try std.testing.expect(awake_ns(io) - before_ns >= 5_000_000);
+    try std.testing.expect(awake_us(io) - before_us >= 4_999);
     try std.testing.expect(awake_ms(io) - before_ms >= 4);
     try std.testing.expect(awake_us(io) >= before_ms * 1_000);
 }

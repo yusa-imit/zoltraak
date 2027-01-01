@@ -4,6 +4,7 @@
 const std = @import("std");
 const testing = std.testing;
 const running_server = @import("running_server.zig");
+const session = @import("session.zig");
 const zoltraak = @import("zoltraak");
 
 const Io = std.Io;
@@ -31,13 +32,13 @@ test "server lifecycle - the lazy-free thread frees unlinked values" {
     defer server.deinit();
 
     const db = &server.databases[3];
-    try db.set("big", "value", null);
+    try db.putText("big", "value", null);
     db.destroyKeyLater("big");
     try testing.expect(!db.data.contains("big"));
     try expect_freed(db, 1);
 
     // All keys at once, each of which counts
-    for ([_][]const u8{ "a", "b", "c" }) |key| try db.set(key, "value", 1);
+    for ([_][]const u8{ "a", "b", "c" }) |key| try db.putText(key, "value", 1);
     db.destroyAll(.later);
     try testing.expectEqual(0, db.data.count());
     try expect_freed(db, 4);
@@ -49,15 +50,15 @@ test "server lifecycle - swapping databases moves the keys, which UNLINK still f
     defer server.deinit();
     const db_0 = &server.databases[0];
     const db_1 = &server.databases[1];
-    try db_0.set("zero", "a", null);
-    try db_1.set("one", "b", null);
+    try db_0.putText("zero", "a", null);
+    try db_1.putText("one", "b", null);
 
     db_0.swapContents(db_1);
 
-    try testing.expectEqualStrings("b", db_0.get("one").?);
-    try testing.expectEqualStrings("a", db_1.get("zero").?);
-    try testing.expect(db_0.get("zero") == null);
-    try testing.expect(db_1.get("one") == null);
+    try testing.expectEqualStrings("b", (try session.textOf(db_0, "one")).?);
+    try testing.expectEqualStrings("a", (try session.textOf(db_1, "zero")).?);
+    try testing.expect(!db_0.data.contains("zero"));
+    try testing.expect(!db_1.data.contains("one"));
 
     db_0.destroyKeyLater("one");
     db_1.destroyKeyLater("zero");

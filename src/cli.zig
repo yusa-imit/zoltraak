@@ -393,9 +393,9 @@ pub fn main(init: std.process.Init) !u8 {
 }
 
 test {
-    _ = plain_words;
-    _ = Reply;
-    _ = typing;
+    _ = @import("client/reply.zig");
+    _ = @import("client/typing.zig");
+    _ = @import("network/plain_words.zig");
 }
 
 test "options end where the command begins" {

@@ -139,10 +139,7 @@ fn store(
 ) !void {
     const storage = call.storage;
     const old = if (keeps_expiry) storage.data.getPtr(key) else null;
-    try storage.put(key, .{ .string = .{
-        .data = try storage.allocator.dupe(u8, text),
-        .expires_at = if (old) |value| value.getExpiration() else expires_at,
-    } });
+    try storage.putText(key, text, if (old) |value| value.getExpiration() else expires_at);
     call.noteChange(.string, "set", key);
     if (expires_at != null) storage.notify(.generic, "expire", key);
 }
@@ -330,14 +327,11 @@ fn incrbyfloat(call: *Call) !void {
 
 /// Change the value of the key of a command. `string` is what it has now.
 fn replace(call: *Call, string: ?*String, text: []const u8) !void {
+    const found = string orelse return call.storage.putText(call.key(), text, null);
     const gpa = call.storage.allocator;
     const data = try gpa.dupe(u8, text);
-    if (string) |found| {
-        gpa.free(found.data);
-        found.data = data;
-    } else {
-        try call.storage.put(call.key(), .{ .string = .{ .data = data, .expires_at = null } });
-    }
+    gpa.free(found.data);
+    found.data = data;
 }
 
 /// APPEND key value

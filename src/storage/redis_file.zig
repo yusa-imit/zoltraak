@@ -96,8 +96,6 @@ pub const Saved = struct { bytes: []u8, counts: Counts };
 
 /// The caller owns the bytes.
 pub fn save(databases: []Storage, gpa: Allocator) !Saved {
-    Persistence.lockAll(databases);
-    defer Persistence.unlockAll(databases);
     var list: std.ArrayList(u8) = .empty;
     errdefer list.deinit(gpa);
     var whole: persistence.Whole = .init(gpa);

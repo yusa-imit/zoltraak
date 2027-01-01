@@ -37,28 +37,22 @@ pub extern "c" fn lua_close(L: *lua_State) void;
 pub extern "c" fn lua_gettop(L: *lua_State) c_int;
 pub extern "c" fn lua_settop(L: *lua_State, idx: c_int) void;
 pub extern "c" fn lua_pushvalue(L: *lua_State, idx: c_int) void;
-pub extern "c" fn lua_remove(L: *lua_State, idx: c_int) void;
 pub extern "c" fn lua_insert(L: *lua_State, idx: c_int) void;
 pub extern "c" fn lua_replace(L: *lua_State, idx: c_int) void;
 pub extern "c" fn lua_checkstack(L: *lua_State, sz: c_int) c_int;
 
 // Access functions (stack -> C)
 pub extern "c" fn lua_isnumber(L: *lua_State, idx: c_int) c_int;
-pub extern "c" fn lua_isstring(L: *lua_State, idx: c_int) c_int;
-pub extern "c" fn lua_iscfunction(L: *lua_State, idx: c_int) c_int;
-pub extern "c" fn lua_isuserdata(L: *lua_State, idx: c_int) c_int;
 pub extern "c" fn lua_type(L: *lua_State, idx: c_int) c_int;
 pub extern "c" fn lua_typename(L: *lua_State, tp: c_int) [*:0]const u8;
 
 pub extern "c" fn lua_tonumber(L: *lua_State, idx: c_int) f64;
-pub extern "c" fn lua_tointeger(L: *lua_State, idx: c_int) i32;
 pub extern "c" fn lua_toboolean(L: *lua_State, idx: c_int) c_int;
 pub extern "c" fn lua_tolstring(L: *lua_State, idx: c_int, len: ?*usize) ?[*:0]const u8;
 
 // Push functions (C -> stack)
 pub extern "c" fn lua_pushnil(L: *lua_State) void;
 pub extern "c" fn lua_pushnumber(L: *lua_State, n: f64) void;
-pub extern "c" fn lua_pushinteger(L: *lua_State, n: i32) void;
 pub extern "c" fn lua_pushlstring(L: *lua_State, s: [*]const u8, len: usize) void;
 pub extern "c" fn lua_pushstring(L: *lua_State, s: [*:0]const u8) void;
 pub extern "c" fn lua_pushboolean(L: *lua_State, b: c_int) void;
@@ -69,8 +63,6 @@ pub extern "c" fn lua_touserdata(L: *lua_State, idx: c_int) ?*anyopaque;
 // Get functions (Lua -> stack)
 pub extern "c" fn lua_getfield(L: *lua_State, idx: c_int, k: [*:0]const u8) void;
 pub extern "c" fn lua_setfield(L: *lua_State, idx: c_int, k: [*:0]const u8) void;
-pub extern "c" fn lua_gettable(L: *lua_State, idx: c_int) void;
-pub extern "c" fn lua_settable(L: *lua_State, idx: c_int) void;
 pub extern "c" fn lua_rawget(L: *lua_State, idx: c_int) void;
 pub extern "c" fn lua_rawgeti(L: *lua_State, idx: c_int, n: c_int) void;
 pub extern "c" fn lua_rawset(L: *lua_State, idx: c_int) void;
@@ -78,15 +70,11 @@ pub extern "c" fn lua_rawseti(L: *lua_State, idx: c_int, n: c_int) void;
 
 // Table iteration and length
 pub extern "c" fn lua_next(L: *lua_State, idx: c_int) c_int;
-pub extern "c" fn lua_objlen(L: *lua_State, idx: c_int) usize;
 
 // Table manipulation
 pub extern "c" fn lua_createtable(L: *lua_State, narr: c_int, nrec: c_int) void;
 
 // Auxiliary library functions
-pub extern "c" fn luaL_openlibs(L: *lua_State) void;
-pub extern "c" fn luaL_loadstring(L: *lua_State, s: [*:0]const u8) c_int;
-pub extern "c" fn luaL_loadbuffer(L: *lua_State, buff: [*]const u8, sz: usize, name: [*:0]const u8) c_int;
 
 /// The name of `mode` is "t" for text only: LuaJIT does not check whether bytecode is sound.
 pub extern "c" fn luaL_loadbufferx(
@@ -121,10 +109,8 @@ pub extern "c" fn luaJIT_setmode(L: *lua_State, index: c_int, mode: c_int) c_int
 
 // Call/execute
 pub extern "c" fn lua_pcall(L: *lua_State, nargs: c_int, nresults: c_int, errfunc: c_int) c_int;
-pub extern "c" fn lua_call(L: *lua_State, nargs: c_int, nresults: c_int) void;
 
 // Error handling
-pub extern "c" fn lua_error(L: *lua_State) c_int;
 
 // Debug hooks for timeout support
 pub const lua_Hook = *const fn (L: *lua_State, ar: *lua_Debug) callconv(.c) void;

@@ -130,7 +130,7 @@ test "what waits in the queue is freed, by the thread or at the end" {
         for ([_][]const u8{ "a", "b" }) |name| {
             const data = try gpa.dupe(u8, "text");
             const key = try gpa.dupe(u8, name);
-            try keys.put(key, .{ .string = .{ .data = data, .expires_at = null } });
+            try keys.put(key, .{ .string = .{ .data = data, .expires_at = null } }, .{});
         }
         task.submit(.{ .keys = keys });
         if (!has_thread) try std.testing.expectEqual(3, task.getPendingCount());

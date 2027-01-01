@@ -188,7 +188,7 @@ pub const Call = struct {
     /// Say that a command has changed something that is no key.
     pub fn noteOtherChange(self: *Call) void {
         self.has_changed = true;
-        self.storage.incrementDirty(1);
+        self.storage.countChange();
     }
 
     /// Let the log and the replicas have another command than this one. Whoever runs it on the same

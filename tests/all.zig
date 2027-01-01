@@ -47,6 +47,7 @@ test {
     _ = @import("test_streams.zig");
     _ = @import("test_sync.zig");
     _ = @import("test_tracking.zig");
+    _ = @import("test_unit_tests.zig");
     _ = @import("test_value_codec.zig");
     _ = @import("test_watch.zig");
 }
