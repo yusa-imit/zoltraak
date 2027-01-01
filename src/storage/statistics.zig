@@ -2,14 +2,17 @@
 //!
 //! Whoever uses this has the turn.
 //!
-//! Allocation: the names of commands and errors with `gpa`, one for each kind that has come up.
+//! Allocation: what there is to say of each command, and the name of each error, when it comes up
+//! first, with `gpa`.
 //! What there is no memory for is not counted.
 
 const std = @import("std");
+const command_table = @import("../commands/command_table.zig");
 const latency = @import("latency.zig");
 const Rates = @import("rates.zig").Rates;
 
 const Allocator = std.mem.Allocator;
+const Command = command_table.Command;
 
 pub const Statistics = struct {
     gpa: Allocator,
@@ -30,8 +33,8 @@ pub const Statistics = struct {
     failed_count: u64 = 0,
     /// How many errors there were of each kind: the first word of an error is its name.
     errors: std.StringHashMapUnmanaged(u64) = .empty,
-    /// By their names.
-    commands: std.StringHashMapUnmanaged(CommandUse) = .empty,
+    /// By the numbers of the commands. Those that nobody has used have none.
+    commands: [command_table.numbers_count]?*CommandUse = @splat(null),
     rates: Rates = .{},
 
     /// How often a command was used, and how long that took.
@@ -48,7 +51,6 @@ pub const Statistics = struct {
     pub fn deinit(self: *Statistics) void {
         self.reset();
         self.errors.deinit(self.gpa);
-        self.commands.deinit(self.gpa);
     }
 
     /// CONFIG RESETSTAT.
@@ -60,15 +62,14 @@ pub const Statistics = struct {
         self.misses_count = 0;
         self.evicted_count = 0;
         self.expired_before_count = self.expired_count;
-        forget(self.gpa, &self.errors);
-        forget(self.gpa, &self.commands);
+        var names = self.errors.keyIterator();
+        while (names.next()) |name| self.gpa.free(name.*);
+        self.errors.clearRetainingCapacity();
+        for (&self.commands) |*use| {
+            if (use.*) |known| self.gpa.destroy(known);
+            use.* = null;
+        }
         self.rates.reset();
-    }
-
-    fn forget(gpa: Allocator, counts: anytype) void {
-        var names = counts.keyIterator();
-        while (names.next()) |name| gpa.free(name.*);
-        counts.clearRetainingCapacity();
     }
 
     pub fn countRead(self: *Statistics, has_key: bool) void {
@@ -79,8 +80,17 @@ pub const Statistics = struct {
     /// A command has answered with that text as an error.
     pub fn countError(self: *Statistics, text: []const u8) void {
         const name = text[0 .. std.mem.findAny(u8, text, " \r\n") orelse text.len];
-        const count = placeOf(self.gpa, u64, &self.errors, name, 0) catch return;
-        count.* += 1;
+        self.addError(name) catch return;
+    }
+
+    fn addError(self: *Statistics, name: []const u8) Allocator.Error!void {
+        if (self.errors.getPtr(name)) |count| {
+            count.* += 1;
+            return;
+        }
+        const kept = try self.gpa.dupe(u8, name);
+        errdefer self.gpa.free(kept);
+        try self.errors.putNoClobber(self.gpa, kept, 1);
     }
 
     pub fn countErrors(self: *const Statistics) u64 {
@@ -91,10 +101,15 @@ pub const Statistics = struct {
     }
 
     /// A command has run.
-    pub fn countCommand(self: *Statistics, name: []const u8, usec: u64, has_failed: bool) void {
+    pub fn countCommand(
+        self: *Statistics,
+        command: *const Command,
+        usec: u64,
+        has_failed: bool,
+    ) void {
         self.commands_count += 1;
         self.failed_count += @intFromBool(has_failed);
-        const use = placeOf(self.gpa, CommandUse, &self.commands, name, .{}) catch return;
+        const use = self.useOf(command) catch return;
         use.calls += 1;
         use.usec += usec;
         use.times.add(usec);
@@ -102,28 +117,23 @@ pub const Statistics = struct {
     }
 
     /// A command was refused before it ran.
-    pub fn countRefused(self: *Statistics, name: []const u8) void {
-        const use = placeOf(self.gpa, CommandUse, &self.commands, name, .{}) catch return;
+    pub fn countRefused(self: *Statistics, command: *const Command) void {
+        const use = self.useOf(command) catch return;
         use.rejected_calls += 1;
     }
 
-    /// Where the count of that name is, which begins with `first`.
-    fn placeOf(
-        gpa: Allocator,
-        comptime Count: type,
-        counts: *std.StringHashMapUnmanaged(Count),
-        name: []const u8,
-        first: Count,
-    ) Allocator.Error!*Count {
-        if (counts.getPtr(name)) |place| return place;
-        const kept = try gpa.dupe(u8, name);
-        errdefer gpa.free(kept);
-        try counts.putNoClobber(gpa, kept, first);
-        return counts.getPtr(name).?;
+    fn useOf(self: *Statistics, command: *const Command) Allocator.Error!*CommandUse {
+        const place = &self.commands[command.number];
+        if (place.* == null) {
+            const use = try self.gpa.create(CommandUse);
+            use.* = .{};
+            place.* = use;
+        }
+        return place.*.?;
     }
 };
 
-test "what comes up is counted by its name until a reset" {
+test "what comes up is counted until a reset" {
     var statistics: Statistics = .{ .gpa = std.testing.allocator };
     defer statistics.deinit();
     for ([_][]const u8{ "ERR a b\r\n", "ERR\r\n", "WRONGTYPE c\r\n" }) |text| {
@@ -131,11 +141,12 @@ test "what comes up is counted by its name until a reset" {
     }
     try std.testing.expectEqual(3, statistics.countErrors());
     try std.testing.expectEqual(2, statistics.errors.get("ERR").?);
-    statistics.countCommand("get", 10, false);
-    statistics.countCommand("get", 20, true);
-    statistics.countRefused("get");
+    const get = command_table.find("get").?;
+    statistics.countCommand(get, 10, false);
+    statistics.countCommand(get, 20, true);
+    statistics.countRefused(get);
     try std.testing.expectEqual(2, statistics.commands_count);
-    const use = statistics.commands.get("get").?;
+    const use = statistics.commands[get.number].?;
     try std.testing.expectEqual(2, use.calls);
     try std.testing.expectEqual(30, use.usec);
     try std.testing.expectEqual(1, use.failed_calls);
@@ -143,7 +154,7 @@ test "what comes up is counted by its name until a reset" {
     statistics.reset();
     try std.testing.expectEqual(0, statistics.commands_count);
     try std.testing.expectEqual(0, statistics.countErrors());
-    try std.testing.expectEqual(0, statistics.commands.count());
+    try std.testing.expectEqual(null, statistics.commands[get.number]);
     // A follower of the primary compares this one with what it was before
     try std.testing.expectEqual(1, statistics.failed_count);
 }
