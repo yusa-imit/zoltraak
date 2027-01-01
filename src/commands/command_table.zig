@@ -12,6 +12,8 @@ const std = @import("std");
 
 pub const Command = struct {
     name: []const u8,
+    /// The same in upper case.
+    name_upper: []const u8,
     /// The number of words with the name, or if it is negative, the least number.
     arity: i32,
     first_key: i32,
@@ -609,8 +611,15 @@ fn parseAll(
 
 fn parse(comptime line: []const u8, comptime with: []const Group, comptime place: u16) Command {
     var words = std.mem.tokenizeScalar(u8, line, ' ');
+    const name = words.next().?;
+    const name_upper = upper: {
+        var text: [name.len]u8 = undefined;
+        _ = std.ascii.upperString(&text, name);
+        break :upper text;
+    };
     var command: Command = .{
-        .name = words.next().?,
+        .name = name,
+        .name_upper = &name_upper,
         .arity = number(words.next().?),
         .first_key = number(words.next().?),
         .last_key = number(words.next().?),
@@ -667,6 +676,8 @@ pub fn find(name: []const u8) ?*const Command {
     if (name.len > name_len_max) return null;
     var place = placeOf(name);
     while (by_name[place]) |command| : (place +%= 1) {
+        // Nearly all clients write a name in one of two ways
+        if (std.mem.eql(u8, command.name_upper, name)) return command;
         if (std.ascii.eqlIgnoreCase(command.name, name)) return command;
     }
     return null;

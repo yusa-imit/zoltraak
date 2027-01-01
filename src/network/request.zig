@@ -139,11 +139,14 @@ pub const RequestReader = struct {
         if (self.word_count == null) {
             const is_array = self.received.items[self.start] == '*';
             if (!is_array) return self.readPlainWords();
-            const line = try self.takeLine("too big mbulk count string") orelse return false;
-            const count = parseLength(line[1..]) orelse
-                return self.fail("invalid multibulk length");
+            const count = self.takeShortLength('*') orelse count: {
+                const line = try self.takeLine("too big mbulk count string") orelse return false;
+                break :count parseLength(line[1..]) orelse
+                    return self.fail("invalid multibulk length");
+            };
             if (count > words_count_max) return self.fail("invalid multibulk length");
             self.word_count = @intCast(@max(count, 0));
+            try self.words.ensureUnusedCapacity(self.gpa, @min(self.word_count.?, 8));
         }
         while (self.words.items.len < self.word_count.?) {
             if (!try self.readWord()) return false;
@@ -154,11 +157,13 @@ pub const RequestReader = struct {
     /// Read the next bulk string. Returns whether it is there as a whole.
     fn readWord(self: *RequestReader) Error!bool {
         if (self.word_len == null) {
-            if (self.pos == self.received.items.len) return false;
-            const kind = self.received.items[self.pos];
-            if (kind != '$') return self.failUnexpected(kind);
-            const line = try self.takeLine("too big bulk count string") orelse return false;
-            const len = parseLength(line[1..]) orelse return self.fail("invalid bulk length");
+            const len = self.takeShortLength('$') orelse len: {
+                if (self.pos == self.received.items.len) return false;
+                const kind = self.received.items[self.pos];
+                if (kind != '$') return self.failUnexpected(kind);
+                const line = try self.takeLine("too big bulk count string") orelse return false;
+                break :len parseLength(line[1..]) orelse return self.fail("invalid bulk length");
+            };
             if (len < 0 or len > self.word_len_max) return self.fail("invalid bulk length");
             self.word_len = @intCast(len);
         }
@@ -174,10 +179,27 @@ pub const RequestReader = struct {
         return true;
     }
 
+    /// Take a line at `pos` with one digit or two behind `kind`, as nearly all lengths have. Null
+    /// if it is another line, or not there yet.
+    fn takeShortLength(self: *RequestReader, kind: u8) ?i64 {
+        const rest = self.received.items[self.pos..];
+        if (rest.len < "$12\r\n".len or rest[0] != kind) return null;
+        const first = rest[1] -% '0';
+        if (first > 9) return null;
+        if (std.mem.eql(u8, rest[2..4], "\r\n")) {
+            self.pos += 4;
+            return first;
+        }
+        const second = rest[2] -% '0';
+        if (second > 9 or !std.mem.eql(u8, rest[3..5], "\r\n")) return null;
+        self.pos += 5;
+        return 10 * @as(i64, first) + second;
+    }
+
     /// The line at `pos` without its end, or null if its end is not there yet.
     fn takeLine(self: *RequestReader, problem_too_long: []const u8) Error!?[]const u8 {
         const rest = self.received.items[self.pos..];
-        // Nearly all of them are as short as `$3`
+        // They are short, if they are what they should be
         const end = for (rest[0..@min(rest.len, line_len_max)], 0..) |byte, index| {
             if (byte == '\n') break index;
         } else {
@@ -296,6 +318,22 @@ test "requests are the same however the bytes arrive" {
         &.{"PING"},
     };
     for (1..input.len + 1) |piece_len| try expectRequests(input, piece_len, &expected);
+}
+
+test "words of any length, and any number of them" {
+    const gpa = testing.allocator;
+    const text: [120]u8 = @splat('1');
+    var words: [120][]const u8 = undefined;
+    for (&words, 0..) |*word, len| word.* = text[0..len];
+    for ([_]usize{ 1, 7, 8, 9, 10, 11, 99, 100, 101, 120 }) |count| {
+        var input: std.ArrayList(u8) = .empty;
+        defer input.deinit(gpa);
+        try input.print(gpa, "*{d}\r\n", .{count});
+        for (words[0..count]) |word| try input.print(gpa, "${d}\r\n{s}\r\n", .{ word.len, word });
+        for ([_]usize{ 1, 5, input.items.len }) |piece_len| {
+            try expectRequests(input.items, piece_len, &.{words[0..count]});
+        }
+    }
 }
 
 test "a request that is much longer than one read" {

@@ -6,6 +6,8 @@
 //! Allocation: grows the list with `gpa`; nothing else is retained.
 
 const std = @import("std");
+const numbers = @import("numbers.zig");
+
 const Allocator = std.mem.Allocator;
 
 pub const ListWriter = struct {
@@ -41,27 +43,29 @@ pub const ListWriter = struct {
 
     /// A line of RESP with a number, such as `:5`. `value` is an integer of up to 64 bits.
     pub fn writeNumber(self: ListWriter, kind: u8, value: anytype) Allocator.Error!void {
-        // From its end to its start
-        var line = "?-9223372036854775808\r\n".*;
-        var start: usize = line.len - 2;
-        var rest: u64 = @abs(value);
-        while (true) {
-            start -= 1;
-            line[start] = '0' + @as(u8, @intCast(rest % 10));
-            rest /= 10;
-            if (rest == 0) break;
+        try self.list.ensureUnusedCapacity(self.gpa, number_line_max);
+        self.addNumber(kind, value);
+    }
+
+    /// The most that `addNumber` writes.
+    const number_line_max = "?".len + numbers.int_text_max + "\r\n".len;
+
+    /// `writeNumber` if there is room for it.
+    fn addNumber(self: ListWriter, kind: u8, value: anytype) void {
+        if (value >= 0 and value < 10) {
+            const digit = '0' + @as(u8, @intCast(value));
+            return self.list.appendSliceAssumeCapacity(&.{ kind, digit, '\r', '\n' });
         }
-        for ([_]u8{ '-', kind }, [_]bool{ value < 0, true }) |byte, is_there| if (is_there) {
-            start -= 1;
-            line[start] = byte;
-        };
-        try self.list.appendSlice(self.gpa, line[start..]);
+        var buffer: [numbers.int_text_max]u8 = undefined;
+        self.list.appendAssumeCapacity(kind);
+        self.list.appendSliceAssumeCapacity(numbers.formatInt(&buffer, value));
+        self.list.appendSliceAssumeCapacity("\r\n");
     }
 
     /// A text as RESP has it, with its length before it.
     pub fn writeText(self: ListWriter, text: []const u8) Allocator.Error!void {
-        try self.writeNumber('$', text.len);
-        try self.list.ensureUnusedCapacity(self.gpa, text.len + 2);
+        try self.list.ensureUnusedCapacity(self.gpa, number_line_max + text.len + "\r\n".len);
+        self.addNumber('$', text.len);
         self.list.appendSliceAssumeCapacity(text);
         self.list.appendSliceAssumeCapacity("\r\n");
     }
