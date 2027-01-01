@@ -344,7 +344,7 @@ pub const Storage = struct {
         }
         if (self.data.getPair(key)) |pair| {
             var old_value = pair.value;
-            pair.value = value;
+            try pair.setValue(self.allocator, value);
             self.data.map.noteExpiration(pair);
             if (self.config.frees_later.replaced) {
                 self.server.lazyfree_task.submit(.{ .value = old_value });
@@ -358,8 +358,7 @@ pub const Storage = struct {
 
     /// Give a key a copy of a text.
     pub fn putText(self: *Storage, key: []const u8, text: []const u8, expires_at: ?i64) !void {
-        const data: Text = try .init(self.allocator, text);
-        try self.put(key, .init(.{ .string = data }, expires_at));
+        try self.put(key, .init(.{ .string = .borrow(text) }, expires_at));
     }
 
     /// The value of a key that has to be of one type, which is an empty one if there is no such
