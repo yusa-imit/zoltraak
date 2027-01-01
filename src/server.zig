@@ -13,6 +13,7 @@ const write_commands = @import("commands/write_commands.zig");
 const failover = @import("failover.zig");
 const replica_link = @import("replica_link.zig");
 const listener_mod = @import("network/listener.zig");
+const local_socket = @import("network/local_socket.zig");
 const stream_io = @import("network/stream_io.zig");
 const clock = @import("utils/clock.zig");
 
@@ -27,6 +28,7 @@ const Cleaner = @import("storage/expiry.zig").Cleaner;
 const Outbox = @import("network/outbox.zig").Outbox;
 const RequestReader = @import("network/request.zig").RequestReader;
 const Storage = storage_mod.Storage;
+const Stream = std.Io.net.Stream;
 const ServerState = @import("storage/server_state.zig").ServerState;
 const Aof = aof_mod.Aof;
 const Awaited = @import("group.zig").Awaited;
@@ -215,9 +217,14 @@ pub const Server = struct {
     /// Listen for connections and serve each client on a task of its own.
     /// If this is a replica, the handshake is performed before accepting clients.
     fn start(self: *Server) !void {
-        var listener = try self.listen();
-        defer listener.deinit(self.io);
-        if (self.config.port == 0) try self.keepPort(listener.socket.address.getPort());
+        const path = (try self.state.config.text(self.allocator, "unixsocket")).?;
+        defer self.allocator.free(path);
+        // First the file, as without one the port 0 stands for any that is free
+        var local: ?Door = if (path.len > 0) try self.openFile(path) else null;
+        defer if (local) |*door| local_socket.close(self.io, path, &door.listener);
+        var network: ?Door = null;
+        if (local == null or self.config.port > 0) network = try self.openPort();
+        defer if (network) |*door| door.listener.deinit(self.io);
         if (self.repl.group) |group| try group.start();
         defer if (self.repl.group) |group| group.stop();
 
@@ -226,13 +233,8 @@ pub const Server = struct {
         defer self.repl.stopFollowing();
 
         std.log.info("Zoltraak server starting...", .{});
-        std.log.info("Listening on {s}:{d}", .{ self.config.host, self.config.port });
-        if (!stream_io.is_this_machine(listener.socket.address) and
-            self.state.users.default.isOpen() and self.state.config.isOn("protected-mode"))
-        {
-            std.log.warn("There is no password, so only clients of this machine get in. " ++
-                "See requirepass and protected-mode", .{});
-        }
+        if (local != null) std.log.info("Listening on the file {s}", .{path});
+        if (network) |*door| self.tellAddress(door.listener.socket.address);
         const role_str: []const u8 = switch (self.repl.role) {
             .primary => "primary",
             .replica => "replica",
@@ -250,10 +252,26 @@ pub const Server = struct {
         self.state.saving.has_task = true;
         var saving = try self.io.concurrent(saveFiles, .{self});
         defer saving.cancel(self.io);
+        var doors: std.Io.Group = .init;
+        defer doors.cancel(self.io);
+        if (local) |*door| try doors.concurrent(self.io, serveClients, .{ self, door });
+        if (network) |*door| try doors.concurrent(self.io, serveClients, .{ self, door });
+        try doors.await(self.io);
+    }
+
+    /// Where clients come in.
+    const Door = struct {
+        listener: std.Io.net.Server,
+        /// The file that they open. Null if they come through the network.
+        path: ?[]const u8,
+    };
+
+    /// Serve everybody who comes in at one door until the server ends.
+    fn serveClients(self: *Server, door: *Door) std.Io.Cancelable!void {
         var clients: std.Io.Group = .init;
         defer clients.cancel(self.io);
         while (self.running.load(.monotonic)) {
-            const stream = listener.accept(self.io) catch |err| switch (err) {
+            const stream = door.listener.accept(self.io) catch |err| switch (err) {
                 error.Canceled => return error.Canceled,
                 error.WouldBlock, error.ConnectionAborted => continue,
                 else => {
@@ -263,7 +281,8 @@ pub const Server = struct {
                     continue;
                 },
             };
-            clients.concurrent(self.io, serveStream, .{ self, stream }) catch |err| switch (err) {
+            const args = .{ self, stream, door.path };
+            clients.concurrent(self.io, serveStream, args) catch |err| switch (err) {
                 error.ConcurrencyUnavailable => {
                     std.log.warn("Refused a client: no task for it", .{});
                     _ = stream_io.write_ready(stream, too_many_clients) catch 0;
@@ -400,10 +419,13 @@ pub const Server = struct {
     /// Memory that a client keeps from one command to the next.
     const arena_kept_max = 64 * 1024;
 
-    /// Serve one client until it disconnects or the server stops.
-    fn serveStream(self: *Server, stream: std.Io.net.Stream) std.Io.Cancelable!void {
-        const silence_max_s = std.math.lossyCast(u32, self.state.config.integer("tcp-keepalive"));
-        stream_io.set_client_options(stream, silence_max_s);
+    /// Serve one client until it disconnects or the server stops. `path` is the file through which
+    /// it has come, if it has.
+    fn serveStream(self: *Server, stream: Stream, path: ?[]const u8) std.Io.Cancelable!void {
+        if (path == null) {
+            const silence_max_s = self.state.config.integer("tcp-keepalive");
+            stream_io.set_client_options(stream, std.math.lossyCast(u32, silence_max_s));
+        }
         const outbox = Outbox.create(self.allocator, self.io, stream) catch {
             std.log.warn("Refused a client: out of memory", .{});
             return stream.close(self.io);
@@ -419,7 +441,7 @@ pub const Server = struct {
         };
         defer connection.deinit();
 
-        const admitted = self.admit(&connection, stream) catch |err| switch (err) {
+        const admitted = self.admit(&connection, stream, path) catch |err| switch (err) {
             error.Canceled => return error.Canceled,
             error.OutOfMemory => return std.log.warn("Refused a client: out of memory", .{}),
         };
@@ -437,16 +459,20 @@ pub const Server = struct {
     }
 
     /// Make a new client known to all others, unless there are too many already.
-    fn admit(self: *Server, connection: *Connection, stream: std.Io.net.Stream) !bool {
-        // Format address for client registry and logging
+    fn admit(self: *Server, connection: *Connection, stream: Stream, path: ?[]const u8) !bool {
+        // Where it is, and what it has connected to. Both are the file if there is one, with the
+        // port that Redis gives it.
         var addr_buf: [256]u8 = undefined;
-        const peer = stream.socket.address;
-        const addr_str = std.fmt.bufPrint(&addr_buf, "{f}", .{peer}) catch "unknown";
-        std.log.info("Client connected from {s}", .{addr_str});
-
-        // Build local address string (the server address this client connected to)
         var laddr_buf: [256]u8 = undefined;
-        const laddr_str = std.fmt.bufPrint(&laddr_buf, "{s}:{d}", .{ self.config.host, self.config.port }) catch "unknown";
+        const peer = stream.socket.address;
+        const addr_str = (if (path) |name|
+            std.fmt.bufPrint(&addr_buf, "{s}:0", .{name})
+        else
+            std.fmt.bufPrint(&addr_buf, "{f}", .{peer})) catch "unknown";
+        const host: []const u8 = path orelse self.config.host;
+        const port: u16 = if (path == null) self.config.port else 0;
+        const laddr_str = std.fmt.bufPrint(&laddr_buf, "{s}:{d}", .{ host, port }) catch "unknown";
+        std.log.info("Client connected from {s}", .{addr_str});
 
         try self.turn.takeOrBorrow();
         defer self.turn.pass();
@@ -460,7 +486,7 @@ pub const Server = struct {
             return false;
         }
         const is_open = self.state.users.default.isOpen();
-        const is_local = stream_io.is_this_machine(peer);
+        const is_local = path != null or stream_io.is_this_machine(peer);
         if (is_open and !is_local and self.state.config.isOn("protected-mode")) {
             std.log.warn("Refused {s}: there is no password, see protected-mode", .{addr_str});
             self.state.statistics.refused_count += 1;
@@ -471,15 +497,42 @@ pub const Server = struct {
         const handle = stream.socket.handle;
         connection.id = try self.client_registry.registerClient(addr_str, handle, laddr_str);
         self.client_registry.noteLocal(connection.id, is_local);
+        if (path != null) self.client_registry.noteFromFile(connection.id);
         self.client_registry.logOut(connection.id, !is_open);
         self.connections.putAssumeCapacity(connection.id, connection);
         return true;
     }
 
-    fn listen(self: *Server) !std.Io.net.Server {
+    fn openPort(self: *Server) !Door {
         const address = try std.Io.net.IpAddress.parse(self.config.host, self.config.port);
-        const backlog = @min(self.state.config.count("tcp-backlog"), 1 << 16);
-        return listener_mod.listen(self.io, address, @intCast(backlog));
+        var listener = try listener_mod.listen(self.io, address, self.backlog());
+        errdefer listener.deinit(self.io);
+        if (self.config.port == 0) try self.keepPort(listener.socket.address.getPort());
+        return .{ .listener = listener, .path = null };
+    }
+
+    fn openFile(self: *Server, path: []const u8) !Door {
+        const text = (try self.state.config.text(self.allocator, "unixsocketperm")).?;
+        defer self.allocator.free(text);
+        const permissions = std.fmt.parseInt(u9, text, 8) catch
+            unreachable; // proof: the setting takes nothing else.
+        const listener = try local_socket.listen(self.io, path, permissions, self.backlog());
+        return .{ .listener = listener, .path = path };
+    }
+
+    fn backlog(self: *Server) u31 {
+        return @intCast(@min(self.state.config.count("tcp-backlog"), 1 << 16));
+    }
+
+    /// Say where the server is in the network, and who can come in.
+    fn tellAddress(self: *Server, address: std.Io.net.IpAddress) void {
+        std.log.info("Listening on {s}:{d}", .{ self.config.host, self.config.port });
+        if (!stream_io.is_this_machine(address) and self.state.users.default.isOpen() and
+            self.state.config.isOn("protected-mode"))
+        {
+            std.log.warn("There is no password, so only clients of this machine get in. " ++
+                "See requirepass and protected-mode", .{});
+        }
     }
 
     /// The system has chosen the port, so tell everybody that asks.
@@ -520,7 +573,7 @@ pub const Server = struct {
     }
 
     /// Run the commands of a client as they arrive.
-    fn serveClient(self: *Server, connection: *Connection, stream: std.Io.net.Stream) !void {
+    fn serveClient(self: *Server, connection: *Connection, stream: Stream) !void {
         while (self.running.load(.monotonic)) {
             const buffer = try connection.requests.space();
             const len = stream_io.read_some(self.io, stream, buffer) catch |err| {
@@ -1171,7 +1224,7 @@ pub const Server = struct {
     /// The connection that a command came from.
     const CommandSource = struct {
         tx: *TxState,
-        stream: std.Io.net.Stream,
+        stream: Stream,
         replica_index: ?usize,
         id: u64,
     };

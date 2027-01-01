@@ -27,6 +27,12 @@ const flags = [_]sailor.arg.FlagDef{
         .help = "The server",
     },
     .{ .name = "port", .short = 'p', .type = .int, .default = "6379", .help = "Its port" },
+    .{
+        .name = "socket",
+        .short = 's',
+        .type = .string,
+        .help = "The file of a server here, in place of both",
+    },
     .{ .name = "user", .type = .string, .help = "Log in as this user" },
     .{ .name = "pass", .short = 'a', .type = .string, .help = "With this password" },
     .{ .name = "db", .short = 'n', .type = .int, .default = "0", .help = "Use this database" },
@@ -81,6 +87,7 @@ const Options = struct {
             .target = .{
                 .host = parser.get("host"),
                 .port = port,
+                .socket = orNull(parser.get("socket")),
                 .user = orNull(parser.get("user")),
                 .password = orNull(parser.get("pass")),
                 .database = database,
@@ -140,18 +147,16 @@ const Session = struct {
         self.connection = @as(Connection, undefined);
         errdefer self.connection = null;
         const target = self.target;
-        const host = target.host;
-        const port = target.port;
         const opened = self.connection.?.open(arena, self.io, target) catch |err| switch (err) {
             error.OutOfMemory => return err,
             else => {
-                std.log.err("no connection to {s}:{d}: {t}", .{ host, port, err });
+                std.log.err("no connection to {f}: {t}", .{ target, err });
                 self.connection = null;
                 return false;
             },
         };
         const problem = opened orelse return true;
-        std.log.err("{s}:{d} says: {s}", .{ host, port, problem });
+        std.log.err("{f} says: {s}", .{ target, problem });
         self.connection = null;
         return false;
     }
@@ -322,7 +327,7 @@ const Session = struct {
 
     fn writePrompt(self: *const Session, writer: *Io.Writer) !void {
         if (self.connection == null) return writer.writeAll("not connected> ");
-        try writer.print("{s}:{d}", .{ self.target.host, self.target.port });
+        try writer.print("{f}", .{self.target});
         if (self.target.database > 0) try writer.print("[{d}]", .{self.target.database});
         if (self.transaction != null) try writer.writeAll("(TX)");
         try writer.writeAll("> ");

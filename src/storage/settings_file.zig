@@ -120,7 +120,7 @@ fn tomlValue(setting: *const settings.Setting, text: []const u8) TomlValue {
         .number, .size => if (std.fmt.parseInt(i64, text, 10)) |number| {
             return .{ .int = number };
         } else |_| {}, // such as 1gb
-        .choice, .events, .output_limits, .address, .text => {},
+        .choice, .events, .output_limits, .address, .permissions, .text => {},
     }
     return .{ .string = text };
 }

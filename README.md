@@ -359,10 +359,14 @@ around whatever is no number, `true` or `false`. Leave out the settings that the
 of `user` lines go into a file of their own, see [Users](#users), and there is no `include`,
 `loadmodule` or `rename-command`.
 
-The server is started with these, and they stay as they are: `port`, `bind`, `dir`, `aclfile`, `replicaof`,
-`tcp-backlog`, and for [three servers](#three-servers) `raft-nodes`, `raft-id`, `raft-timeout`,
-`raft-log-size`, `raft-name`, which has to differ between groups that can reach each other, and
-`cluster-enabled`. So does `enable-debug-command`: `DEBUG` runs only with `yes`, or with `local` for
+Clients on the same machine can come through a file, `unixsocket = "/run/zoltraak.sock"`, and need not use the
+network: `zoltraak-cli -s /run/zoltraak.sock`. The permissions of the file, such as `unixsocketperm = "770"`,
+say who can come in. With `port = 0` it is the only way.
+
+The server is started with these, and they stay as they are: `port`, `bind`, `unixsocket`, `unixsocketperm`,
+`dir`, `aclfile`, `replicaof`, `tcp-backlog`, and for [three servers](#three-servers) `raft-nodes`,
+`raft-id`, `raft-timeout`, `raft-log-size`, `raft-name`, which has to differ between groups that can reach
+each other, and `cluster-enabled`. So does `enable-debug-command`: `DEBUG` runs only with `yes`, or with `local` for
 clients of the same machine. `CONFIG SET` changes these as well:
 
 - memory: `maxmemory`, `maxmemory-policy`, `maxmemory-samples`, `maxmemory-eviction-tenacity`,

@@ -139,6 +139,11 @@ fn reasonFor(err: anyerror) []const u8 {
         error.AddressInUse => "another server listens there",
         error.AddressUnavailable => "this machine does not have the address",
         error.AccessDenied => "this user may not have the port",
+        error.FileInUse => "unixsocket: another server answers there",
+        error.FileIsOther => "unixsocket: there is a file of something else",
+        error.FileNameTooLong => "unixsocket: the path is too long for the system",
+        error.FileDenied => "unixsocket: this user may not make the file",
+        error.FileFolderNotFound => "unixsocket: there is no such folder",
         else => @errorName(err),
     };
 }

@@ -15,12 +15,30 @@ const Text = []const u8;
 pub const Target = struct {
     host: Text = "127.0.0.1",
     port: u16 = 6379,
+    /// The file of a server on this machine, in place of the host and the port.
+    socket: ?Text = null,
     /// The user `default` if it is null.
     user: ?Text = null,
     password: ?Text = null,
     database: u32 = 0,
     /// The newest protocol, which says of a hash that it is one.
     is_resp3: bool = false,
+
+    /// Where the server is.
+    pub fn format(self: Target, writer: *Io.Writer) !void {
+        if (self.socket) |path| return writer.writeAll(path);
+        try writer.print("{s}:{d}", .{ self.host, self.port });
+    }
+
+    fn connect(self: Target, io: Io) !Io.net.Stream {
+        if (self.socket) |path| {
+            const address: Io.net.UnixAddress = try .init(path);
+            return address.connect(io);
+        }
+        const stream = try stream_io.connect(io, self.host, self.port);
+        stream_io.set_client_options(stream, 0);
+        return stream;
+    }
 };
 
 pub const Connection = struct {
@@ -33,9 +51,8 @@ pub const Connection = struct {
     /// connection is closed then.
     pub fn open(self: *Connection, arena: Allocator, io: Io, target: Target) !?Text {
         self.io = io;
-        self.stream = try stream_io.connect(io, target.host, target.port);
+        self.stream = try target.connect(io);
         errdefer self.close();
-        stream_io.set_client_options(self.stream, 0);
         self.reader = self.stream.reader(io, &self.buffer);
 
         const problem = try self.logIn(arena, target);
