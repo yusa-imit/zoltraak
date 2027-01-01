@@ -69,9 +69,15 @@ pub fn openFile(io: std.Io, path: []const u8) !?std.Io.File {
     };
 }
 
+pub fn writeTime(w: ListWriter, time_ms: i64) !void {
+    const colon = time_prefix.len - 1;
+    try w.writeAll(time_prefix[0..colon]);
+    try w.writeNumber(time_prefix[colon], time_ms);
+}
+
 pub fn writeCommand(w: ListWriter, words: []const []const u8) !void {
-    try w.print("*{d}\r\n", .{words.len});
-    for (words) |word| try w.print("${d}\r\n{s}\r\n", .{ word.len, word });
+    try w.writeNumber('*', words.len);
+    for (words) |word| try w.writeText(word);
 }
 
 /// What a file starts with.

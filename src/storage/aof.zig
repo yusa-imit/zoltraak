@@ -281,7 +281,7 @@ pub const Aof = struct {
         self.noteChange();
         if (self.stale) return;
         const w = ListWriter.init(&self.pending, self.gpa);
-        w.print(aof_file.time_prefix ++ "{d}\r\n", .{time_ms}) catch return self.invalidate();
+        aof_file.writeTime(w, time_ms) catch return self.invalidate();
         self.time_ms = time_ms;
     }
 
@@ -312,7 +312,7 @@ pub const Aof = struct {
     ) error{OutOfMemory}!void {
         assert(words.len > 0);
         const w = ListWriter.init(&self.pending, self.gpa);
-        if (self.time_ms != time_ms) try w.print(aof_file.time_prefix ++ "{d}\r\n", .{time_ms});
+        if (self.time_ms != time_ms) try aof_file.writeTime(w, time_ms);
         if (self.database != database) {
             var number_buf: [5]u8 = undefined;
             const number = std.fmt.bufPrint(&number_buf, "{d}", .{database}) catch |err| {

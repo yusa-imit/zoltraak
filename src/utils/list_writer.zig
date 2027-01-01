@@ -39,6 +39,33 @@ pub const ListWriter = struct {
         try self.list.appendSlice(self.gpa, &bytes);
     }
 
+    /// A line of RESP with a number, such as `:5`. `value` is an integer of up to 64 bits.
+    pub fn writeNumber(self: ListWriter, kind: u8, value: anytype) Allocator.Error!void {
+        // From its end to its start
+        var line = "?-9223372036854775808\r\n".*;
+        var start: usize = line.len - 2;
+        var rest: u64 = @abs(value);
+        while (true) {
+            start -= 1;
+            line[start] = '0' + @as(u8, @intCast(rest % 10));
+            rest /= 10;
+            if (rest == 0) break;
+        }
+        for ([_]u8{ '-', kind }, [_]bool{ value < 0, true }) |byte, is_there| if (is_there) {
+            start -= 1;
+            line[start] = byte;
+        };
+        try self.list.appendSlice(self.gpa, line[start..]);
+    }
+
+    /// A text as RESP has it, with its length before it.
+    pub fn writeText(self: ListWriter, text: []const u8) Allocator.Error!void {
+        try self.writeNumber('$', text.len);
+        try self.list.ensureUnusedCapacity(self.gpa, text.len + 2);
+        self.list.appendSliceAssumeCapacity(text);
+        self.list.appendSliceAssumeCapacity("\r\n");
+    }
+
     pub fn print(self: ListWriter, comptime fmt: []const u8, args: anytype) Allocator.Error!void {
         try self.list.print(self.gpa, fmt, args);
     }
@@ -56,6 +83,20 @@ test "ListWriter interleaves with direct appends in call order" {
     try writer.writeByte('\r');
     try writer.writeByteNTimes('\n', 1);
     try std.testing.expectEqualStrings("*2\r\n$1\r\na\r\n:42\r\n", list.items);
+}
+
+test "numbers and texts of RESP" {
+    const gpa = std.testing.allocator;
+    var list: std.ArrayList(u8) = .empty;
+    defer list.deinit(gpa);
+    const writer: ListWriter = .init(&list, gpa);
+    try writer.writeNumber('*', 0);
+    try writer.writeNumber(':', @as(i64, std.math.minInt(i64)));
+    try writer.writeNumber(':', @as(u64, std.math.maxInt(u64)));
+    try writer.writeText("");
+    try writer.writeText("a\r\nbcdefghi");
+    try std.testing.expectEqualStrings("*0\r\n:-9223372036854775808\r\n" ++
+        ":18446744073709551615\r\n$0\r\n\r\n$11\r\na\r\nbcdefghi\r\n", list.items);
 }
 
 test "ListWriter.writeInt honours the byte order" {

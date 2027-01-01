@@ -9,6 +9,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const glob = @import("../utils/glob.zig");
+const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 const Reply = @import("../protocol/reply.zig").Reply;
 
 const Allocator = std.mem.Allocator;
@@ -55,9 +56,8 @@ pub const Outgoing = struct {
     fn add(self: *Outgoing, gpa: Allocator, channel: []const u8, message: []const u8) !void {
         const len_before = self.bytes.items.len;
         errdefer self.bytes.shrinkRetainingCapacity(len_before);
-        for ([_][]const u8{ channel, message }) |word| {
-            try self.bytes.print(gpa, "${d}\r\n{s}\r\n", .{ word.len, word });
-        }
+        const writer: ListWriter = .init(&self.bytes, gpa);
+        for ([_][]const u8{ channel, message }) |word| try writer.writeText(word);
         self.count += 1;
     }
 
