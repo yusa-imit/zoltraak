@@ -230,14 +230,11 @@ fn takeKeys(call: *Call, group: *Group, coming: *const Import) !void {
             continue;
         }
         const expires_at = try parseExpiry(call, triples[index + 1]);
-        var value = imports.read(storage, bytes, expires_at) catch |err| return switch (err) {
+        const value = imports.read(storage, bytes, expires_at) catch |err| return switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             error.InvalidFacts => call.fail(invalid_value_message, .{}),
         };
-        storage.put(key, value) catch |err| {
-            value.deinit(storage.allocator);
-            return err;
-        };
+        try storage.put(key, value);
         log.append(imports.database, now_ms, &.{
             "RESTORE", key, triples[index + 1], bytes, "REPLACE", "ABSTTL",
         });
@@ -266,10 +263,7 @@ fn takePart(call: *Call, group: *Group, coming: *const Import) !void {
     const log = group.server.aof.?;
     if (start == 0) {
         const owned = try storage.allocator.dupe(u8, bytes);
-        storage.put(key, .{ .string = .{ .data = owned, .expires_at = null } }) catch |err| {
-            storage.allocator.free(owned);
-            return err;
-        };
+        try storage.put(key, .{ .string = .{ .data = owned, .expires_at = null } });
         log.append(imports.database, storage.nowMs(), &.{ "SET", key, bytes });
         return call.reply.ok();
     }

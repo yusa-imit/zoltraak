@@ -286,7 +286,6 @@ fn restore(call: *Call) !void {
         },
         else => return call.fail("ERR Bad data format", .{}),
     };
-    errdefer value.deinit(gpa);
     if (value.isExpired(call.storage.expiryMs())) {
         value.deinit(gpa);
         if (has_key) call.removeKey(key);

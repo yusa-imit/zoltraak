@@ -50,6 +50,10 @@ pub const Map = struct {
         version: u64 = 0,
     };
 
+    comptime {
+        assert(@sizeOf(Slot) <= 56); // An allocator has to remember 8 more, and gives out 64 then.
+    }
+
     pub const Entry = struct { key_ptr: *const []const u8, value_ptr: *Value };
     pub const KV = struct { key: []const u8, value: Value };
 

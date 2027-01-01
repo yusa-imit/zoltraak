@@ -8,7 +8,6 @@ const numbers = @import("../utils/numbers.zig");
 const value_dump = @import("../storage/value_dump.zig");
 const Call = @import("call.zig").Call;
 const Command = @import("call.zig").Command;
-const ListElements = @import("../storage/list_elements.zig").ListElements;
 const Value = memory.Value;
 
 pub const commands = [_]struct { []const u8, Command }{
@@ -211,13 +210,14 @@ fn store(call: *Call, destination: []const u8, found: []const ?[]const u8) !void
         return call.reply.integer(0);
     }
     const gpa = call.storage.allocator;
-    var list: ListElements = .empty;
-    errdefer list.deinit(gpa);
-    for (found) |text| try list.push(gpa, .tail, text orelse "");
-    var value: Value = .{ .list = .{ .data = list, .expires_at = null } };
-    const dump = try value_dump.write(call.arena, &value, call.storage.nowMs());
-    const words = [_][]const u8{ "RESTORE", destination, "0", dump, "REPLACE" };
-    call.passOn(try call.arena.dupe([]const u8, &words));
+    var value: Value = .{ .list = try .init(gpa, .empty, null) };
+    {
+        errdefer value.deinit(gpa);
+        for (found) |text| try value.list.data.push(gpa, .tail, text orelse "");
+        const dump = try value_dump.write(call.arena, &value, call.storage.nowMs());
+        const words = [_][]const u8{ "RESTORE", destination, "0", dump, "REPLACE" };
+        call.passOn(try call.arena.dupe([]const u8, &words));
+    }
     try call.storage.put(destination, value);
     call.noteChange(.list, "sortstore", destination);
     try call.reply.integer(found.len);

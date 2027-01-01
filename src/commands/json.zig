@@ -49,13 +49,13 @@ pub const commands = [_]struct { []const u8, Command }{
 /// The document of a key, for a command that reads it.
 fn readDocument(call: *Call, key: []const u8) !?*Value {
     const document = try call.storage.read(key, .json) orelse return null;
-    return &document.root;
+    return document.data;
 }
 
 /// The same for a command that may change it.
 fn findDocument(call: *Call, key: []const u8) !?*Value {
     const document = try call.storage.find(key, .json) orelse return null;
-    return &document.root;
+    return document.data;
 }
 
 fn noteChange(call: *Call, event: []const u8) void {
@@ -241,9 +241,8 @@ fn put(call: *Call, key: []const u8, path: Path, supply: *Supply, mode: Mode) !b
     const root = try findDocument(call, key) orelse {
         if (mode == .existing) return false;
         if (!path.isRoot()) return failNewDocument(call);
-        var value = (try supply.take(true))[0];
-        errdefer value.deinit(gpa);
-        try call.storage.put(key, .{ .json = .{ .root = value, .expires_at = null } });
+        const value = (try supply.take(true))[0];
+        try call.storage.put(key, .{ .json = try .init(gpa, value, null) });
         return true;
     };
     const target = try targetOf(call, root, path, supply, mode) orelse return false;
@@ -301,9 +300,11 @@ fn merge(call: *Call) !void {
     const root = try findDocument(call, call.key()) orelse {
         if (!path.isRoot()) return failNewDocument(call);
         var value: Value = .null;
-        errdefer value.deinit(gpa);
-        try value.merge(gpa, patch);
-        try call.storage.put(call.key(), .{ .json = .{ .root = value, .expires_at = null } });
+        {
+            errdefer value.deinit(gpa);
+            try value.merge(gpa, patch);
+        }
+        try call.storage.put(call.key(), .{ .json = try .init(gpa, value, null) });
         noteChange(call, "json.merge");
         return call.reply.ok();
     };

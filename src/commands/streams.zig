@@ -212,7 +212,7 @@ fn xadd(call: *Call) !void {
 
     const existing = try call.storage.find(call.key(), .stream);
     if (existing == null and !options.makes_stream) return call.reply.nothing();
-    const stream = &(existing orelse try call.storage.makeStream(call.key())).data;
+    const stream = (existing orelse try call.storage.makeStream(call.key())).data;
     errdefer if (existing == null) call.storage.destroyKey(call.key());
     if (options.producer) |producer| {
         if (options.message == null) options.message = try nameOfMessage(call, words);
@@ -342,7 +342,7 @@ fn xread(call: *Call) !void {
     // What "$" and "+" mean is settled once, before any wait
     const starts = try call.arena.alloc(StreamId, options.keys.len);
     for (starts, options.keys, 0..) |*start, key, place| {
-        const stream = if (try call.storage.read(key, .stream)) |value| &value.data else null;
+        const stream = if (try call.storage.read(key, .stream)) |value| value.data else null;
         start.* = try parseReadStart(call, options.ids_index + place, stream);
     }
     if (try readStreams(call, &options, starts, false)) return;
@@ -545,7 +545,7 @@ fn xdelex(call: *Call) !void {
     var is_deleted = false;
     for (options.ids) |id| {
         const result = if (stream) |existing|
-            deleteEntry(call, &existing.data, id, options.references)
+            deleteEntry(call, existing.data, id, options.references)
         else
             .missing;
         if (result == .deleted) is_deleted = true;
@@ -563,7 +563,7 @@ fn xtrim(call: *Call) !void {
     const trim = try options.trimOptions(call) orelse return call.fail("ERR syntax error, " ++
         "XTRIM must be called with a trimming strategy", .{});
     const stream = try call.storage.find(call.key(), .stream) orelse return call.reply.integer(0);
-    const trimmed_count = trimStream(call, &stream.data, trim);
+    const trimmed_count = trimStream(call, stream.data, trim);
     if (trimmed_count > 0) call.noteChange(.stream, "xtrim", call.key());
     try call.reply.integer(trimmed_count);
 }
@@ -588,7 +588,7 @@ fn xsetid(call: *Call) !void {
     }
     const value = try call.storage.find(call.key(), .stream) orelse
         return call.fail("ERR no such key", .{});
-    const stream = &value.data;
+    const stream = value.data;
     if (stream.entries.last()) |last| {
         if (id.isBefore(last.id)) return call.fail("ERR The ID specified in XSETID is smaller " ++
             "than the target stream top item", .{});

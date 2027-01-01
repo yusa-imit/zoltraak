@@ -538,7 +538,7 @@ test "a snapshot whose keys expire later loads without them" {
     _ = try storage.sadd("set", &.{ "a", "b" }, null);
     try storage.zadd("sorted", &.{ 1, 2 }, &.{ "a", "b" }, null);
     _ = try storage.hset("hash", &.{ "f", "g" }, &.{ "1", "2" }, null);
-    const fields = &(try storage.find("hash", .hash)).?.data;
+    const fields = (try storage.find("hash", .hash)).?.data;
     for ([_][]const u8{ "f", "g" }) |name| try testing.expect(fields.expire(name, 1500, 1000));
     _ = try storage.rpush("stays", &.{"a"}, null);
     for (names) |name| storage.data.getPtr(name).?.setExpiration(2000);

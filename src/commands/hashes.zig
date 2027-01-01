@@ -47,13 +47,13 @@ const expires_at_max_ms: i64 = 0xffff_ffff_fffe >> 2;
 /// The fields of the key, for a command that reads them.
 fn read(call: *Call) !?*const HashFields {
     const hash = try call.storage.read(call.key(), .hash) orelse return null;
-    return &hash.data;
+    return hash.data;
 }
 
 /// The same for a command that may change some of them.
 fn find(call: *Call) !?*HashFields {
     const hash = try call.storage.find(call.key(), .hash) orelse return null;
-    return &hash.data;
+    return hash.data;
 }
 
 fn get(call: *Call, hash: ?*const HashFields, name: []const u8) ?HashFields.Field {

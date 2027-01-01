@@ -71,55 +71,43 @@ pub const Value = union(ValueType) {
         }
     };
 
-    /// A list that is a value of a database has an element.
-    pub const ListValue = struct {
-        data: ListElements,
-        expires_at: ?i64,
+    /// What a value has if it is more than a text. It has a block of its own, because the database
+    /// keeps a `Value` for each key, and most keys have texts.
+    fn Boxed(comptime Data: type) type {
+        return struct {
+            data: *Data,
+            /// That of the key. The fields of a hash have their own.
+            expires_at: ?i64,
 
-        pub fn deinit(self: *ListValue, allocator: std.mem.Allocator) void {
-            self.data.deinit(allocator);
-        }
-    };
+            /// Takes `data`, also if there is no memory for that: then it is freed.
+            pub fn init(
+                allocator: std.mem.Allocator,
+                data: Data,
+                expires_at: ?i64,
+            ) std.mem.Allocator.Error!Boxed(Data) {
+                const place = allocator.create(Data) catch |err| {
+                    var refused = data;
+                    refused.deinit(allocator);
+                    return err;
+                };
+                place.* = data;
+                return .{ .data = place, .expires_at = expires_at };
+            }
 
-    /// A set that is a value of a database has a member.
-    pub const SetValue = struct {
-        data: SetMembers,
-        expires_at: ?i64,
+            pub fn deinit(self: *Boxed(Data), allocator: std.mem.Allocator) void {
+                self.data.deinit(allocator);
+                allocator.destroy(self.data);
+            }
+        };
+    }
 
-        pub fn deinit(self: *SetValue, allocator: std.mem.Allocator) void {
-            self.data.deinit(allocator);
-        }
-    };
-
-    /// A hash that is a value of a database has a field.
-    pub const HashValue = struct {
-        data: HashFields,
-        expires_at: ?i64, // Key-level expiration
-
-        /// The fields know their allocator.
-        pub fn deinit(self: *HashValue, _: std.mem.Allocator) void {
-            self.data.deinit();
-        }
-    };
-
-    /// A sorted set that is a value of a database has a member.
-    pub const SortedSetValue = struct {
-        data: SortedMembers,
-        expires_at: ?i64,
-
-        pub fn deinit(self: *SortedSetValue, allocator: std.mem.Allocator) void {
-            self.data.deinit(allocator);
-        }
-    };
-
-    pub const StreamValue = struct {
-        data: Stream,
-        expires_at: ?i64,
-
-        pub fn deinit(self: *StreamValue, allocator: std.mem.Allocator) void {
-            self.data.deinit(allocator);
-        }
-    };
+    // One of these that is a value of a database has at least one element, but for a stream.
+    pub const ListValue = Boxed(ListElements);
+    pub const SetValue = Boxed(SetMembers);
+    pub const HashValue = Boxed(HashFields);
+    pub const SortedSetValue = Boxed(SortedMembers);
+    pub const StreamValue = Boxed(Stream);
+    pub const JsonValue = Boxed(json_value.Value);
 
     pub const HyperLogLogValue = struct {
         data: HyperLogLog,
@@ -130,34 +118,17 @@ pub const Value = union(ValueType) {
         }
     };
 
-    /// JSON value with optional expiration
-    pub const JsonValue = struct {
-        root: json_value.Value,
-        expires_at: ?i64,
-
-        pub fn deinit(self: *JsonValue, allocator: std.mem.Allocator) void {
-            self.root.deinit(allocator);
-        }
-    };
-
     /// Deinitialize value and free all associated memory
     pub fn deinit(self: *Value, allocator: std.mem.Allocator) void {
         switch (self.*) {
-            .string => |*s| s.deinit(allocator),
-            .list => |*l| l.deinit(allocator),
-            .set => |*s| s.deinit(allocator),
-            .hash => |*h| h.deinit(allocator),
-            .sorted_set => |*z| z.deinit(allocator),
-            .stream => |*st| st.deinit(allocator),
-            .hyperloglog => |*hll| hll.deinit(allocator),
-            .json => |*j| j.deinit(allocator),
+            inline else => |*value| value.deinit(allocator),
         }
     }
 
     /// When the key expires, in Unix milliseconds, or null if it does not.
-    pub fn getExpiration(self: Value) ?i64 {
-        return switch (self) {
-            inline else => |value| value.expires_at,
+    pub fn getExpiration(self: *const Value) ?i64 {
+        return switch (self.*) {
+            inline else => |*value| value.expires_at,
         };
     }
 
@@ -183,7 +154,7 @@ pub const Value = union(ValueType) {
 };
 
 comptime {
-    assert(@sizeOf(Value) <= 208);
+    assert(@sizeOf(Value) <= 40);
 }
 
 /// Thread-safe in-memory storage engine with TTL support
@@ -328,7 +299,7 @@ pub const Storage = struct {
 
     /// Free the fields of a hash that have expired. The caller holds the lock.
     pub fn expireFields(self: *Storage, entry: KeyMap.Entry) void {
-        const fields = &entry.value_ptr.hash.data;
+        const fields = entry.value_ptr.hash.data;
         if (fields.expires_from_ms == null) return;
         if (fields.dropExpired(self.expiryMs()) == 0) return;
         assert(fields.storedCount() > 0); // Else the key has expired.
@@ -434,8 +405,13 @@ pub const Storage = struct {
         return value;
     }
 
-    /// Give a key a value, which belongs to the database then, in place of the one that it has.
+    /// Give a key a value in place of the one that it has. The value belongs to the database then,
+    /// or is freed if there is no memory for the key.
     pub fn put(self: *Storage, key: []const u8, value: Value) !void {
+        errdefer {
+            var refused = value;
+            refused.deinit(self.allocator);
+        }
         if (self.data.getEntry(key)) |entry| {
             var old_value = entry.value_ptr.*;
             entry.value_ptr.* = value;
@@ -456,27 +432,27 @@ pub const Storage = struct {
     /// the caller has to put an element into it, or to remove the key again.
     pub fn findOrMakeList(self: *Storage, key: []const u8) !*Value.ListValue {
         if (try self.find(key, .list)) |list| return list;
-        try self.put(key, .{ .list = .{ .data = .empty, .expires_at = null } });
+        try self.put(key, .{ .list = try .init(self.allocator, .empty, null) });
         return (try self.find(key, .list)).?;
     }
 
     /// The same for a set.
     pub fn findOrMakeSet(self: *Storage, key: []const u8) !*Value.SetValue {
         if (try self.find(key, .set)) |set_value| return set_value;
-        try self.put(key, .{ .set = .{ .data = .init(self.allocator), .expires_at = null } });
+        try self.put(key, .{ .set = try .init(self.allocator, .init(self.allocator), null) });
         return (try self.find(key, .set)).?;
     }
 
     /// The same for a sorted set.
     pub fn findOrMakeSortedSet(self: *Storage, key: []const u8) !*Value.SortedSetValue {
         if (try self.find(key, .sorted_set)) |sorted_set| return sorted_set;
-        try self.put(key, .{ .sorted_set = .{ .data = .empty, .expires_at = null } });
+        try self.put(key, .{ .sorted_set = try .init(self.allocator, .empty, null) });
         return (try self.find(key, .sorted_set)).?;
     }
 
     /// A new stream under a key that is not there. It may stay empty.
     pub fn makeStream(self: *Storage, key: []const u8) !*Value.StreamValue {
-        try self.put(key, .{ .stream = .{ .data = .empty, .expires_at = null } });
+        try self.put(key, .{ .stream = try .init(self.allocator, .empty, null) });
         return (try self.find(key, .stream)).?;
     }
 
@@ -495,7 +471,7 @@ pub const Storage = struct {
     /// The same for a hash. Until it has a field, nobody else finds it.
     pub fn findOrMakeHash(self: *Storage, key: []const u8) !*Value.HashValue {
         if (try self.find(key, .hash)) |hash| return hash;
-        try self.put(key, .{ .hash = .{ .data = .init(self.allocator), .expires_at = null } });
+        try self.put(key, .{ .hash = try .init(self.allocator, .init(self.allocator), null) });
         return &self.data.map.getPtr(key).?.hash;
     }
 
@@ -510,7 +486,6 @@ pub const Storage = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         const data = try self.allocator.dupe(u8, value);
-        errdefer self.allocator.free(data);
         try self.put(key, .{ .string = .{ .data = data, .expires_at = expires_at } });
         self.noteChange(key);
     }
