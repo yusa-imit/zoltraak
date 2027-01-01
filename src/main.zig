@@ -303,6 +303,7 @@ test {
     _ = @import("storage/tracking.zig");
     _ = @import("utils/bits.zig");
     _ = @import("utils/byte_lanes.zig");
+    _ = @import("utils/checksums.zig");
     _ = @import("utils/clock.zig");
     _ = @import("utils/dates.zig");
     _ = @import("utils/geohash.zig");

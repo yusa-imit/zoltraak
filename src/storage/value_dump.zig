@@ -10,12 +10,12 @@ const std = @import("std");
 const redis_values = @import("redis_values.zig");
 const removed_types = @import("removed_types.zig");
 const value_codec = @import("value_codec.zig");
+const Crc64 = @import("../utils/checksums.zig").Crc64;
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 const ReadOptions = value_codec.ReadOptions;
 const Value = @import("memory.zig").Value;
 
 const Allocator = std.mem.Allocator;
-const Crc64 = std.hash.crc.@"CRC-64/REDIS";
 
 const own_version_base: u16 = 'Z' << 8;
 const end_size = 2 + 8;

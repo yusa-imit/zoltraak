@@ -29,12 +29,11 @@ const persistence = @import("persistence.zig");
 const redis_values = @import("redis_values.zig");
 const value_codec = @import("value_codec.zig");
 const version = @import("../version.zig");
+const Crc64 = @import("../utils/checksums.zig").Crc64;
 const ListWriter = @import("../utils/list_writer.zig").ListWriter;
 const Persistence = persistence.Persistence;
 
 const Allocator = std.mem.Allocator;
-/// Of what comes before it, at the end.
-pub const Checksum = std.hash.crc.@"CRC-64/REDIS";
 const Storage = memory.Storage;
 const Value = memory.Value;
 
@@ -101,7 +100,7 @@ pub fn save(databases: []Storage, gpa: Allocator) !Saved {
     var whole: persistence.Whole = .init(gpa);
     defer whole.deinit();
     const counts = try write(databases, &list, gpa, whole.scratch.allocator(), &whole);
-    const checksum = Checksum.hash(list.items);
+    const checksum = Crc64.hash(list.items);
     try ListWriter.init(&list, gpa).writeInt(u64, checksum, .little);
     return .{ .bytes = try list.toOwnedSlice(gpa), .counts = counts };
 }
@@ -245,7 +244,7 @@ fn contentOf(data: []const u8) ![]const u8 {
     const end = data.len - 8;
     const checksum = std.mem.readInt(u64, data[end..][0..8], .little);
     // 0 is what a Redis writes that has been told to go without
-    if (checksum != 0 and checksum != Checksum.hash(data[0..end])) return error.RdbChecksumMismatch;
+    if (checksum != 0 and checksum != Crc64.hash(data[0..end])) return error.RdbChecksumMismatch;
     return data[start_len..end];
 }
 

@@ -20,6 +20,7 @@
 //! Allocation: a snapshot is built and read in memory as a whole.
 
 const std = @import("std");
+const checksums = @import("../utils/checksums.zig");
 const memory = @import("memory.zig");
 const redis_file = @import("redis_file.zig");
 const removed_types = @import("removed_types.zig");
@@ -192,7 +193,7 @@ pub const Persistence = struct {
     /// Put the checksum into what `collect` has returned.
     pub fn seal(bytes: []u8) void {
         const payload = bytes[0 .. bytes.len - checksum_len];
-        const checksum = std.hash.Crc32.hash(payload);
+        const checksum = checksums.Crc32.hash(payload);
         std.mem.writeInt(u32, bytes[payload.len..][0..checksum_len], checksum, .little);
     }
 
@@ -202,7 +203,7 @@ pub const Persistence = struct {
         if (data.len < magic.len + 1 + checksum_len) return error.InvalidRdbFile;
         const payload = data[0 .. data.len - checksum_len];
         const checksum = std.mem.readInt(u32, data[payload.len..][0..checksum_len], .little);
-        if (checksum != std.hash.Crc32.hash(payload)) return error.RdbChecksumMismatch;
+        if (checksum != checksums.Crc32.hash(payload)) return error.RdbChecksumMismatch;
         if (!std.mem.startsWith(u8, payload, magic)) return error.InvalidRdbFile;
         const version = payload[magic.len];
         if (version == 0 or version > value_codec.version_current) {
