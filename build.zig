@@ -236,23 +236,24 @@ pub fn build(b: *std.Build) void {
     link_luajit(power_server, target);
     const group_turns = b.option(u32, "turns", "How often test-group stops it") orelse 100;
     const groups = b.option(u32, "groups", "Only the part of test-group with 1 or 2 groups");
+    const Failure = enum { kill, freeze, cut, power, slow };
+    const wanted = b.option(Failure, "failure", "Only the part of test-group with this failure");
     const failures_step = b.step("test-group", "Stop three servers 100 times in each way");
     var before: ?*std.Build.Step = null;
-    const all_failures = [_][]const u8{ "kill", "freeze", "cut", "power", "slow" };
+    const all_failures = std.enums.values(Failure);
     // A second time with two groups between which slots move, but not in a slow network
     for (0..2 * all_failures.len - 1) |place| {
         const failure = all_failures[place % all_failures.len];
         const is_cluster = place >= all_failures.len;
         if (groups) |count| if (is_cluster != (count == 2)) continue;
+        if (failure != wanted orelse failure) continue;
         const run_failures = b.addRunArtifact(group_failures);
-        const is_power = std.mem.eql(u8, failure, "power");
-        run_failures.addArtifactArg(if (is_power) power_server else exe);
+        run_failures.addArtifactArg(if (failure == .power) power_server else exe);
         // A turn takes six times as long in a slow network
-        const is_slow = std.mem.eql(u8, failure, "slow");
-        const turns = if (is_slow) @max(1, group_turns / 5) else group_turns;
-        run_failures.addArgs(&.{ failure, b.fmt("{d}", .{turns}) });
+        const turns = if (failure == .slow) @max(1, group_turns / 5) else group_turns;
+        run_failures.addArgs(&.{ @tagName(failure), b.fmt("{d}", .{turns}) });
         if (is_cluster) run_failures.addArg("cluster");
-        const is_cut = std.mem.eql(u8, failure, "freeze") or std.mem.eql(u8, failure, "cut");
+        const is_cut = failure == .freeze or failure == .cut;
         if (is_cluster and is_cut) run_failures.addArg("1gb");
         // They take all of the machine
         if (before) |step| run_failures.step.dependOn(step);
