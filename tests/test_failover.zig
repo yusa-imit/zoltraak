@@ -185,8 +185,9 @@ test "FAILOVER holds writes back until the replica has everything, or until it i
         try replicas.expect_reply(writer, "+OK\r\n");
         try expectFailoverState(&pair.old, "no-failover");
     }
-    // It is a replica as before
-    try pair.old.run(&.{.{ "WAIT 1 0", ":1\r\n" }});
+    // It is a replica as before. Whoever has written last has to ask, as WAIT is about that only
+    try streams.write_all(writer, "WAIT 1 0\r\n");
+    try replicas.expect_reply(writer, ":1\r\n");
     try pair.new.run(&.{ .{ "GET a", "$1\r\n2\r\n" }, .{ "SET a 3", read_only } });
     try replicas.expect_syncs(&pair.old, 1, 0, 0);
 }
